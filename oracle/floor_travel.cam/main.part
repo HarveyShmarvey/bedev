@@ -1,0 +1,32 @@
+# floor_travel.cam — a facing job on a DECLARED machine
+# whose travel spans it respects, with the datum placing the setup on the
+# table. The check has both its homes — spans in vmc.machine, the register's
+# machine-coordinate position on the `datum` line below — and finds nothing,
+# and the emitted program is byte-identical to the same source minus the
+# `machine` and `datum` lines: an envelope the program respects changes
+# zero bytes. Shift
+# the datum toward a wall and the same walk names the crossing instead.
+machine vmc.machine
+
+units mm
+feed 800
+plunge 300
+rapid_z 5
+clearance_z 25
+spindle 3000
+
+stock Box(w=120, l=80, h=20, x=0, y=0, z=0)
+
+# The setup sheet's number, made declarable: the machine coordinates of the
+# work XY zero. Declaring is not setting — nothing about emission changes.
+# z is the machine Z of the spindle's gauge line when a tool's tip is at
+# work Z zero, less that tool's length: the register's Z where the H
+# registers hold whole tool lengths.
+datum x=-500.0 y=-200.0 z=-300.0
+
+# gauge_len is from the tip to the gauge line: what the H register holds.
+tool T5 Endmill(dia=10.0, gauge_len=120.0)
+
+feature TopFace Plane(z=-0.5)
+
+run End(tool=T5, surface=TopFace, stepover=6.0)

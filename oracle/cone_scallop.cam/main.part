@@ -1,0 +1,21 @@
+# cone_scallop.cam — ball-nose finishing fixture for Cone.
+#
+# The stock stands 2mm proud of the feature's top (z 22) and T1 roughs
+# the moat before the finish.
+units mm
+feed 600
+plunge 200
+rapid_z 25
+clearance_z 40
+spindle 4000
+
+stock Box(w=100, l=80, h=47, x=0, y=0, z=22)
+
+tool T1 Endmill(dia=12.0)
+tool T9 Ballmill(dia=6.0)
+
+# Cone centre (base plane) at z=0; base dia=40, height=20.
+feature Point Cone(dia=40, height=20, x=50, y=40, z=0)
+
+run Clear(tool=T1, profile=Point, stepover=8.0, stepdown=5.0, stock_to_leave=0.5)
+run Copy(tool=T9, surface=Point, scallop=0.5)

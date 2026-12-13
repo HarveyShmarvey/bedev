@@ -1,0 +1,250 @@
+//! Reports what the previous engine did and how the new pipeline compares.
+//! Run it as `cargo xtask oracle [name]`.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use bedev_math::snap;
+use bedev_oracle::{
+    compare, legs, projects, tally, Leg, Program, Project, Stray, ARC_CHORD, SPACING, TOLERANCE,
+    TURN_TOLERANCE,
+};
+
+/// Where the projects are kept, from the workspace's root.
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../oracle");
+
+/// The new pipeline's paths for a project. Nothing reads a project or plans
+/// a path from one, so no project has any.
+fn generated(_project: &Project) -> Option<Vec<bedev_path::Path>> {
+    None
+}
+
+/// What became of one project.
+enum Outcome {
+    /// The previous engine wrote no program for it.
+    NoProgram,
+    Unreadable(String),
+    Read {
+        program: Program,
+        new: Option<Vec<Leg>>,
+    },
+}
+
+fn outcome(project: &Project) -> Outcome {
+    match project.old() {
+        Ok(None) => Outcome::NoProgram,
+        Err(e) => Outcome::Unreadable(e.to_string()),
+        Ok(Some(program)) => Outcome::Read {
+            program,
+            new: generated(project).map(|paths| paths.iter().flat_map(legs).collect()),
+        },
+    }
+}
+
+fn mm(v: f64) -> String {
+    format!("{:.3}", snap(v))
+}
+
+fn metres(v: f64) -> String {
+    format!("{:.3}", snap(v / 1000.0))
+}
+
+/// One side of a comparison, in words.
+fn stray(which: &str, other: &str, s: Option<Stray>) -> String {
+    match s {
+        None => format!("{which} cuts nothing"),
+        Some(s) if s.distance.is_infinite() => format!("{which} cuts and {other} cuts nothing"),
+        Some(s) => format!(
+            "{which} cuts lie up to {} mm from {other}, worst at ({}, {}, {}), and the tool axis differs by up to {} degrees",
+            mm(s.distance),
+            mm(s.at.x),
+            mm(s.at.y),
+            mm(s.at.z),
+            mm(s.turn),
+        ),
+    }
+}
+
+/// The verdict on one project, as one short phrase.
+fn verdict(program: &Program, new: &Option<Vec<Leg>>) -> (String, bool) {
+    let Some(new) = new else {
+        return ("no new path".to_string(), false);
+    };
+    let old: Vec<Leg> = program.legs().copied().collect();
+    let d = compare(&old, new);
+    if d.agrees() {
+        ("agrees".to_string(), true)
+    } else {
+        let far = [d.old, d.new]
+            .iter()
+            .flatten()
+            .map(|s| s.distance)
+            .fold(0.0, f64::max);
+        (format!("differs by up to {} mm", mm(far)), true)
+    }
+}
+
+fn all(found: &[Project]) -> bool {
+    let wide = found.iter().map(|p| p.name.len()).max().unwrap_or(0);
+    println!(
+        "{:<wide$}  {:>8}  {:>7}  {:>9}  new pipeline",
+        "project", "sections", "cuts", "cut m"
+    );
+    let (mut read, mut none, mut bad, mut compared, mut agreed) = (0, 0, 0, 0, 0);
+    for project in found {
+        match outcome(project) {
+            Outcome::NoProgram => {
+                none += 1;
+                println!(
+                    "{:<wide$}  the previous engine wrote no program",
+                    project.name
+                );
+            }
+            Outcome::Unreadable(why) => {
+                bad += 1;
+                println!("{:<wide$}  {why}", project.name);
+            }
+            Outcome::Read { program, new } => {
+                read += 1;
+                let t = tally(program.legs());
+                let (phrase, was_compared) = verdict(&program, &new);
+                if was_compared {
+                    compared += 1;
+                    if phrase == "agrees" {
+                        agreed += 1;
+                    }
+                }
+                println!(
+                    "{:<wide$}  {:>8}  {:>7}  {:>9}  {phrase}",
+                    project.name,
+                    program.sections.len(),
+                    t.cuts,
+                    metres(t.cut),
+                );
+            }
+        }
+    }
+    println!();
+    println!(
+        "{} projects: {read} old programs read, {none} with no old program, {bad} unreadable.",
+        found.len()
+    );
+    println!(
+        "{compared} compared with the new pipeline, {agreed} agreeing within {TOLERANCE} mm and {TURN_TOLERANCE} degrees."
+    );
+    bad == 0
+}
+
+fn one(project: &Project) -> bool {
+    println!("{} (oracle/{}.cam)", project.name, project.name);
+    let (program, new) = match outcome(project) {
+        Outcome::NoProgram => {
+            println!("  the previous engine wrote no program for it");
+            return true;
+        }
+        Outcome::Unreadable(why) => {
+            println!("  {why}");
+            return false;
+        }
+        Outcome::Read { program, new } => (program, new),
+    };
+    println!("  the old program, arcs read as chords within {ARC_CHORD} mm:");
+    for (n, s) in program.sections.iter().enumerate() {
+        let t = tally(&s.legs);
+        let title = if s.title.is_empty() {
+            "(untitled)"
+        } else {
+            &s.title
+        };
+        println!("  {}. {title}", n + 1);
+        println!(
+            "     tool T{}, offset {}, {} cuts over {} m, {} m of travel",
+            s.tool,
+            s.offset,
+            t.cuts,
+            metres(t.cut),
+            metres(t.travel)
+        );
+        if let Some((lo, hi)) = t.reach {
+            println!(
+                "     cutting tips from ({}, {}, {}) to ({}, {}, {})",
+                mm(lo[0]),
+                mm(lo[1]),
+                mm(lo[2]),
+                mm(hi[0]),
+                mm(hi[1]),
+                mm(hi[2])
+            );
+        }
+        if s.compensated > 0 {
+            println!(
+                "     {} cuts are written for the control to offset by the tool's radius: their poses are the programmed edge, not the tool's centre",
+                s.compensated
+            );
+        }
+    }
+    match new {
+        None => println!("  the new pipeline: nothing plans a path for this project yet"),
+        Some(new) => {
+            let old: Vec<Leg> = program.legs().copied().collect();
+            let d = compare(&old, &new);
+            println!(
+                "  the new pipeline, cuts sampled every {SPACING} mm and held to {TOLERANCE} mm and {TURN_TOLERANCE} degrees:"
+            );
+            println!(
+                "     {}",
+                stray("the old program's", "the new path's", d.old)
+            );
+            println!(
+                "     {}",
+                stray("the new path's", "the old program's", d.new)
+            );
+            println!(
+                "     {}",
+                if d.agrees() {
+                    "they agree"
+                } else {
+                    "they differ: a question to look into, not a fault"
+                }
+            );
+        }
+    }
+    true
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let found = match projects(Path::new(ROOT)) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("oracle: cannot list {ROOT}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let sound = match args.as_slice() {
+        [] => all(&found),
+        [name] if !name.starts_with('-') => {
+            let name = name.strip_suffix(".cam").unwrap_or(name);
+            match found.iter().find(|p| p.name == name) {
+                Some(project) => one(project),
+                None => {
+                    eprintln!(
+                        "oracle: no project named `{name}`. Run `cargo xtask oracle` to list them."
+                    );
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        _ => {
+            eprintln!("usage: cargo xtask oracle [name]");
+            return ExitCode::from(2);
+        }
+    };
+    // A difference never fails this command. An old program that cannot be
+    // read does, because that is this reader's fault and not a difference.
+    if sound {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

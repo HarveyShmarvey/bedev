@@ -22,14 +22,16 @@ Each stage is a pure function of the stages before it.
 
 Supporting crates: `bedev-math` (portable math), `bedev-geom` (surfaces,
 curves, meshes), `bedev-path` (the path type), `bedev-project` (text files),
-`bedev-cli` (the binary), `bedev-view` (the window).
+`bedev-cli` (the binary), `bedev-view` (the window), `bedev-oracle` (reads
+the previous engine's programs and compares them with new paths).
 
 ## Layers
 
 Dependencies point one way: math, then geom / tool / path, then feature and
 stock, then ops and verify, then machine, import and project, then view,
-then cli. Nothing below the view depends on the view. `cargo xtask layers`
-enforces the top of this.
+then cli. Nothing below the view depends on the view. `bedev-oracle` stands
+to one side: it may depend on any core crate and nothing depends on it.
+`cargo xtask layers` enforces the top of this.
 
 ## Fixed decisions
 
@@ -63,8 +65,9 @@ enforces the top of this.
 - **Fast tests** run for affected crates on every change.
 - **Slow tests** (`#[ignore = "slow"]`) run nightly.
 - **The oracle** (`oracle/`) holds projects and G-code from the previous
-  engine. It is compared by meaning, as poses within tolerance, on demand.
-  It is evidence, not a gate.
+  engine. `cargo xtask oracle [name]` compares it by meaning, as poses
+  within tolerance, on demand. It is evidence, not a gate: a difference is
+  a question, and it never runs in a required check. See `oracle/README.md`.
 
 ## Glossary
 

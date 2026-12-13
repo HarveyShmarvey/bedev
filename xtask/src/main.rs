@@ -15,6 +15,7 @@ const WINDOWS_SENSITIVE: &[&str] = &["bedev-view", "bedev-import"];
 const TOP_LAYERS: &[(&str, &[&str])] = &[
     ("bedev-view", &["bedev-view", "bedev-cli"]),
     ("bedev-cli", &["bedev-cli"]),
+    ("bedev-oracle", &["bedev-oracle"]),
 ];
 
 const USAGE: &str = "\
@@ -26,7 +27,11 @@ usage: cargo xtask <command>
        [--all]          ... for the whole workspace
        [--slow]         ... including tests marked #[ignore = \"slow\"]
   plan [--base R]       print what CI should run for this change
-  layers                fail if a core crate depends on the view or the CLI
+  layers                fail if a core crate depends on the view, the CLI
+                        or the oracle
+  oracle [name]         report what the previous engine did on every project
+                        in oracle/, or on one, and how the new pipeline
+                        compares. Differences are reported, never failed on.
 
 R defaults to origin/main. Changes are measured from the merge base with R
 and include uncommitted and untracked files.";
@@ -47,6 +52,7 @@ fn main() -> ExitCode {
         Some("test") => test(&base, flag("--all"), flag("--slow")),
         Some("plan") => plan(&base),
         Some("layers") => layers(),
+        Some("oracle") => oracle(&args[1..]),
         _ => {
             println!("{USAGE}");
             Ok(())
@@ -244,6 +250,14 @@ fn layers() -> Result<(), String> {
     } else {
         Err(format!("layering broken: {}", bad.join("; ")))
     }
+}
+
+/// Run the oracle's own binary, so this crate stays free of dependencies.
+fn oracle(args: &[String]) -> Result<(), String> {
+    let mut cmd = Command::new("cargo");
+    cmd.args(["run", "--quiet", "--release", "-p", "bedev-oracle", "--"]);
+    cmd.args(args);
+    run(cmd)
 }
 
 /// Print the board. Never fails the session: if the board cannot be read,

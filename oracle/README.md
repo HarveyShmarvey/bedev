@@ -1,0 +1,49 @@
+# The oracle
+
+What the previous engine did on 128 projects, kept as evidence for the new
+pipeline. It is not a test suite and nothing here gates a change.
+
+## What is here
+
+One folder for each project, named `<name>.cam`:
+
+- `main.part`, and any file it names beside it: the project as the previous
+  engine read it. The text format is the previous engine's. Nothing in this
+  repo reads it yet. A few projects name a sibling folder (`../other.cam`),
+  which is why the folders keep their old names.
+- `old.gcode`: the program the previous engine wrote, byte for byte. Two
+  projects have none, because the previous engine refused them:
+  `spline_funnel_holder` and `spline_funnel_shank`.
+
+The comments in the project files say what each part is for. The programs
+are for a three-axis mill, so every pose read from them has its tool axis
+along +Z of the program's frame.
+
+## Running it
+
+```
+cargo xtask oracle            # every project, one line each
+cargo xtask oracle plate      # one project, operation by operation
+```
+
+For each project it reads the old program into poses, takes the new
+pipeline's paths for the same project when there are any, and compares
+where the two cut:
+
+- Arcs in the old program are read as chords within 0.001 mm.
+- Each side's cuts are sampled every 1 mm and at both ends of every move,
+  and each sample is measured to the nearest cut on the other side.
+- The two agree when no sample is more than 0.01 mm from the other side
+  and no tool axis differs by more than 0.01 degrees.
+- Moves that do not cut are not compared.
+- Bytes are never compared.
+
+Where the old program left the tool's radius to the control (`G41`, `G42`),
+its poses are the programmed edge and not the tool's centre. The report
+says how many cuts that covers.
+
+## Reading a difference
+
+A difference is a question, not a bug. The previous engine's choice may be
+the one that was wrong. The command reports differences and succeeds. It
+fails only when an old program cannot be read, which is the reader's fault.
