@@ -1,0 +1,5 @@
+[alias]
+# The only way to run the app. Always builds current code, so it is never stale.
+bedev = "run --release -p bedev-cli --"
+# The only way to run project tasks. Same on Windows and Linux.
+xtask = "run --quiet -p xtask --"

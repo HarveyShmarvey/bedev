@@ -1,0 +1,24 @@
+[package]
+name = "bedev-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bedev-math = { path = "../bedev-math" }
+bedev-geom = { path = "../bedev-geom" }
+bedev-tool = { path = "../bedev-tool" }
+bedev-path = { path = "../bedev-path" }
+bedev-feature = { path = "../bedev-feature" }
+bedev-stock = { path = "../bedev-stock" }
+bedev-ops = { path = "../bedev-ops" }
+bedev-verify = { path = "../bedev-verify" }
+bedev-machine = { path = "../bedev-machine" }
+bedev-import = { path = "../bedev-import" }
+bedev-project = { path = "../bedev-project" }
+bedev-view = { path = "../bedev-view" }
+
+[[bin]]
+name = "bedev"
+path = "src/main.rs"

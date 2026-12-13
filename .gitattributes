@@ -1,0 +1,5 @@
+# Identical bytes on Windows and Linux. Output comparison depends on it.
+* text=auto eol=lf
+*.step binary
+*.stl binary
+*.png binary

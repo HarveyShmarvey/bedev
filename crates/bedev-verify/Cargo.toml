@@ -1,0 +1,13 @@
+[package]
+name = "bedev-verify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bedev-math = { path = "../bedev-math" }
+bedev-geom = { path = "../bedev-geom" }
+bedev-tool = { path = "../bedev-tool" }
+bedev-path = { path = "../bedev-path" }
+bedev-stock = { path = "../bedev-stock" }

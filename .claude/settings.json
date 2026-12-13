@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "cargo xtask board", "timeout": 120 }
+        ]
+      }
+    ]
+  }
+}
