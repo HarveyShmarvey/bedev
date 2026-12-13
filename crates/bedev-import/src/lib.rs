@@ -1,1 +1,668 @@
-//! Runs the Python sidecar and reads what it writes. The only door to OpenCascade.
+//! Runs the Python sidecar and reads what it writes. The only door to
+//! OpenCascade.
+//!
+//! The sidecar is a set of batch tools under `sidecar/`, each run once per
+//! import with arguments and files and nothing else. `sidecar/CONTRACT.md`
+//! says what each takes and writes. This crate starts them, turns a refusal
+//! into an error, and reads the files that have a reader here:
+//!
+//! - `report.json`, the recognition report, as `Report`
+//! - `model.stl` and `mesh.stl` as triangles
+//! - `.spline` and `.patch` files as exact b-splines
+//!
+//! Recognition itself stays in Python. A proposal arrives as a feature
+//! statement in the sidecar's own text form and is carried as text.
+
+mod report;
+
+pub use report::{Face, Outcome, Report, ReportError, SolidChoice, Surface, Up, SCHEMA, VERSION};
+
+use bedev_geom::mesh::{parse_stl, StlError, Tri};
+use bedev_geom::nurbs::{parse_patch, parse_spline, BSplineCurve, BSplineSurface, ParseError};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Why an import did not happen.
+#[derive(Debug)]
+pub enum ImportError {
+    /// The sidecar's Python environment is not where it is installed to.
+    NotInstalled { looked_for: PathBuf },
+    /// The interpreter could not be started.
+    CannotStart {
+        program: PathBuf,
+        source: std::io::Error,
+    },
+    /// The sidecar refused the input. It writes no files when it does.
+    /// `message` is what it said.
+    Refused { tool: &'static str, message: String },
+    /// A file the sidecar should have written cannot be read.
+    Unreadable {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// The report breaks its contract.
+    Report(ReportError),
+    /// A mesh the sidecar wrote is not an STL.
+    Mesh { path: PathBuf, source: StlError },
+    /// A curve or surface the sidecar wrote is not well formed.
+    Nurbs { path: PathBuf, source: ParseError },
+    /// The exact-surface tool ran and wrote neither a curve nor a surface.
+    NothingRead { out_dir: PathBuf },
+}
+
+impl fmt::Display for ImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use ImportError::*;
+        match self {
+            NotInstalled { looked_for } => write!(
+                f,
+                "the sidecar is not installed: no interpreter at {}. Run sidecar/setup.sh, or sidecar\\setup.ps1 on Windows",
+                looked_for.display()
+            ),
+            CannotStart { program, source } => {
+                write!(f, "cannot start {}: {source}", program.display())
+            }
+            Refused { tool, message } => write!(f, "{tool} refused the input: {message}"),
+            Unreadable { path, source } => write!(f, "cannot read {}: {source}", path.display()),
+            Report(e) => e.fmt(f),
+            Mesh { path, source } => write!(f, "{}: {source}", path.display()),
+            Nurbs { path, source } => write!(f, "{}: {source}", path.display()),
+            NothingRead { out_dir } => write!(
+                f,
+                "the sidecar wrote neither a .spline nor a .patch into {}",
+                out_dir.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ImportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        use ImportError::*;
+        match self {
+            CannotStart { source, .. } | Unreadable { source, .. } => Some(source),
+            Report(e) => Some(e),
+            Mesh { source, .. } => Some(source),
+            Nurbs { source, .. } => Some(source),
+            NotInstalled { .. } | Refused { .. } | NothingRead { .. } => None,
+        }
+    }
+}
+
+impl From<ReportError> for ImportError {
+    fn from(e: ReportError) -> Self {
+        ImportError::Report(e)
+    }
+}
+
+/// How the model sits, which only a person knows. The sidecar is told and
+/// never guesses.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Setup {
+    /// Which solid is the part, counted from 1, in a file with several.
+    /// Without it such a file is refused.
+    pub solid: Option<u32>,
+    /// Which axis of the model points along the setup's +z.
+    pub up: Up,
+    /// How far the blank stands above the model's top and outside its
+    /// plan, millimetres.
+    pub allowance: Option<f64>,
+}
+
+impl Setup {
+    /// The arguments that say this setup to a sidecar tool. A value left at
+    /// its default is not said, so the tool writes what it would without it.
+    fn args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if let Some(n) = self.solid {
+            args.extend(["--solid".to_string(), n.to_string()]);
+        }
+        if self.up != Up::default() {
+            args.extend(["--up".to_string(), self.up.word().to_string()]);
+        }
+        if let Some(mm) = self.allowance {
+            args.extend(["--allowance".to_string(), mm.to_string()]);
+        }
+        args
+    }
+}
+
+/// What importing a STEP file gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Import {
+    /// Every face of the solid, proposed or unsupported.
+    pub report: Report,
+    /// The whole solid as triangles, in the frame the setup leaves it in.
+    /// A picture: nothing is measured from it. `None` when the mesher
+    /// refused the model, which does not stop the import.
+    pub model: Option<Vec<Tri>>,
+}
+
+/// The exact curves and surfaces read from a STEP file's freeform faces.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exact {
+    /// The meridian of each full surface of revolution with a b-spline
+    /// basis curve.
+    pub meridians: Vec<BSplineCurve>,
+    /// Each untrimmed b-spline patch.
+    pub patches: Vec<BSplineSurface>,
+}
+
+/// An installed sidecar: its folder and its interpreter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sidecar {
+    dir: PathBuf,
+    python: PathBuf,
+}
+
+impl Sidecar {
+    /// The sidecar in folder `dir`, with the environment its setup script
+    /// makes under `.venv`.
+    pub fn at(dir: impl Into<PathBuf>) -> Result<Sidecar, ImportError> {
+        let dir = dir.into();
+        // Where `python -m venv` puts the interpreter on each platform.
+        let python = if cfg!(windows) {
+            dir.join(".venv").join("Scripts").join("python.exe")
+        } else {
+            dir.join(".venv").join("bin").join("python")
+        };
+        if python.is_file() {
+            Ok(Sidecar { dir, python })
+        } else {
+            Err(ImportError::NotInstalled { looked_for: python })
+        }
+    }
+
+    /// Recognise the faces of a STEP file. The sidecar writes its files
+    /// into `out_dir`, which it creates, and this reads the report and the
+    /// model's triangles back.
+    pub fn import_step(
+        &self,
+        model: &Path,
+        out_dir: &Path,
+        setup: &Setup,
+    ) -> Result<Import, ImportError> {
+        self.run("import_step.py", model, out_dir, &setup.args())?;
+        let report = Report::parse(&read_text(&out_dir.join("report.json"))?)?;
+        let stl = out_dir.join("model.stl");
+        let model = if stl.is_file() {
+            Some(read_stl(&stl)?)
+        } else {
+            None
+        };
+        Ok(Import { report, model })
+    }
+
+    /// Tessellate the freeform faces of a STEP file, the ones no equation
+    /// captures, and read the triangles back. A model with no freeform
+    /// face is refused.
+    pub fn export_mesh(
+        &self,
+        model: &Path,
+        out_dir: &Path,
+        setup: &Setup,
+    ) -> Result<Vec<Tri>, ImportError> {
+        self.run("import_step_mesh.py", model, out_dir, &setup.args())?;
+        read_stl(&out_dir.join("mesh.stl"))
+    }
+
+    /// Read the freeform faces of a STEP file that can be taken exactly:
+    /// full surfaces of revolution about the up axis with a b-spline
+    /// basis curve, and untrimmed b-spline patches. A model with none is
+    /// refused.
+    pub fn export_exact(
+        &self,
+        model: &Path,
+        out_dir: &Path,
+        setup: &Setup,
+    ) -> Result<Exact, ImportError> {
+        self.run("import_step_nurbs.py", model, out_dir, &setup.args())?;
+        let mut exact = Exact {
+            meridians: Vec::new(),
+            patches: Vec::new(),
+        };
+        for path in numbered(out_dir, "meridian", "spline") {
+            let curve = parse_spline(&read_text(&path)?);
+            exact
+                .meridians
+                .push(curve.map_err(|source| ImportError::Nurbs { path, source })?);
+        }
+        for path in numbered(out_dir, "surface", "patch") {
+            let surface = parse_patch(&read_text(&path)?);
+            exact
+                .patches
+                .push(surface.map_err(|source| ImportError::Nurbs { path, source })?);
+        }
+        if exact.meridians.is_empty() && exact.patches.is_empty() {
+            return Err(ImportError::NothingRead {
+                out_dir: out_dir.to_path_buf(),
+            });
+        }
+        Ok(exact)
+    }
+
+    /// Run one sidecar tool on one input file. Success is a zero exit; a
+    /// refusal carries what the tool said on its error stream.
+    fn run(
+        &self,
+        tool: &'static str,
+        input: &Path,
+        out_dir: &Path,
+        args: &[String],
+    ) -> Result<(), ImportError> {
+        let output = Command::new(&self.python)
+            .arg(self.dir.join(tool))
+            .arg(input)
+            .arg("-o")
+            .arg(out_dir)
+            .args(args)
+            .output()
+            .map_err(|source| ImportError::CannotStart {
+                program: self.python.clone(),
+                source,
+            })?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(ImportError::Refused {
+                tool,
+                message: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            })
+        }
+    }
+}
+
+/// The files a tool numbers from the second on: `stem.ext`, `stem_2.ext`,
+/// `stem_3.ext`, for as long as they exist.
+fn numbered(dir: &Path, stem: &str, ext: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut path = dir.join(format!("{stem}.{ext}"));
+    while path.is_file() {
+        found.push(path);
+        path = dir.join(format!("{stem}_{}.{ext}", found.len() + 1));
+    }
+    found
+}
+
+fn read_text(path: &Path) -> Result<String, ImportError> {
+    std::fs::read_to_string(path).map_err(|source| ImportError::Unreadable {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Read an STL file, binary or text.
+pub fn read_stl(path: &Path) -> Result<Vec<Tri>, ImportError> {
+    let bytes = std::fs::read(path).map_err(|source| ImportError::Unreadable {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    parse_stl(&bytes).map_err(|source| ImportError::Mesh {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bedev_geom::mesh::Solid;
+    use bedev_math::P3;
+
+    fn sidecar_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sidecar")
+    }
+
+    fn fixture_path(name: &str) -> PathBuf {
+        sidecar_dir().join("fixtures").join(name)
+    }
+
+    /// The text of a carried fixture.
+    pub(crate) fn fixture(name: &str) -> String {
+        let path = fixture_path(name);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// The carried fixtures whose names end this way, sorted.
+    pub(crate) fn fixtures_named(ending: &str) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(sidecar_dir().join("fixtures"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(ending))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A fresh folder for one test's sidecar output, removed when dropped.
+    struct OutDir(PathBuf);
+
+    impl OutDir {
+        fn new(name: &str) -> OutDir {
+            let dir =
+                std::env::temp_dir().join(format!("bedev_import_{}_{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            OutDir(dir)
+        }
+    }
+
+    impl Drop for OutDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The installed sidecar. The tests that run it are slow and need it.
+    fn sidecar() -> Sidecar {
+        Sidecar::at(sidecar_dir()).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn a_setup_says_only_what_differs_from_the_default() {
+        assert!(Setup::default().args().is_empty());
+        let setup = Setup {
+            solid: Some(2),
+            up: Up::ZMinus,
+            allowance: Some(1.0),
+        };
+        assert_eq!(
+            setup.args(),
+            ["--solid", "2", "--up", "z-", "--allowance", "1"]
+        );
+    }
+
+    #[test]
+    fn a_folder_without_the_environment_is_not_an_installed_sidecar() {
+        let nowhere = std::env::temp_dir().join("bedev_import_no_sidecar_here");
+        match Sidecar::at(&nowhere) {
+            Err(ImportError::NotInstalled { looked_for }) => {
+                assert!(looked_for.starts_with(&nowhere));
+                assert!(looked_for.to_string_lossy().contains(".venv"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn numbered_files_are_found_in_order_until_one_is_missing() {
+        let out = OutDir::new("numbered");
+        std::fs::create_dir_all(&out.0).unwrap();
+        for name in ["surface.patch", "surface_2.patch", "surface_4.patch"] {
+            std::fs::write(out.0.join(name), "").unwrap();
+        }
+        let found = numbered(&out.0, "surface", "patch");
+        assert_eq!(
+            found,
+            [out.0.join("surface.patch"), out.0.join("surface_2.patch")]
+        );
+        assert!(numbered(&out.0, "meridian", "spline").is_empty());
+    }
+
+    #[test]
+    fn every_step_file_has_the_script_that_made_it() {
+        let scripts: String = fixtures_named(".py").iter().map(|n| fixture(n)).collect();
+        let steps = fixtures_named(".step");
+        assert_eq!(steps.len(), 33);
+        for step in steps {
+            assert!(
+                scripts.contains(&format!("\"{step}\"")),
+                "{step} has no generator"
+            );
+        }
+    }
+
+    #[test]
+    fn the_carried_curves_and_surface_are_well_formed() {
+        // A cap's meridian starts on the axis and a funnel's ends near it;
+        // both run from their top down.
+        for name in fixtures_named(".golden.spline") {
+            let curve = parse_spline(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let (u0, u1) = curve.domain();
+            let (top, bottom) = (curve.eval(u0), curve.eval(u1));
+            assert!(top.1 > bottom.1, "{name}: {top:?} to {bottom:?}");
+            assert!(top.0 >= 0.0 && bottom.0 >= 0.0, "{name}");
+        }
+        let patch = parse_patch(&fixture("patch_cap.surface.golden.patch")).unwrap();
+        assert_eq!(patch.poles.len(), patch.n_u * patch.n_v);
+    }
+
+    #[test]
+    fn the_carried_mesh_reads_as_triangles() {
+        let tris = read_stl(&fixture_path("freeform_cap.mesh.golden.stl")).unwrap();
+        assert!(tris.len() > 50, "{} triangles", tris.len());
+        assert!(matches!(
+            read_stl(&fixture_path("no_such.stl")),
+            Err(ImportError::Unreadable { .. })
+        ));
+        assert!(matches!(
+            read_stl(&fixture_path("block_bore.report.golden.json")),
+            Err(ImportError::Mesh { .. })
+        ));
+    }
+
+    /// Every report golden: the STEP file, the setup, the golden's name.
+    fn report_goldens() -> Vec<(&'static str, Setup, &'static str)> {
+        let plain = Setup::default();
+        let back = Setup {
+            up: Up::ZMinus,
+            ..plain
+        };
+        let mut all: Vec<(&str, Setup, &str)> = [
+            "block_bore",
+            "quadric_boss",
+            "pocket_plate",
+            "drilled_plate",
+            "outer_profile",
+            "trim_wire",
+            "lip_bore",
+            "pocket_post",
+            "ledge_face",
+            "sunken_bore",
+            "disc_step",
+            "chamfer_plate",
+            "uneven_bevels",
+            "rib_head",
+            "mushroom",
+            "rib_disc",
+            "through_chamfer",
+            "step_hole",
+            "split_hole",
+            "open_pocket",
+            "block_level",
+            "boss_chamfer",
+        ]
+        .into_iter()
+        .map(|name| (name, plain, name))
+        .collect();
+        all.extend([
+            ("through_chamfer", back, "through_chamfer_back"),
+            ("rib_disc", back, "rib_disc_back"),
+            ("step_hole", back, "step_hole_back"),
+            ("split_hole", back, "split_hole_back"),
+        ]);
+        let solid = Setup {
+            solid: Some(1),
+            ..plain
+        };
+        let tilted = Setup {
+            up: Up::YPlus,
+            ..plain
+        };
+        let grown = Setup {
+            allowance: Some(1.0),
+            ..plain
+        };
+        all.extend([
+            ("assembly_pair", solid, "assembly_pair"),
+            ("tilted_plate", tilted, "tilted_plate"),
+            ("block_outline", grown, "block_outline"),
+        ]);
+        all
+    }
+
+    #[test]
+    fn the_golden_table_covers_every_carried_report() {
+        let mut tabled: Vec<String> = report_goldens()
+            .iter()
+            .map(|(_, _, golden)| format!("{golden}.report.golden.json"))
+            .collect();
+        tabled.sort();
+        assert_eq!(tabled, fixtures_named(".report.golden.json"));
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_sidecar_writes_every_report_as_its_golden_holds_it() {
+        let sidecar = sidecar();
+        for (step, setup, golden) in report_goldens() {
+            let out = OutDir::new(golden);
+            let import = sidecar
+                .import_step(&fixture_path(&format!("{step}.step")), &out.0, &setup)
+                .unwrap_or_else(|e| panic!("{golden}: {e}"));
+            let written = std::fs::read_to_string(out.0.join("report.json")).unwrap();
+            let held = fixture(&format!("{golden}.report.golden.json"));
+            assert!(written == held, "{golden}: report.json is not its golden");
+            assert_eq!(import.report, Report::parse(&held).unwrap(), "{golden}");
+            assert_eq!(import.report.up, setup.up, "{golden}");
+
+            // The picture of the model is a closed solid: a point far
+            // outside it is outside, by about the distance it was put at.
+            let model = import
+                .model
+                .unwrap_or_else(|| panic!("{golden}: no model.stl"));
+            assert!(model.len() >= 12, "{golden}: {} triangles", model.len());
+            let far = Solid::new(&model).signed_distance(P3::new(1e4, 1e4, 1e4));
+            assert!(far > 9e3, "{golden}: {far}");
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn a_file_of_several_solids_is_refused_until_one_is_chosen() {
+        let out = OutDir::new("assembly_refused");
+        let pair = fixture_path("assembly_pair.step");
+        match sidecar().import_step(&pair, &out.0, &Setup::default()) {
+            Err(ImportError::Refused { tool, message }) => {
+                assert_eq!(tool, "import_step.py");
+                assert!(message.contains("2 solids"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            !out.0.join("report.json").exists(),
+            "a refusal writes nothing"
+        );
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_freeform_mesh_is_written_as_its_golden_holds_it() {
+        let out = OutDir::new("mesh");
+        let sidecar = sidecar();
+        let tris = sidecar
+            .export_mesh(
+                &fixture_path("freeform_cap.step"),
+                &out.0,
+                &Setup::default(),
+            )
+            .unwrap();
+        let written = std::fs::read_to_string(out.0.join("mesh.stl")).unwrap();
+        assert!(
+            written == fixture("freeform_cap.mesh.golden.stl"),
+            "mesh.stl is not its golden"
+        );
+        assert_eq!(
+            tris,
+            read_stl(&fixture_path("freeform_cap.mesh.golden.stl")).unwrap()
+        );
+
+        // A model whose every face is an equation has nothing to tessellate.
+        let none = OutDir::new("mesh_refused");
+        let refused =
+            sidecar.export_mesh(&fixture_path("block_bore.step"), &none.0, &Setup::default());
+        assert!(
+            matches!(refused, Err(ImportError::Refused { .. })),
+            "{refused:?}"
+        );
+        assert!(
+            !none.0.join("mesh.stl").exists(),
+            "a refusal writes nothing"
+        );
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn exact_curves_and_surfaces_are_written_as_their_goldens_hold_them() {
+        let sidecar = sidecar();
+        let exact = |step: &str, out: &OutDir| {
+            sidecar.export_exact(&fixture_path(step), &out.0, &Setup::default())
+        };
+        for (step, golden) in [
+            ("spline_cap.step", "spline_cap.meridian.golden.spline"),
+            ("spline_funnel.step", "spline_funnel.meridian.golden.spline"),
+        ] {
+            let out = OutDir::new(step);
+            let read = exact(step, &out).unwrap_or_else(|e| panic!("{step}: {e}"));
+            let written = std::fs::read_to_string(out.0.join("meridian.spline")).unwrap();
+            assert!(
+                written == fixture(golden),
+                "{step}: meridian.spline is not its golden"
+            );
+            assert_eq!(read.meridians, [parse_spline(&fixture(golden)).unwrap()]);
+            assert!(read.patches.is_empty(), "{step}");
+        }
+        let out = OutDir::new("patch_cap");
+        let read = exact("patch_cap.step", &out).unwrap();
+        let written = std::fs::read_to_string(out.0.join("surface.patch")).unwrap();
+        let golden = fixture("patch_cap.surface.golden.patch");
+        assert!(written == golden, "surface.patch is not its golden");
+        assert_eq!(read.patches, [parse_patch(&golden).unwrap()]);
+
+        // A trimmed patch is never read as its whole rectangle.
+        let out = OutDir::new("patch_trimmed");
+        let refused = exact("patch_trimmed.step", &out);
+        assert!(
+            matches!(refused, Err(ImportError::Refused { .. })),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_tools_with_no_reader_here_still_write_what_their_goldens_hold() {
+        let sidecar = sidecar();
+        let out = OutDir::new("dxf");
+        sidecar
+            .run(
+                "import_dxf_profile.py",
+                &fixture_path("form_tool.dxf"),
+                &out.0,
+                &[],
+            )
+            .unwrap();
+        let written = std::fs::read_to_string(out.0.join("profile.svg")).unwrap();
+        assert!(
+            written == fixture("form_tool.profile.golden.svg"),
+            "profile.svg is not its golden"
+        );
+
+        for name in ["disc_step", "chamfer_plate"] {
+            let out = OutDir::new(&format!("stock_{name}"));
+            sidecar
+                .run(
+                    "import_stock.py",
+                    &fixture_path(&format!("{name}.step")),
+                    &out.0,
+                    &[],
+                )
+                .unwrap();
+            let written = std::fs::read_to_string(out.0.join("proposed_stock.part")).unwrap();
+            let held = fixture(&format!("{name}.stock.golden.part"));
+            assert!(
+                written == held,
+                "{name}: proposed_stock.part is not its golden"
+            );
+        }
+    }
+}

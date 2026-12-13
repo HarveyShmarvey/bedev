@@ -58,6 +58,15 @@ jobs:
       - run: cargo xtask layers
       - if: needs.plan.outputs.full != 'true'
         run: cargo xtask test --base "origin/${{ github.base_ref }}"
+      # The slow tests run the sidecar, so a full run installs it first.
+      - if: needs.plan.outputs.full == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: sidecar/requirements.txt
+      - if: needs.plan.outputs.full == 'true'
+        run: sh sidecar/setup.sh
       - if: needs.plan.outputs.full == 'true'
         run: cargo xtask test --all --slow
 
@@ -72,6 +81,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - if: needs.plan.outputs.full != 'true'
         run: cargo xtask test --base "origin/${{ github.base_ref }}"
+      # The slow tests run the sidecar, so a full run installs it first.
+      - if: needs.plan.outputs.full == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: sidecar/requirements.txt
+      - if: needs.plan.outputs.full == 'true'
+        run: powershell -ExecutionPolicy Bypass -File sidecar\setup.ps1
       - if: needs.plan.outputs.full == 'true'
         run: cargo xtask test --all --slow
 
