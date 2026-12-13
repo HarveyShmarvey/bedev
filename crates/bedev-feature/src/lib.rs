@@ -1,1 +1,217 @@
-//! Feature proposals with evidence. Proposals, never decisions.
+//! Features: the places on a part that a path is planned for.
+//!
+//! A feature is geometry in a setup frame and nothing else. It does not say
+//! which tool cuts it or how.
+
+use std::fmt;
+
+use bedev_math::{P3, V3};
+
+/// How far a frame's directions may be from unit length and from square
+/// to each other.
+const FRAME_EPS: f64 = 1e-9;
+
+/// A flat region: a plane, two directions that measure across it, and an
+/// outline drawn in those directions.
+///
+/// The tool that cuts it stands along `axis()`, which points away from the
+/// material under the plane. A face and a pocket's floor are both this.
+/// Which one it is, whether the outline is an open edge the tool may run
+/// past or a wall it must stay inside, is said by the path planned for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flat {
+    origin: P3,
+    u: V3,
+    v: V3,
+    outline: Vec<[f64; 2]>,
+}
+
+/// Why a flat region could not be made.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FlatError {
+    /// The origin or a direction is not finite, a direction is not of unit
+    /// length, or the two are not square to each other.
+    Frame,
+    /// The outline has fewer than three points.
+    TooFewPoints,
+    /// The outline's point with this number, from zero, is not finite.
+    Point(usize),
+    /// The outline encloses no area.
+    NoArea,
+}
+
+impl fmt::Display for FlatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FlatError::Frame => write!(
+                f,
+                "the plane's two directions must be finite, of unit length and square to each other"
+            ),
+            FlatError::TooFewPoints => write!(f, "an outline needs at least three points"),
+            FlatError::Point(i) => write!(f, "outline point {i} is not a finite number"),
+            FlatError::NoArea => write!(f, "the outline encloses no area"),
+        }
+    }
+}
+
+impl std::error::Error for FlatError {}
+
+/// Twice the area an outline encloses, positive when it runs
+/// counter-clockwise.
+fn twice_area(outline: &[[f64; 2]]) -> f64 {
+    let n = outline.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (outline[i], outline[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum()
+}
+
+impl Flat {
+    /// A flat region through `origin`, measured along `u` and `v`. The
+    /// outline is kept running counter-clockwise seen from the tool, and
+    /// is turned round if it was given the other way.
+    pub fn new(origin: P3, u: V3, v: V3, mut outline: Vec<[f64; 2]>) -> Result<Flat, FlatError> {
+        let finite = |w: V3| w.x.is_finite() && w.y.is_finite() && w.z.is_finite();
+        let unit = |w: V3| (w.length() - 1.0).abs() <= FRAME_EPS;
+        let placed = origin.x.is_finite() && origin.y.is_finite() && origin.z.is_finite();
+        if !(placed && finite(u) && finite(v) && unit(u) && unit(v) && u.dot(v).abs() <= FRAME_EPS)
+        {
+            return Err(FlatError::Frame);
+        }
+        if outline.len() < 3 {
+            return Err(FlatError::TooFewPoints);
+        }
+        if let Some(i) = outline
+            .iter()
+            .position(|p| !(p[0].is_finite() && p[1].is_finite()))
+        {
+            return Err(FlatError::Point(i));
+        }
+        let area = twice_area(&outline);
+        if area == 0.0 {
+            return Err(FlatError::NoArea);
+        }
+        if area < 0.0 {
+            // The first point stays first.
+            outline[1..].reverse();
+        }
+        Ok(Flat {
+            origin,
+            u,
+            v,
+            outline,
+        })
+    }
+
+    /// The direction a tool cutting this region stands along: out of the
+    /// material, square to the plane.
+    pub fn axis(&self) -> V3 {
+        self.u.cross(self.v)
+    }
+
+    /// The outline, counter-clockwise seen from the tool, as distances
+    /// along the two directions.
+    pub fn outline(&self) -> &[[f64; 2]] {
+        &self.outline
+    }
+
+    /// The point at these distances along the two directions and this
+    /// height above the plane.
+    pub fn at(&self, uv: [f64; 2], height: f64) -> P3 {
+        self.origin + self.u * uv[0] + self.v * uv[1] + self.axis() * height
+    }
+
+    /// Where a point lies: its distances along the two directions, and its
+    /// height above the plane.
+    pub fn locate(&self, p: P3) -> ([f64; 2], f64) {
+        let d = p - self.origin;
+        ([d.dot(self.u), d.dot(self.v)], d.dot(self.axis()))
+    }
+
+    /// Whether the outline never turns inward.
+    pub fn is_convex(&self) -> bool {
+        let n = self.outline.len();
+        (0..n).all(|i| {
+            let (a, b, c) = (
+                self.outline[i],
+                self.outline[(i + 1) % n],
+                self.outline[(i + 2) % n],
+            );
+            (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) >= 0.0
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square() -> Vec<[f64; 2]> {
+        vec![[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]
+    }
+
+    #[test]
+    fn the_axis_is_square_to_both_directions_and_points_at_the_tool() {
+        let f = Flat::new(P3::ORIGIN, V3::X, V3::Y, square()).expect("flat");
+        assert_eq!(f.axis(), V3::Z);
+        let g = Flat::new(P3::ORIGIN, V3::Y, V3::Z, square()).expect("flat");
+        assert_eq!(g.axis(), V3::X);
+    }
+
+    #[test]
+    fn a_point_placed_is_found_again() {
+        let u = V3::new(0.6, 0.8, 0.0);
+        let v = V3::new(0.0, 0.0, 1.0);
+        let f = Flat::new(P3::new(1.0, 2.0, 3.0), u, v, square()).expect("flat");
+        let (uv, h) = f.locate(f.at([2.5, -1.5], 0.75));
+        assert!((uv[0] - 2.5).abs() < 1e-12 && (uv[1] + 1.5).abs() < 1e-12);
+        assert!((h - 0.75).abs() < 1e-12);
+    }
+
+    #[test]
+    fn an_outline_given_clockwise_is_turned_round_from_the_same_first_point() {
+        let mut clockwise = square();
+        clockwise.reverse();
+        let first = clockwise[0];
+        let f = Flat::new(P3::ORIGIN, V3::X, V3::Y, clockwise).expect("flat");
+        assert_eq!(f.outline()[0], first);
+        assert!(twice_area(f.outline()) > 0.0);
+        assert!(f.is_convex());
+    }
+
+    #[test]
+    fn an_outline_that_turns_inward_is_not_convex() {
+        let l = vec![
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 3.0],
+            [0.0, 3.0],
+        ];
+        assert!(!Flat::new(P3::ORIGIN, V3::X, V3::Y, l)
+            .expect("flat")
+            .is_convex());
+    }
+
+    #[test]
+    fn what_is_not_a_flat_region_is_refused() {
+        let make = |u, v, o| Flat::new(P3::ORIGIN, u, v, o);
+        assert_eq!(
+            make(V3::new(2.0, 0.0, 0.0), V3::Y, square()),
+            Err(FlatError::Frame)
+        );
+        assert_eq!(make(V3::X, V3::X, square()), Err(FlatError::Frame));
+        assert_eq!(
+            make(V3::X, V3::Y, square()[..2].to_vec()),
+            Err(FlatError::TooFewPoints)
+        );
+        let mut bad = square();
+        bad[2][1] = f64::NAN;
+        assert_eq!(make(V3::X, V3::Y, bad), Err(FlatError::Point(2)));
+        let line = vec![[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]];
+        assert_eq!(make(V3::X, V3::Y, line), Err(FlatError::NoArea));
+    }
+}

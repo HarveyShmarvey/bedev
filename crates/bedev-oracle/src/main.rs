@@ -6,18 +6,12 @@ use std::process::ExitCode;
 
 use bedev_math::snap;
 use bedev_oracle::{
-    compare, legs, projects, tally, Leg, Program, Project, Stray, ARC_CHORD, SPACING, TOLERANCE,
-    TURN_TOLERANCE,
+    cases, compare, legs, projects, tally, Leg, Program, Project, Stray, ARC_CHORD, SPACING,
+    TOLERANCE, TURN_TOLERANCE,
 };
 
 /// Where the projects are kept, from the workspace's root.
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../oracle");
-
-/// The new pipeline's paths for a project. Nothing reads a project or plans
-/// a path from one, so no project has any.
-fn generated(_project: &Project) -> Option<Vec<bedev_path::Path>> {
-    None
-}
 
 /// What became of one project.
 enum Outcome {
@@ -26,7 +20,9 @@ enum Outcome {
     Unreadable(String),
     Read {
         program: Program,
-        new: Option<Vec<Leg>>,
+        /// The new pipeline's legs, or why it planned none. `None` when
+        /// there is no case for the project.
+        new: Option<Result<Vec<Leg>, String>>,
     },
 }
 
@@ -36,7 +32,11 @@ fn outcome(project: &Project) -> Outcome {
         Err(e) => Outcome::Unreadable(e.to_string()),
         Ok(Some(program)) => Outcome::Read {
             program,
-            new: generated(project).map(|paths| paths.iter().flat_map(legs).collect()),
+            new: cases::paths(&project.name).map(|planned| {
+                planned
+                    .map(|paths| paths.iter().flat_map(legs).collect())
+                    .map_err(|e| e.to_string())
+            }),
         },
     }
 }
@@ -66,9 +66,11 @@ fn stray(which: &str, other: &str, s: Option<Stray>) -> String {
 }
 
 /// The verdict on one project, as one short phrase.
-fn verdict(program: &Program, new: &Option<Vec<Leg>>) -> (String, bool) {
-    let Some(new) = new else {
-        return ("no new path".to_string(), false);
+fn verdict(program: &Program, new: &Option<Result<Vec<Leg>, String>>) -> (String, bool) {
+    let new = match new {
+        None => return ("no new path".to_string(), false),
+        Some(Err(why)) => return (format!("refused: {why}"), false),
+        Some(Ok(new)) => new,
     };
     let old: Vec<Leg> = program.legs().copied().collect();
     let d = compare(&old, new);
@@ -185,7 +187,8 @@ fn one(project: &Project) -> bool {
     }
     match new {
         None => println!("  the new pipeline: nothing plans a path for this project yet"),
-        Some(new) => {
+        Some(Err(why)) => println!("  the new pipeline refused it: {why}"),
+        Some(Ok(new)) => {
             let old: Vec<Leg> = program.legs().copied().collect();
             let d = compare(&old, &new);
             println!(

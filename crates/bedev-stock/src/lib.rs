@@ -30,6 +30,12 @@ use sweep::{Cutter, Reach, Stamp};
 /// Cells along the blank's longest edge when no cell size is asked for.
 const DEFAULT_CELLS: f64 = 256.0;
 
+/// How close to material the search for the stock's top stops.
+const TOP_EPS: f64 = 1e-9;
+
+/// How many stops the search for the stock's top makes at most.
+const TOP_STOPS: usize = 10_000;
+
 /// The most cells along the cube's edge.
 const MAX_CELLS: usize = 1 << 14;
 
@@ -474,6 +480,32 @@ impl Stock {
         self.raw_value(p, &all)
     }
 
+    /// How far along the unit direction `axis` from `p` the stock's top
+    /// lies: the height above `p` below which there is material and above
+    /// which there is none. Zero when nothing stands over `p`.
+    ///
+    /// It is found by coming down from beyond the blank by the distance
+    /// to material at each stop, so it is never lower than the true top.
+    pub fn top_above(&self, p: P3, axis: V3) -> f64 {
+        let (lo, hi) = self.blank.bounds();
+        let mut h = 0.0_f64;
+        for corner in 0..8 {
+            let c = [0, 1, 2].map(|a| if corner >> a & 1 == 0 { lo[a] } else { hi[a] });
+            h = h.max((to_point(c) - p).dot(axis));
+        }
+        for _ in 0..TOP_STOPS {
+            if h <= 0.0 {
+                return 0.0;
+            }
+            let d = self.distance_at(p + axis * h);
+            if d <= TOP_EPS {
+                return h;
+            }
+            h -= d;
+        }
+        h.max(0.0)
+    }
+
     /// Which sweep reaches deepest past `p`, as the number of the cut it
     /// belongs to and of the step within that cut's path, both from zero.
     /// `None` where no sweep holds the point.
@@ -579,6 +611,24 @@ mod tests {
         assert!(!stock.material_at(P3::new(-50.0, 6.0, -4.0)));
         assert_eq!(stock.distance_at(P3::new(8.0, 6.0, -1.25)), -1.25);
         assert_eq!(stock.distance_at(P3::new(19.0, 6.0, 4.0)), 5.0);
+    }
+
+    #[test]
+    fn the_top_is_where_material_ends_along_any_direction() {
+        let stock = Stock::new(block(), Some(0.5)).unwrap();
+        // From inside the block, up to its top face and across to a side.
+        let p = P3::new(8.0, 6.0, -3.0);
+        assert!((stock.top_above(p, V3::Z) - 3.0).abs() < 1e-6);
+        assert!((stock.top_above(p, V3::X) - 8.0).abs() < 1e-6);
+        assert!((stock.top_above(p, -V3::Y) - 6.0).abs() < 1e-6);
+        // Nothing stands over a point beside the block, or above it.
+        assert_eq!(stock.top_above(P3::new(30.0, 6.0, -3.0), V3::Z), 0.0);
+        assert_eq!(stock.top_above(P3::new(8.0, 6.0, 1.0), V3::Z), 0.0);
+        // Over the slot the top is the slot's floor.
+        let cut = stock.cut(&flat(2.0), &slot()).unwrap();
+        let under = P3::new(8.0, 6.0, -6.0);
+        assert!((cut.top_above(under, V3::Z) - 3.0).abs() < 1e-6);
+        assert!((cut.top_above(P3::new(8.0, 10.0, -6.0), V3::Z) - 6.0).abs() < 1e-6);
     }
 
     #[test]
