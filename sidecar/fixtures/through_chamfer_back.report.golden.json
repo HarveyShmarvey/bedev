@@ -91,7 +91,7 @@
     }
   ],
   "faces_total": 10,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "through_chamfer.step",
   "units": "mm",
   "up": "z-",

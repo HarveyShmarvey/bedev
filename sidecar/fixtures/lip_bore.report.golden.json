@@ -81,7 +81,7 @@
     }
   ],
   "faces_total": 9,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "lip_bore.step",
   "units": "mm",
   "version": 1

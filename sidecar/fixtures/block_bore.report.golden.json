@@ -88,7 +88,7 @@
     }
   ],
   "faces_total": 10,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "block_bore.step",
   "units": "mm",
   "version": 1

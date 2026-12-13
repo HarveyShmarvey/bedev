@@ -114,7 +114,7 @@
     }
   ],
   "faces_total": 12,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "sunken_bore.step",
   "units": "mm",
   "version": 1

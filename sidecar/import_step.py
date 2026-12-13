@@ -79,7 +79,7 @@ from OCP.TopAbs import TopAbs_Orientation, TopAbs_ShapeEnum, TopAbs_State
 from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
 
-SCHEMA = "nacs-recognition-report"
+SCHEMA = "bedev-recognition-report"
 VERSION = 1
 
 # Geometric tolerances for the orientation checks. Angular: how parallel an

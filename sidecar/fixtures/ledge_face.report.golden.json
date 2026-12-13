@@ -70,7 +70,7 @@
     }
   ],
   "faces_total": 8,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "ledge_face.step",
   "units": "mm",
   "version": 1

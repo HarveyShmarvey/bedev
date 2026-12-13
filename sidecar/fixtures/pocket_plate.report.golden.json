@@ -315,7 +315,7 @@
     }
   ],
   "faces_total": 35,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "pocket_plate.step",
   "units": "mm",
   "version": 1

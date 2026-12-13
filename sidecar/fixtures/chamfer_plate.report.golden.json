@@ -301,7 +301,7 @@
     }
   ],
   "faces_total": 32,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "chamfer_plate.step",
   "units": "mm",
   "version": 1

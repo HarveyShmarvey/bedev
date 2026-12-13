@@ -222,7 +222,7 @@
     }
   ],
   "faces_total": 23,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "outer_profile.step",
   "units": "mm",
   "version": 1

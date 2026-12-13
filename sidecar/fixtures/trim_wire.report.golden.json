@@ -162,7 +162,7 @@
     }
   ],
   "faces_total": 16,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "trim_wire.step",
   "units": "mm",
   "version": 1
