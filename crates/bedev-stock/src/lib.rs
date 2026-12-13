@@ -1,1 +1,809 @@
 //! Material state. Each operation takes one and returns one.
+//!
+//! The stock is a signed distance field: negative in material, positive in
+//! air, and occupancy is the sign. It starts as a blank. Cutting it with a
+//! tool along a path removes the solid the tool's cutting part sweeps, one
+//! stamp for each step of the path: the field becomes the greater of
+//! itself and the negated distance to the sweep.
+//!
+//! The field is kept in an octree over a cube that holds the blank. A cube
+//! of the tree that is certainly all air or all material is one node. Only
+//! cubes near the surface are divided down to bricks of 8x8x8 cells, each
+//! holding the distance at its cell centres, clamped to a band either side
+//! of the surface. Subtrees are shared between a stock and the stocks cut
+//! from it, so keeping every state of a program costs what changed.
+//!
+//! The stock and the paths that cut it are in one frame.
+
+mod surface;
+mod sweep;
+
+pub use surface::{Surface, SurfacePiece, SurfacePieces};
+
+use bedev_math::{P3, V3};
+use bedev_path::Path;
+use bedev_tool::Silhouette;
+use std::fmt;
+use std::sync::Arc;
+use sweep::{Cutter, Reach, Stamp};
+
+/// Cells along the blank's longest edge when no cell size is asked for.
+const DEFAULT_CELLS: f64 = 256.0;
+
+/// The most cells along the cube's edge.
+const MAX_CELLS: usize = 1 << 14;
+
+/// How far either side of the surface distances are kept, in cells. One so
+/// that both cells either side of a crossing hold a distance and not a
+/// clamp, and one spare.
+const TAU_CELLS: f64 = 2.0;
+
+/// The shape the stock starts as.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Blank {
+    /// A box with its edges along the frame's axes, between two corners.
+    Box { min: P3, max: P3 },
+    /// A cylinder from the centre of its base along a unit `axis`.
+    Cylinder {
+        base: P3,
+        axis: V3,
+        radius: f64,
+        height: f64,
+    },
+}
+
+impl Blank {
+    fn check(&self) -> Result<(), StockError> {
+        let positive = |v: f64| v.is_finite() && v > 0.0;
+        match self {
+            Blank::Box { min, max } => {
+                let (lo, hi) = (to_array(*min), to_array(*max));
+                let solid = (0..3).all(|a| lo[a].is_finite() && positive(hi[a] - lo[a]));
+                solid.then_some(()).ok_or(StockError::NoVolume)
+            }
+            Blank::Cylinder {
+                base,
+                axis,
+                radius,
+                height,
+            } => {
+                let placed = to_array(*base).iter().all(|v| v.is_finite());
+                if !(placed && positive(*radius) && positive(*height)) {
+                    return Err(StockError::NoVolume);
+                }
+                is_unit(*axis).then_some(()).ok_or(StockError::BlankAxis)
+            }
+        }
+    }
+
+    /// The corners of a box that holds the blank.
+    fn bounds(&self) -> ([f64; 3], [f64; 3]) {
+        match self {
+            Blank::Box { min, max } => (to_array(*min), to_array(*max)),
+            Blank::Cylinder {
+                base,
+                axis,
+                radius,
+                height,
+            } => {
+                let (a, b) = (to_array(*base), to_array(*base + *axis * *height));
+                let u = [axis.x, axis.y, axis.z];
+                // A disc across the axis reaches this far along each of
+                // the frame's axes.
+                let reach = u.map(|c| radius * (1.0 - c * c).max(0.0).sqrt());
+                (
+                    [0, 1, 2].map(|i| a[i].min(b[i]) - reach[i]),
+                    [0, 1, 2].map(|i| a[i].max(b[i]) + reach[i]),
+                )
+            }
+        }
+    }
+
+    /// Signed distance to the blank, negative inside.
+    fn distance(&self, p: P3) -> f64 {
+        let gaps: [f64; 3] = match self {
+            Blank::Box { min, max } => [
+                (min.x - p.x).max(p.x - max.x),
+                (min.y - p.y).max(p.y - max.y),
+                (min.z - p.z).max(p.z - max.z),
+            ],
+            Blank::Cylinder {
+                base,
+                axis,
+                radius,
+                height,
+            } => {
+                let v = p - *base;
+                let h = v.dot(*axis);
+                let rho = (v.dot(v) - h * h).max(0.0).sqrt();
+                // One distance across the axis; the third gap never limits.
+                [rho - radius, (-h).max(h - height), f64::NEG_INFINITY]
+            }
+        };
+        if gaps.iter().all(|g| *g <= 0.0) {
+            gaps.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        } else {
+            let out = gaps.map(|g| g.max(0.0));
+            (out[0] * out[0] + out[1] * out[1] + out[2] * out[2]).sqrt()
+        }
+    }
+}
+
+/// Why a stock could not be made or cut.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StockError {
+    /// The blank has no volume, or a size or place that is not a number.
+    NoVolume,
+    /// The blank's axis is not a unit vector.
+    BlankAxis,
+    /// The cell size asked for is not a positive number.
+    CellSize,
+    /// A pose of the path is not finite, or its axis is not a unit vector.
+    /// `step` counts from zero.
+    Pose { step: usize },
+    /// The tool axis turns too far in the move arriving at `step` to be
+    /// simulated at the stock's cell size.
+    TurnTooCoarse { step: usize },
+}
+
+impl fmt::Display for StockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StockError::NoVolume => write!(f, "the blank has no volume"),
+            StockError::BlankAxis => write!(f, "the blank's axis is not a unit vector"),
+            StockError::CellSize => write!(f, "the stock's cell size must be a positive number"),
+            StockError::Pose { step } => write!(
+                f,
+                "step {step} of the path has a pose that is not finite or an axis that is not a unit vector"
+            ),
+            StockError::TurnTooCoarse { step } => write!(
+                f,
+                "the tool axis turns too far in the move arriving at step {step} to be simulated at the stock's cell size: the path must take the turn in smaller steps"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StockError {}
+
+fn to_array(p: P3) -> [f64; 3] {
+    [p.x, p.y, p.z]
+}
+
+fn to_point(p: [f64; 3]) -> P3 {
+    P3::new(p[0], p[1], p[2])
+}
+
+fn is_unit(v: V3) -> bool {
+    let len = v.length();
+    len.is_finite() && (len - 1.0).abs() <= 1e-9
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Node {
+    Air,
+    Material,
+    /// One 8x8x8 brick of cells, x fastest.
+    Leaf(Arc<[f32; 512]>),
+    Branch(Arc<[Node; 8]>),
+}
+
+/// Where two stocks differ: the stamps one has and the other lacks. `None`
+/// is everywhere.
+#[derive(Clone, Debug)]
+pub struct Changed(Option<Vec<Stamp>>);
+
+impl Changed {
+    /// Whether a value within `reach` of the box `lo..hi` may differ
+    /// between the two stocks. A stamp's distance is 1-Lipschitz, so one
+    /// that reads more than the band plus the box's half diagonal at the
+    /// box's centre reads past the band all through it, and a stamp past
+    /// the band moves no stored value.
+    fn touches(&self, lo: [f64; 3], hi: [f64; 3], reach: f64) -> bool {
+        let Some(stamps) = &self.0 else { return true };
+        let centre = to_point([0, 1, 2].map(|a| (lo[a] + hi[a]) * 0.5));
+        let pad = reach + 0.5 * (to_point(hi) - to_point(lo)).length();
+        stamps
+            .iter()
+            .any(|s| s.intersects(lo, hi, pad + s.eps) && s.distance(centre) <= pad + s.eps)
+    }
+}
+
+/// The material that remains.
+#[derive(Clone, Debug)]
+pub struct Stock {
+    blank: Blank,
+    /// The cube's least corner. Its side is `cells * cell`.
+    origin: [f64; 3],
+    /// Cells along the cube's edge: a power of two, at least 8.
+    cells: usize,
+    /// A cell's side, millimetres.
+    cell: f64,
+    /// Stored distances lie in `[-tau, tau]`.
+    tau: f64,
+    root: Node,
+    /// Every sweep cut from the blank so far, in order.
+    stamps: Vec<Stamp>,
+    /// How many times this stock has been cut.
+    cuts: usize,
+}
+
+impl Stock {
+    /// An uncut blank. `cell` is the greatest cell size wanted, in
+    /// millimetres; the cells divide the blank's longest edge by a power of
+    /// two. Without one the longest edge is divided into 256.
+    pub fn new(blank: Blank, cell: Option<f64>) -> Result<Stock, StockError> {
+        blank.check()?;
+        let (lo, hi) = blank.bounds();
+        let side = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+        let target = match cell {
+            Some(c) if c.is_finite() && c > 0.0 => c,
+            Some(_) => return Err(StockError::CellSize),
+            None => side / DEFAULT_CELLS,
+        };
+        let mut cells: usize = 8;
+        while side / cells as f64 > target && cells < MAX_CELLS {
+            cells *= 2;
+        }
+        let cell = side / cells as f64;
+        let mut stock = Stock {
+            blank,
+            origin: lo,
+            cells,
+            cell,
+            tau: TAU_CELLS * cell,
+            root: Node::Air,
+            stamps: Vec::new(),
+            cuts: 0,
+        };
+        stock.root = stock.build_node(lo, cells, &[], None);
+        Ok(stock)
+    }
+
+    /// The stock after `tool` has followed `path`: what this stock holds,
+    /// less everything the tool's cutting part swept. Every step removes
+    /// material, a reposition as much as a cut, because the tool went
+    /// there. The first step removes what the tool occupies standing at
+    /// its pose; how the tool came to it is not in the path.
+    pub fn cut(&self, tool: &Silhouette, path: &Path) -> Result<Stock, StockError> {
+        let cutter = Arc::new(Cutter::of(tool));
+        let half = 0.5 * self.cells as f64 * self.cell;
+        let reach = Reach {
+            centre: to_point(self.origin.map(|o| o + half)),
+            radius: half * 3f64.sqrt(),
+            cell: self.cell,
+        };
+        let mut added = Vec::with_capacity(path.steps.len());
+        for (i, step) in path.steps.iter().enumerate() {
+            let pose = &step.pose;
+            if !(to_array(pose.tip).iter().all(|v| v.is_finite()) && is_unit(pose.axis)) {
+                return Err(StockError::Pose { step: i });
+            }
+            let from = if i == 0 {
+                pose
+            } else {
+                &path.steps[i - 1].pose
+            };
+            let stamp = Stamp::new(self.cuts, i, cutter.clone(), from, pose, &reach);
+            added.push(stamp.ok_or(StockError::TurnTooCoarse { step: i })?);
+        }
+        let mut next = Stock {
+            stamps: self.stamps.iter().chain(&added).cloned().collect(),
+            cuts: self.cuts + 1,
+            ..self.clone()
+        };
+        let all: Vec<usize> = (0..next.stamps.len()).collect();
+        let changed = Changed(Some(added));
+        next.root = next.build_node(next.origin, next.cells, &all, Some((&self.root, &changed)));
+        Ok(next)
+    }
+
+    /// Where this stock differs from another. Two stocks of one blank at
+    /// one cell size differ only near the sweeps they do not share.
+    pub fn changed_from(&self, other: &Stock) -> Changed {
+        if self.blank != other.blank || self.cells != other.cells {
+            return Changed(None);
+        }
+        let shared = self
+            .stamps
+            .iter()
+            .zip(&other.stamps)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let differing = self.stamps[shared..].iter().chain(&other.stamps[shared..]);
+        Changed(Some(differing.cloned().collect()))
+    }
+
+    /// The distance at `p` from the blank and the stamps listed, not
+    /// clamped. Taking the greater of the blank's distance and each negated
+    /// sweep distance understates the distance to material and never
+    /// overstates it, and stays 1-Lipschitz.
+    fn raw_value(&self, p: P3, which: &[usize]) -> f64 {
+        let mut f = self.blank.distance(p);
+        for &i in which {
+            f = f.max(-self.stamps[i].distance(p));
+        }
+        f
+    }
+
+    /// `old` is the same cube of an earlier stock with where the two
+    /// differ: a cube out of reach of every difference is the earlier
+    /// stock's, shared.
+    fn build_node(
+        &self,
+        min: [f64; 3],
+        node_cells: usize,
+        stamps: &[usize],
+        old: Option<(&Node, &Changed)>,
+    ) -> Node {
+        let side = node_cells as f64 * self.cell;
+        let half_diag = side * 0.5 * 3f64.sqrt();
+        let hi = min.map(|v| v + side);
+        if let Some((node, changed)) = old {
+            if !changed.touches(min, hi, self.tau) {
+                return node.clone();
+            }
+        }
+
+        // A stamp left out reads more than the band plus the half diagonal
+        // plus its own understatement everywhere in the cube, so it can
+        // neither reach the band nor win the comparison inside it.
+        let local: Vec<usize> = stamps
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let s = &self.stamps[i];
+                s.intersects(min, hi, self.tau + half_diag + s.eps)
+            })
+            .collect();
+
+        // The field is 1-Lipschitz, so the value at the centre and the
+        // half diagonal bracket every value in the cube.
+        let centre = self.raw_value(to_point(min.map(|v| v + side * 0.5)), &local);
+        if centre - half_diag > self.tau {
+            return Node::Air;
+        }
+        if centre + half_diag < -self.tau {
+            return Node::Material;
+        }
+        if node_cells == 8 {
+            let mut brick = [0f32; 512];
+            for k in 0..8 {
+                for j in 0..8 {
+                    for i in 0..8 {
+                        let p = [i, j, k].map(|n| (n as f64 + 0.5) * self.cell);
+                        let p = to_point([min[0] + p[0], min[1] + p[1], min[2] + p[2]]);
+                        brick[(k * 8 + j) * 8 + i] =
+                            self.raw_value(p, &local).clamp(-self.tau, self.tau) as f32;
+                    }
+                }
+            }
+            return Node::Leaf(Arc::new(brick));
+        }
+        let half_cells = node_cells / 2;
+        let hs = half_cells as f64 * self.cell;
+        let children: [Node; 8] = std::array::from_fn(|oct| {
+            let omin = [0, 1, 2].map(|a| min[a] + if oct & (1 << a) != 0 { hs } else { 0.0 });
+            let old = match old {
+                Some((Node::Branch(ch), changed)) => Some((&ch[oct], changed)),
+                _ => None,
+            };
+            self.build_node(omin, half_cells, &local, old)
+        });
+        Node::Branch(Arc::new(children))
+    }
+
+    /// Cells along the edge of the cube the field is kept in.
+    pub fn cells(&self) -> usize {
+        self.cells
+    }
+
+    /// A cell's side, millimetres.
+    pub fn cell(&self) -> f64 {
+        self.cell
+    }
+
+    /// The greatest distance either side of the surface that is kept,
+    /// millimetres. `value` reads no further than this.
+    pub fn band(&self) -> f64 {
+        self.tau
+    }
+
+    /// The blank this stock was cut from.
+    pub fn blank(&self) -> &Blank {
+        &self.blank
+    }
+
+    /// The centre of the cell at an index along each axis.
+    pub fn cell_centre(&self, i: usize, j: usize, k: usize) -> P3 {
+        to_point(self.lattice_point([i as f64, j as f64, k as f64]))
+    }
+
+    /// The point at a cell index that need not be whole. Whole indices
+    /// are cell centres, which is where the stored values are true.
+    fn lattice_point(&self, p: [f64; 3]) -> [f64; 3] {
+        [0, 1, 2].map(|a| self.origin[a] + (p[a] + 0.5) * self.cell)
+    }
+
+    /// The stored distance at the cell holding `p`: negative in material,
+    /// clamped to the band, and the band's positive end outside the cube.
+    pub fn value(&self, p: P3) -> f32 {
+        let p = to_array(p);
+        let mut at = [0usize; 3];
+        for a in 0..3 {
+            let t = (p[a] - self.origin[a]) / self.cell;
+            if !(t >= 0.0 && t < self.cells as f64) {
+                return self.tau as f32;
+            }
+            at[a] = t as usize;
+        }
+        let mut node = &self.root;
+        let mut cells = self.cells;
+        loop {
+            match node {
+                Node::Air => return self.tau as f32,
+                Node::Material => return -self.tau as f32,
+                Node::Leaf(brick) => return brick[(at[2] * 8 + at[1]) * 8 + at[0]],
+                Node::Branch(ch) => {
+                    let half = cells / 2;
+                    let oct = (0..3).fold(0, |o, a| o | (usize::from(at[a] >= half) << a));
+                    at = at.map(|v| v % half);
+                    cells = half;
+                    node = &ch[oct];
+                }
+            }
+        }
+    }
+
+    /// Whether the cell holding `p` is material.
+    pub fn material_at(&self, p: P3) -> bool {
+        self.value(p) < 0.0
+    }
+
+    /// The distance at exactly `p`, from the blank and every sweep, neither
+    /// clamped nor read from a cell. It understates the distance to
+    /// material and never overstates it. Outside the cube the field is
+    /// kept in, it is the distance to the blank.
+    pub fn distance_at(&self, p: P3) -> f64 {
+        let q = to_array(p);
+        let side = self.cells as f64 * self.cell;
+        if (0..3).any(|a| q[a] < self.origin[a] || q[a] > self.origin[a] + side) {
+            return self.blank.distance(p);
+        }
+        let all: Vec<usize> = (0..self.stamps.len()).collect();
+        self.raw_value(p, &all)
+    }
+
+    /// Which sweep reaches deepest past `p`, as the number of the cut it
+    /// belongs to and of the step within that cut's path, both from zero.
+    /// `None` where no sweep holds the point.
+    pub fn cut_at(&self, p: P3) -> Option<(usize, usize)> {
+        let q = to_array(p);
+        let mut deepest: Option<(f64, &Stamp)> = None;
+        for s in &self.stamps {
+            if !s.intersects(q, q, s.eps) {
+                continue;
+            }
+            let d = s.distance(p);
+            if d < 0.0 && deepest.is_none_or(|(least, _)| d < least) {
+                deepest = Some((d, s));
+            }
+        }
+        deepest.map(|(_, s)| (s.cut, s.step))
+    }
+
+    /// One stored value by cell index. Outside the cube reads as air, as
+    /// `value` does.
+    fn sample(&self, i: isize, j: isize, k: isize) -> f32 {
+        let n = self.cells as isize;
+        if i < 0 || j < 0 || k < 0 || i >= n || j >= n || k >= n {
+            return self.tau as f32;
+        }
+        self.value(self.cell_centre(i as usize, j as usize, k as usize))
+    }
+
+    /// The least corner, by cell index, of every brick.
+    fn leaves(&self) -> Vec<[usize; 3]> {
+        fn walk(node: &Node, min: [usize; 3], node_cells: usize, out: &mut Vec<[usize; 3]>) {
+            match node {
+                Node::Leaf(_) => out.push(min),
+                Node::Branch(ch) => {
+                    let half = node_cells / 2;
+                    for (oct, child) in ch.iter().enumerate() {
+                        let m =
+                            [0, 1, 2].map(|a| min[a] + if oct & (1 << a) != 0 { half } else { 0 });
+                        walk(child, m, half, out);
+                    }
+                }
+                Node::Air | Node::Material => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, [0; 3], self.cells, &mut out);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sweep::tests::{ball, flat, lcg, pose};
+    use bedev_math::Portable as _;
+    use bedev_path::{Contact, Motion, Pose, SetupId, Step, ToolId};
+
+    pub(crate) fn block() -> Blank {
+        Blank::Box {
+            min: P3::new(0.0, 0.0, -8.0),
+            max: P3::new(16.0, 12.0, 0.0),
+        }
+    }
+
+    pub(crate) fn path(poses: &[Pose]) -> Path {
+        let motion = Motion::Cut {
+            contact: Contact::Face,
+            feed: 300.0,
+        };
+        Path {
+            setup: SetupId(0),
+            tool: ToolId(1),
+            steps: poses.iter().map(|&pose| Step { pose, motion }).collect(),
+        }
+    }
+
+    /// A slot across the block, a plunge and a ramp.
+    pub(crate) fn slot() -> Path {
+        path(&[
+            pose([3.0, 6.0, 2.0], V3::Z),
+            pose([3.0, 6.0, -3.0], V3::Z),
+            pose([12.0, 6.0, -3.0], V3::Z),
+            pose([13.0, 3.0, -5.0], V3::Z),
+        ])
+    }
+
+    /// Every cell centre of the cube.
+    fn cell_centres(stock: &Stock) -> impl Iterator<Item = P3> + '_ {
+        let n = stock.cells();
+        (0..n * n * n).map(move |at| stock.cell_centre(at % n, at / n % n, at / (n * n)))
+    }
+
+    #[test]
+    fn a_blank_is_material_inside_and_air_outside() {
+        let stock = Stock::new(block(), Some(0.5)).unwrap();
+        assert_eq!((stock.cells(), stock.cell(), stock.band()), (32, 0.5, 1.0));
+        assert!(stock.material_at(P3::new(8.0, 6.0, -4.0)));
+        assert!(!stock.material_at(P3::new(8.0, 6.0, 0.3)));
+        assert!(
+            !stock.material_at(P3::new(8.0, 12.3, -4.0)),
+            "inside the cube, outside the box"
+        );
+        assert!(!stock.material_at(P3::new(-50.0, 6.0, -4.0)));
+        assert_eq!(stock.distance_at(P3::new(8.0, 6.0, -1.25)), -1.25);
+        assert_eq!(stock.distance_at(P3::new(19.0, 6.0, 4.0)), 5.0);
+    }
+
+    #[test]
+    fn a_cylinder_blank_measures_from_its_own_axis() {
+        let axis = V3::new(0.6, 0.0, 0.8);
+        let blank = Blank::Cylinder {
+            base: P3::new(1.0, 2.0, 3.0),
+            axis,
+            radius: 5.0,
+            height: 20.0,
+        };
+        let across = V3::Y;
+        let mid = P3::new(1.0, 2.0, 3.0) + axis * 10.0;
+        assert!((blank.distance(mid) + 5.0).abs() < 1e-12);
+        assert!((blank.distance(mid + across * 7.0) - 2.0).abs() < 1e-12);
+        assert!((blank.distance(mid + axis * 13.0) - 3.0).abs() < 1e-12);
+        let corner = mid + axis * 13.0 + across * 9.0;
+        assert!((blank.distance(corner) - 5.0).abs() < 1e-12);
+        // The box that holds it holds every point of its two rims.
+        let (lo, hi) = blank.bounds();
+        let other = axis.cross(across);
+        for n in 0..64 {
+            let (s, c) = (f64::from(n) * 0.1).psin_cos();
+            for end in [0.0, 20.0] {
+                let rim =
+                    to_array(P3::new(1.0, 2.0, 3.0) + axis * end + (across * c + other * s) * 5.0);
+                assert!((0..3).all(|a| rim[a] >= lo[a] - 1e-9 && rim[a] <= hi[a] + 1e-9));
+            }
+        }
+    }
+
+    #[test]
+    fn a_blank_or_a_cell_that_makes_no_stock_is_refused() {
+        let flat_box = Blank::Box {
+            min: P3::ORIGIN,
+            max: P3::new(4.0, 0.0, 4.0),
+        };
+        assert_eq!(
+            Stock::new(flat_box, None).unwrap_err(),
+            StockError::NoVolume
+        );
+        let leaning = Blank::Cylinder {
+            base: P3::ORIGIN,
+            axis: V3::new(0.0, 1.0, 1.0),
+            radius: 2.0,
+            height: 5.0,
+        };
+        assert_eq!(
+            Stock::new(leaning, None).unwrap_err(),
+            StockError::BlankAxis
+        );
+        for cell in [0.0, -1.0, f64::NAN] {
+            assert_eq!(
+                Stock::new(block(), Some(cell)).unwrap_err(),
+                StockError::CellSize
+            );
+        }
+    }
+
+    #[test]
+    fn the_tree_holds_what_evaluating_every_sweep_gives() {
+        let stock = Stock::new(block(), Some(0.5)).unwrap();
+        let cut = stock.cut(&ball(2.0), &slot()).unwrap();
+        let all: Vec<usize> = (0..cut.stamps.len()).collect();
+        let mut bricks = 0;
+        for p in cell_centres(&cut) {
+            let whole = cut.raw_value(p, &all).clamp(-cut.tau, cut.tau) as f32;
+            assert_eq!(cut.value(p), whole, "{p:?}");
+            bricks += usize::from(whole.abs() < cut.tau as f32);
+        }
+        assert!(
+            bricks > 1000,
+            "the comparison read the band, not only the clamps"
+        );
+    }
+
+    #[test]
+    fn stock_never_grows() {
+        let mut stock = Stock::new(block(), Some(0.5)).unwrap();
+        let passes = [
+            (flat(2.0), slot()),
+            (
+                ball(1.5),
+                path(&[
+                    pose([2.0, 2.0, -1.0], V3::Z),
+                    pose([14.0, 10.0, -6.0], V3::Z),
+                ]),
+            ),
+            (
+                flat(1.0),
+                path(&[
+                    pose([8.0, 2.0, -2.0], V3::new(0.0, -0.6, 0.8)),
+                    pose([8.0, 9.0, -2.0], V3::new(0.2, -0.5, 0.8)),
+                ]),
+            ),
+        ];
+        for (tool, path) in &passes {
+            let next = stock.cut(tool, path).unwrap();
+            let mut removed = 0;
+            for p in cell_centres(&stock) {
+                assert!(
+                    next.value(p) >= stock.value(p),
+                    "material appeared at {p:?}"
+                );
+                removed += usize::from(stock.material_at(p) && !next.material_at(p));
+            }
+            assert!(removed > 0, "the pass cut something");
+            stock = next;
+        }
+    }
+
+    #[test]
+    fn cutting_in_turn_gives_the_stock_built_from_nothing() {
+        let blank = Stock::new(block(), Some(0.5)).unwrap();
+        let first = blank.cut(&flat(2.0), &slot()).unwrap();
+        let across = path(&[
+            pose([3.0, 1.0, -2.0], V3::Z),
+            pose([3.0, 11.0, -2.0], V3::Z),
+        ]);
+        let second = first.cut(&ball(1.5), &across).unwrap();
+
+        let all: Vec<usize> = (0..second.stamps.len()).collect();
+        let scratch = second.build_node(second.origin, second.cells, &all, None);
+        assert!(second.root == scratch);
+        // Far from the second pass the first stock's bricks are the very
+        // same ones, not copies.
+        let (Node::Branch(a), Node::Branch(b)) = (&first.root, &second.root) else {
+            panic!("a cut block is not one node");
+        };
+        let shared = (0..8).filter(|&o| match (&a[o], &b[o]) {
+            (Node::Branch(x), Node::Branch(y)) => Arc::ptr_eq(x, y),
+            _ => false,
+        });
+        assert!(shared.count() > 0);
+    }
+
+    #[test]
+    fn the_same_cut_gives_the_same_stock() {
+        let blank = Stock::new(block(), Some(0.5)).unwrap();
+        let a = blank.cut(&ball(2.0), &slot()).unwrap();
+        let b = blank.cut(&ball(2.0), &slot()).unwrap();
+        assert!(a.root == b.root);
+        assert!(a.changed_from(&b).0.is_some_and(|stamps| stamps.is_empty()));
+        assert!(a
+            .changed_from(&blank)
+            .0
+            .is_some_and(|stamps| stamps.len() == 4));
+        let finer = Stock::new(block(), Some(0.25)).unwrap();
+        assert!(a.changed_from(&finer).0.is_none());
+    }
+
+    #[test]
+    fn a_tool_lying_over_cuts_what_the_same_tool_cuts_standing_up() {
+        // A block and a pass, and the same block and pass turned a quarter
+        // about the first axis, so the tool comes in along -Y. Turning
+        // maps (x, y, z) to (x, -z, y).
+        let turn = |p: P3| P3::new(p.x, -p.z, p.y);
+        let up = Stock::new(block(), Some(0.5)).unwrap();
+        let over = Blank::Box {
+            min: P3::new(0.0, 0.0, 0.0),
+            max: P3::new(16.0, 8.0, 12.0),
+        };
+        let over = Stock::new(over, Some(0.5)).unwrap();
+        let turned: Vec<Pose> = slot()
+            .steps
+            .iter()
+            .map(|s| Pose {
+                tip: turn(s.pose.tip),
+                axis: V3::new(0.0, -1.0, 0.0),
+            })
+            .collect();
+        let up = up.cut(&ball(2.0), &slot()).unwrap();
+        let over = over.cut(&ball(2.0), &path(&turned)).unwrap();
+        let mut state = 3u64;
+        let mut cut = 0;
+        for _ in 0..4000 {
+            let p = P3::new(
+                lcg(&mut state) * 16.0,
+                lcg(&mut state) * 12.0,
+                lcg(&mut state) * -8.0,
+            );
+            let (a, b) = (up.distance_at(p), over.distance_at(turn(p)));
+            assert!((a - b).abs() < 1e-9, "{p:?}: {a} vs {b}");
+            cut += usize::from(a > 0.0);
+        }
+        assert!(cut > 100);
+    }
+
+    #[test]
+    fn a_point_in_a_cut_names_the_step_that_cut_it() {
+        let blank = Stock::new(block(), Some(0.5)).unwrap();
+        let first = blank.cut(&flat(2.0), &slot()).unwrap();
+        let across = path(&[
+            pose([8.0, 1.0, -6.0], V3::Z),
+            pose([8.0, 11.0, -6.0], V3::Z),
+        ]);
+        let second = first.cut(&flat(1.0), &across).unwrap();
+        assert_eq!(second.cut_at(P3::new(5.0, 6.0, -2.5)), Some((0, 2)));
+        assert_eq!(second.cut_at(P3::new(8.0, 9.5, -5.5)), Some((1, 1)));
+        assert_eq!(second.cut_at(P3::new(1.0, 1.0, -7.0)), None);
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_simulated_is_refused_whole() {
+        let blank = Stock::new(block(), Some(0.5)).unwrap();
+        let mut bent = slot();
+        bent.steps[2].pose.axis = V3::new(0.0, 0.0, 2.0);
+        assert_eq!(
+            blank.cut(&flat(2.0), &bent).unwrap_err(),
+            StockError::Pose { step: 2 }
+        );
+        let mut lost = slot();
+        lost.steps[1].pose.tip.x = f64::INFINITY;
+        assert_eq!(
+            blank.cut(&flat(2.0), &lost).unwrap_err(),
+            StockError::Pose { step: 1 }
+        );
+        let mut flipped = slot();
+        flipped.steps[3].pose.axis = V3::new(0.0, 0.6, -0.8);
+        assert_eq!(
+            blank.cut(&flat(2.0), &flipped).unwrap_err(),
+            StockError::TurnTooCoarse { step: 3 }
+        );
+        // A path with no steps cuts nothing.
+        let same = blank.cut(&flat(2.0), &path(&[])).unwrap();
+        assert!(same.root == blank.root);
+    }
+}
