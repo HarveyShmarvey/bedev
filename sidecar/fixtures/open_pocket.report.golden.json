@@ -207,7 +207,7 @@
     }
   ],
   "faces_total": 23,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "open_pocket.step",
   "units": "mm",
   "version": 1

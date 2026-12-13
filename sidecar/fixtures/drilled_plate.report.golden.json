@@ -114,7 +114,7 @@
     }
   ],
   "faces_total": 13,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "drilled_plate.step",
   "units": "mm",
   "version": 1

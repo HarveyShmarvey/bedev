@@ -233,7 +233,7 @@
     }
   ],
   "faces_total": 22,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "rib_disc.step",
   "units": "mm",
   "version": 1

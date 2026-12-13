@@ -106,7 +106,7 @@
     }
   ],
   "faces_total": 11,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "mushroom.step",
   "units": "mm",
   "version": 1

@@ -72,7 +72,7 @@
     }
   ],
   "faces_total": 8,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "solid": "S1",
   "solids_total": 2,
   "source": "assembly_pair.step",

@@ -115,7 +115,7 @@ Errors: one-line stderr, nonzero exit, **no partial output files**.
 
 ```json
 {
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "version": 1,
   "source": "block_bore.step",
   "units": "mm",
@@ -152,7 +152,7 @@ Errors: one-line stderr, nonzero exit, **no partial output files**.
 
 Field meanings:
 
-- `schema` / `version` — always `"nacs-recognition-report"` / the integer
+- `schema` / `version` — always `"bedev-recognition-report"` / the integer
   schema version. Consumers must check both.
 - `source` — the input's **basename** (never an absolute path; see
   determinism below).

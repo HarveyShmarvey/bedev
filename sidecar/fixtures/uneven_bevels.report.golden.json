@@ -134,7 +134,7 @@
     }
   ],
   "faces_total": 15,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "uneven_bevels.step",
   "units": "mm",
   "version": 1

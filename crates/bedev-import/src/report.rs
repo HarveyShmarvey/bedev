@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 /// The schema name every report carries.
-pub const SCHEMA: &str = "nacs-recognition-report";
+pub const SCHEMA: &str = "bedev-recognition-report";
 /// The schema version this reader understands.
 pub const VERSION: i64 = 1;
 
@@ -430,7 +430,7 @@ mod tests {
     use crate::tests::{fixture, fixtures_named};
 
     const SMALL: &str = r#"{
-      "schema": "nacs-recognition-report", "version": 1,
+      "schema": "bedev-recognition-report", "version": 1,
       "source": "a.step", "units": "mm", "faces_total": 2,
       "faces": [
         {"id": "F1", "surface": "plane", "status": "proposed",
@@ -471,7 +471,7 @@ mod tests {
         assert!(matches!(Report::parse("[]"), Err(ReportError::NotJson(_))));
         assert!(matches!(Report::parse("{"), Err(ReportError::NotJson(_))));
         assert_eq!(
-            refused("nacs-recognition-report", "something-else"),
+            refused("bedev-recognition-report", "something-else"),
             ReportError::Schema("something-else".to_string())
         );
         assert_eq!(

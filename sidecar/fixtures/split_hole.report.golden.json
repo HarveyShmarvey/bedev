@@ -126,7 +126,7 @@
     }
   ],
   "faces_total": 13,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "split_hole.step",
   "units": "mm",
   "version": 1

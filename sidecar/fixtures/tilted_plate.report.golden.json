@@ -80,7 +80,7 @@
     }
   ],
   "faces_total": 9,
-  "schema": "nacs-recognition-report",
+  "schema": "bedev-recognition-report",
   "source": "tilted_plate.step",
   "units": "mm",
   "up": "y+",
