@@ -6,3 +6,4 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+libm = "0.2.16" # why: pure-Rust sin, cos, atan2 and kin, so Windows and Linux compute the same bits
