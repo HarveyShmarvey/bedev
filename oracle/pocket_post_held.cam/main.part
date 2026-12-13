@@ -1,0 +1,42 @@
+# pocket_post_held.cam — pocket_post.cam's Clear HELD: the all-closed limit
+# under a ceiling. Every edge a wall and a post in the floor, so no side is in
+# air and the FIRST STROKE is a slot, said by name in the program; every turn
+# is at a wall and every one is a lift; the comb hands over no teeth. The
+# table says what that buys here: less than oneway, more than spine — the
+# closed floor is where the premise does not hold, and the fixture exists to
+# say so.
+#
+# pocket_post.cam — a post declared standing inside a pocket's footprint, and
+# the pocket cut AROUND it. It is profile_pocket_clear.cam's job with one line
+# added, and that line is the whole fixture.
+#
+# A standing feature inside a cavity's footprint is an ISLAND of that cavity,
+# derived from containment, never declared. The Clear below erodes the region
+# between the pocket's wall AND the post's, deepest level first — four
+# disconnected corners, each with its own ramp — and both walls get the last
+# pass beside them. The pocket's removal is its footprint minus the post; the
+# rest report reads `violated … none`; the 21.0 mm³ it still calls forgotten
+# is the four corner radii, exactly what profile_pocket_clear.cam leaves.
+units mm
+feed 800
+plunge 300
+rapid_z 5
+clearance_z 25
+spindle 3000
+
+stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
+
+tool T5 Endmill(dia=10.0)
+
+feature PocketProfile ProfilePocket(extent=5.0
+    20 20
+    80 20
+    80 80
+    20 80
+)
+
+# The one added line: a post standing from the pocket floor (z=-5) to the
+# top face, dead centre in the footprint the Clear below sweeps.
+feature Post CylinderBoss(dia=12, extent=5, x=50, y=50, z=-5)
+
+run Clear(tool=T5, profile=PocketProfile, pattern=held)
