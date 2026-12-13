@@ -7,6 +7,7 @@
 //! difference is a question to look into. It is never a failed build, and
 //! bytes are never compared.
 
+pub mod cases;
 pub mod compare;
 pub mod read;
 

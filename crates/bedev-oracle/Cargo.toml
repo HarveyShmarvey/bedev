@@ -8,3 +8,7 @@ publish.workspace = true
 [dependencies]
 bedev-math = { path = "../bedev-math" }
 bedev-path = { path = "../bedev-path" }
+bedev-feature = { path = "../bedev-feature" }
+bedev-tool = { path = "../bedev-tool" }
+bedev-stock = { path = "../bedev-stock" }
+bedev-ops = { path = "../bedev-ops" }

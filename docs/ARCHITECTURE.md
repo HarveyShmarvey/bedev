@@ -13,7 +13,7 @@ Each stage is a pure function of the stages before it.
 | Stage | Crate | In | Out |
 |---|---|---|---|
 | Import | `bedev-import` (+ `sidecar/`) | STEP file | exact surfaces, face graph |
-| Propose | `bedev-feature` | surfaces | feature proposals with evidence |
+| Propose | `bedev-feature` | surfaces | features, and proposals for them with evidence |
 | Tool | `bedev-tool` | tool text | revolved profile, flutes, limits |
 | Plan | `bedev-ops` | feature, tool, parameters, stock | `Path` |
 | Simulate | `bedev-stock` | stock, tool, `Path` | new stock |

@@ -28,7 +28,9 @@ cargo xtask oracle plate      # one project, operation by operation
 
 For each project it reads the old program into poses, takes the new
 pipeline's paths for the same project when there are any, and compares
-where the two cut:
+where the two cut. Nothing reads a project's text yet, so the projects the
+new pipeline is compared on are set up by hand in
+`crates/bedev-oracle/src/cases.rs`.
 
 - Arcs in the old program are read as chords within 0.001 mm.
 - Each side's cuts are sampled every 1 mm and at both ends of every move,
