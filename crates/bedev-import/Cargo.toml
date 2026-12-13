@@ -9,3 +9,4 @@ publish.workspace = true
 bedev-math = { path = "../bedev-math" }
 bedev-geom = { path = "../bedev-geom" }
 bedev-feature = { path = "../bedev-feature" }
+serde_json = "1" # why: the sidecar's report is JSON, and reading it is this crate's whole job
