@@ -1,0 +1,982 @@
+//! Writing a program from paths, reading one back, and comparing the two.
+
+use std::fmt;
+
+use bedev_path::{Motion, Path, Pose, ToolId};
+
+use crate::words::{pieces, Blank, Piece};
+use crate::{Machine, MachineError, DIR_EPS};
+
+/// Slack for arithmetic when a written number is compared with the one it
+/// was written from.
+const SLACK: f64 = 1e-6;
+
+/// One path and what the machine must be told to run it that the path
+/// does not hold.
+#[derive(Debug, Clone, Copy)]
+pub struct Run<'a> {
+    pub path: &'a Path,
+    /// The spindle's speed, in turns a minute.
+    pub speed: f64,
+    /// Whether the coolant runs.
+    pub coolant: bool,
+    /// Which of the machine's work offsets the path's setup is at, the
+    /// first being 0.
+    pub offset: usize,
+}
+
+/// One move read from a program.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Move {
+    /// Where the move ends.
+    pub pose: Pose,
+    /// The feed of a move that cuts. `None` for one that does not.
+    pub feed: Option<f64>,
+}
+
+/// What a program says between readying a tool and stopping it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub tool: ToolId,
+    pub offset: usize,
+    pub speed: f64,
+    pub coolant: bool,
+    pub moves: Vec<Move>,
+}
+
+/// Why a program could not be read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadError {
+    /// The line, from one.
+    pub line: usize,
+    pub fault: Fault,
+}
+
+/// What is wrong with a line.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fault {
+    /// The machine's own data is not sound, so nothing can be read with
+    /// it.
+    Machine(MachineError),
+    /// The program ends where this line of the table was due.
+    Ends(String),
+    /// The line is not the line of the table that was due here.
+    Expected(String),
+    /// A word on a line that moves is not one of the machine's, or its
+    /// number is not a number.
+    Word(String),
+    /// A word is given twice on one line.
+    Twice(String),
+    /// A move that does not cut gives a feed.
+    FeedOnRapid,
+    /// A move that cuts has no feed, on its line or before it.
+    NoFeed,
+    /// A move that cuts begins where not every joint's value is known.
+    CutFromNowhere,
+    /// A tool is stopped before every joint's value has been given.
+    NeverArrives,
+    /// A blank is filled with something that is not what it holds, or
+    /// filled two ways in the lines that ready one tool.
+    Filled(&'static str),
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: ", self.line)?;
+        match &self.fault {
+            Fault::Machine(e) => write!(f, "{e}"),
+            Fault::Ends(due) => write!(f, "the program ends where `{due}` was due"),
+            Fault::Expected(due) => write!(f, "`{due}` was due here"),
+            Fault::Word(word) => write!(f, "`{word}` is not a word of this machine with a number"),
+            Fault::Twice(word) => write!(f, "`{word}` is given twice"),
+            Fault::FeedOnRapid => write!(f, "a move that does not cut gives a feed"),
+            Fault::NoFeed => write!(f, "a move that cuts has no feed"),
+            Fault::CutFromNowhere => write!(
+                f,
+                "a move that cuts begins before every joint's value is known"
+            ),
+            Fault::NeverArrives => write!(
+                f,
+                "the tool is stopped before every joint's value has been given"
+            ),
+            Fault::Filled(blank) => write!(f, "{{{blank}}} is filled with something else"),
+        }
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+/// How a program read back differs from the path it was written from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Differs {
+    /// The tool, the offset, the speed or the coolant is another.
+    Readied,
+    /// The number of moves is not the number of steps.
+    Steps { written: usize, read: usize },
+    /// A step cuts and its move does not, or the other way round.
+    Motion { step: usize },
+    /// A move ends this far from its step's tip, in millimetres, or
+    /// stands along another axis.
+    Pose { step: usize, by: f64 },
+    /// A move's feed is not its step's.
+    Feed { step: usize },
+}
+
+/// Why no program was written.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EmitError {
+    Machine(MachineError),
+    /// There are no paths.
+    Nothing,
+    /// The path with this number, from zero, has no steps.
+    Empty {
+        path: usize,
+    },
+    /// A path's first step cuts. Where the tool comes from is not in the
+    /// path, so there is nowhere to cut from.
+    StartsCutting {
+        path: usize,
+    },
+    /// A step's pose is not finite numbers.
+    NotFinite {
+        path: usize,
+        step: usize,
+    },
+    /// A step stands along an axis the machine cannot hold the tool
+    /// along.
+    Axis {
+        path: usize,
+        step: usize,
+    },
+    /// A step's feed is not a positive speed.
+    Feed {
+        path: usize,
+        step: usize,
+    },
+    /// A path's spindle speed is not a positive speed.
+    Speed {
+        path: usize,
+    },
+    /// A path's work offset is not one the machine lists.
+    Offset {
+        path: usize,
+    },
+    /// A path asks for coolant on a machine with none.
+    NoCoolant {
+        path: usize,
+    },
+    /// The program moves a joint farther, end to end, than the joint
+    /// travels.
+    Travel {
+        word: String,
+        needs: f64,
+        has: f64,
+    },
+    /// The program written could not be read back.
+    Unreadable(ReadError),
+    /// The program written reads back as something else.
+    ReadBack {
+        path: usize,
+        differs: Differs,
+    },
+}
+
+impl fmt::Display for EmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EmitError::Machine(e) => write!(f, "{e}"),
+            EmitError::Nothing => write!(f, "there are no paths to write"),
+            EmitError::Empty { path } => write!(f, "path {path} has no steps"),
+            EmitError::StartsCutting { path } => write!(
+                f,
+                "path {path} begins with a cut, and where the tool comes from is not known"
+            ),
+            EmitError::NotFinite { path, step } => {
+                write!(
+                    f,
+                    "path {path}, step {step}: the pose is not finite numbers"
+                )
+            }
+            EmitError::Axis { path, step } => write!(
+                f,
+                "path {path}, step {step}: the machine cannot hold the tool along this axis"
+            ),
+            EmitError::Feed { path, step } => {
+                write!(
+                    f,
+                    "path {path}, step {step}: the feed must be a positive speed"
+                )
+            }
+            EmitError::Speed { path } => {
+                write!(f, "path {path}: the spindle speed must be a positive speed")
+            }
+            EmitError::Offset { path } => {
+                write!(f, "path {path}: the machine lists no such work offset")
+            }
+            EmitError::NoCoolant { path } => {
+                write!(f, "path {path} asks for coolant and the machine has none")
+            }
+            EmitError::Travel { word, needs, has } => write!(
+                f,
+                "the program moves {word} over {needs:.3} mm and the joint travels {has:.3} mm"
+            ),
+            EmitError::Unreadable(e) => write!(f, "the program written does not read back: {e}"),
+            EmitError::ReadBack { path, differs } => {
+                write!(f, "path {path} reads back differently: ")?;
+                match differs {
+                    Differs::Readied => {
+                        write!(f, "the tool, offset, speed or coolant is another")
+                    }
+                    Differs::Steps { written, read } => {
+                        write!(f, "{written} steps were written and {read} moves read")
+                    }
+                    Differs::Motion { step } => {
+                        write!(
+                            f,
+                            "step {step} cuts where its move does not, or the reverse"
+                        )
+                    }
+                    Differs::Pose { step, by } => {
+                        write!(f, "step {step} is {by:.6} mm from its move")
+                    }
+                    Differs::Feed { step } => write!(f, "step {step} has another feed"),
+                }
+            }
+        }
+    }
+}
+
+impl std::error::Error for EmitError {}
+
+/// A line that readies a tool, with its blanks filled.
+fn fill(machine: &Machine, line: &str, run: &Run) -> String {
+    let words = &machine.words;
+    let mut out = String::new();
+    // The table was checked, so every line cuts into pieces.
+    for piece in pieces(line).unwrap_or_default() {
+        match piece {
+            Piece::Text(text) => out.push_str(&text),
+            Piece::Blank(Blank::Tool) => out.push_str(&run.path.tool.0.to_string()),
+            Piece::Blank(Blank::Speed) => out.push_str(&words.number(run.speed)),
+            Piece::Blank(Blank::Offset) => out.push_str(&words.offsets[run.offset]),
+        }
+    }
+    out
+}
+
+/// The joint values of every step of every path, or why one has none.
+fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Vec<Vec<f64>>>, EmitError> {
+    let positive = |v: f64| v.is_finite() && v > 0.0;
+    let mut all = Vec::with_capacity(runs.len());
+    for (path, run) in runs.iter().enumerate() {
+        let steps = &run.path.steps;
+        match steps.first().map(|s| s.motion) {
+            None => return Err(EmitError::Empty { path }),
+            Some(Motion::Cut { .. }) => return Err(EmitError::StartsCutting { path }),
+            Some(Motion::Reposition) => {}
+        }
+        if !positive(run.speed) {
+            return Err(EmitError::Speed { path });
+        }
+        if run.offset >= machine.words.offsets.len() {
+            return Err(EmitError::Offset { path });
+        }
+        if run.coolant && machine.words.coolant.is_empty() {
+            return Err(EmitError::NoCoolant { path });
+        }
+        let mut values = Vec::with_capacity(steps.len());
+        for (step, s) in steps.iter().enumerate() {
+            let (tip, axis) = (s.pose.tip, s.pose.axis);
+            let numbers = [tip.x, tip.y, tip.z, axis.x, axis.y, axis.z];
+            if !numbers.iter().all(|v| v.is_finite()) {
+                return Err(EmitError::NotFinite { path, step });
+            }
+            if let Motion::Cut { feed, .. } = s.motion {
+                if !positive(feed) {
+                    return Err(EmitError::Feed { path, step });
+                }
+            }
+            values.push(
+                machine
+                    .values(&s.pose)
+                    .ok_or(EmitError::Axis { path, step })?,
+            );
+        }
+        all.push(values);
+    }
+    Ok(all)
+}
+
+/// Refuses a program that moves a joint farther than the joint travels.
+/// Where a setup sits on the machine is not known here, so how far the
+/// values spread is what can be held against the limits.
+fn check_travel(machine: &Machine, values: &[Vec<Vec<f64>>]) -> Result<(), EmitError> {
+    for (j, joint) in machine.joints.iter().enumerate() {
+        let of_joint = || values.iter().flatten().map(|v| v[j]);
+        let needs =
+            of_joint().fold(f64::NEG_INFINITY, f64::max) - of_joint().fold(f64::INFINITY, f64::min);
+        if needs > joint.travel() + SLACK {
+            return Err(EmitError::Travel {
+                word: joint.word().to_string(),
+                needs,
+                has: joint.travel(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The program's text, every line ended by a line feed.
+fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> String {
+    let words = &machine.words;
+    let along = machine.along_spindle();
+    let mut out = String::new();
+    let mut line = |text: &str| {
+        out.push_str(text);
+        out.push('\n');
+    };
+    let joints_at = |v: &[f64], which: &dyn Fn(usize) -> bool| -> String {
+        machine
+            .joints
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| which(*j))
+            .map(|(j, joint)| format!(" {}{}", joint.word(), words.number(v[j])))
+            .collect()
+    };
+    for text in &words.start {
+        line(text);
+    }
+    for (run, values) in runs.iter().zip(values) {
+        for text in &words.ready {
+            line(&fill(machine, text, run));
+        }
+        if run.coolant {
+            for text in &words.coolant {
+                line(text);
+            }
+        }
+        // The tool comes from wherever it was taken clear to. It goes
+        // across first and along the spindle after, so that it comes down
+        // onto the first pose and not through what is beside it.
+        if along.iter().any(|a| *a) && along.iter().any(|a| !*a) {
+            let across = joints_at(&values[0], &|j| !along[j]);
+            line(&format!("{}{across}", words.rapid));
+        }
+        let mut fed = String::new();
+        for (step, v) in run.path.steps.iter().zip(values) {
+            let all = joints_at(v, &|_| true);
+            match step.motion {
+                Motion::Reposition => line(&format!("{}{all}", words.rapid)),
+                Motion::Cut { feed, .. } => {
+                    let feed = words.number(feed);
+                    if feed == fed {
+                        line(&format!("{}{all}", words.feed));
+                    } else {
+                        line(&format!("{}{all} {}{feed}", words.feed, words.feed_rate));
+                        fed = feed;
+                    }
+                }
+            }
+        }
+        for text in &words.stop {
+            line(text);
+        }
+    }
+    for text in &words.end {
+        line(text);
+    }
+    out
+}
+
+/// A number as this crate writes one: digits, a point and digits, with a
+/// sign before them or none.
+fn number(text: &str) -> Option<f64> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let plain = !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && digits.starts_with(|c: char| c.is_ascii_digit())
+        && digits.ends_with(|c: char| c.is_ascii_digit())
+        && digits.matches('.').count() <= 1;
+    if plain {
+        text.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// What the lines that ready a tool have said so far.
+#[derive(Default)]
+struct Readied {
+    tool: Option<u32>,
+    speed: Option<f64>,
+    offset: Option<usize>,
+}
+
+/// Reads one line that readies a tool against the line of the table it
+/// should be, and takes what its blanks hold.
+fn read_ready(machine: &Machine, due: &str, line: &str, said: &mut Readied) -> Result<(), Fault> {
+    let expected = || Fault::Expected(due.to_string());
+    let pieces = pieces(due).ok_or_else(expected)?;
+    let mut rest = line;
+    for (i, piece) in pieces.iter().enumerate() {
+        let blank = match piece {
+            Piece::Text(text) => {
+                rest = rest.strip_prefix(text.as_str()).ok_or_else(expected)?;
+                continue;
+            }
+            Piece::Blank(blank) => *blank,
+        };
+        // A blank runs to the text that follows it, or to the line's end.
+        let end = match pieces.get(i + 1) {
+            Some(Piece::Text(next)) => rest.find(next.as_str()).ok_or_else(expected)?,
+            _ => rest.len(),
+        };
+        let (held, after) = rest.split_at(end);
+        rest = after;
+        let wrong = Fault::Filled(blank.name());
+        match blank {
+            Blank::Tool => {
+                let digits = !held.is_empty() && held.chars().all(|c| c.is_ascii_digit());
+                let tool: u32 = held.parse().ok().filter(|_| digits).ok_or(wrong.clone())?;
+                if said.tool.replace(tool).is_some_and(|t| t != tool) {
+                    return Err(wrong);
+                }
+            }
+            Blank::Speed => {
+                let speed = number(held).ok_or(wrong.clone())?;
+                if said.speed.replace(speed).is_some_and(|s| s != speed) {
+                    return Err(wrong);
+                }
+            }
+            Blank::Offset => {
+                let offset = machine
+                    .words
+                    .offsets
+                    .iter()
+                    .position(|o| o == held)
+                    .ok_or(wrong.clone())?;
+                if said.offset.replace(offset).is_some_and(|o| o != offset) {
+                    return Err(wrong);
+                }
+            }
+        }
+    }
+    if rest.is_empty() {
+        Ok(())
+    } else {
+        Err(expected())
+    }
+}
+
+/// Reads one line that moves. The joints' values and the feed carry over
+/// from the lines before it.
+fn read_move(
+    machine: &Machine,
+    line: &str,
+    at: &mut [Option<f64>],
+    fed: &mut Option<f64>,
+) -> Result<Option<Move>, Fault> {
+    let words = &machine.words;
+    let mut tokens = line.split(' ');
+    let cuts = tokens.next() == Some(words.feed.as_str());
+    let known = |at: &[Option<f64>]| at.iter().all(|v| v.is_some());
+    if cuts && !known(at) {
+        return Err(Fault::CutFromNowhere);
+    }
+    let mut given = vec![false; at.len() + 1];
+    for token in tokens {
+        let bad = || Fault::Word(token.to_string());
+        let value = |word: &str| token.strip_prefix(word).and_then(number);
+        let (slot, v) = machine
+            .joints
+            .iter()
+            .enumerate()
+            .find_map(|(j, joint)| value(joint.word()).map(|v| (j, v)))
+            .or_else(|| value(&words.feed_rate).map(|v| (at.len(), v)))
+            .ok_or_else(bad)?;
+        if std::mem::replace(&mut given[slot], true) {
+            return Err(Fault::Twice(token.to_string()));
+        }
+        if slot < at.len() {
+            at[slot] = Some(v);
+        } else if cuts {
+            *fed = Some(v);
+        } else {
+            return Err(Fault::FeedOnRapid);
+        }
+    }
+    let feed = if cuts {
+        Some(fed.ok_or(Fault::NoFeed)?)
+    } else {
+        None
+    };
+    // Until every joint's value has been given the tool is on its way to
+    // a pose and not yet at one.
+    let values: Option<Vec<f64>> = at.iter().copied().collect();
+    Ok(values.map(|v| Move {
+        pose: machine.pose(&v),
+        feed,
+    }))
+}
+
+/// Reads a program written with a machine's words back into what it
+/// says: for each tool readied, the moves made with it, as poses.
+///
+/// It reads what [`emit`] writes and nothing more: the table's lines in
+/// their order, and between them lines that move.
+pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
+    machine.check().map_err(|e| ReadError {
+        line: 1,
+        fault: Fault::Machine(e),
+    })?;
+    let words = &machine.words;
+    let lines: Vec<&str> = text
+        .strip_suffix('\n')
+        .unwrap_or(text)
+        .split('\n')
+        .collect();
+    let mut n = 0;
+    let fail = |n: usize, fault: Fault| ReadError { line: n + 1, fault };
+    // Takes the next line, which must be this line of the table.
+    let exact = |n: &mut usize, due: &str| match lines.get(*n) {
+        None => Err(fail(*n, Fault::Ends(due.to_string()))),
+        Some(line) if *line == due => {
+            *n += 1;
+            Ok(())
+        }
+        Some(_) => Err(fail(*n, Fault::Expected(due.to_string()))),
+    };
+    for due in &words.start {
+        exact(&mut n, due)?;
+    }
+    let mut sections = Vec::new();
+    let end: Vec<&str> = words.end.iter().map(String::as_str).collect();
+    while lines[n.min(lines.len())..] != end[..] {
+        let mut said = Readied::default();
+        for due in &words.ready {
+            let line = lines
+                .get(n)
+                .ok_or_else(|| fail(n, Fault::Ends(due.clone())))?;
+            read_ready(machine, due, line, &mut said).map_err(|fault| fail(n, fault))?;
+            n += 1;
+        }
+        let coolant = !words.coolant.is_empty()
+            && lines[n.min(lines.len())..]
+                .iter()
+                .take(words.coolant.len())
+                .eq(words
+                    .coolant
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .iter());
+        if coolant {
+            n += words.coolant.len();
+        }
+        let mut at = vec![None; machine.joints.len()];
+        let mut fed = None;
+        let mut moves = Vec::new();
+        while let Some(line) = lines.get(n).filter(|l| words.moves(l)) {
+            let read = read_move(machine, line, &mut at, &mut fed).map_err(|f| fail(n, f))?;
+            moves.extend(read);
+            n += 1;
+        }
+        if at.iter().any(|v| v.is_none()) && at.iter().any(|v| v.is_some()) {
+            return Err(fail(n, Fault::NeverArrives));
+        }
+        for due in &words.stop {
+            exact(&mut n, due)?;
+        }
+        // The table was checked, so the lines that ready a tool say all
+        // three.
+        let (Some(tool), Some(speed), Some(offset)) = (said.tool, said.speed, said.offset) else {
+            return Err(fail(n, Fault::Filled("tool")));
+        };
+        sections.push(Section {
+            tool: ToolId(tool),
+            offset,
+            speed,
+            coolant,
+            moves,
+        });
+    }
+    Ok(sections)
+}
+
+/// How one section read back differs from the run it was written from,
+/// if it does.
+fn differs(machine: &Machine, run: &Run, section: &Section) -> Option<Differs> {
+    let half = machine.words.half_step();
+    // A written number is within half a step of the one it was written
+    // from, and each joint carries its own share to the tip.
+    let reach = machine.joints.len() as f64 * half + SLACK;
+    let near = |a: f64, b: f64| (a - b).abs() <= half + SLACK;
+    if section.tool != run.path.tool
+        || section.offset != run.offset
+        || section.coolant != run.coolant
+        || !near(section.speed, run.speed)
+    {
+        return Some(Differs::Readied);
+    }
+    let steps = &run.path.steps;
+    if steps.len() != section.moves.len() {
+        return Some(Differs::Steps {
+            written: steps.len(),
+            read: section.moves.len(),
+        });
+    }
+    for (step, (s, m)) in steps.iter().zip(&section.moves).enumerate() {
+        match (s.motion, m.feed) {
+            (Motion::Reposition, None) => {}
+            (Motion::Cut { feed, .. }, Some(read)) => {
+                if !near(feed, read) {
+                    return Some(Differs::Feed { step });
+                }
+            }
+            _ => return Some(Differs::Motion { step }),
+        }
+        let by = (s.pose.tip - m.pose.tip).length();
+        if by > reach || (s.pose.axis - m.pose.axis).length() > DIR_EPS {
+            return Some(Differs::Pose { step, by });
+        }
+    }
+    None
+}
+
+/// Writes the program that runs these paths on a machine, one after
+/// another, and gives it only if it reads back to the poses it was
+/// written from.
+///
+/// Every path is its own tool readied and stopped: how the tool gets
+/// from one path's last pose to the next path's first is not in either
+/// path, so the machine's own lines take it clear between them.
+pub fn emit(machine: &Machine, runs: &[Run]) -> Result<String, EmitError> {
+    machine.check().map_err(EmitError::Machine)?;
+    if runs.is_empty() {
+        return Err(EmitError::Nothing);
+    }
+    let values = solve(machine, runs)?;
+    check_travel(machine, &values)?;
+    let text = write(machine, runs, &values);
+    let sections = read(machine, &text).map_err(EmitError::Unreadable)?;
+    if sections.len() != runs.len() {
+        return Err(EmitError::ReadBack {
+            path: sections.len().min(runs.len()),
+            differs: Differs::Readied,
+        });
+    }
+    for (path, (run, section)) in runs.iter().zip(&sections).enumerate() {
+        if let Some(differs) = differs(machine, run, section) {
+            return Err(EmitError::ReadBack { path, differs });
+        }
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{lying, upright};
+    use bedev_math::{P3, V3};
+    use bedev_path::{Contact, SetupId, Step};
+
+    fn step(machine: &Machine, values: [f64; 3], feed: Option<f64>) -> Step {
+        Step {
+            pose: machine.pose(&values),
+            motion: match feed {
+                None => Motion::Reposition,
+                Some(feed) => Motion::Cut {
+                    contact: Contact::Face,
+                    feed,
+                },
+            },
+        }
+    }
+
+    /// Down onto a height, two cuts and up, said in joint values.
+    fn path(machine: &Machine) -> Path {
+        Path {
+            setup: SetupId(0),
+            tool: ToolId(7),
+            steps: vec![
+                step(machine, [-5.0, 1.0, 5.0], None),
+                step(machine, [-5.0, 1.0, -0.5], Some(300.0)),
+                step(machine, [65.0, 1.0, -0.5], Some(800.0)),
+                step(machine, [65.0, 7.0, -0.5], Some(800.0)),
+                step(machine, [65.0, 7.0, 5.0], None),
+            ],
+        }
+    }
+
+    fn run(path: &Path) -> Run<'_> {
+        Run {
+            path,
+            speed: 3000.0,
+            coolant: true,
+            offset: 1,
+        }
+    }
+
+    #[test]
+    fn a_path_is_written_line_for_step_with_the_machines_words() {
+        let machine = upright();
+        let path = path(&machine);
+        let text = emit(&machine, &[run(&path)]).expect("written");
+        let expected = "\
+%
+G21
+G90 G17
+G53 G00 Z0
+M06 T7
+G55
+M03 S3000.000
+G43 H7
+M08
+G00 X-5.000 Y1.000
+G00 X-5.000 Y1.000 Z5.000
+G01 X-5.000 Y1.000 Z-0.500 F300.000
+G01 X65.000 Y1.000 Z-0.500 F800.000
+G01 X65.000 Y7.000 Z-0.500
+G00 X65.000 Y7.000 Z5.000
+M09
+M05
+G53 G00 Z0
+M30
+%
+";
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_program_reads_back_to_the_poses_it_was_written_from() {
+        for machine in [upright(), lying()] {
+            let path = path(&machine);
+            let text = emit(&machine, &[run(&path), run(&path)]).expect("written");
+            let sections = read(&machine, &text).expect("read");
+            assert_eq!(sections.len(), 2);
+            for section in &sections {
+                assert_eq!(
+                    (section.tool, section.offset, section.speed, section.coolant),
+                    (ToolId(7), 1, 3000.0, true)
+                );
+                assert_eq!(section.moves.len(), path.steps.len());
+                for (m, s) in section.moves.iter().zip(&path.steps) {
+                    assert!((m.pose.tip - s.pose.tip).length() < 1e-9);
+                    assert_eq!(m.pose.axis, machine.spindle);
+                    assert_eq!(m.feed.is_some(), s.motion != Motion::Reposition);
+                }
+            }
+            assert_eq!(sections[0].moves[3].feed, Some(800.0));
+        }
+    }
+
+    #[test]
+    fn the_same_poses_are_the_same_words_whichever_way_the_machine_lies() {
+        // Both paths are said in joint values, so the two programs differ
+        // only in the joints' words.
+        let (a, b) = (upright(), lying());
+        let text = |m: &Machine| emit(m, &[run(&path(m))]).expect("written");
+        let renamed: String = text(&a)
+            .split_inclusive('\n')
+            .map(|line| {
+                if a.words.moves(line.trim_end()) {
+                    line.replace(" X", " U")
+                        .replace(" Y", " V")
+                        .replace(" Z", " W")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
+        assert_eq!(renamed, text(&b));
+    }
+
+    #[test]
+    fn a_path_without_coolant_has_no_coolant_lines_and_reads_back_so() {
+        let machine = upright();
+        let path = path(&machine);
+        let dry = Run {
+            coolant: false,
+            ..run(&path)
+        };
+        let text = emit(&machine, &[dry]).expect("written");
+        assert!(!text.contains("M08"));
+        assert!(!read(&machine, &text).expect("read")[0].coolant);
+    }
+
+    #[test]
+    fn a_number_that_rounds_to_nothing_is_written_without_a_sign() {
+        let machine = upright();
+        let mut path = path(&machine);
+        path.steps[0].pose.tip = P3::new(-0.0002, 1.0, 5.0);
+        let text = emit(&machine, &[run(&path)]).expect("written");
+        assert!(text.contains("G00 X0.000 Y1.000 Z5.000\n"), "{text}");
+        assert!(!text.contains("-0.000"));
+    }
+
+    #[test]
+    fn what_cannot_be_run_is_refused_and_nothing_is_written() {
+        let machine = upright();
+        let good = path(&machine);
+        let with = |change: &dyn Fn(&mut Path)| {
+            let mut path = good.clone();
+            change(&mut path);
+            emit(&machine, &[run(&good), run(&path)]).err()
+        };
+        assert_eq!(with(&|_| {}), None);
+        assert_eq!(emit(&machine, &[]).err(), Some(EmitError::Nothing));
+        assert_eq!(
+            with(&|p| p.steps.clear()),
+            Some(EmitError::Empty { path: 1 })
+        );
+        assert_eq!(
+            with(&|p| {
+                p.steps.remove(0);
+            }),
+            Some(EmitError::StartsCutting { path: 1 })
+        );
+        assert_eq!(
+            with(&|p| p.steps[2].pose.axis = V3::new(0.0, 0.6, 0.8)),
+            Some(EmitError::Axis { path: 1, step: 2 })
+        );
+        assert_eq!(
+            with(&|p| p.steps[3].pose.tip.y = f64::NAN),
+            Some(EmitError::NotFinite { path: 1, step: 3 })
+        );
+        assert_eq!(
+            with(&|p| p.steps[1].motion = Motion::Cut {
+                contact: Contact::Face,
+                feed: 0.0
+            }),
+            Some(EmitError::Feed { path: 1, step: 1 })
+        );
+        match with(&|p| p.steps[2].pose.tip.x = 600.0) {
+            Some(EmitError::Travel { word, needs, has }) => {
+                assert_eq!((word.as_str(), needs, has), ("X", 605.0, 500.0))
+            }
+            other => panic!("{other:?}"),
+        }
+        let asks = |change: &dyn Fn(&mut Run)| {
+            let mut run = run(&good);
+            change(&mut run);
+            emit(&machine, &[run]).err()
+        };
+        assert_eq!(
+            asks(&|r| r.speed = -1.0),
+            Some(EmitError::Speed { path: 0 })
+        );
+        assert_eq!(asks(&|r| r.offset = 3), Some(EmitError::Offset { path: 0 }));
+        let mut dry = upright();
+        dry.words.coolant.clear();
+        assert_eq!(
+            emit(&dry, &[run(&good)]).err(),
+            Some(EmitError::NoCoolant { path: 0 })
+        );
+        let mut broken = upright();
+        broken.spindle = V3::new(0.0, 0.0, 3.0);
+        assert_eq!(
+            emit(&broken, &[run(&good)]).err(),
+            Some(EmitError::Machine(MachineError::Spindle))
+        );
+    }
+
+    #[test]
+    fn a_program_that_reads_back_as_something_else_is_caught() {
+        let machine = upright();
+        let path = path(&machine);
+        let text = emit(&machine, &[run(&path)]).expect("written");
+        let found = |text: &str| {
+            let sections = read(&machine, text).expect("read");
+            differs(&machine, &run(&path), &sections[0])
+        };
+        assert_eq!(found(&text), None);
+        match found(&text.replace("X65.000 Y7.000 Z-0.500", "X65.000 Y7.002 Z-0.500")) {
+            Some(Differs::Pose { step: 3, by }) => assert!((by - 0.002).abs() < 1e-9),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            found(&text.replace("F800.000", "F810.000")),
+            Some(Differs::Feed { step: 2 })
+        );
+        assert_eq!(
+            found(&text.replace("G00 X65.000 Y7.000 Z5.000", "G01 X65.000 Y7.000 Z5.000")),
+            Some(Differs::Motion { step: 4 })
+        );
+        assert_eq!(
+            found(&text.replace("M06 T7", "M06 T8").replace("H7", "H8")),
+            Some(Differs::Readied)
+        );
+        assert_eq!(found(&text.replace("G55", "G54")), Some(Differs::Readied));
+        assert_eq!(
+            found(&text.replace("G01 X65.000 Y1.000 Z-0.500 F800.000\n", "")),
+            Some(Differs::Steps {
+                written: 5,
+                read: 4
+            })
+        );
+    }
+
+    #[test]
+    fn a_program_that_is_not_what_is_written_is_not_read() {
+        let machine = upright();
+        let path = path(&machine);
+        let text = emit(&machine, &[run(&path)]).expect("written");
+        let fault = |text: &str| read(&machine, text).err().map(|e| (e.line, e.fault));
+        assert_eq!(fault(&text), None);
+        assert_eq!(
+            fault(&text.replace("G21\n", "G20\n")),
+            Some((2, Fault::Expected("G21".to_string())))
+        );
+        assert_eq!(
+            fault(&text.replace("M06 T7", "M06 T7.5")),
+            Some((5, Fault::Filled("tool")))
+        );
+        assert_eq!(
+            fault(&text.replace("G43 H7", "G43 H8")),
+            Some((8, Fault::Filled("tool")))
+        );
+        assert_eq!(
+            fault(&text.replace("G55", "G59")),
+            Some((6, Fault::Filled("offset")))
+        );
+        assert_eq!(
+            fault(&text.replace("Z5.000\nG01", "Z5.000 A90.000\nG01")),
+            Some((11, Fault::Word("A90.000".to_string())))
+        );
+        assert_eq!(
+            fault(&text.replace("Y1.000 Z5.000", "Y1.000 Y2.000")),
+            Some((11, Fault::Twice("Y2.000".to_string())))
+        );
+        assert_eq!(
+            fault(&text.replace(" F300.000", "")),
+            Some((12, Fault::NoFeed))
+        );
+        assert_eq!(
+            fault(&text.replace("G00 X-5.000 Y1.000 Z5.000\n", "")),
+            Some((11, Fault::CutFromNowhere))
+        );
+        assert_eq!(
+            fault(&text.replace("Z5.000\nG01", "Z5.000 F9.000\nG01")),
+            Some((11, Fault::FeedOnRapid))
+        );
+        assert_eq!(
+            fault(&text.replace("M05\n", "")),
+            Some((17, Fault::Expected("M05".to_string())))
+        );
+        assert_eq!(
+            fault(text.strip_suffix("%\n").expect("ends so")),
+            Some((19, Fault::Expected("G53 G00 Z0".to_string())))
+        );
+        let mut broken = upright();
+        broken.words.offsets.clear();
+        assert_eq!(
+            read(&broken, &text).err().map(|e| e.fault),
+            Some(Fault::Machine(MachineError::Offsets))
+        );
+        assert_eq!(
+            fault(&text.replace('\n', "\r\n")),
+            Some((1, Fault::Expected("%".to_string())))
+        );
+    }
+}
