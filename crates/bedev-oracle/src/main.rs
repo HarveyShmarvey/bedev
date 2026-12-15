@@ -32,9 +32,9 @@ fn outcome(project: &Project) -> Outcome {
         Err(e) => Outcome::Unreadable(e.to_string()),
         Ok(Some(program)) => Outcome::Read {
             program,
-            new: cases::paths(&project.name).map(|planned| {
+            new: cases::case(&project.name).map(|planned| {
                 planned
-                    .map(|paths| paths.iter().flat_map(legs).collect())
+                    .map(|case| case.paths().flat_map(legs).collect())
                     .map_err(|e| e.to_string())
             }),
         },
@@ -137,6 +137,31 @@ fn all(found: &[Project]) -> bool {
     bad == 0
 }
 
+/// What checking the new pipeline's paths for a project finds.
+fn checks(name: &str) {
+    let Some(Ok(case)) = cases::case(name) else {
+        return;
+    };
+    println!(
+        "  the new paths, cut through the stock and checked against the finished part to {TOLERANCE} mm:"
+    );
+    match case.findings(TOLERANCE) {
+        Err(why) => println!("     not checked: {why}"),
+        Ok(found) => {
+            for (n, path) in found.iter().enumerate() {
+                for finding in path {
+                    println!("     path {}: {finding}", n + 1);
+                }
+            }
+            if found.iter().all(|path| path.is_empty()) {
+                println!(
+                    "     no gouge, no reposition through material, and the stock gained nothing"
+                );
+            }
+        }
+    }
+}
+
 fn one(project: &Project) -> bool {
     println!("{} (oracle/{}.cam)", project.name, project.name);
     let (program, new) = match outcome(project) {
@@ -210,6 +235,7 @@ fn one(project: &Project) -> bool {
                     "they differ: a question to look into, not a fault"
                 }
             );
+            checks(&project.name);
         }
     }
     true

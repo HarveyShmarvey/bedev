@@ -44,6 +44,12 @@ Where the old program left the tool's radius to the control (`G41`, `G42`),
 its poses are the programmed edge and not the tool's centre. The report
 says how many cuts that covers.
 
+The report on one project also cuts the new pipeline's paths through the
+stock and checks them with `bedev-verify` against the finished part, which
+for a case set up by hand is its blank less everything over its features.
+It lists any gouge deeper than 0.01 mm and any reposition that goes through
+material. The old program is not checked.
+
 ## Reading a difference
 
 A difference is a question, not a bug. The previous engine's choice may be

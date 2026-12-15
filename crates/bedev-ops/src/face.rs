@@ -92,7 +92,7 @@ pub fn face(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{endmill, leaning, round_blank, HOW};
+    use crate::tests::{endmill, findings, leaning, round_blank, HOW};
     use bedev_math::{P3, V3};
     use bedev_path::Motion;
     use bedev_stock::Blank;
@@ -204,6 +204,33 @@ mod tests {
         // Beyond where the tool went the stock still stands.
         let beside = after.top_above(flat.at([15.0, 40.0], -5.0), flat.axis());
         assert!((beside - 6.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_path_gouges_nothing_and_travels_through_no_material() {
+        let (flat, stock) = leaning_case();
+        let tool = endmill(6.0);
+        let (setup, id) = ids();
+        let path = face(&flat, &tool, &stock, &HOW, setup, id).expect("path");
+        // The part is the blank with everything above the plane gone:
+        // the region's edges are open, and the tool runs past them.
+        let blank = stock.blank().clone();
+        let part = |above: f64| {
+            let (blank, flat) = (blank.clone(), flat.clone());
+            move |p: P3| blank.distance(p).max(flat.locate(p).1 - above)
+        };
+        assert_eq!(findings(&part(0.0), &tool, &stock, &path), vec![]);
+        // Against a part a tenth of a millimetre higher it is a gouge.
+        let found = findings(&part(0.1), &tool, &stock, &path);
+        assert!(!found.is_empty());
+        for f in found {
+            match f {
+                bedev_verify::Finding::Gouge { depth, .. } => {
+                    assert!((depth - 0.1).abs() < 1e-6, "{depth}")
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

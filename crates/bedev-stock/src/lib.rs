@@ -106,7 +106,7 @@ impl Blank {
     }
 
     /// Signed distance to the blank, negative inside.
-    fn distance(&self, p: P3) -> f64 {
+    pub fn distance(&self, p: P3) -> f64 {
         let gaps: [f64; 3] = match self {
             Blank::Box { min, max } => [
                 (min.x - p.x).max(p.x - max.x),
@@ -506,6 +506,84 @@ impl Stock {
         h.max(0.0)
     }
 
+    /// Which sweep was the first to hold `p`, and so removed what was
+    /// there: the number of the cut it belongs to and of the step within
+    /// that cut's path, both from zero. `None` where no sweep holds the
+    /// point.
+    pub fn first_cut_at(&self, p: P3) -> Option<(usize, usize)> {
+        let q = to_array(p);
+        self.stamps
+            .iter()
+            .find(|s| s.intersects(q, q, s.eps) && s.distance(p) < 0.0)
+            .map(|s| (s.cut, s.step))
+    }
+
+    /// Calls `visit` for every cell whose stored value may differ between
+    /// this stock and an `earlier` one: with the cell's centre, the value
+    /// the earlier stock holds there and the value this one does. Cubes
+    /// the two stocks share are passed over, and so are cubes that are
+    /// all air in both or all material in both.
+    ///
+    /// False, with nothing visited, when the two are not of one blank at
+    /// one cell size.
+    pub fn rebuilt_since(&self, earlier: &Stock, visit: &mut dyn FnMut(P3, f32, f32)) -> bool {
+        if self.blank != earlier.blank || self.cells != earlier.cells {
+            return false;
+        }
+        self.walk_rebuilt(&earlier.root, &self.root, [0; 3], self.cells, visit);
+        true
+    }
+
+    fn walk_rebuilt(
+        &self,
+        old: &Node,
+        new: &Node,
+        min: [usize; 3],
+        cells: usize,
+        visit: &mut dyn FnMut(P3, f32, f32),
+    ) {
+        let shared = match (old, new) {
+            (Node::Air, Node::Air) | (Node::Material, Node::Material) => true,
+            (Node::Leaf(a), Node::Leaf(b)) => Arc::ptr_eq(a, b),
+            (Node::Branch(a), Node::Branch(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if shared {
+            return;
+        }
+        if let (Node::Branch(_), _) | (_, Node::Branch(_)) = (old, new) {
+            let half = cells / 2;
+            for oct in 0..8 {
+                fn child(node: &Node, oct: usize) -> &Node {
+                    match node {
+                        Node::Branch(ch) => &ch[oct],
+                        uniform => uniform,
+                    }
+                }
+                let omin = [0, 1, 2].map(|a| min[a] + if oct & (1 << a) != 0 { half } else { 0 });
+                self.walk_rebuilt(child(old, oct), child(new, oct), omin, half, visit);
+            }
+            return;
+        }
+        // Neither is divided further: each is one value throughout or a
+        // brick of this cube's cells.
+        let tau = self.tau as f32;
+        for k in 0..cells {
+            for j in 0..cells {
+                for i in 0..cells {
+                    let read = |node: &Node| match node {
+                        Node::Air => tau,
+                        Node::Material => -tau,
+                        Node::Leaf(brick) => brick[(k * 8 + j) * 8 + i],
+                        Node::Branch(_) => unreachable!("a divided cube was walked into"),
+                    };
+                    let centre = self.cell_centre(min[0] + i, min[1] + j, min[2] + k);
+                    visit(centre, read(old), read(new));
+                }
+            }
+        }
+    }
+
     /// Which sweep reaches deepest past `p`, as the number of the cut it
     /// belongs to and of the step within that cut's path, both from zero.
     /// `None` where no sweep holds the point.
@@ -766,6 +844,32 @@ mod tests {
     }
 
     #[test]
+    fn every_cell_a_cut_changed_is_visited_with_both_its_values() {
+        let before = Stock::new(block(), Some(0.5)).expect("stock");
+        let after = before.cut(&flat(3.0), &slot()).expect("cut");
+        let mut seen = std::collections::HashMap::new();
+        assert!(after.rebuilt_since(&before, &mut |p, old, new| {
+            assert_eq!((before.value(p), after.value(p)), (old, new));
+            seen.insert([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()], ());
+        }));
+        let mut changed = 0;
+        for p in cell_centres(&before) {
+            if before.value(p) != after.value(p) {
+                changed += 1;
+                assert!(seen.contains_key(&[p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]));
+            }
+        }
+        assert!(changed > 0 && seen.len() < before.cells().pow(3));
+
+        let mut none = 0;
+        assert!(after.rebuilt_since(&after.clone(), &mut |_, _, _| none += 1));
+        assert_eq!(none, 0);
+        let other = Stock::new(block(), Some(1.0)).expect("stock");
+        assert!(!after.rebuilt_since(&other, &mut |_, _, _| none += 1));
+        assert_eq!(none, 0);
+    }
+
+    #[test]
     fn the_same_cut_gives_the_same_stock() {
         let blank = Stock::new(block(), Some(0.5)).unwrap();
         let a = blank.cut(&ball(2.0), &slot()).unwrap();
@@ -829,6 +933,25 @@ mod tests {
         assert_eq!(second.cut_at(P3::new(5.0, 6.0, -2.5)), Some((0, 2)));
         assert_eq!(second.cut_at(P3::new(8.0, 9.5, -5.5)), Some((1, 1)));
         assert_eq!(second.cut_at(P3::new(1.0, 1.0, -7.0)), None);
+    }
+
+    #[test]
+    fn a_point_cut_twice_names_the_step_that_cut_it_first() {
+        let stock = Stock::new(block(), Some(0.5)).expect("stock");
+        // Down, along, and back the same way.
+        let there_and_back = path(&[
+            pose([3.0, 6.0, 2.0], V3::Z),
+            pose([3.0, 6.0, -3.0], V3::Z),
+            pose([12.0, 6.0, -3.0], V3::Z),
+            pose([3.0, 6.0, -3.0], V3::Z),
+        ]);
+        let cut = stock.cut(&flat(3.0), &there_and_back).expect("cut");
+        assert_eq!(cut.first_cut_at(P3::new(3.0, 6.0, 2.5)), Some((0, 0)));
+        assert_eq!(cut.first_cut_at(P3::new(3.0, 6.0, -2.5)), Some((0, 1)));
+        assert_eq!(cut.first_cut_at(P3::new(9.0, 6.0, -2.5)), Some((0, 2)));
+        assert_eq!(cut.first_cut_at(P3::new(9.0, 11.0, -2.5)), None);
+        let again = cut.cut(&flat(3.0), &there_and_back).expect("cut");
+        assert_eq!(again.first_cut_at(P3::new(9.0, 6.0, -2.5)), Some((0, 2)));
     }
 
     #[test]
