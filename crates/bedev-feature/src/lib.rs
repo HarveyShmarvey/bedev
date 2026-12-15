@@ -142,6 +142,46 @@ impl Flat {
             (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) >= 0.0
         })
     }
+
+    /// The signed distance from `p` to the space over the region: all
+    /// that lies inside the outline and above the plane, however high.
+    /// Negative inside that space.
+    pub fn distance_above(&self, p: P3) -> f64 {
+        let (uv, height) = self.locate(p);
+        let n = self.outline.len();
+        let mut nearest = f64::INFINITY;
+        let mut inside = false;
+        for i in 0..n {
+            let (a, b) = (self.outline[i], self.outline[(i + 1) % n]);
+            let (e, w) = ([b[0] - a[0], b[1] - a[1]], [uv[0] - a[0], uv[1] - a[1]]);
+            let len2 = e[0] * e[0] + e[1] * e[1];
+            let along = if len2 > 0.0 {
+                ((w[0] * e[0] + w[1] * e[1]) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let off = [w[0] - e[0] * along, w[1] - e[1] * along];
+            nearest = nearest.min(off[0] * off[0] + off[1] * off[1]);
+            // A line from the point along the first direction crosses
+            // this edge.
+            if (a[1] > uv[1]) != (b[1] > uv[1])
+                && uv[0] < a[0] + (uv[1] - a[1]) / (b[1] - a[1]) * e[0]
+            {
+                inside = !inside;
+            }
+        }
+        let across = if inside {
+            -nearest.sqrt()
+        } else {
+            nearest.sqrt()
+        };
+        if across <= 0.0 && height >= 0.0 {
+            across.max(-height)
+        } else {
+            let (out, under) = (across.max(0.0), (-height).max(0.0));
+            (out * out + under * under).sqrt()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -194,6 +234,33 @@ mod tests {
         assert!(!Flat::new(P3::ORIGIN, V3::X, V3::Y, l)
             .expect("flat")
             .is_convex());
+    }
+
+    #[test]
+    fn the_space_over_a_region_is_measured_from_its_walls_and_its_plane() {
+        let u = V3::new(0.6, 0.8, 0.0);
+        let v = V3::new(0.0, 0.0, 1.0);
+        let f = Flat::new(P3::new(1.0, 2.0, 3.0), u, v, square()).expect("flat");
+        let d = |uv, h| f.distance_above(f.at(uv, h));
+        assert!((d([2.0, 1.5], 5.0) + 1.5).abs() < 1e-12);
+        assert!((d([2.0, 1.5], 0.25) + 0.25).abs() < 1e-12);
+        assert!((d([0.5, 1.5], 9.0) + 0.5).abs() < 1e-12);
+        assert!((d([2.0, 1.5], -2.0) - 2.0).abs() < 1e-12);
+        assert!((d([-3.0, 1.5], 9.0) - 3.0).abs() < 1e-12);
+        assert!((d([7.0, 7.0], -12.0) - 13.0).abs() < 1e-12);
+
+        // The notch of an outline that turns inward is outside it.
+        let l = vec![
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 3.0],
+            [0.0, 3.0],
+        ];
+        let f = Flat::new(P3::ORIGIN, V3::X, V3::Y, l).expect("flat");
+        assert!((f.distance_above(P3::new(2.0, 2.0, 5.0)) - 1.0).abs() < 1e-12);
+        assert!((f.distance_above(P3::new(0.5, 2.0, 5.0)) + 0.5).abs() < 1e-12);
     }
 
     #[test]

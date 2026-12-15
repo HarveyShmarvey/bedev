@@ -219,6 +219,18 @@ pub(crate) mod tests {
         Stock::new(blank, Some(0.5)).expect("stock")
     }
 
+    /// What checking a path against a finished part finds.
+    pub(crate) fn findings(
+        part: &dyn bedev_verify::Target,
+        tool: &Tool,
+        stock: &Stock,
+        path: &bedev_path::Path,
+    ) -> Vec<bedev_verify::Finding> {
+        bedev_verify::check(part, stock, &Silhouette::of(tool), path, 0.01)
+            .expect("checked")
+            .findings
+    }
+
     #[test]
     fn choices_that_make_no_sense_are_refused() {
         let flat = Flat::new(

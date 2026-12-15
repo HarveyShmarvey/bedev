@@ -104,7 +104,7 @@ pub fn pocket(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{endmill, leaning, round_blank, HOW};
+    use crate::tests::{endmill, findings, leaning, round_blank, HOW};
     use bedev_math::{P3, V3};
     use bedev_path::Motion;
     use bedev_tool::Silhouette;
@@ -266,6 +266,18 @@ mod tests {
             } else if inside <= -0.01 {
                 assert!((top - 7.0).abs() < 1e-6, "the wall at {uv:?} stands {top}");
             }
+        }
+    }
+
+    #[test]
+    fn the_path_gouges_nothing_and_travels_through_no_material() {
+        let (flat, stock) = leaning_case();
+        for direction in [Direction::Climb, Direction::Conventional] {
+            let path = cut(&flat, &stock, direction);
+            // The part is the blank less everything over the floor.
+            let blank = stock.blank().clone();
+            let part = |p: P3| blank.distance(p).max(-flat.distance_above(p));
+            assert_eq!(findings(&part, &endmill(6.0), &stock, &path), vec![]);
         }
     }
 

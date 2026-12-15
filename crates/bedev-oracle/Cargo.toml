@@ -12,3 +12,4 @@ bedev-feature = { path = "../bedev-feature" }
 bedev-tool = { path = "../bedev-tool" }
 bedev-stock = { path = "../bedev-stock" }
 bedev-ops = { path = "../bedev-ops" }
+bedev-verify = { path = "../bedev-verify" }
