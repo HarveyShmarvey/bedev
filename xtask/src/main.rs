@@ -32,6 +32,8 @@ usage: cargo xtask <command>
   oracle [name]         report what the previous engine did on every project
                         in oracle/, or on one, and how the new pipeline
                         compares. Differences are reported, never failed on.
+  oracle name --gcode   print the program the new pipeline writes for one
+                        project
 
 R defaults to origin/main. Changes are measured from the merge base with R
 and include uncommitted and untracked files.";

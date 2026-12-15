@@ -160,6 +160,13 @@ fn checks(name: &str) {
             }
         }
     }
+    match case.program() {
+        Err(why) => println!("  the new program: not written: {why}"),
+        Ok(text) => println!(
+            "  the new program: {} lines, read back to the poses it was written from. `cargo xtask oracle {name} --gcode` prints it",
+            text.lines().count()
+        ),
+    }
 }
 
 fn one(project: &Project) -> bool {
@@ -241,6 +248,27 @@ fn one(project: &Project) -> bool {
     true
 }
 
+/// Prints the program the new pipeline writes for a project, and nothing
+/// else.
+fn gcode(name: &str) -> ExitCode {
+    let name = name.strip_suffix(".cam").unwrap_or(name);
+    let written = match cases::case(name) {
+        None => Err(format!("nothing plans a path for `{name}` yet")),
+        Some(Err(why)) => Err(format!("the new pipeline refused `{name}`: {why}")),
+        Some(Ok(case)) => case.program().map_err(|why| why.to_string()),
+    };
+    match written {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("oracle: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let found = match projects(Path::new(ROOT)) {
@@ -264,8 +292,9 @@ fn main() -> ExitCode {
                 }
             }
         }
+        [name, flag] if flag == "--gcode" => return gcode(name),
         _ => {
-            eprintln!("usage: cargo xtask oracle [name]");
+            eprintln!("usage: cargo xtask oracle [name [--gcode]]");
             return ExitCode::from(2);
         }
     };

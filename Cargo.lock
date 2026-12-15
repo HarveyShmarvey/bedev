@@ -78,6 +78,7 @@ name = "bedev-oracle"
 version = "0.1.0"
 dependencies = [
  "bedev-feature",
+ "bedev-machine",
  "bedev-math",
  "bedev-ops",
  "bedev-path",
