@@ -1,1 +1,341 @@
-//! Project text files: read, write, validate.
+//! Project text files: what a `.part` file says, read into values.
+//!
+//! A project says what the stock is, which tools there are, what surfaces
+//! the part has and which paths cut which surfaces. A surface is drawn in
+//! the file: a frame to draw in, a curve drawn in the frame, and the
+//! surface the curve bounds. Every choice a path is cut with is written
+//! on its own `run` line, and nothing has a default.
+//!
+//! Only what something can plan is read. Every other word is refused with
+//! the line it stands on.
+
+mod read;
+#[cfg(test)]
+mod tests;
+mod text;
+
+use std::fmt;
+
+use bedev_feature::{Flat, FlatError};
+use bedev_machine::{emit, EmitError, Machine};
+use bedev_math::P3;
+use bedev_ops::{face, pocket, Cutting, Direction, OpsError};
+use bedev_path::{Path, SetupId, ToolId};
+use bedev_stock::{Blank, Stock, StockError};
+use bedev_tool::{Silhouette, Tool, ToolError};
+
+/// A tool a project declares.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedTool {
+    /// The name the file gives it: `T` and its number.
+    pub name: String,
+    pub id: ToolId,
+    pub tool: Tool,
+}
+
+/// How the part is held for a group of paths. Its frame is the frame the
+/// project's surfaces are drawn in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Setup {
+    pub name: String,
+    /// The machine's word for the work offset the setup is at.
+    pub offset: String,
+    /// Where the setup's origin sits in the machine's frame, with every
+    /// joint at nothing.
+    pub sits: P3,
+}
+
+/// A surface of the part. The tool that cuts it is on the side its
+/// normal points to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Surface {
+    pub name: String,
+    /// The flat inside a loop.
+    pub region: Flat,
+}
+
+/// What a run cuts, and how its path is planned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Cut {
+    /// A surface cut down to, its edges open.
+    Face {
+        /// Which of the project's surfaces.
+        on: usize,
+    },
+    /// A surface cut down to, its edges walls.
+    Pocket {
+        /// Which of the project's surfaces.
+        floor: usize,
+        direction: Direction,
+    },
+}
+
+/// One path a project asks for, with every choice it is cut with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    /// The line the run begins on, from one.
+    pub line: usize,
+    /// Which of the project's setups.
+    pub setup: usize,
+    /// Which of the project's tools.
+    pub tool: usize,
+    pub cut: Cut,
+    pub how: Cutting,
+    /// The spindle's speed, in turns a minute.
+    pub spindle: f64,
+    pub coolant: bool,
+}
+
+/// A project, as its text says it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Project {
+    /// The file the project names for its machine, if it names one.
+    /// Nothing opens it yet.
+    pub machine: Option<String>,
+    /// The blank the stock starts as.
+    pub stock: Blank,
+    pub tools: Vec<NamedTool>,
+    pub setups: Vec<Setup>,
+    pub surfaces: Vec<Surface>,
+    /// The runs, in the order they are cut.
+    pub runs: Vec<Run>,
+}
+
+/// Why a project's text could not be read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectError {
+    /// The line, from one.
+    pub line: usize,
+    pub fault: Fault,
+}
+
+/// What is wrong on a line.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fault {
+    /// A bracket is not closed, closes twice, or has something after it.
+    Bracket,
+    /// The line begins with a word that begins no line of a project.
+    Line(String),
+    /// The statement is not written the way its kind is. Holds the way.
+    Written(&'static str),
+    /// A word a project may hold that nothing reads yet.
+    NotRead(String),
+    /// A field, or a line a project has one of, is given twice.
+    Twice(String),
+    /// A field the statement must have is absent.
+    Missing(&'static str),
+    /// A field's value is not what the field holds.
+    Value(&'static str),
+    /// A field the statement does not have.
+    Field(String),
+    /// A row where the statement has none, or one that is not its
+    /// numbers.
+    Row(String),
+    /// A name is given to two things of one kind.
+    Named(String),
+    /// A statement names something the project has not declared above it.
+    NoSuch { what: &'static str, name: String },
+    /// The project ends without this line, which every project has.
+    Lacks(&'static str),
+    /// A tool's name is not `T` and a number.
+    ToolName(String),
+    /// A tool's numbers do not describe one possible tool.
+    Tool(ToolError),
+    /// A frame's normal or direction has no length, or the direction is
+    /// not square to the normal.
+    Frame,
+    /// A loop does not bound a flat region.
+    Region(FlatError),
+    /// The stock's numbers do not describe a blank.
+    Stock(StockError),
+}
+
+impl fmt::Display for ProjectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: ", self.line)?;
+        match &self.fault {
+            Fault::Bracket => write!(
+                f,
+                "a bracket must open once, close once and end its statement"
+            ),
+            Fault::Line(word) => write!(f, "no line of a project begins with `{word}`"),
+            Fault::Written(way) => write!(f, "this is written `{way}`"),
+            Fault::NotRead(word) => write!(f, "`{word}` is not read yet"),
+            Fault::Twice(name) => write!(f, "`{name}` is given twice"),
+            Fault::Missing(name) => write!(f, "`{name}` is not given"),
+            Fault::Value(name) => write!(f, "the value of `{name}` is not what it holds"),
+            Fault::Field(name) => write!(f, "there is no `{name}` here"),
+            Fault::Row(row) => write!(f, "`{row}` is not a row of numbers that belongs here"),
+            Fault::Named(name) => write!(f, "the name `{name}` is already taken"),
+            Fault::NoSuch { what, name } => {
+                write!(f, "no {what} named `{name}` is declared above")
+            }
+            Fault::Lacks(word) => write!(f, "the project has no `{word}` line"),
+            Fault::ToolName(name) => {
+                write!(f, "a tool is named `T` and its number, not `{name}`")
+            }
+            Fault::Tool(e) => write!(f, "{e}"),
+            Fault::Frame => write!(
+                f,
+                "a frame needs a normal and a direction square to it, both with length"
+            ),
+            Fault::Region(e) => write!(f, "{e}"),
+            Fault::Stock(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ProjectError {}
+
+/// Why a project's paths could not be planned.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanError {
+    /// The line of the run that failed, from one. Nothing for the stock.
+    pub line: usize,
+    pub why: Why,
+}
+
+/// What stopped a plan.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Why {
+    /// The stock could not be made, or a path could not be cut through
+    /// it.
+    Stock(StockError),
+    /// The run's path could not be planned.
+    Plan(OpsError),
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: ", self.line)?;
+        match &self.why {
+            Why::Stock(e) => write!(f, "{e}"),
+            Why::Plan(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+/// Why a project's paths were not written as a program.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProgramError {
+    /// There is not one path for each run.
+    Paths {
+        runs: usize,
+        paths: usize,
+    },
+    /// The setup of the run on this line is at a work offset the machine
+    /// does not list.
+    Offset {
+        line: usize,
+        word: String,
+    },
+    Emit(EmitError),
+}
+
+impl fmt::Display for ProgramError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProgramError::Paths { runs, paths } => {
+                write!(f, "there are {paths} paths for {runs} runs")
+            }
+            ProgramError::Offset { line, word } => {
+                write!(f, "line {line}: the machine lists no work offset `{word}`")
+            }
+            ProgramError::Emit(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ProgramError {}
+
+impl Project {
+    /// Reads a project's text.
+    pub fn read(text: &str) -> Result<Project, ProjectError> {
+        read::project(text)
+    }
+
+    /// The stock before any path.
+    pub fn stock(&self) -> Result<Stock, StockError> {
+        Stock::new(self.stock.clone(), None)
+    }
+
+    /// Plans every run's path, in order, one for each run. Each is
+    /// planned against the stock the runs before it left.
+    pub fn plan(&self) -> Result<Vec<Path>, PlanError> {
+        let fail = |line: usize, why: Why| PlanError { line, why };
+        let mut stock = self.stock().map_err(|e| fail(0, Why::Stock(e)))?;
+        let mut paths = Vec::with_capacity(self.runs.len());
+        for run in &self.runs {
+            let named = &self.tools[run.tool];
+            let setup = SetupId(run.setup as u32);
+            let planned = match run.cut {
+                Cut::Face { on } => face(
+                    &self.surfaces[on].region,
+                    &named.tool,
+                    &stock,
+                    &run.how,
+                    setup,
+                    named.id,
+                ),
+                Cut::Pocket { floor, direction } => pocket(
+                    &self.surfaces[floor].region,
+                    &named.tool,
+                    &stock,
+                    &run.how,
+                    direction,
+                    setup,
+                    named.id,
+                ),
+            };
+            let path = planned.map_err(|e| fail(run.line, Why::Plan(e)))?;
+            stock = stock
+                .cut(&Silhouette::of(&named.tool), &path)
+                .map_err(|e| fail(run.line, Why::Stock(e)))?;
+            paths.push(path);
+        }
+        Ok(paths)
+    }
+
+    /// The signed distance from a point to the finished part, negative
+    /// inside it: the blank less everything on the tool's side of each
+    /// surface.
+    pub fn finished(&self, p: P3) -> f64 {
+        self.surfaces.iter().fold(self.stock.distance(p), |d, s| {
+            d.max(-s.region.distance_above(p))
+        })
+    }
+
+    /// Writes the runs' paths, as [`Project::plan`] gives them, as a
+    /// program for a machine.
+    pub fn program(&self, machine: &Machine, paths: &[Path]) -> Result<String, ProgramError> {
+        if paths.len() != self.runs.len() {
+            return Err(ProgramError::Paths {
+                runs: self.runs.len(),
+                paths: paths.len(),
+            });
+        }
+        let mut runs = Vec::with_capacity(paths.len());
+        for (run, path) in self.runs.iter().zip(paths) {
+            let setup = &self.setups[run.setup];
+            let offset = machine
+                .words
+                .offsets
+                .iter()
+                .position(|word| *word == setup.offset)
+                .ok_or_else(|| ProgramError::Offset {
+                    line: run.line,
+                    word: setup.offset.clone(),
+                })?;
+            runs.push(bedev_machine::Run {
+                path,
+                speed: run.spindle,
+                coolant: run.coolant,
+                offset,
+                origin: setup.sits,
+            });
+        }
+        emit(machine, &runs).map_err(ProgramError::Emit)
+    }
+}

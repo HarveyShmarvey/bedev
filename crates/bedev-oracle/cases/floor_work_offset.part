@@ -1,0 +1,20 @@
+# floor_work_offset: a 10 mm end mill takes half a millimetre off the top
+# of a 60 by 60 block.
+units mm
+
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+
+setup Top(offset=G55, sits=0 0 0)
+
+frame Level(origin=0 0 -0.5, normal=0 0 1, u=1 0 0)
+curve Edge Loop(frame=Level
+    0 0
+    60 0
+    60 60
+    0 60
+)
+surface Deck Region(loop=Edge)
+
+run Face(setup=Top, tool=T1, on=Deck, stepover=6.0,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

@@ -77,12 +77,10 @@ dependencies = [
 name = "bedev-oracle"
 version = "0.1.0"
 dependencies = [
- "bedev-feature",
  "bedev-machine",
  "bedev-math",
- "bedev-ops",
  "bedev-path",
- "bedev-stock",
+ "bedev-project",
  "bedev-tool",
  "bedev-verify",
 ]
@@ -104,6 +102,7 @@ dependencies = [
  "bedev-math",
  "bedev-ops",
  "bedev-path",
+ "bedev-stock",
  "bedev-tool",
 ]
 

@@ -29,9 +29,10 @@ cargo xtask oracle floor_work_offset --gcode   # the program the new pipeline wr
 
 For each project it reads the old program into poses, takes the new
 pipeline's paths for the same project when there are any, and compares
-where the two cut. Nothing reads a project's text yet, so the projects the
-new pipeline is compared on are set up by hand in
-`crates/bedev-oracle/src/cases.rs`.
+where the two cut. Nothing reads the previous engine's project text. A
+project the new pipeline is compared on is written again by hand in this
+repo's own format, as `crates/bedev-oracle/cases/<name>.part`, when
+something can plan it.
 
 - Arcs in the old program are read as chords within 0.001 mm.
 - Each side's cuts are sampled every 1 mm and at both ends of every move,
@@ -47,7 +48,7 @@ says how many cuts that covers.
 
 The report on one project also cuts the new pipeline's paths through the
 stock and checks them with `bedev-verify` against the finished part, which
-for a case set up by hand is its blank less everything over its features.
+is the blank less everything on the tool's side of the project's surfaces.
 It lists any gouge deeper than 0.01 mm and any reposition that goes through
 material. The old program is not checked.
 

@@ -11,5 +11,6 @@ bedev-geom = { path = "../bedev-geom" }
 bedev-tool = { path = "../bedev-tool" }
 bedev-path = { path = "../bedev-path" }
 bedev-feature = { path = "../bedev-feature" }
+bedev-stock = { path = "../bedev-stock" }
 bedev-ops = { path = "../bedev-ops" }
 bedev-machine = { path = "../bedev-machine" }
