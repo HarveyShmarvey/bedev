@@ -59,7 +59,8 @@ to one side: it may depend on any core crate and nothing depends on it.
 
 ## Project text
 
-A project is a `.part` file. `docs/PART.md` says what one holds.
+A project is a `.part` file. `docs/PART.md` says what one holds. It names
+its machine's `.machine` file, which `docs/MACHINE.md` describes.
 
 ## Testing
 

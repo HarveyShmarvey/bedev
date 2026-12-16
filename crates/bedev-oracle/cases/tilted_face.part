@@ -6,6 +6,7 @@
 # top, which is 4 root 3 across. The block's top is 80 mm above the line
 # the table turns about, and the block lies evenly either side of it.
 units mm
+machine "tilting_mill.machine"
 
 stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
 tool T1 Endmill(dia=10.0)

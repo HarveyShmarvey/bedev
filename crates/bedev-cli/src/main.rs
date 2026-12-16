@@ -1,6 +1,9 @@
 //! The `bedev` binary. Run it as `cargo bedev <command>`.
 
+use std::path::Path;
 use std::process::ExitCode;
+
+use bedev_project::Project;
 
 const COMMANDS: &[(&str, &str)] = &[
     ("import", "STEP file -> geometry"),
@@ -9,10 +12,44 @@ const COMMANDS: &[(&str, &str)] = &[
     ("verify", "check gouges, leftover, collisions, engagement"),
     (
         "emit",
-        "paths + machine -> G-code, checked by reading it back",
+        "a project and its machine -> G-code, checked by reading it back",
     ),
     ("ui", "open the window"),
 ];
+
+/// How deep a gouge or a reposition through material must be to be
+/// warned of, in millimetres.
+const TOLERANCE: f64 = 0.01;
+
+/// Reads a project and the machine it names, plans and checks every run,
+/// and gives the program with what the check found.
+fn emit(path: &Path) -> Result<(String, Vec<String>), String> {
+    let at = path.display();
+    let read =
+        |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    let project = Project::read(&read(path)?).map_err(|e| format!("{at}: {e}"))?;
+    let Some(name) = &project.machine else {
+        return Err(format!("{at}: the project has no `machine` line"));
+    };
+    // The machine's file is looked for beside the project's.
+    let beside = path.with_file_name(name);
+    let machine = bedev_project::machine(&read(&beside)?)
+        .map_err(|e| format!("{}: {e}", beside.display()))?;
+    let planned = project.plan().map_err(|e| format!("{at}: {e}"))?;
+    let found = project
+        .check(&planned, TOLERANCE)
+        .map_err(|e| format!("{at}: {e}"))?;
+    let mut warnings = Vec::new();
+    for (run, findings) in project.runs.iter().zip(&found) {
+        for finding in findings {
+            warnings.push(format!("{at}: line {}: {finding}", run.line));
+        }
+    }
+    let program = project
+        .program(&machine, &planned)
+        .map_err(|e| format!("{at}: {e}"))?;
+    Ok((program, warnings))
+}
 
 fn main() -> ExitCode {
     let arg = std::env::args().nth(1);
@@ -23,6 +60,25 @@ fn main() -> ExitCode {
                 println!("  {name:<10} {what}");
             }
             ExitCode::SUCCESS
+        }
+        Some("emit") => {
+            let Some(path) = std::env::args().nth(2) else {
+                eprintln!("usage: cargo bedev emit <file.part>");
+                return ExitCode::from(2);
+            };
+            match emit(Path::new(&path)) {
+                Ok((program, warnings)) => {
+                    for warning in warnings {
+                        eprintln!("warning: {warning}");
+                    }
+                    print!("{program}");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("bedev emit: {why}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Some(cmd) if COMMANDS.iter().any(|(n, _)| *n == cmd) => {
             eprintln!("bedev {cmd}: not built yet");

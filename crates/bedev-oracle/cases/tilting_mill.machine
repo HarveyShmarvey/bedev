@@ -1,0 +1,36 @@
+# The same mill as `mill.machine` with a table that turns the part about a
+# line along its first slide. Where the line is and how far the table
+# turns are stand-ins.
+units mm
+
+spindle 0 0 1
+
+joint X Linear(carries=tool, direction=1 0 0, min=0, max=500)
+joint Y Linear(carries=tool, direction=0 1 0, min=0, max=400)
+joint Z Linear(carries=tool, direction=0 0 1, min=-400, max=0)
+joint A Rotary(carries=part, axis=1 0 0, through=0 200 -300, min=-120, max=120)
+
+decimals 3
+rapid G00
+feed G01
+feed_rate F
+offsets G54 G55 G56 G57 G58 G59
+
+start "%"
+start "G21"
+start "G90 G17"
+
+ready "G53 G00 Z0"
+ready "M06 T{tool}"
+ready "{offset}"
+ready "M03 S{speed}"
+ready "G43 H{tool}"
+
+coolant "M08"
+
+stop "M09"
+stop "M05"
+stop "G53 G00 Z0"
+
+end "M30"
+end "%"
