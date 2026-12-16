@@ -8,7 +8,7 @@ use bedev_stock::{Blank, Stock};
 use bedev_tool::{Kind, Tool};
 
 use crate::text::{numbers, statements, Body, Statement};
-use crate::{Cut, Fault, NamedTool, Project, ProjectError, Run, Setup, Surface};
+use crate::{Cut, Fault, Line, NamedTool, Placed, Project, ProjectError, Run, Setup, Surface};
 
 /// How far a frame's direction may be from square to its normal, as the
 /// cosine of the angle between them.
@@ -383,21 +383,60 @@ impl Reading {
     }
 }
 
+/// The kind of line a statement's first word makes it.
+fn kind(word: &str) -> Option<Line> {
+    Some(match word {
+        "units" => Line::Units,
+        "machine" => Line::Machine,
+        "stock" => Line::Stock,
+        "tool" => Line::Tool,
+        "setup" => Line::Setup,
+        "frame" => Line::Frame,
+        "curve" => Line::Curve,
+        "surface" => Line::Surface,
+        "run" => Line::Run,
+        _ => return None,
+    })
+}
+
 /// Reads a project's text.
 pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
+    let mut found = Vec::new();
+    let mut placed = Vec::new();
+    for s in statements(text)? {
+        let Some(kind) = kind(&s.word) else {
+            return fail(s.line, Fault::Line(s.word));
+        };
+        // A statement that is named has its name before its kind word,
+        // or alone.
+        let name = match kind {
+            Line::Units | Line::Machine | Line::Stock | Line::Run => None,
+            _ => s.rest.split_whitespace().next().map(str::to_string),
+        };
+        placed.push(Placed {
+            line: kind,
+            name,
+            first: s.line,
+            last: s.last,
+        });
+        found.push((kind, s));
+    }
+    // A name may be used above the statement that declares it, so what
+    // is named is read before what names it. Statements of one kind stay
+    // in the order they are written.
+    found.sort_by_key(|(kind, _)| *kind);
     let mut reading = Reading::default();
-    for mut s in statements(text)? {
-        match s.word.as_str() {
-            "units" => reading.units(&s)?,
-            "machine" => reading.machine(&s)?,
-            "stock" => reading.stock(&mut s)?,
-            "tool" => reading.tool(&mut s)?,
-            "setup" => reading.setup(&mut s)?,
-            "frame" => reading.frame(&mut s)?,
-            "curve" => reading.curve(&mut s)?,
-            "surface" => reading.surface(&mut s)?,
-            "run" => reading.run(&mut s)?,
-            other => return fail(s.line, Fault::Line(other.to_string())),
+    for (kind, mut s) in found {
+        match kind {
+            Line::Units => reading.units(&s)?,
+            Line::Machine => reading.machine(&s)?,
+            Line::Stock => reading.stock(&mut s)?,
+            Line::Tool => reading.tool(&mut s)?,
+            Line::Setup => reading.setup(&mut s)?,
+            Line::Frame => reading.frame(&mut s)?,
+            Line::Curve => reading.curve(&mut s)?,
+            Line::Surface => reading.surface(&mut s)?,
+            Line::Run => reading.run(&mut s)?,
         }
     }
     let end = text.lines().count().max(1);
@@ -414,5 +453,6 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
         setups: reading.setups,
         surfaces: reading.surfaces,
         runs: reading.runs,
+        statements: placed,
     })
 }

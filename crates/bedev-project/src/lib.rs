@@ -23,6 +23,7 @@ use bedev_ops::{face, pocket, Cutting, Direction, OpsError};
 use bedev_path::{Path, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_tool::{Silhouette, Tool, ToolError};
+use bedev_verify::{check_cut, Finding, VerifyError};
 
 /// A tool a project declares.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +100,42 @@ pub struct Project {
     pub surfaces: Vec<Surface>,
     /// The runs, in the order they are cut.
     pub runs: Vec<Run>,
+    /// Every statement of the text and the lines it stands on, in the
+    /// order they are written.
+    pub statements: Vec<Placed>,
+}
+
+/// The kinds of statement a project holds, in the order they are read:
+/// each kind names only things of the kinds before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Line {
+    Units,
+    Machine,
+    Stock,
+    Tool,
+    Setup,
+    Frame,
+    Curve,
+    Surface,
+    Run,
+}
+
+/// Where one statement stands in a project's text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub line: Line,
+    /// The name the statement declares, if its kind declares one.
+    pub name: Option<String>,
+    /// The first and last lines it stands on, from one.
+    pub first: usize,
+    pub last: usize,
+}
+
+/// One run's path, and the stock once it has been cut.
+#[derive(Debug, Clone)]
+pub struct Planned {
+    pub path: Path,
+    pub after: Stock,
 }
 
 /// Why a project's text could not be read.
@@ -133,7 +170,7 @@ pub enum Fault {
     Row(String),
     /// A name is given to two things of one kind.
     Named(String),
-    /// A statement names something the project has not declared above it.
+    /// A statement names something the project does not declare.
     NoSuch { what: &'static str, name: String },
     /// The project ends without this line, which every project has.
     Lacks(&'static str),
@@ -168,7 +205,7 @@ impl fmt::Display for ProjectError {
             Fault::Row(row) => write!(f, "`{row}` is not a row of numbers that belongs here"),
             Fault::Named(name) => write!(f, "the name `{name}` is already taken"),
             Fault::NoSuch { what, name } => {
-                write!(f, "no {what} named `{name}` is declared above")
+                write!(f, "no {what} named `{name}` is declared")
             }
             Fault::Lacks(word) => write!(f, "the project has no `{word}` line"),
             Fault::ToolName(name) => {
@@ -263,14 +300,26 @@ impl Project {
 
     /// Plans every run's path, in order, one for each run. Each is
     /// planned against the stock the runs before it left.
-    pub fn plan(&self) -> Result<Vec<Path>, PlanError> {
+    pub fn plan(&self) -> Result<Vec<Planned>, PlanError> {
+        self.plan_from(Vec::new())
+    }
+
+    /// Plans the runs that come after the ones already planned. `kept`
+    /// is what [`Project::plan`] gave for the first runs of a project
+    /// whose stock and first runs are still what they were; the runs
+    /// after them are planned from the stock the last of them left.
+    pub fn plan_from(&self, mut kept: Vec<Planned>) -> Result<Vec<Planned>, PlanError> {
         let fail = |line: usize, why: Why| PlanError { line, why };
-        let mut stock = self.stock().map_err(|e| fail(0, Why::Stock(e)))?;
-        let mut paths = Vec::with_capacity(self.runs.len());
-        for run in &self.runs {
+        kept.truncate(self.runs.len());
+        let mut stock = match kept.last() {
+            Some(last) => last.after.clone(),
+            None => self.stock().map_err(|e| fail(0, Why::Stock(e)))?,
+        };
+        let mut planned = kept;
+        for run in &self.runs[planned.len()..] {
             let named = &self.tools[run.tool];
             let setup = SetupId(run.setup as u32);
-            let planned = match run.cut {
+            let made = match run.cut {
                 Cut::Face { on } => face(
                     &self.surfaces[on].region,
                     &named.tool,
@@ -289,13 +338,38 @@ impl Project {
                     named.id,
                 ),
             };
-            let path = planned.map_err(|e| fail(run.line, Why::Plan(e)))?;
+            let path = made.map_err(|e| fail(run.line, Why::Plan(e)))?;
             stock = stock
                 .cut(&Silhouette::of(&named.tool), &path)
                 .map_err(|e| fail(run.line, Why::Stock(e)))?;
-            paths.push(path);
+            planned.push(Planned {
+                path,
+                after: stock.clone(),
+            });
         }
-        Ok(paths)
+        Ok(planned)
+    }
+
+    /// What checking each run's path finds, one list for each run:
+    /// material the finished part keeps that was cut, a reposition
+    /// through material, and stock that gained material. Nothing
+    /// shallower than `tolerance`, in millimetres, is reported.
+    pub fn check(
+        &self,
+        planned: &[Planned],
+        tolerance: f64,
+    ) -> Result<Vec<Vec<Finding>>, VerifyError> {
+        let part = |p: P3| self.finished(p);
+        let mut before = self.stock().map_err(VerifyError::Stock)?;
+        let mut found = Vec::with_capacity(planned.len());
+        for (run, cut) in self.runs.iter().zip(planned) {
+            let tool = Silhouette::of(&self.tools[run.tool].tool);
+            found.push(check_cut(
+                &part, &before, &cut.after, &tool, &cut.path, tolerance,
+            )?);
+            before = cut.after.clone();
+        }
+        Ok(found)
     }
 
     /// The signed distance from a point to the finished part, negative
@@ -309,15 +383,16 @@ impl Project {
 
     /// Writes the runs' paths, as [`Project::plan`] gives them, as a
     /// program for a machine.
-    pub fn program(&self, machine: &Machine, paths: &[Path]) -> Result<String, ProgramError> {
-        if paths.len() != self.runs.len() {
+    pub fn program(&self, machine: &Machine, planned: &[Planned]) -> Result<String, ProgramError> {
+        if planned.len() != self.runs.len() {
             return Err(ProgramError::Paths {
                 runs: self.runs.len(),
-                paths: paths.len(),
+                paths: planned.len(),
             });
         }
-        let mut runs = Vec::with_capacity(paths.len());
-        for (run, path) in self.runs.iter().zip(paths) {
+        let mut runs = Vec::with_capacity(planned.len());
+        for (run, cut) in self.runs.iter().zip(planned) {
+            let path = &cut.path;
             let setup = &self.setups[run.setup];
             let offset = machine
                 .words
