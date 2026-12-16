@@ -248,6 +248,8 @@ dependencies = [
  "bedev-tool",
  "bedev-verify",
  "iced",
+ "iced_wgpu",
+ "iced_winit",
  "windows-sys 0.61.2",
 ]
 
