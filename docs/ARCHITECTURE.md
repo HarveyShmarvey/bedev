@@ -13,9 +13,9 @@ Each stage is a pure function of the stages before it.
 | Stage | Crate | In | Out |
 |---|---|---|---|
 | Import | `bedev-import` (+ `sidecar/`) | STEP file | exact surfaces, face graph |
-| Propose | `bedev-feature` | surfaces | features, and proposals for them with evidence |
+| Surfaces | `bedev-project`, `bedev-feature` | project text | the part's surfaces, each with the side the tool is on |
 | Tool | `bedev-tool` | tool text | revolved profile, flutes, limits |
-| Plan | `bedev-ops` | feature, tool, parameters, stock | `Path` |
+| Plan | `bedev-ops` | surface, tool, the run's choices, stock | `Path` |
 | Simulate | `bedev-stock` | stock, tool, `Path` | new stock |
 | Verify | `bedev-verify` | target, stock, tool, `Path` | findings |
 | Emit | `bedev-machine` | `Path`, machine data | G-code, read back and compared |
@@ -39,7 +39,7 @@ to one side: it may depend on any core crate and nothing depends on it.
   point and a tool axis, in a setup frame. Three-axis work is the case where
   the axis never changes. G-code is an output, never an intermediate form.
 - **No Z level.** Depth is distance along the tool axis. It comes from the
-  feature surface and the incoming stock, plus at most one named offset,
+  surface being cut and the incoming stock, plus at most one named offset,
   stock to leave.
 - **Engagement is reported, not entered.** A finishing pass has the radial
   engagement the earlier passes left it. Verify computes it and compares it
@@ -56,6 +56,10 @@ to one side: it may depend on any core crate and nothing depends on it.
   the terminal does.
 - **Output is deterministic.** The same inputs give the same bytes on
   Windows and Linux.
+
+## Project text
+
+A project is a `.part` file. `docs/PART.md` says what one holds.
 
 ## Testing
 
@@ -80,7 +84,11 @@ Seeded here. The transplant brings over the old glossary, pruned.
 | Contact | Which part of the tool meets the surface: tip, face or flank. |
 | Reposition | A move that does not cut. |
 | Stock to leave | Material deliberately left on a surface for a later path. |
-| Proposal | A feature the app suggests. It becomes a feature when accepted. |
+| Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |
+| Frame | A plane to draw in: a point, the normal a tool stands along, and one direction across. |
+| Loop | A closed curve with straight sides, drawn in a frame. |
+| Region | The flat surface inside a loop. |
+| Run | One path a project asks for, with every choice it is cut with. |
 | Spindle swap | Putting a different tool in the spindle during a program. |
 | Tool replacement | Retiring a worn tool for a fresh one of the same kind. |
 | Tool substitution | Using a different tool definition for the same job. |

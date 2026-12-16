@@ -3,8 +3,8 @@
 use std::process::ExitCode;
 
 const COMMANDS: &[(&str, &str)] = &[
-    ("import", "STEP file -> geometry and feature proposals"),
-    ("plan", "features, tools and operations -> paths"),
+    ("import", "STEP file -> geometry"),
+    ("plan", "surfaces, tools and runs -> paths"),
     ("simulate", "paths -> material state"),
     ("verify", "check gouges, leftover, collisions, engagement"),
     (

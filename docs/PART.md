@@ -1,0 +1,73 @@
+# The `.part` file
+
+A project is one text file. It says what the stock is, which tools there
+are, what surfaces the part has, and which paths cut which surfaces.
+`bedev_project::Project::read` reads it.
+
+Nothing has a default. A number that is needed and not written is an
+error, with the line it is missing from. A word the format has but nothing
+reads yet is refused by name.
+
+## An example
+
+```
+# A pocket 5 deep in a block.
+units mm
+
+stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deep(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    20 20
+    80 20
+    80 80
+    20 80
+)
+surface Floor Region(loop=Rim)
+
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
+           feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+```
+
+## How it is written
+
+- A statement is a line, or a line with a bracket that runs on until the
+  bracket closes.
+- Inside a bracket, fields are `name=value`, with commas or line ends
+  between them. A row is a line of numbers with no `=`.
+- `#` begins a comment that runs to the end of the line.
+- Lengths are millimetres. Feeds are millimetres a minute. The spindle's
+  speed is turns a minute.
+- A name is declared before it is used.
+
+## The lines
+
+| Line | Says |
+|---|---|
+| `units mm` | The units. Once, and only `mm` is read. |
+| `machine "file"` | The machine's data file. Kept, and not opened yet. |
+| `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
+| `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. |
+| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. One setup is read. |
+| `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
+| `curve Name Loop(frame=` then rows `u v` `)` | A closed curve with straight sides, a row for each corner, measured along the frame's two directions. |
+| `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. |
+| `run Face(setup=, tool=, on=, stepover=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a surface down to its plane, running past its edges. |
+| `run Pocket(setup=, tool=, floor=, stepover=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a surface whose edges are walls. `direction` is `climb` or `conventional`. |
+
+`lift` is how far above the stock's top the tool travels between cuts,
+along its own axis. `coolant` is `on` or `off`.
+
+## The finished part
+
+The finished part is the blank less everything on the tool's side of each
+surface. Paths are checked against it.
+
+## Not read yet
+
+`units inch`; `stock Cylinder` and `Profile`; the tools `FormTool`,
+`CornerRounder` and `ChamferMill`; a second `setup`; the curves `Arc` and
+`Spline`; the surfaces `Extrude`, `Revolve`, `Patch` and `Face`.
