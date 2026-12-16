@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use bedev_path::{Motion, Path, Pose, ToolId};
+use bedev_math::P3;
+use bedev_path::{Motion, Path, ToolId};
 
 use crate::words::{pieces, Blank, Piece};
 use crate::{Machine, MachineError, DIR_EPS};
@@ -23,13 +24,19 @@ pub struct Run<'a> {
     /// Which of the machine's work offsets the path's setup is at, the
     /// first being 0.
     pub offset: usize,
+    /// Where the origin of the path's setup is in the machine's frame,
+    /// with every joint at nothing. It tells a joint that turns where the
+    /// part lies from its line, and a machine with no such joint writes
+    /// the same program wherever it is.
+    pub origin: P3,
 }
 
 /// One move read from a program.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Move {
-    /// Where the move ends.
-    pub pose: Pose,
+    /// The value of every joint where the move ends, in the joints'
+    /// order. [`Machine::pose`] gives the pose they put the tool at.
+    pub values: Vec<f64>,
     /// The feed of a move that cuts. `None` for one that does not.
     pub feed: Option<f64>,
 }
@@ -148,6 +155,12 @@ pub enum EmitError {
         path: usize,
         step: usize,
     },
+    /// A step stands along another axis than the path's first. A joint
+    /// that turns is set before a path and held through it.
+    Turns {
+        path: usize,
+        step: usize,
+    },
     /// A step's feed is not a positive speed.
     Feed {
         path: usize,
@@ -200,6 +213,10 @@ impl fmt::Display for EmitError {
             EmitError::Axis { path, step } => write!(
                 f,
                 "path {path}, step {step}: the machine cannot hold the tool along this axis"
+            ),
+            EmitError::Turns { path, step } => write!(
+                f,
+                "path {path}, step {step}: the tool's axis turns within the path, and moving while turning is not written yet"
             ),
             EmitError::Feed { path, step } => {
                 write!(
@@ -298,9 +315,12 @@ fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Vec<Vec<f64>>>, EmitErro
             }
             values.push(
                 machine
-                    .values(&s.pose)
+                    .values(&s.pose, run.origin)
                     .ok_or(EmitError::Axis { path, step })?,
             );
+            if (s.pose.axis - steps[0].pose.axis).length() > DIR_EPS {
+                return Err(EmitError::Turns { path, step });
+            }
         }
         all.push(values);
     }
@@ -330,6 +350,7 @@ fn check_travel(machine: &Machine, values: &[Vec<Vec<f64>>]) -> Result<(), EmitE
 fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> String {
     let words = &machine.words;
     let along = machine.along_spindle();
+    let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
     let mut out = String::new();
     let mut line = |text: &str| {
         out.push_str(text);
@@ -356,11 +377,17 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> String {
                 line(text);
             }
         }
-        // The tool comes from wherever it was taken clear to. It goes
-        // across first and along the spindle after, so that it comes down
+        // The tool comes from wherever it was taken clear to. The part
+        // is turned first, while the tool is clear of it. The tool then
+        // goes across and along the spindle after, so that it comes down
         // onto the first pose and not through what is beside it.
-        if along.iter().any(|a| *a) && along.iter().any(|a| !*a) {
-            let across = joints_at(&values[0], &|j| !along[j]);
+        if turns.iter().any(|t| *t) {
+            let turn = joints_at(&values[0], &|j| turns[j]);
+            line(&format!("{}{turn}", words.rapid));
+        }
+        let across = |j: usize| !along[j] && !turns[j];
+        if along.iter().any(|a| *a) && (0..along.len()).any(across) {
+            let across = joints_at(&values[0], &across);
             line(&format!("{}{across}", words.rapid));
         }
         let mut fed = String::new();
@@ -514,14 +541,11 @@ fn read_move(
     // Until every joint's value has been given the tool is on its way to
     // a pose and not yet at one.
     let values: Option<Vec<f64>> = at.iter().copied().collect();
-    Ok(values.map(|v| Move {
-        pose: machine.pose(&v),
-        feed,
-    }))
+    Ok(values.map(|values| Move { values, feed }))
 }
 
 /// Reads a program written with a machine's words back into what it
-/// says: for each tool readied, the moves made with it, as poses.
+/// says: for each tool readied, the moves made with it, as joint values.
 ///
 /// It reads what [`emit`] writes and nothing more: the table's lines in
 /// their order, and between them lines that move.
@@ -608,9 +632,6 @@ pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
 /// if it does.
 fn differs(machine: &Machine, run: &Run, section: &Section) -> Option<Differs> {
     let half = machine.words.half_step();
-    // A written number is within half a step of the one it was written
-    // from, and each joint carries its own share to the tip.
-    let reach = machine.joints.len() as f64 * half + SLACK;
     let near = |a: f64, b: f64| (a - b).abs() <= half + SLACK;
     if section.tool != run.path.tool
         || section.offset != run.offset
@@ -636,8 +657,21 @@ fn differs(machine: &Machine, run: &Run, section: &Section) -> Option<Differs> {
             }
             _ => return Some(Differs::Motion { step }),
         }
-        let by = (s.pose.tip - m.pose.tip).length();
-        if by > reach || (s.pose.axis - m.pose.axis).length() > DIR_EPS {
+        // A written number is within half a step of the one it was
+        // written from, and each joint carries its own share to the pose:
+        // as far as the pose moves when that joint alone moves half a
+        // step.
+        let read = machine.pose(&m.values, run.origin);
+        let (mut reach, mut lean) = (SLACK, DIR_EPS);
+        for j in 0..m.values.len() {
+            let mut nudged = m.values.clone();
+            nudged[j] += half;
+            let nudged = machine.pose(&nudged, run.origin);
+            reach += (nudged.tip - read.tip).length();
+            lean += (nudged.axis - read.axis).length();
+        }
+        let by = (s.pose.tip - read.tip).length();
+        if by > reach || (s.pose.axis - read.axis).length() > lean {
             return Some(Differs::Pose { step, by });
         }
     }
@@ -677,13 +711,13 @@ pub fn emit(machine: &Machine, runs: &[Run]) -> Result<String, EmitError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{lying, upright};
-    use bedev_math::{P3, V3};
+    use crate::tests::{lying, tilting, upright, SITS};
+    use bedev_math::V3;
     use bedev_path::{Contact, SetupId, Step};
 
     fn step(machine: &Machine, values: [f64; 3], feed: Option<f64>) -> Step {
         Step {
-            pose: machine.pose(&values),
+            pose: machine.pose(&values, P3::ORIGIN),
             motion: match feed {
                 None => Motion::Reposition,
                 Some(feed) => Motion::Cut {
@@ -715,6 +749,7 @@ mod tests {
             speed: 3000.0,
             coolant: true,
             offset: 1,
+            origin: P3::ORIGIN,
         }
     }
 
@@ -762,8 +797,9 @@ M30
                 );
                 assert_eq!(section.moves.len(), path.steps.len());
                 for (m, s) in section.moves.iter().zip(&path.steps) {
-                    assert!((m.pose.tip - s.pose.tip).length() < 1e-9);
-                    assert_eq!(m.pose.axis, machine.spindle);
+                    let pose = machine.pose(&m.values, P3::ORIGIN);
+                    assert!((pose.tip - s.pose.tip).length() < 1e-9);
+                    assert_eq!(pose.axis, machine.spindle);
                     assert_eq!(m.feed.is_some(), s.motion != Motion::Reposition);
                 }
             }
@@ -790,6 +826,143 @@ M30
             })
             .collect();
         assert_eq!(renamed, text(&b));
+    }
+
+    /// The same down, two cuts and up, on the part turned to an angle.
+    fn tilted(machine: &Machine, degrees: f64) -> Path {
+        let step = |x: f64, y: f64, z: f64, feed: Option<f64>| Step {
+            pose: machine.pose(&[x, y, z, degrees], SITS),
+            motion: match feed {
+                None => Motion::Reposition,
+                Some(feed) => Motion::Cut {
+                    contact: Contact::Face,
+                    feed,
+                },
+            },
+        };
+        Path {
+            setup: SetupId(0),
+            tool: ToolId(7),
+            steps: vec![
+                step(-5.0, 1.0, 5.0, None),
+                step(-5.0, 1.0, -0.5, Some(300.0)),
+                step(65.0, 1.0, -0.5, Some(800.0)),
+                step(65.0, 1.0, 5.0, None),
+            ],
+        }
+    }
+
+    fn sitting(path: &Path) -> Run<'_> {
+        Run {
+            origin: SITS,
+            ..run(path)
+        }
+    }
+
+    #[test]
+    fn the_part_is_turned_before_the_tool_comes_to_it() {
+        let machine = tilting();
+        let path = tilted(&machine, -30.0);
+        let text = emit(&machine, &[sitting(&path)]).expect("written");
+        let expected = "\
+%
+G21
+G90 G17
+G53 G00 Z0
+M06 T7
+G55
+M03 S3000.000
+G43 H7
+M08
+G00 A-30.000
+G00 X-5.000 Y1.000
+G00 X-5.000 Y1.000 Z5.000 A-30.000
+G01 X-5.000 Y1.000 Z-0.500 A-30.000 F300.000
+G01 X65.000 Y1.000 Z-0.500 A-30.000 F800.000
+G00 X65.000 Y1.000 Z5.000 A-30.000
+M09
+M05
+G53 G00 Z0
+M30
+%
+";
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_tilted_path_reads_back_to_its_poses_at_an_angle_no_number_shows_whole() {
+        let machine = tilting();
+        // A third of a degree short of 37 is written as 36.667.
+        let path = tilted(&machine, -110.0 / 3.0);
+        let text = emit(&machine, &[sitting(&path)]).expect("written");
+        assert!(text.contains("G00 A-36.667\n"), "{text}");
+        let sections = read(&machine, &text).expect("read");
+        for (m, s) in sections[0].moves.iter().zip(&path.steps) {
+            let pose = machine.pose(&m.values, SITS);
+            // A third of a thousandth of a degree, some 150 mm from the
+            // turn's line.
+            let by = (pose.tip - s.pose.tip).length();
+            assert!(by > 1e-5 && by < 2e-3, "{by}");
+            assert!((pose.axis - s.pose.axis).length() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn where_the_setup_sits_changes_the_slides_of_a_turned_part_and_no_others() {
+        let machine = tilting();
+        let moved = P3::new(100.0, -10.0, -35.0);
+        let text = |path: &Path, origin: P3| {
+            emit(
+                &machine,
+                &[Run {
+                    origin,
+                    ..run(path)
+                }],
+            )
+            .expect("written")
+        };
+        // The same poses in the setup's frame, with the setup in two
+        // places.
+        let turned = tilted(&machine, -30.0);
+        assert_ne!(text(&turned, SITS), text(&turned, moved));
+        let level = tilted(&machine, 0.0);
+        assert_eq!(text(&level, SITS), text(&level, moved));
+    }
+
+    #[test]
+    fn a_path_that_turns_the_tool_within_itself_is_refused() {
+        let machine = tilting();
+        let mut path = tilted(&machine, -30.0);
+        path.steps[2].pose.axis = tilted(&machine, -31.0).steps[2].pose.axis;
+        assert_eq!(
+            emit(&machine, &[sitting(&path)]).err(),
+            Some(EmitError::Turns { path: 0, step: 2 })
+        );
+        // Past the joint's limits there is no value to write.
+        let mut path = tilted(&machine, -30.0);
+        for step in &mut path.steps {
+            step.pose.axis = V3::new(0.0, 0.0, -1.0);
+        }
+        assert_eq!(
+            emit(&machine, &[sitting(&path)]).err(),
+            Some(EmitError::Axis { path: 0, step: 0 })
+        );
+    }
+
+    #[test]
+    fn a_turn_that_reads_back_as_another_is_caught() {
+        let machine = tilting();
+        let path = tilted(&machine, -30.0);
+        let text = emit(&machine, &[sitting(&path)]).expect("written");
+        let found = |text: &str| {
+            let sections = read(&machine, text).expect("read");
+            differs(&machine, &sitting(&path), &sections[0])
+        };
+        assert_eq!(found(&text), None);
+        assert!(matches!(
+            found(&text.replace("Z-0.500 A-30.000 F800.000", "Z-0.500 A-30.002 F800.000")),
+            Some(Differs::Pose { step: 2, .. })
+        ));
     }
 
     #[test]

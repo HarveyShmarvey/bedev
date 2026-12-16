@@ -134,6 +134,10 @@ fn all(found: &[Project]) -> bool {
     println!(
         "{compared} compared with the new pipeline, {agreed} agreeing within {TOLERANCE} mm and {TURN_TOLERANCE} degrees."
     );
+    println!(
+        "Cases of the new pipeline's own, with no old program: {}.",
+        cases::OWN.join(", ")
+    );
     bad == 0
 }
 
@@ -248,6 +252,43 @@ fn one(project: &Project) -> bool {
     true
 }
 
+/// Reports on a case that is no project of the previous engine's.
+fn own(name: &str) {
+    println!("{name} (a case of the new pipeline's own, with no old program to compare with)");
+    match cases::case(name) {
+        None => {}
+        Some(Err(why)) => println!("  the new pipeline refused it: {why}"),
+        Some(Ok(case)) => {
+            for (n, path) in case.paths().enumerate() {
+                let cuts = path
+                    .steps
+                    .iter()
+                    .filter(|s| s.motion != bedev_path::Motion::Reposition)
+                    .count();
+                match path.steps.first().filter(|_| path.has_fixed_axis()) {
+                    Some(first) => {
+                        let a = first.pose.axis;
+                        println!(
+                            "  path {}: {} steps, {cuts} cuts, the tool standing along ({}, {}, {})",
+                            n + 1,
+                            path.steps.len(),
+                            mm(a.x),
+                            mm(a.y),
+                            mm(a.z)
+                        );
+                    }
+                    None => println!(
+                        "  path {}: {} steps, {cuts} cuts, the tool turning as it goes",
+                        n + 1,
+                        path.steps.len()
+                    ),
+                }
+            }
+            checks(name);
+        }
+    }
+}
+
 /// Prints the program the new pipeline writes for a project, and nothing
 /// else.
 fn gcode(name: &str) -> ExitCode {
@@ -284,6 +325,10 @@ fn main() -> ExitCode {
             let name = name.strip_suffix(".cam").unwrap_or(name);
             match found.iter().find(|p| p.name == name) {
                 Some(project) => one(project),
+                None if cases::OWN.contains(&name) => {
+                    own(name);
+                    true
+                }
                 None => {
                     eprintln!(
                         "oracle: no project named `{name}`. Run `cargo xtask oracle` to list them."
