@@ -15,7 +15,7 @@ mod words;
 
 use std::fmt;
 
-use bedev_math::{P3, V3};
+use bedev_math::{Portable, P3, V3};
 use bedev_path::Pose;
 
 pub use program::{emit, read, Differs, EmitError, Fault, Move, ReadError, Run, Section};
@@ -48,25 +48,51 @@ pub enum Joint {
         min: f64,
         max: f64,
     },
+    /// A turn. A value of `v` turns what it carries `v` degrees about the
+    /// line through `through` along the unit `axis`, in the machine's
+    /// frame, the way a right-handed screw turns to go along `axis`.
+    Rotary {
+        /// The word the control knows this joint's value by.
+        word: String,
+        carries: Carried,
+        axis: V3,
+        through: P3,
+        /// The least and greatest values the joint reaches.
+        min: f64,
+        max: f64,
+    },
 }
 
 impl Joint {
     /// The word the control knows this joint's value by.
     pub fn word(&self) -> &str {
         match self {
-            Joint::Linear { word, .. } => word,
+            Joint::Linear { word, .. } | Joint::Rotary { word, .. } => word,
         }
     }
 
     /// How far the joint's value can change, end to end.
     pub fn travel(&self) -> f64 {
         match self {
-            Joint::Linear { min, max, .. } => max - min,
+            Joint::Linear { min, max, .. } | Joint::Rotary { min, max, .. } => max - min,
         }
     }
 
-    /// How the tool's tip moves, seen from the part, for each unit of the
-    /// joint's value.
+    /// What the joint moves.
+    pub fn carries(&self) -> Carried {
+        match self {
+            Joint::Linear { carries, .. } | Joint::Rotary { carries, .. } => *carries,
+        }
+    }
+
+    /// Whether the joint turns what it carries.
+    pub fn turns(&self) -> bool {
+        matches!(self, Joint::Rotary { .. })
+    }
+
+    /// How the tool's tip moves in the machine's frame, seen from what
+    /// the part is fixed to, for each unit of a slide's value. Nothing
+    /// for a joint that turns.
     fn tip_moves(&self) -> V3 {
         match self {
             Joint::Linear {
@@ -79,14 +105,19 @@ impl Joint {
                 direction,
                 ..
             } => -*direction,
+            Joint::Rotary { .. } => V3::new(0.0, 0.0, 0.0),
         }
     }
 }
 
 /// A machine: its joints, the way its spindle points and its words.
 ///
-/// A setup's frame is the machine's frame with every joint at nothing.
-/// Where that is on the machine is set at the machine, as a work offset.
+/// A setup's frame is the machine's frame moved to the setup's origin,
+/// with every joint at nothing: there the tool's tip is at the origin and
+/// the two frames' directions are the same. The slides are brought there
+/// at the machine, as a work offset. A joint that turns is not: its value
+/// is its own, and where its line lies from the setup is said by where
+/// the setup's origin is in the machine's frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Machine {
     /// The joints, from the machine's base outward.
@@ -103,11 +134,15 @@ pub enum MachineError {
     /// The spindle's direction is not of unit length.
     Spindle,
     /// The joint with this word has a direction that is not of unit
-    /// length, or limits that are not a least and a greater value.
+    /// length, a point that is not finite, or limits that are not a least
+    /// and a greater value.
     Joint(String),
     /// The joints are not three slides that between them reach every
-    /// point.
+    /// point, with one joint that turns or none.
     Chain,
+    /// The joint with this word turns the tool, turns about the spindle's
+    /// own direction, or has a slide that carries the part riding on it.
+    Rotary(String),
     /// A word is empty, does not begin with a letter, or holds a digit, a
     /// sign, a point or a space.
     Word(String),
@@ -138,7 +173,11 @@ impl fmt::Display for MachineError {
             ),
             MachineError::Chain => write!(
                 f,
-                "the machine needs three slides that between them reach every point"
+                "the machine needs three slides that between them reach every point, and may have one joint that turns"
+            ),
+            MachineError::Rotary(word) => write!(
+                f,
+                "joint {word} must turn the part, about a direction that is not the spindle's, with no slide that carries the part after it"
             ),
             MachineError::Word(word) => write!(
                 f,
@@ -174,6 +213,24 @@ fn is_unit(v: V3) -> bool {
     len.is_finite() && (len - 1.0).abs() <= DIR_EPS
 }
 
+/// `v` turned `degrees` about the unit direction `n`, the way a
+/// right-handed screw turns to go along `n`.
+fn turned(v: V3, n: V3, degrees: f64) -> V3 {
+    let (sin, cos) = degrees.to_radians().psin_cos();
+    v * cos + n.cross(v) * sin + n * (n.dot(v) * (1.0 - cos))
+}
+
+/// The joint of a machine that turns, as the kinematics use it.
+#[derive(Clone, Copy)]
+struct Turn {
+    /// Which joint it is.
+    joint: usize,
+    axis: V3,
+    through: P3,
+    min: f64,
+    max: f64,
+}
+
 impl Machine {
     /// Whether the data describes a machine a program can be written for.
     pub fn check(&self) -> Result<(), MachineError> {
@@ -181,67 +238,174 @@ impl Machine {
             return Err(MachineError::Spindle);
         }
         for joint in &self.joints {
-            let Joint::Linear {
-                word,
-                direction,
-                min,
-                max,
-                ..
-            } = joint;
-            if !(is_unit(*direction) && min.is_finite() && max.is_finite() && min < max) {
-                return Err(MachineError::Joint(word.clone()));
+            let (along, placed, min, max) = match joint {
+                Joint::Linear {
+                    direction,
+                    min,
+                    max,
+                    ..
+                } => (direction, true, min, max),
+                Joint::Rotary {
+                    axis,
+                    through,
+                    min,
+                    max,
+                    ..
+                } => (
+                    axis,
+                    through.x.is_finite() && through.y.is_finite() && through.z.is_finite(),
+                    min,
+                    max,
+                ),
+            };
+            if !(is_unit(*along) && placed && min.is_finite() && max.is_finite() && min < max) {
+                return Err(MachineError::Joint(joint.word().to_string()));
             }
         }
-        if self.joints.len() != 3 || self.spread().abs() <= DIR_EPS {
+        let slides = self.joints.iter().filter(|j| !j.turns()).count();
+        if slides != 3 || self.joints.len() > 4 || self.spread().abs() <= DIR_EPS {
             return Err(MachineError::Chain);
+        }
+        if let Some(turn) = self.turn() {
+            let joint = &self.joints[turn.joint];
+            // A slide that rides on the turn would move the part a way
+            // that changes as it turns.
+            let ridden = self.joints[turn.joint + 1..]
+                .iter()
+                .any(|j| j.carries() == Carried::Part);
+            if joint.carries() == Carried::Tool
+                || turn.axis.dot(self.spindle).abs() >= 1.0 - DIR_EPS
+                || ridden
+            {
+                return Err(MachineError::Rotary(joint.word().to_string()));
+            }
         }
         let words: Vec<&str> = self.joints.iter().map(Joint::word).collect();
         self.words.check(&words)
     }
 
-    /// The three ways the joints move the tip, once the chain is known to
-    /// be three slides.
-    fn tip_moves(&self) -> [V3; 3] {
-        [0, 1, 2].map(|i| self.joints[i].tip_moves())
+    /// The joint that turns, if the machine has one.
+    fn turn(&self) -> Option<Turn> {
+        self.joints
+            .iter()
+            .enumerate()
+            .find_map(|(joint, j)| match j {
+                Joint::Rotary {
+                    axis,
+                    through,
+                    min,
+                    max,
+                    ..
+                } => Some(Turn {
+                    joint,
+                    axis: *axis,
+                    through: *through,
+                    min: *min,
+                    max: *max,
+                }),
+                Joint::Linear { .. } => None,
+            })
     }
 
-    /// The volume the three ways the joints move the tip span: nothing
+    /// The three ways the slides move the tip, once the chain is known
+    /// to hold three.
+    fn tip_moves(&self) -> [V3; 3] {
+        let mut slides = self.joints.iter().filter(|j| !j.turns());
+        [0, 1, 2].map(|_| {
+            slides
+                .next()
+                .map_or(V3::new(0.0, 0.0, 0.0), Joint::tip_moves)
+        })
+    }
+
+    /// The volume the three ways the slides move the tip span: nothing
     /// when they lie in one plane.
     fn spread(&self) -> f64 {
         let c = self.tip_moves();
         c[0].dot(c[1].cross(c[2]))
     }
 
-    /// Forward kinematics: the pose the tool has, in the setup's frame,
-    /// with the joints at these values. One value for each joint, in the
-    /// joints' order, on a machine that passes [`Machine::check`].
-    pub fn pose(&self, values: &[f64]) -> Pose {
-        let tip = self
+    /// Forward kinematics: the pose the tool has, in the frame of a setup
+    /// whose origin is at `origin` in the machine's frame, with the
+    /// joints at these values. One value for each joint, in the joints'
+    /// order, on a machine that passes [`Machine::check`].
+    pub fn pose(&self, values: &[f64], origin: P3) -> Pose {
+        // Where the slides put the tip, from the setup's origin, before
+        // the part is turned.
+        let slid = self
             .joints
             .iter()
             .zip(values)
-            .fold(P3::ORIGIN, |tip, (joint, v)| tip + joint.tip_moves() * *v);
-        Pose {
-            tip,
-            axis: self.spindle,
+            .fold(V3::new(0.0, 0.0, 0.0), |at, (joint, v)| {
+                at + joint.tip_moves() * *v
+            });
+        match self.turn() {
+            None => Pose {
+                tip: P3::ORIGIN + slid,
+                axis: self.spindle,
+            },
+            Some(turn) => {
+                // Seen from the part, the tool turns the other way.
+                let back = -values[turn.joint];
+                let centre = turn.through - origin;
+                Pose {
+                    tip: P3::ORIGIN + centre + turned(slid - centre, turn.axis, back),
+                    axis: turned(self.spindle, turn.axis, back),
+                }
+            }
         }
     }
 
-    /// Inverse kinematics: the joint values that put the tool at a pose,
-    /// on a machine that passes [`Machine::check`]. `None` when the pose
-    /// stands along an axis the machine cannot hold the tool along.
-    pub fn values(&self, pose: &Pose) -> Option<Vec<f64>> {
-        if (pose.axis - self.spindle).length() > DIR_EPS {
-            return None;
-        }
+    /// Inverse kinematics: the joint values that put the tool at a pose
+    /// in the frame of a setup whose origin is at `origin` in the
+    /// machine's frame, on a machine that passes [`Machine::check`].
+    /// `None` when the pose stands along an axis the machine cannot hold
+    /// the tool along, within its joints' limits.
+    ///
+    /// Where a joint that turns could be at more than one value, the one
+    /// nearest nothing is given.
+    pub fn values(&self, pose: &Pose, origin: P3) -> Option<Vec<f64>> {
+        let tip = pose.tip - P3::ORIGIN;
+        let (slid, turn) = match self.turn() {
+            None => {
+                if (pose.axis - self.spindle).length() > DIR_EPS {
+                    return None;
+                }
+                (tip, None)
+            }
+            Some(turn) => {
+                let n = turn.axis;
+                // What of each direction lies across the turn's line.
+                let across = |v: V3| v - n * n.dot(v);
+                let (from, to) = (across(pose.axis), across(self.spindle));
+                let whole = n.dot(from.cross(to)).patan2(from.dot(to)).to_degrees();
+                if (turned(pose.axis, n, whole) - self.spindle).length() > DIR_EPS {
+                    return None;
+                }
+                let value = within(whole, turn.min, turn.max)?;
+                let centre = turn.through - origin;
+                (
+                    centre + turned(tip - centre, n, value),
+                    Some((turn.joint, value)),
+                )
+            }
+        };
         let c = self.tip_moves();
-        let t = pose.tip - P3::ORIGIN;
         let spread = self.spread();
-        Some(vec![
-            t.dot(c[1].cross(c[2])) / spread,
-            t.dot(c[2].cross(c[0])) / spread,
-            t.dot(c[0].cross(c[1])) / spread,
-        ])
+        let mut slides = [
+            slid.dot(c[1].cross(c[2])) / spread,
+            slid.dot(c[2].cross(c[0])) / spread,
+            slid.dot(c[0].cross(c[1])) / spread,
+        ]
+        .into_iter();
+        Some(
+            (0..self.joints.len())
+                .map(|j| match turn {
+                    Some((joint, value)) if joint == j => value,
+                    _ => slides.next().unwrap_or(0.0),
+                })
+                .collect(),
+        )
     }
 
     /// Which joints move the tip along the spindle's direction and no
@@ -252,6 +416,23 @@ impl Machine {
             .map(|j| j.tip_moves().dot(self.spindle).abs() >= 1.0 - DIR_EPS)
             .collect()
     }
+}
+
+/// The angle a whole number of turns from `degrees` that lies between
+/// two limits and is nearest nothing. Of two as near, the one above.
+fn within(degrees: f64, min: f64, max: f64) -> Option<f64> {
+    let first = ((min - DIR_EPS - degrees) / 360.0).ceil();
+    let last = ((max + DIR_EPS - degrees) / 360.0).floor();
+    let mut best: Option<f64> = None;
+    let mut k = first;
+    while k <= last {
+        let v = degrees + 360.0 * k;
+        if best.is_none_or(|b| v.abs() < b.abs() || (v.abs() == b.abs() && v > b)) {
+            best = Some(v);
+        }
+        k += 1.0;
+    }
+    best
 }
 
 #[cfg(test)]
@@ -322,6 +503,170 @@ pub(crate) mod tests {
         }
     }
 
+    fn turn(word: &str, carries: Carried, axis: V3, through: P3, min: f64, max: f64) -> Joint {
+        Joint::Rotary {
+            word: word.to_string(),
+            carries,
+            axis,
+            through,
+            min,
+            max,
+        }
+    }
+
+    /// The upright mill with a table that turns the part about a line
+    /// along its first slide.
+    pub(crate) fn tilting() -> Machine {
+        let mut machine = upright();
+        machine.joints.push(turn(
+            "A",
+            Carried::Part,
+            V3::X,
+            P3::new(0.0, 20.0, -60.0),
+            -120.0,
+            120.0,
+        ));
+        machine
+    }
+
+    /// Where a setup's origin is on the tilting mill, in these tests.
+    pub(crate) const SITS: P3 = P3::new(100.0, -10.0, -25.0);
+
+    #[test]
+    fn a_turned_part_is_reached_along_the_axis_the_turn_brings_to_the_spindle() {
+        let machine = tilting();
+        machine.check().expect("sound");
+        // A setup whose origin is on the turn's line.
+        let on_line = P3::new(0.0, 20.0, -60.0);
+        // Turned a quarter turn, what stood along Y stands along the
+        // spindle, and a point 10 along Y is 10 up the spindle.
+        let pose = Pose {
+            tip: P3::new(3.0, 10.0, 0.0),
+            axis: V3::Y,
+        };
+        let values = machine.values(&pose, on_line).expect("reached");
+        for (v, expected) in values.iter().zip([3.0, 0.0, 10.0, 90.0]) {
+            assert!((v - expected).abs() < 1e-12, "{values:?}");
+        }
+        // Not turned, the values are the coordinates wherever the setup is.
+        let level = Pose {
+            tip: P3::new(12.5, -7.25, 3.125),
+            axis: V3::Z,
+        };
+        assert_eq!(
+            machine.values(&level, SITS),
+            Some(vec![12.5, -7.25, 3.125, 0.0])
+        );
+    }
+
+    #[test]
+    fn a_point_on_the_turns_line_stays_where_it_is_however_the_part_is_turned() {
+        let machine = tilting();
+        let centre = P3::new(0.0, 20.0, -60.0) - SITS;
+        for degrees in [-120.0, -30.0, 0.0, 45.0, 120.0] {
+            let pose = machine.pose(&[centre.x, centre.y, centre.z, degrees], SITS);
+            assert!((pose.tip - (P3::ORIGIN + centre)).length() < 1e-12);
+            assert!((pose.axis.length() - 1.0).abs() < 1e-12);
+            assert_eq!(pose.axis.x, 0.0);
+        }
+    }
+
+    #[test]
+    fn a_tilted_pose_comes_back_from_its_joint_values() {
+        let machine = tilting();
+        for degrees in [-110.0_f64, -30.0, 12.5, 90.0] {
+            let (sin, cos) = degrees.to_radians().psin_cos();
+            let pose = Pose {
+                tip: P3::new(12.5, -7.25, 3.125),
+                axis: V3::new(0.0, sin, cos),
+            };
+            let values = machine.values(&pose, SITS).expect("reached");
+            assert!((values[3] - degrees).abs() < 1e-9, "{values:?}");
+            let back = machine.pose(&values, SITS);
+            assert!((back.tip - pose.tip).length() < 1e-12);
+            assert!((back.axis - pose.axis).length() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn an_axis_the_turn_cannot_bring_to_the_spindle_has_no_joint_values() {
+        let machine = tilting();
+        let pose = |axis: V3| Pose {
+            tip: P3::ORIGIN,
+            axis,
+        };
+        // Leaning along the turn's own line.
+        assert_eq!(machine.values(&pose(V3::new(0.6, 0.0, 0.8)), SITS), None);
+        // Past the joint's limits.
+        assert_eq!(machine.values(&pose(V3::new(0.0, 0.0, -1.0)), SITS), None);
+        assert!(machine
+            .values(&pose(V3::new(0.0, -1.0, 0.0)), SITS)
+            .is_some());
+    }
+
+    #[test]
+    fn a_turn_is_given_at_the_value_within_its_limits_nearest_nothing() {
+        assert_eq!(within(-90.0, -120.0, 120.0), Some(-90.0));
+        assert_eq!(within(-90.0, 0.0, 360.0), Some(270.0));
+        assert_eq!(within(-90.0, -720.0, 720.0), Some(-90.0));
+        assert_eq!(within(180.0, -360.0, 360.0), Some(180.0));
+        assert_eq!(within(-180.0, -360.0, 360.0), Some(180.0));
+        assert_eq!(within(150.0, -120.0, 120.0), None);
+    }
+
+    #[test]
+    fn a_turn_this_crate_cannot_write_for_is_refused() {
+        let with = |change: fn(&mut Machine)| {
+            let mut m = tilting();
+            change(&mut m);
+            m.check()
+        };
+        assert_eq!(with(|_| {}), Ok(()));
+        assert_eq!(
+            with(|m| m.joints[3] = turn("A", Carried::Tool, V3::X, P3::ORIGIN, -90.0, 90.0)),
+            Err(MachineError::Rotary("A".to_string()))
+        );
+        assert_eq!(
+            with(|m| m.joints[3] = turn("C", Carried::Part, V3::Z, P3::ORIGIN, -90.0, 90.0)),
+            Err(MachineError::Rotary("C".to_string()))
+        );
+        assert_eq!(
+            with(|m| {
+                m.joints.remove(1);
+                m.joints.push(slide("Y", Carried::Part, V3::Y, 0.0, 400.0));
+            }),
+            Err(MachineError::Rotary("A".to_string()))
+        );
+        assert_eq!(
+            with(|m| m
+                .joints
+                .push(turn("B", Carried::Part, V3::Y, P3::ORIGIN, -90.0, 90.0))),
+            Err(MachineError::Chain)
+        );
+        assert_eq!(
+            with(|m| m.joints[3] = turn(
+                "A",
+                Carried::Part,
+                V3::new(1.0, 1.0, 0.0),
+                P3::ORIGIN,
+                -90.0,
+                90.0
+            )),
+            Err(MachineError::Joint("A".to_string()))
+        );
+        assert_eq!(
+            with(|m| m.joints[3] = turn(
+                "A",
+                Carried::Part,
+                V3::X,
+                P3::new(0.0, f64::NAN, 0.0),
+                -90.0,
+                90.0
+            )),
+            Err(MachineError::Joint("A".to_string()))
+        );
+    }
+
     #[test]
     fn joint_values_put_the_tool_back_at_the_pose_they_were_found_for() {
         for machine in [upright(), lying()] {
@@ -330,8 +675,8 @@ pub(crate) mod tests {
                 tip: P3::new(12.5, -7.25, 3.125),
                 axis: machine.spindle,
             };
-            let values = machine.values(&pose).expect("reached");
-            let back = machine.pose(&values);
+            let values = machine.values(&pose, P3::ORIGIN).expect("reached");
+            let back = machine.pose(&values, P3::ORIGIN);
             assert!((back.tip - pose.tip).length() < 1e-12);
             assert_eq!(back.axis, pose.axis);
         }
@@ -340,15 +685,18 @@ pub(crate) mod tests {
             tip: P3::new(12.5, -7.25, 3.125),
             axis: V3::Z,
         };
-        assert_eq!(upright().values(&pose), Some(vec![12.5, -7.25, 3.125]));
+        assert_eq!(
+            upright().values(&pose, P3::ORIGIN),
+            Some(vec![12.5, -7.25, 3.125])
+        );
     }
 
     #[test]
     fn a_slide_that_carries_the_part_moves_the_tip_the_other_way() {
         let machine = lying();
-        let tip = machine.pose(&[10.0, 0.0, 0.0]).tip;
+        let tip = machine.pose(&[10.0, 0.0, 0.0], P3::ORIGIN).tip;
         assert!((tip - P3::new(0.0, -10.0, 0.0)).length() < 1e-12);
-        let tip = machine.pose(&[0.0, 0.0, 10.0]).tip;
+        let tip = machine.pose(&[0.0, 0.0, 10.0], P3::ORIGIN).tip;
         assert!((tip - P3::new(6.0, 0.0, 8.0)).length() < 1e-12);
     }
 
@@ -358,8 +706,8 @@ pub(crate) mod tests {
             tip: P3::ORIGIN,
             axis: V3::new(0.0, 0.6, 0.8),
         };
-        assert_eq!(upright().values(&pose), None);
-        assert_eq!(lying().values(&pose), None);
+        assert_eq!(upright().values(&pose, P3::ORIGIN), None);
+        assert_eq!(lying().values(&pose, P3::ORIGIN), None);
     }
 
     #[test]

@@ -57,6 +57,19 @@ machine is a three-axis mill set up by hand beside the cases, with words
 like the old programs'. `--gcode` prints that program and nothing else. It
 is not compared with the old program's text.
 
+## A case with no old program
+
+`tilted_face` is not one of the 128 projects. It is a bevel along the edge
+of a block, cut by a tool that stands square to the bevel and so along no
+axis of the frame, on the same mill with a table that turns. It goes
+through the same stages to show that none of them assumes an upright tool.
+There is nothing of the previous engine's to compare it with.
+
+```
+cargo xtask oracle tilted_face           # the path, the check and the program
+cargo xtask oracle tilted_face --gcode   # the program
+```
+
 ## Reading a difference
 
 A difference is a question, not a bug. The previous engine's choice may be
