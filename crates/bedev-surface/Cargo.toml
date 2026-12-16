@@ -1,5 +1,5 @@
 [package]
-name = "bedev-feature"
+name = "bedev-surface"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

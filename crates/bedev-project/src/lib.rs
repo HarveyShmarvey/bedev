@@ -16,12 +16,12 @@ mod text;
 
 use std::fmt;
 
-use bedev_feature::{Flat, FlatError};
 use bedev_machine::{emit, EmitError, Machine};
 use bedev_math::P3;
 use bedev_ops::{face, pocket, Cutting, Direction, OpsError};
 use bedev_path::{Path, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
+use bedev_surface::{Region, RegionError};
 use bedev_tool::{Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 
@@ -52,7 +52,7 @@ pub struct Setup {
 pub struct Surface {
     pub name: String,
     /// The flat inside a loop.
-    pub region: Flat,
+    pub region: Region,
 }
 
 /// What a run cuts, and how its path is planned.
@@ -182,7 +182,7 @@ pub enum Fault {
     /// not square to the normal.
     Frame,
     /// A loop does not bound a flat region.
-    Region(FlatError),
+    Region(RegionError),
     /// The stock's numbers do not describe a blank.
     Stock(StockError),
 }

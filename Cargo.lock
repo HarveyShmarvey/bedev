@@ -6,7 +6,6 @@ version = 4
 name = "bedev-cli"
 version = "0.1.0"
 dependencies = [
- "bedev-feature",
  "bedev-geom",
  "bedev-import",
  "bedev-machine",
@@ -15,17 +14,10 @@ dependencies = [
  "bedev-path",
  "bedev-project",
  "bedev-stock",
+ "bedev-surface",
  "bedev-tool",
  "bedev-verify",
  "bedev-view",
-]
-
-[[package]]
-name = "bedev-feature"
-version = "0.1.0"
-dependencies = [
- "bedev-geom",
- "bedev-math",
 ]
 
 [[package]]
@@ -39,9 +31,9 @@ dependencies = [
 name = "bedev-import"
 version = "0.1.0"
 dependencies = [
- "bedev-feature",
  "bedev-geom",
  "bedev-math",
+ "bedev-surface",
  "serde_json",
 ]
 
@@ -64,11 +56,11 @@ dependencies = [
 name = "bedev-ops"
 version = "0.1.0"
 dependencies = [
- "bedev-feature",
  "bedev-geom",
  "bedev-math",
  "bedev-path",
  "bedev-stock",
+ "bedev-surface",
  "bedev-tool",
  "bedev-verify",
 ]
@@ -96,13 +88,13 @@ dependencies = [
 name = "bedev-project"
 version = "0.1.0"
 dependencies = [
- "bedev-feature",
  "bedev-geom",
  "bedev-machine",
  "bedev-math",
  "bedev-ops",
  "bedev-path",
  "bedev-stock",
+ "bedev-surface",
  "bedev-tool",
  "bedev-verify",
 ]
@@ -115,6 +107,14 @@ dependencies = [
  "bedev-math",
  "bedev-path",
  "bedev-tool",
+]
+
+[[package]]
+name = "bedev-surface"
+version = "0.1.0"
+dependencies = [
+ "bedev-geom",
+ "bedev-math",
 ]
 
 [[package]]

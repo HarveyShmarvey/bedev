@@ -13,7 +13,7 @@ Each stage is a pure function of the stages before it.
 | Stage | Crate | In | Out |
 |---|---|---|---|
 | Import | `bedev-import` (+ `sidecar/`) | STEP file | exact surfaces, face graph |
-| Surfaces | `bedev-project`, `bedev-feature` | project text | the part's surfaces, each with the side the tool is on |
+| Surfaces | `bedev-project`, `bedev-surface` | project text | the part's surfaces, each with the side the tool is on |
 | Tool | `bedev-tool` | tool text | revolved profile, flutes, limits |
 | Plan | `bedev-ops` | surface, tool, the run's choices, stock | `Path` |
 | Simulate | `bedev-stock` | stock, tool, `Path` | new stock |
@@ -27,7 +27,7 @@ the previous engine's programs and compares them with new paths).
 
 ## Layers
 
-Dependencies point one way: math, then geom / tool / path, then feature and
+Dependencies point one way: math, then geom / tool / path, then surface and
 stock, then ops and verify, then machine, import and project, then view,
 then cli. Nothing below the view depends on the view. `bedev-oracle` stands
 to one side: it may depend on any core crate and nothing depends on it.

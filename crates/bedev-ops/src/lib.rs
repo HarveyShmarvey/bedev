@@ -1,12 +1,12 @@
 //! Path generators. Pure functions of geometry, tool, parameters and stock.
 //!
-//! Each takes a feature, the tool, the choices that are the user's to make
+//! Each takes a surface, the tool, the choices that are the user's to make
 //! and the stock as it is when the path starts, and gives a path of poses
-//! or a reason it cannot. Every pose stands along the feature's own axis:
+//! or a reason it cannot. Every pose stands along the surface's own axis:
 //! nothing here knows which way is up.
 //!
 //! Two things are read from the stock and never asked for: how much
-//! material stands over the feature, which says how deep the cut is, and
+//! material stands over the surface, which says how deep the cut is, and
 //! where its top is, which says how high the tool travels between cuts.
 
 mod face;
@@ -15,9 +15,9 @@ mod pocket;
 
 use std::fmt;
 
-use bedev_feature::Flat;
 use bedev_path::{Contact, Motion, Pose, Step};
 use bedev_stock::Stock;
+use bedev_surface::Region;
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 
 pub use face::face;
@@ -67,9 +67,9 @@ pub enum OpsError {
     Lift,
     /// The outline turns inward, which these paths do not yet follow.
     NotConvex,
-    /// No material stands over the feature, so there is nothing to cut.
+    /// No material stands over the surface, so there is nothing to cut.
     NothingStands,
-    /// More material stands over the feature than the tool's flutes are
+    /// More material stands over the surface than the tool's flutes are
     /// long.
     TooDeep { stands: f64, cuts: f64 },
     /// The tool does not fit inside the outline.
@@ -90,10 +90,10 @@ impl fmt::Display for OpsError {
             OpsError::Feed => write!(f, "a feed must be a positive speed"),
             OpsError::Lift => write!(f, "the lift must be a positive length"),
             OpsError::NotConvex => write!(f, "the outline turns inward"),
-            OpsError::NothingStands => write!(f, "no material stands over the feature"),
+            OpsError::NothingStands => write!(f, "no material stands over the surface"),
             OpsError::TooDeep { stands, cuts } => write!(
                 f,
-                "{stands:.3} mm of material stands over the feature and the tool cuts {cuts:.3} mm deep"
+                "{stands:.3} mm of material stands over the surface and the tool cuts {cuts:.3} mm deep"
             ),
             OpsError::NoRoom => write!(f, "the tool does not fit inside the outline"),
         }
@@ -104,7 +104,7 @@ impl std::error::Error for OpsError {}
 
 /// The radius of the flat-ended tool these paths are planned for, once
 /// the tool, the choices and the outline have been found sound.
-fn flat_radius(flat: &Flat, tool: &Tool, how: &Cutting) -> Result<f64, OpsError> {
+fn flat_radius(flat: &Region, tool: &Tool, how: &Cutting) -> Result<f64, OpsError> {
     tool.check().map_err(OpsError::BadTool)?;
     let r = match Silhouette::of(tool) {
         Silhouette::Flat { r, .. } => r,
@@ -129,7 +129,7 @@ fn flat_radius(flat: &Flat, tool: &Tool, how: &Cutting) -> Result<f64, OpsError>
 /// How far the stock's top stands above the plane, at most, over these
 /// points of it. The tool must cut that deep and no deeper.
 fn stands(
-    flat: &Flat,
+    flat: &Region,
     tool: &Tool,
     stock: &Stock,
     over: impl Iterator<Item = [f64; 2]>,
@@ -149,7 +149,7 @@ fn stands(
 
 /// The steps of a path being laid over a flat region.
 struct Steps<'a> {
-    flat: &'a Flat,
+    flat: &'a Region,
     steps: Vec<Step>,
 }
 
@@ -209,7 +209,7 @@ pub(crate) mod tests {
     /// A round blank about a flat region's axis: `under` below its plane
     /// and `over` above, wide enough to hold a region within `reach` of
     /// the origin.
-    pub(crate) fn round_blank(flat: &Flat, reach: f64, under: f64, over: f64) -> Stock {
+    pub(crate) fn round_blank(flat: &Region, reach: f64, under: f64, over: f64) -> Stock {
         let blank = Blank::Cylinder {
             base: flat.at([0.0, 0.0], -under),
             axis: flat.axis(),
@@ -233,7 +233,7 @@ pub(crate) mod tests {
 
     #[test]
     fn choices_that_make_no_sense_are_refused() {
-        let flat = Flat::new(
+        let flat = Region::new(
             P3::ORIGIN,
             V3::X,
             V3::Y,

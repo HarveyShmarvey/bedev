@@ -1,10 +1,10 @@
 //! Reading a project's statements into a [`Project`].
 
-use bedev_feature::Flat;
 use bedev_math::{P3, V3};
 use bedev_ops::{Cutting, Direction};
 use bedev_path::ToolId;
 use bedev_stock::{Blank, Stock};
+use bedev_surface::Region;
 use bedev_tool::{Kind, Tool};
 
 use crate::text::{numbers, statements, Body, Statement};
@@ -323,7 +323,7 @@ impl Reading {
         body.done(false)?;
         let drawn = &self.loops[drawn];
         let frame = &self.frames[drawn.frame];
-        match Flat::new(frame.origin, frame.u, frame.v, drawn.points.clone()) {
+        match Region::new(frame.origin, frame.u, frame.v, drawn.points.clone()) {
             Ok(region) => self.surfaces.push(Surface { name, region }),
             Err(e) => return fail(s.line, Fault::Region(e)),
         }
