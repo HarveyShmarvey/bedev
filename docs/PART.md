@@ -41,7 +41,8 @@ run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
 - `#` begins a comment that runs to the end of the line.
 - Lengths are millimetres. Feeds are millimetres a minute. The spindle's
   speed is turns a minute.
-- A name is declared before it is used.
+- A name may be used above the statement that declares it. Runs are cut in
+  the order they are written.
 
 ## The lines
 

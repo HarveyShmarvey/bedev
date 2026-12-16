@@ -16,9 +16,8 @@ use std::fmt;
 use bedev_machine::{Carried, Joint, Machine, Words};
 use bedev_math::{P3, V3};
 use bedev_path::Path;
-use bedev_project::{PlanError, ProgramError, Project, ProjectError};
-use bedev_tool::Silhouette;
-use bedev_verify::{check, Finding, VerifyError};
+use bedev_project::{PlanError, Planned, ProgramError, Project, ProjectError};
+use bedev_verify::{Finding, VerifyError};
 
 /// Why the new pipeline planned no path for a project it has a case for.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,8 +41,8 @@ impl std::error::Error for CaseError {}
 #[derive(Debug, Clone)]
 pub struct Case {
     pub project: Project,
-    /// One path for each of the project's runs, in the order they run.
-    pub paths: Vec<Path>,
+    /// Each of the project's runs planned, in the order they run.
+    pub planned: Vec<Planned>,
     /// The machine the program is written for.
     pub machine: Machine,
 }
@@ -109,37 +108,27 @@ impl Case {
     /// Reads a project's text and plans its paths.
     fn of(text: &str, machine: Machine) -> Result<Case, CaseError> {
         let project = Project::read(text).map_err(CaseError::Read)?;
-        let paths = project.plan().map_err(CaseError::Plan)?;
+        let planned = project.plan().map_err(CaseError::Plan)?;
         Ok(Case {
             project,
-            paths,
+            planned,
             machine,
         })
     }
 
     /// The paths, in the order they run.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        self.paths.iter()
+        self.planned.iter().map(|cut| &cut.path)
     }
 
     /// The program that runs the paths on the case's machine.
     pub fn program(&self) -> Result<String, ProgramError> {
-        self.project.program(&self.machine, &self.paths)
+        self.project.program(&self.machine, &self.planned)
     }
 
-    /// What checking each path finds, one list for each path. Each path
-    /// is cut through the stock the paths before it left.
+    /// What checking each path finds, one list for each path.
     pub fn findings(&self, tolerance: f64) -> Result<Vec<Vec<Finding>>, VerifyError> {
-        let part = |p: P3| self.project.finished(p);
-        let mut stock = self.project.stock().map_err(VerifyError::Stock)?;
-        let mut found = Vec::new();
-        for (run, path) in self.project.runs.iter().zip(&self.paths) {
-            let tool = Silhouette::of(&self.project.tools[run.tool].tool);
-            let checked = check(&part, &stock, &tool, path, tolerance)?;
-            found.push(checked.findings);
-            stock = checked.after;
-        }
-        Ok(found)
+        self.project.check(&self.planned, tolerance)
     }
 }
 

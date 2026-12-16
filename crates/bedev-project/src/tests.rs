@@ -3,6 +3,7 @@ use bedev_machine::{Carried, Joint, Words};
 use bedev_math::V3;
 use bedev_ops::OpsError;
 use bedev_tool::Kind;
+use bedev_verify::Finding;
 
 const POCKET: &str = "\
 # A pocket 5 deep in a block.
@@ -261,11 +262,34 @@ fn each_run_is_planned_against_the_stock_the_runs_before_it_left() {
     let project = Project::read(POCKET).expect("read");
     let paths = project.plan().expect("planned");
     assert_eq!(paths.len(), 1);
-    assert_eq!((paths[0].tool, paths[0].setup), (ToolId(5), SetupId(0)));
-    assert_eq!(paths[0].steps[0].pose.tip.z, 5.0);
+    assert_eq!(
+        (paths[0].path.tool, paths[0].path.setup),
+        (ToolId(5), SetupId(0))
+    );
+    assert_eq!(paths[0].path.steps[0].pose.tip.z, 5.0);
     // With 2 mm faced off the block first, the pocket's tool travels 2 mm
     // lower: its lift is measured from what is left.
-    let faced = POCKET.replace(
+    let faced = faced();
+    let paths = Project::read(&faced)
+        .expect("read")
+        .plan()
+        .expect("planned");
+    assert_eq!(paths.len(), 2);
+    assert_eq!(paths[1].path.steps[0].pose.tip.z, 3.0);
+    // A run that cannot be planned is refused with its line.
+    let again = faced + "run Face(setup=Top, tool=T5, on=Deck, stepover=6.0, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)\n";
+    assert_eq!(
+        Project::read(&again).expect("read").plan().err(),
+        Some(PlanError {
+            line: 31,
+            why: Why::Plan(OpsError::NothingStands)
+        })
+    );
+}
+
+/// The pocket's project with 2 mm faced off the block before it.
+fn faced() -> String {
+    POCKET.replace(
         "run Pocket",
         "frame Skim(origin=0 0 -2, normal=0 0 1, u=1 0 0)
 curve Edge Loop(frame=Skim
@@ -278,21 +302,79 @@ surface Deck Region(loop=Edge)
 run Face(setup=Top, tool=T5, on=Deck, stepover=6.0,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=off)
 run Pocket",
+    )
+}
+
+#[test]
+fn runs_planned_from_what_was_kept_are_the_runs_planned_from_nothing() {
+    let project = Project::read(&faced()).expect("read");
+    let whole = project.plan().expect("planned");
+    let kept = vec![whole[0].clone()];
+    let resumed = project.plan_from(kept).expect("planned");
+    assert_eq!(resumed.len(), 2);
+    assert_eq!(resumed[1].path, whole[1].path);
+    // The stock after each run is kept: the face took the top 2 mm, and
+    // the pocket is open only after its own run.
+    let in_pocket = P3::new(50.0, 50.0, -3.5);
+    assert!(!whole[0].after.material_at(P3::new(50.0, 50.0, -1.0)));
+    assert!(whole[0].after.material_at(in_pocket));
+    assert!(!whole[1].after.material_at(in_pocket));
+}
+
+#[test]
+fn checking_the_planned_runs_finds_nothing_and_finds_a_part_that_is_cut_into() {
+    let project = Project::read(&faced()).expect("read");
+    let planned = project.plan().expect("planned");
+    let found = project.check(&planned, 0.01).expect("checked");
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
+    // The same cuts against a part whose pocket is 1 mm shallower.
+    let shallow = Project::read(&faced().replace("origin=0 0 -5", "origin=0 0 -4")).expect("read");
+    let found = shallow.check(&planned, 0.01).expect("checked");
+    assert!(found[0].is_empty());
+    assert!(
+        found[1]
+            .iter()
+            .any(|f| matches!(f, Finding::Gouge { depth, .. } if (depth - 1.0).abs() < 0.05)),
+        "{found:?}"
     );
-    let paths = Project::read(&faced)
-        .expect("read")
-        .plan()
-        .expect("planned");
-    assert_eq!(paths.len(), 2);
-    assert_eq!(paths[1].steps[0].pose.tip.z, 3.0);
-    // A run that cannot be planned is refused with its line.
-    let again = faced + "run Face(setup=Top, tool=T5, on=Deck, stepover=6.0, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)\n";
+}
+
+#[test]
+fn a_name_may_be_used_above_the_statement_that_declares_it() {
+    // The run first, then everything it names, last of all the units.
+    let mut lines: Vec<&str> = POCKET.lines().collect();
+    let run: Vec<&str> = lines.drain(18..20).collect();
+    let units = lines.remove(1);
+    let turned = [run, lines, vec![units]].concat().join("\n");
+    let project = Project::read(&turned).expect("read");
+    let straight = Project::read(POCKET).expect("read");
+    assert_eq!(project.surfaces, straight.surfaces);
+    assert_eq!(project.runs[0].cut, straight.runs[0].cut);
+    assert_eq!(project.runs[0].line, 1);
+}
+
+#[test]
+fn every_statement_is_placed_on_the_lines_it_stands_on() {
+    let project = Project::read(POCKET).expect("read");
+    let placed: Vec<(Line, Option<&str>, usize, usize)> = project
+        .statements
+        .iter()
+        .map(|s| (s.line, s.name.as_deref(), s.first, s.last))
+        .collect();
     assert_eq!(
-        Project::read(&again).expect("read").plan(),
-        Err(PlanError {
-            line: 31,
-            why: Why::Plan(OpsError::NothingStands)
-        })
+        placed,
+        vec![
+            (Line::Units, None, 2, 2),
+            (Line::Machine, None, 3, 3),
+            (Line::Stock, None, 5, 5),
+            (Line::Tool, Some("T5"), 6, 6),
+            (Line::Setup, Some("Top"), 8, 8),
+            (Line::Frame, Some("Deep"), 10, 10),
+            (Line::Curve, Some("Rim"), 11, 16),
+            (Line::Surface, Some("Floor"), 17, 17),
+            (Line::Run, None, 19, 20),
+        ]
     );
 }
 

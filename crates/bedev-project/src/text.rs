@@ -11,6 +11,8 @@ use crate::{Fault, ProjectError};
 pub(crate) struct Statement {
     /// The line it begins on, from one.
     pub line: usize,
+    /// The line it ends on.
+    pub last: usize,
     /// The word it begins with.
     pub word: String,
     /// What stands between that word and the bracket, or the line's end.
@@ -75,6 +77,7 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
             let (word, between) = head.split_once(char::is_whitespace).unwrap_or((head, ""));
             let statement = Statement {
                 line,
+                last: line,
                 word: word.to_string(),
                 rest: between.trim().to_string(),
                 body: after.map(|_| Body::default()),
@@ -119,6 +122,7 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
                 }
             }
         }
+        statement.last = line;
         if closes {
             out.extend(open.take());
         }
@@ -232,6 +236,7 @@ run Face(tool=T1, lift=5,
         assert_eq!(found[0].rest, "mm");
         assert!(found[0].body.is_none());
         assert_eq!((found[1].line, found[1].rest.as_str()), (4, "Rim Loop"));
+        assert_eq!((found[0].last, found[1].last, found[2].last), (2, 7, 9));
         let mut body = found[1].body.clone().expect("a bracket");
         assert_eq!(body.take("frame"), Some((4, "Deep")));
         assert_eq!(

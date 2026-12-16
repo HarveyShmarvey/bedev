@@ -104,6 +104,7 @@ dependencies = [
  "bedev-path",
  "bedev-stock",
  "bedev-tool",
+ "bedev-verify",
 ]
 
 [[package]]

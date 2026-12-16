@@ -125,9 +125,26 @@ pub fn check(
         return Err(VerifyError::Tolerance);
     }
     let after = stock.cut(tool, path).map_err(VerifyError::Stock)?;
+    let findings = check_cut(target, stock, &after, tool, path, tolerance)?;
+    Ok(Checked { after, findings })
+}
+
+/// What [`check`] reports, for a path that has been cut already: `after`
+/// is `before` with `path` cut through it by `tool`, and nothing else.
+pub fn check_cut(
+    target: &dyn Target,
+    before: &Stock,
+    after: &Stock,
+    tool: &Silhouette,
+    path: &Path,
+    tolerance: f64,
+) -> Result<Vec<Finding>, VerifyError> {
+    if !(tolerance.is_finite() && tolerance > 0.0) {
+        return Err(VerifyError::Tolerance);
+    }
     let mut findings = Vec::new();
-    let (gouges, grew) = gouges(target, stock, &after, tolerance);
-    let through = repositions_in_material(stock, tool, path, tolerance)?;
+    let (gouges, grew) = gouges(target, before, after, tolerance);
+    let through = repositions_in_material(before, tool, path, tolerance)?;
     let mut by_step: BTreeMap<(usize, u8), Finding> = BTreeMap::new();
     for (step, (depth, at)) in gouges {
         by_step.insert((step, 0), Finding::Gouge { step, at, depth });
@@ -137,7 +154,7 @@ pub fn check(
     }
     findings.extend(by_step.into_values());
     findings.extend(grew.map(|at| Finding::Grew { at }));
-    Ok(Checked { after, findings })
+    Ok(findings)
 }
 
 /// The deepest of something found at each step: how deep, and where.
