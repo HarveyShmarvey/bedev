@@ -49,7 +49,7 @@ run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
 | Line | Says |
 |---|---|
 | `units mm` | The units. Once, and only `mm` is read. |
-| `machine "file"` | The machine's data file. Kept, and not opened yet. |
+| `machine "file"` | The machine's data file, looked for beside the project's. `docs/MACHINE.md` says what one holds. A project with none still reads, and no program is written for it. |
 | `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. |
 | `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. One setup is read. |
@@ -61,6 +61,19 @@ run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
 
 `lift` is how far above the stock's top the tool travels between cuts,
 along its own axis. `coolant` is `on` or `off`.
+
+## Writing the program
+
+```
+cargo bedev emit path/to/main.part
+```
+
+reads the project and its machine, plans every run, checks every run and
+prints the program. A gouge or a reposition through material deeper than
+0.01 mm is a warning, with the run's line, and the program is still
+printed. If the project or the machine cannot be read, a run cannot be
+planned or the program does not read back to its poses, nothing is printed
+and the line at fault is named.
 
 ## The finished part
 

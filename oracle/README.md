@@ -54,8 +54,8 @@ material. The old program is not checked.
 
 It then writes the new paths as a program with `bedev-machine`, which gives
 a program only when it reads back to the poses it was written from. The
-machine is a three-axis mill set up by hand beside the cases, with words
-like the old programs'. `--gcode` prints that program and nothing else. It
+machine is a three-axis mill written out by hand beside the cases, as
+`mill.machine`, with words like the old programs'. `--gcode` prints that program and nothing else. It
 is not compared with the old program's text.
 
 ## A case with no old program

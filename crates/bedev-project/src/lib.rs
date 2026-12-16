@@ -1,4 +1,5 @@
-//! Project text files: what a `.part` file says, read into values.
+//! Project text files: what a `.part` file and a `.machine` file say, read
+//! into values.
 //!
 //! A project says what the stock is, which tools there are, what surfaces
 //! the part has and which paths cut which surfaces. A surface is drawn in
@@ -9,6 +10,7 @@
 //! Only what something can plan is read. Every other word is refused with
 //! the line it stands on.
 
+mod machine;
 mod read;
 #[cfg(test)]
 mod tests;
@@ -16,7 +18,8 @@ mod text;
 
 use std::fmt;
 
-use bedev_machine::{emit, EmitError, Machine};
+use bedev_machine::{emit, EmitError, Machine, MachineError};
+
 use bedev_math::P3;
 use bedev_ops::{face, pocket, Cutting, Direction, OpsError};
 use bedev_path::{Path, SetupId, ToolId};
@@ -24,6 +27,7 @@ use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{Region, RegionError};
 use bedev_tool::{Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
+pub use machine::machine;
 
 /// A tool a project declares.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +182,8 @@ pub enum Fault {
     ToolName(String),
     /// A tool's numbers do not describe one possible tool.
     Tool(ToolError),
+    /// A direction has no length.
+    Direction(&'static str),
     /// A frame's normal or direction has no length, or the direction is
     /// not square to the normal.
     Frame,
@@ -185,6 +191,9 @@ pub enum Fault {
     Region(RegionError),
     /// The stock's numbers do not describe a blank.
     Stock(StockError),
+    /// A machine's file reads, and what it says is not a machine a
+    /// program can be written for.
+    Machine(MachineError),
 }
 
 impl fmt::Display for ProjectError {
@@ -212,12 +221,14 @@ impl fmt::Display for ProjectError {
                 write!(f, "a tool is named `T` and its number, not `{name}`")
             }
             Fault::Tool(e) => write!(f, "{e}"),
+            Fault::Direction(name) => write!(f, "`{name}` is a direction and has no length"),
             Fault::Frame => write!(
                 f,
                 "a frame needs a normal and a direction square to it, both with length"
             ),
             Fault::Region(e) => write!(f, "{e}"),
             Fault::Stock(e) => write!(f, "{e}"),
+            Fault::Machine(e) => write!(f, "{e}"),
         }
     }
 }

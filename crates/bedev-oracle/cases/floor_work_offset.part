@@ -1,6 +1,7 @@
 # floor_work_offset: a 10 mm end mill takes half a millimetre off the top
 # of a 60 by 60 block.
 units mm
+machine "mill.machine"
 
 stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
 tool T1 Endmill(dia=10.0)

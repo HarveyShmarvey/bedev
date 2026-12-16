@@ -1,4 +1,4 @@
-//! A project's text cut into statements, before any of it is understood.
+//! A project's or a machine's text cut into statements, before any of it is understood.
 //!
 //! A statement is a line, or a line with a bracket that runs on until the
 //! bracket closes. What is in the bracket is cut at commas and at line
@@ -67,11 +67,16 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
             if rest.is_empty() {
                 continue;
             }
-            let (head, after) = match rest.find('(') {
+            // What follows the first word in quotes is text as it stands,
+            // brackets and all.
+            let quoted = rest
+                .split_once(char::is_whitespace)
+                .is_some_and(|(_, tail)| tail.trim_start().starts_with('"'));
+            let (head, after) = match rest.find('(').filter(|_| !quoted) {
                 Some(at) => (rest[..at].trim(), Some(&rest[at + 1..])),
                 None => (rest, None),
             };
-            if head.contains(')') {
+            if head.contains(')') && !quoted {
                 return fail(line, Fault::Bracket);
             }
             let (word, between) = head.split_once(char::is_whitespace).unwrap_or((head, ""));
@@ -270,6 +275,10 @@ run Face(tool=T1, lift=5,
         assert_eq!(fault("run Face(tool=T1) more"), Some((1, Fault::Bracket)));
         assert_eq!(fault("run Face(tool=(T1))"), Some((1, Fault::Bracket)));
         assert_eq!(fault("units mm)"), Some((1, Fault::Bracket)));
+        // Quoted text is not looked into.
+        let found = statements("stop \"M05 (spindle off)\"  # done").expect("cut");
+        assert_eq!(found[0].rest, "\"M05 (spindle off)\"");
+        assert!(found[0].body.is_none());
         assert_eq!(
             fault("run Face(tool=T1,\n tool=T2)"),
             Some((2, Fault::Twice("tool".to_string())))

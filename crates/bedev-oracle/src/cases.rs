@@ -13,8 +13,8 @@
 
 use std::fmt;
 
-use bedev_machine::{Carried, Joint, Machine, Words};
-use bedev_math::{P3, V3};
+use bedev_machine::Machine;
+
 use bedev_path::Path;
 use bedev_project::{PlanError, Planned, ProgramError, Project, ProjectError};
 use bedev_verify::{Finding, VerifyError};
@@ -47,61 +47,16 @@ pub struct Case {
     pub machine: Machine,
 }
 
-/// The machine the old projects' programs are written for: a mill with
-/// three slides that carry the tool and a spindle that stands along the
-/// third, and a table of words like the ones the old programs use. Its
-/// travels are stand-ins.
+/// The machine the old projects' programs are written for.
 pub fn machine() -> Machine {
-    let slide = |word: &str, direction: V3, min: f64, max: f64| Joint::Linear {
-        word: word.to_string(),
-        carries: Carried::Tool,
-        direction,
-        min,
-        max,
-    };
-    let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
-    Machine {
-        joints: vec![
-            slide("X", V3::X, 0.0, 500.0),
-            slide("Y", V3::Y, 0.0, 400.0),
-            slide("Z", V3::Z, -400.0, 0.0),
-        ],
-        spindle: V3::Z,
-        words: Words {
-            decimals: 3,
-            rapid: "G00".to_string(),
-            feed: "G01".to_string(),
-            feed_rate: "F".to_string(),
-            offsets: lines(&["G54", "G55", "G56", "G57", "G58", "G59"]),
-            start: lines(&["%", "G21", "G90 G17"]),
-            ready: lines(&[
-                "G53 G00 Z0",
-                "M06 T{tool}",
-                "{offset}",
-                "M03 S{speed}",
-                "G43 H{tool}",
-            ]),
-            coolant: lines(&["M08"]),
-            stop: lines(&["M09", "M05", "G53 G00 Z0"]),
-            end: lines(&["M30", "%"]),
-        },
-    }
+    bedev_project::machine(include_str!("../cases/mill.machine"))
+        .expect("the cases' machine file reads")
 }
 
-/// The same mill with a table that turns the part about a line along
-/// its first slide. Where the line is and how far the table turns are
-/// stand-ins.
+/// The same mill with a table that turns the part.
 pub fn tilting_machine() -> Machine {
-    let mut machine = machine();
-    machine.joints.push(Joint::Rotary {
-        word: "A".to_string(),
-        carries: Carried::Part,
-        axis: V3::X,
-        through: P3::new(0.0, 200.0, -300.0),
-        min: -120.0,
-        max: 120.0,
-    });
-    machine
+    bedev_project::machine(include_str!("../cases/tilting_mill.machine"))
+        .expect("the cases' machine file reads")
 }
 
 impl Case {
@@ -153,6 +108,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bedev_math::{P3, V3};
     use bedev_path::Motion;
 
     #[test]

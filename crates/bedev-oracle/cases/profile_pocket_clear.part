@@ -1,6 +1,7 @@
 # profile_pocket_clear: a 10 mm end mill clears a 60 by 60 pocket, 5 deep,
 # in a 100 by 100 block.
 units mm
+machine "mill.machine"
 
 stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
 tool T5 Endmill(dia=10.0)
