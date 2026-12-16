@@ -14,6 +14,8 @@ bedev-stock = { path = "../bedev-stock" }
 bedev-verify = { path = "../bedev-verify" }
 bedev-project = { path = "../bedev-project" }
 iced = { version = "0.14", default-features = false, features = ["wgpu", "advanced", "thread-pool", "x11", "wayland"] }
+iced_wgpu = "0.14"
+iced_winit = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }

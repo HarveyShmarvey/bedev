@@ -16,7 +16,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "ui",
-        "open the window. `ui --no-vsync` draws frames without waiting for the display",
+        "open the window. `--no-vsync` draws frames without waiting for the display, `--own-loop` runs the window on bedev's event loop in place of Iced's",
     ),
 ];
 
@@ -84,15 +84,19 @@ fn main() -> ExitCode {
             }
         }
         Some("ui") => {
-            let pace = match std::env::args().nth(2).as_deref() {
-                None => bedev_view::Pace::Display,
-                Some("--no-vsync") => bedev_view::Pace::Free,
-                Some(_) => {
-                    eprintln!("usage: cargo bedev ui [--no-vsync]");
-                    return ExitCode::from(2);
+            let mut pace = bedev_view::Pace::Display;
+            let mut by = bedev_view::Loop::Iced;
+            for word in std::env::args().skip(2) {
+                match word.as_str() {
+                    "--no-vsync" => pace = bedev_view::Pace::Free,
+                    "--own-loop" => by = bedev_view::Loop::Own,
+                    _ => {
+                        eprintln!("usage: cargo bedev ui [--no-vsync] [--own-loop]");
+                        return ExitCode::from(2);
+                    }
                 }
-            };
-            match bedev_view::run(pace) {
+            }
+            match bedev_view::run(pace, by) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(why) => {
                     eprintln!("bedev ui: {why}");
