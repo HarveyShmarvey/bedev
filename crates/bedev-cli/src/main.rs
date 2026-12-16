@@ -14,7 +14,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "emit",
         "a project and its machine -> G-code, checked by reading it back",
     ),
-    ("ui", "open the window"),
+    (
+        "ui",
+        "open the window. `ui --no-vsync` draws frames without waiting for the display",
+    ),
 ];
 
 /// How deep a gouge or a reposition through material must be to be
@@ -76,6 +79,23 @@ fn main() -> ExitCode {
                 }
                 Err(why) => {
                     eprintln!("bedev emit: {why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("ui") => {
+            let pace = match std::env::args().nth(2).as_deref() {
+                None => bedev_view::Pace::Display,
+                Some("--no-vsync") => bedev_view::Pace::Free,
+                Some(_) => {
+                    eprintln!("usage: cargo bedev ui [--no-vsync]");
+                    return ExitCode::from(2);
+                }
+            };
+            match bedev_view::run(pace) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("bedev ui: {why}");
                     ExitCode::FAILURE
                 }
             }
