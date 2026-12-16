@@ -11,6 +11,17 @@ use std::process::{Command, ExitCode, Stdio};
 /// to one of these is what earns a Windows CI run.
 const WINDOWS_SENSITIVE: &[&str] = &["bedev-view", "bedev-import"];
 
+/// The crate that turns a project into a program. It and everything it is
+/// built from decide the bytes of that program.
+const WRITER: &str = "bedev-project";
+
+/// Crates that decide a program without the writer depending on them: the
+/// command that prints it, and the home of the cases.
+const BESIDE_THE_WRITER: &[&str] = &["bedev-cli", "bedev-oracle"];
+
+/// The projects whose programs both platforms must agree on.
+const CASES: &str = "crates/bedev-oracle/cases";
+
 /// Crates nothing in the core may depend on, with who is allowed to.
 const TOP_LAYERS: &[(&str, &[&str])] = &[
     ("bedev-view", &["bedev-view", "bedev-cli"]),
@@ -27,6 +38,9 @@ usage: cargo xtask <command>
        [--all]          ... for the whole workspace
        [--slow]         ... including tests marked #[ignore = \"slow\"]
   plan [--base R]       print what CI should run for this change
+  programs              print the program of every case in
+                        crates/bedev-oracle/cases. CI compares what Windows
+                        and Linux print, byte for byte.
   layers                fail if a core crate depends on the view, the CLI
                         or the oracle
   oracle [name]         report what the previous engine did on every project
@@ -53,6 +67,7 @@ fn main() -> ExitCode {
         Some("affected") => affected(&base),
         Some("test") => test(&base, flag("--all"), flag("--slow")),
         Some("plan") => plan(&base),
+        Some("programs") => programs(),
         Some("layers") => layers(),
         Some("oracle") => oracle(&args[1..]),
         _ => {
@@ -213,18 +228,37 @@ fn test(base: &str, all: bool, slow: bool) -> Result<(), String> {
     run(cmd)
 }
 
+/// The workspace crates a change to which can change a program's bytes.
+fn deciding() -> Result<BTreeSet<String>, String> {
+    let out = capture(
+        "cargo",
+        &[
+            "tree", "-p", WRITER, "--edges", "normal", "--prefix", "none",
+        ],
+    )
+    .ok_or_else(|| format!("`cargo tree` failed for {WRITER}"))?;
+    Ok(out
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|name| name.starts_with("bedev-"))
+        .chain(BESIDE_THE_WRITER.iter().copied())
+        .map(str::to_string)
+        .collect())
+}
+
 fn plan(base: &str) -> Result<(), String> {
-    let (code, windows) = match scope(base) {
-        Scope::Nothing => (false, false),
-        Scope::Everything => (true, true),
+    let (code, windows, agree) = match scope(base) {
+        Scope::Nothing => (false, false, false),
+        Scope::Everything => (true, true, true),
         Scope::Crates(direct) => (
             true,
             direct
                 .iter()
                 .any(|c| WINDOWS_SENSITIVE.contains(&c.as_str())),
+            !direct.is_disjoint(&deciding()?),
         ),
     };
-    let lines = format!("code={code}\nwindows={windows}\n");
+    let lines = format!("code={code}\nwindows={windows}\nagree={agree}\n");
     print!("{lines}");
     if let Ok(path) = std::env::var("GITHUB_OUTPUT") {
         std::fs::OpenOptions::new()
@@ -233,6 +267,39 @@ fn plan(base: &str) -> Result<(), String> {
             .open(&path)
             .and_then(|mut f| f.write_all(lines.as_bytes()))
             .map_err(|e| format!("cannot write {path}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Print every case's program under a line naming the case, in name order.
+/// The names and the programs are the same bytes on every platform, so two
+/// platforms' output can be compared whole.
+fn programs() -> Result<(), String> {
+    let mut names: Vec<String> = std::fs::read_dir(CASES)
+        .map_err(|e| format!("cannot list {CASES}: {e}"))?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".part"))
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        return Err(format!("no .part file in {CASES}"));
+    }
+    for name in names {
+        let file = format!("{CASES}/{name}");
+        let out = Command::new("cargo")
+            .args(["run", "--quiet", "--release", "-p", "bedev-cli", "--"])
+            .args(["emit", &file])
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|e| format!("cannot start cargo: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("no program for {file}"));
+        }
+        let mut stdout = std::io::stdout().lock();
+        stdout
+            .write_all(format!("== {name}\n").as_bytes())
+            .and_then(|()| stdout.write_all(&out.stdout))
+            .map_err(|e| format!("cannot print {file}: {e}"))?;
     }
     Ok(())
 }

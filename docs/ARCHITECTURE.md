@@ -55,7 +55,8 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **The window holds no state.** It reads and writes the same project files
   the terminal does.
 - **Output is deterministic.** The same inputs give the same bytes on
-  Windows and Linux.
+  Windows and Linux. `cargo xtask programs` prints the program of every
+  case in `crates/bedev-oracle/cases/`, and CI compares what the two print.
 
 ## Project text
 
