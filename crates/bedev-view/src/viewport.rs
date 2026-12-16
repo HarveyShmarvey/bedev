@@ -1,0 +1,569 @@
+//! The 3D view inside the window: drawn into a multisampled, depth-tested
+//! picture of its own, which is then laid over what the window has drawn.
+
+use iced::wgpu;
+use iced::widget::shader::{self, Viewport};
+use iced::{mouse, Rectangle};
+
+use crate::solid;
+
+/// Samples to a pixel of the 3D view.
+const SAMPLES: u32 = 4;
+
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Bytes of one solid's uniforms: two matrices and a colour.
+const UNIFORMS: usize = (16 + 16 + 4) * 4;
+
+const SOLID: &str = "
+struct Scene {
+    clip: mat4x4<f32>,
+    turn: mat4x4<f32>,
+    colour: vec4<f32>,
+}
+@group(0) @binding(0) var<uniform> scene: Scene;
+
+struct Lit {
+    @builtin(position) at: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+}
+
+@vertex
+fn vertex(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>) -> Lit {
+    var lit: Lit;
+    lit.at = scene.clip * vec4<f32>(at, 1.0);
+    lit.normal = (scene.turn * vec4<f32>(normal, 0.0)).xyz;
+    return lit;
+}
+
+@fragment
+fn fragment(lit: Lit) -> @location(0) vec4<f32> {
+    let light = normalize(vec3<f32>(0.4, 0.7, 0.6));
+    let shade = 0.2 + 0.8 * max(dot(normalize(lit.normal), light), 0.0);
+    return vec4<f32>(scene.colour.rgb * shade, 1.0);
+}
+";
+
+const OVER: &str = "
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var nearest: sampler;
+
+struct Across {
+    @builtin(position) at: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vertex(@builtin(vertex_index) index: u32) -> Across {
+    var across: Across;
+    across.uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    across.at = vec4<f32>(across.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+    return across;
+}
+
+@fragment
+fn fragment(across: Across) -> @location(0) vec4<f32> {
+    return textureSample(picture, nearest, across.uv);
+}
+";
+
+/// The shader program of the view: two solids turning through each other.
+pub struct Turning {
+    /// Seconds the solids have turned for.
+    pub seconds: f32,
+}
+
+impl<Message> shader::Program<Message> for Turning {
+    type State = ();
+    type Primitive = Frame;
+
+    fn draw(&self, _state: &(), _cursor: mouse::Cursor, _bounds: Rectangle) -> Frame {
+        Frame {
+            seconds: self.seconds,
+        }
+    }
+}
+
+/// One frame of the view.
+#[derive(Debug)]
+pub struct Frame {
+    seconds: f32,
+}
+
+/// The pictures one frame is drawn through, all of one size.
+struct Pictures {
+    width: u32,
+    height: u32,
+    sampled: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    /// The samples of `sampled` brought to one colour a pixel.
+    resolved: wgpu::BindGroup,
+    resolved_view: wgpu::TextureView,
+}
+
+/// What the view keeps on the graphics card between frames.
+pub struct Kept {
+    format: wgpu::TextureFormat,
+    solid: wgpu::RenderPipeline,
+    over: wgpu::RenderPipeline,
+    over_layout: wgpu::BindGroupLayout,
+    nearest: wgpu::Sampler,
+    vertices: wgpu::Buffer,
+    /// The uniforms of each solid, with the group that binds them.
+    solids: [(wgpu::Buffer, wgpu::BindGroup); 2],
+    pictures: Option<Pictures>,
+    /// Where in the window the view stands, in physical pixels.
+    place: [f32; 4],
+}
+
+impl shader::Pipeline for Kept {
+    fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let module = |label, source: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        };
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        };
+
+        let solid_layout = layout(
+            "bedev solid",
+            &[entry(
+                0,
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            )],
+        );
+        let over_layout = layout(
+            "bedev over",
+            &[
+                entry(
+                    0,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    1,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+            ],
+        );
+
+        let pipeline = |label,
+                        layout: &wgpu::BindGroupLayout,
+                        module: &wgpu::ShaderModule,
+                        buffers: &[wgpu::VertexBufferLayout],
+                        blend,
+                        depth_stencil,
+                        cull_mode,
+                        count| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[layout],
+                push_constant_ranges: &[],
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vertex"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode,
+                    ..wgpu::PrimitiveState::default()
+                },
+                depth_stencil,
+                multisample: wgpu::MultisampleState {
+                    count,
+                    ..wgpu::MultisampleState::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fragment"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview: None,
+                cache: None,
+            })
+        };
+
+        let solid = pipeline(
+            "bedev solid",
+            &solid_layout,
+            &module("bedev solid", SOLID),
+            &[wgpu::VertexBufferLayout {
+                array_stride: (solid::FLOATS * 4) as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+            }],
+            None,
+            Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            Some(wgpu::Face::Back),
+            SAMPLES,
+        );
+        // The picture holds colour already multiplied by its cover, so it is
+        // laid over the window without multiplying again.
+        let over = pipeline(
+            "bedev over",
+            &over_layout,
+            &module("bedev over", OVER),
+            &[],
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            None,
+            None,
+            1,
+        );
+
+        let bytes = solid::vertices();
+        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bedev solid vertices"),
+            size: bytes.len() as u64,
+            usage: wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: true,
+        });
+        vertices
+            .slice(..)
+            .get_mapped_range_mut()
+            .copy_from_slice(&bytes);
+        vertices.unmap();
+
+        let solids = std::array::from_fn(|_| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("bedev solid uniforms"),
+                size: UNIFORMS as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bedev solid"),
+                layout: &solid_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            (buffer, group)
+        });
+
+        Self {
+            format,
+            solid,
+            over,
+            over_layout,
+            nearest: device.create_sampler(&wgpu::SamplerDescriptor::default()),
+            vertices,
+            solids,
+            pictures: None,
+            place: [0.0; 4],
+        }
+    }
+}
+
+impl Kept {
+    fn pictures(&self, device: &wgpu::Device, width: u32, height: u32) -> Pictures {
+        let picture = |label, format, sample_count, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let drawn = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let resolved_view = picture(
+            "bedev resolved",
+            self.format,
+            1,
+            drawn | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        Pictures {
+            width,
+            height,
+            sampled: picture("bedev sampled", self.format, SAMPLES, drawn),
+            depth: picture("bedev depth", DEPTH, SAMPLES, drawn),
+            resolved: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bedev over"),
+                layout: &self.over_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&resolved_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.nearest),
+                    },
+                ],
+            }),
+            resolved_view,
+        }
+    }
+}
+
+impl shader::Primitive for Frame {
+    type Pipeline = Kept;
+
+    fn prepare(
+        &self,
+        kept: &mut Kept,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bounds: &Rectangle,
+        viewport: &Viewport,
+    ) {
+        let scale = viewport.scale_factor();
+        kept.place = [
+            bounds.x * scale,
+            bounds.y * scale,
+            bounds.width * scale,
+            bounds.height * scale,
+        ];
+        let (width, height) = (kept.place[2].round() as u32, kept.place[3].round() as u32);
+        if width == 0 || height == 0 {
+            kept.pictures = None;
+            return;
+        }
+        let fits = |p: &Pictures| p.width == width && p.height == height;
+        if !kept.pictures.as_ref().is_some_and(fits) {
+            kept.pictures = Some(kept.pictures(device, width, height));
+        }
+
+        let seen = multiply(
+            perspective(0.7, width as f32 / height as f32, 0.1, 50.0),
+            translation([0.0, 0.0, -7.0]),
+        );
+        let large = turn([0.3, 1.0, 0.2], self.seconds * 0.6);
+        let small = multiply(
+            translation([1.1, 0.6, 0.4]),
+            multiply(turn([1.0, 0.2, -0.5], self.seconds * 1.1), scaling(0.75)),
+        );
+        let solids = [
+            (large, [0.90, 0.55, 0.20, 1.0]),
+            (small, [0.25, 0.60, 0.90, 1.0]),
+        ];
+        for ((buffer, _), (placed, colour)) in kept.solids.iter().zip(solids) {
+            let floats = multiply(seen, placed)
+                .into_iter()
+                .chain(placed)
+                .flatten()
+                .chain(colour);
+            let bytes: Vec<u8> = floats.flat_map(f32::to_ne_bytes).collect();
+            queue.write_buffer(buffer, 0, &bytes);
+        }
+    }
+
+    fn render(
+        &self,
+        kept: &Kept,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        clip: &Rectangle<u32>,
+    ) {
+        let Some(pictures) = &kept.pictures else {
+            return;
+        };
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bedev solids"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &pictures.sampled,
+                    depth_slice: None,
+                    resolve_target: Some(&pictures.resolved_view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &pictures.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&kept.solid);
+            pass.set_vertex_buffer(0, kept.vertices.slice(..));
+            for (_, group) in &kept.solids {
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..solid::COUNT, 0..1);
+            }
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("bedev over"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        let [x, y, width, height] = kept.place;
+        pass.set_viewport(x, y, width, height, 0.0, 1.0);
+        pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
+        pass.set_pipeline(&kept.over);
+        pass.set_bind_group(0, &pictures.resolved, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// A matrix as the graphics card reads it: four columns of four.
+type Matrix = [[f32; 4]; 4];
+
+/// `a` after `b`: the matrix that does `b` to a point, then `a`.
+fn multiply(a: Matrix, b: Matrix) -> Matrix {
+    std::array::from_fn(|column| {
+        std::array::from_fn(|row| (0..4).map(|k| a[k][row] * b[column][k]).sum())
+    })
+}
+
+fn translation(by: [f32; 3]) -> Matrix {
+    let mut matrix = scaling(1.0);
+    matrix[3] = [by[0], by[1], by[2], 1.0];
+    matrix
+}
+
+fn scaling(by: f32) -> Matrix {
+    std::array::from_fn(|column| {
+        std::array::from_fn(|row| match (column == row, row) {
+            (true, 3) => 1.0,
+            (true, _) => by,
+            _ => 0.0,
+        })
+    })
+}
+
+/// A turn of `angle` radians about `axis`, which need not be of length one.
+fn turn(axis: [f32; 3], angle: f32) -> Matrix {
+    let length = axis.iter().map(|a| a * a).sum::<f32>().sqrt();
+    let n = axis.map(|a| a / length);
+    let (sin, cos) = angle.sin_cos();
+    std::array::from_fn(|column| {
+        std::array::from_fn(|row| {
+            if column == 3 || row == 3 {
+                return if column == row { 1.0 } else { 0.0 };
+            }
+            // The part along the axis, the part across it, and the part
+            // turned a quarter about it.
+            let along = n[row] * n[column] * (1.0 - cos);
+            let across = if row == column { cos } else { 0.0 };
+            let quarter = match (row + 3 - column) % 3 {
+                1 => n[(column + 2) % 3],
+                2 => -n[(column + 1) % 3],
+                _ => 0.0,
+            };
+            along + across + quarter * sin
+        })
+    })
+}
+
+/// A view looking down -Z with `fov` radians from top to bottom, whose depth
+/// runs from 0 at `near` to 1 at `far`.
+fn perspective(fov: f32, aspect: f32, near: f32, far: f32) -> Matrix {
+    let f = 1.0 / (fov / 2.0).tan();
+    [
+        [f / aspect, 0.0, 0.0, 0.0],
+        [0.0, f, 0.0, 0.0],
+        [0.0, 0.0, far / (near - far), -1.0],
+        [0.0, 0.0, near * far / (near - far), 0.0],
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn apply(m: Matrix, p: [f32; 4]) -> [f32; 4] {
+        std::array::from_fn(|row| (0..4).map(|k| m[k][row] * p[k]).sum())
+    }
+
+    fn near(a: [f32; 4], b: [f32; 4]) -> bool {
+        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5)
+    }
+
+    #[test]
+    fn a_quarter_turn_about_z_takes_x_to_y() {
+        let turned = apply(
+            turn([0.0, 0.0, 2.0], std::f32::consts::FRAC_PI_2),
+            [1.0, 0.0, 0.0, 1.0],
+        );
+        assert!(near(turned, [0.0, 1.0, 0.0, 1.0]), "{turned:?}");
+    }
+
+    #[test]
+    fn a_turn_leaves_its_axis_where_it_was() {
+        let turned = apply(turn([1.0, 2.0, 3.0], 0.8), [1.0, 2.0, 3.0, 1.0]);
+        assert!(near(turned, [1.0, 2.0, 3.0, 1.0]), "{turned:?}");
+    }
+
+    #[test]
+    fn multiplying_does_the_right_hand_matrix_first() {
+        let moved = apply(
+            multiply(scaling(2.0), translation([1.0, 0.0, 0.0])),
+            [0.0, 0.0, 0.0, 1.0],
+        );
+        assert!(near(moved, [2.0, 0.0, 0.0, 1.0]), "{moved:?}");
+    }
+
+    #[test]
+    fn depth_runs_from_nought_at_the_near_plane_to_one_at_the_far() {
+        let view = perspective(0.7, 1.5, 0.1, 50.0);
+        for (z, depth) in [(-0.1, 0.0), (-50.0, 1.0)] {
+            let at = apply(view, [0.0, 0.0, z, 1.0]);
+            assert!((at[2] / at[3] - depth).abs() < 1e-5, "{at:?}");
+        }
+    }
+}
