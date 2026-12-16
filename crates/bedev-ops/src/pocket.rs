@@ -1,8 +1,8 @@
 //! Pocketing: clearing everything over a flat floor inside its walls.
 
-use bedev_feature::Flat;
 use bedev_path::{Contact, Path, SetupId, ToolId};
 use bedev_stock::Stock;
+use bedev_surface::Region;
 use bedev_tool::Tool;
 
 use crate::outline::{bounds, deepest, depth_inside, grid, inset};
@@ -43,7 +43,7 @@ fn loops(r: f64, stepover: f64, deepest: f64) -> Vec<f64> {
 /// Only a flat-ended tool is planned for, and only an outline that never
 /// turns inward.
 pub fn pocket(
-    flat: &Flat,
+    flat: &Region,
     tool: &Tool,
     stock: &Stock,
     how: &Cutting,
@@ -114,15 +114,15 @@ mod tests {
     }
 
     /// A 24 by 16 pocket, 4 deep, on a leaning frame.
-    fn leaning_case() -> (Flat, Stock) {
+    fn leaning_case() -> (Region, Stock) {
         let (origin, u, v) = leaning();
         let outline = vec![[-12.0, -8.0], [12.0, -8.0], [12.0, 8.0], [-12.0, 8.0]];
-        let flat = Flat::new(origin, u, v, outline).expect("flat");
+        let flat = Region::new(origin, u, v, outline).expect("flat");
         let stock = round_blank(&flat, 30.0, 8.0, 4.0);
         (flat, stock)
     }
 
-    fn cut(flat: &Flat, stock: &Stock, direction: Direction) -> Path {
+    fn cut(flat: &Region, stock: &Stock, direction: Direction) -> Path {
         let (setup, id) = ids();
         pocket(flat, &endmill(6.0), stock, &HOW, direction, setup, id).expect("path")
     }
@@ -225,7 +225,7 @@ mod tests {
     }
 
     /// Twice the area the cutting moves of the first loop go round.
-    fn turn(flat: &Flat, path: &Path) -> f64 {
+    fn turn(flat: &Region, path: &Path) -> f64 {
         let ring: Vec<[f64; 2]> = path.steps[1..]
             .iter()
             .take_while(|s| s.motion != Motion::Reposition)
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn a_pocket_the_tool_does_not_fit_is_refused() {
         let slot = vec![[0.0, 0.0], [20.0, 0.0], [20.0, 6.0], [0.0, 6.0]];
-        let flat = Flat::new(P3::ORIGIN, V3::X, V3::Y, slot).expect("flat");
+        let flat = Region::new(P3::ORIGIN, V3::X, V3::Y, slot).expect("flat");
         let stock = round_blank(&flat, 30.0, 8.0, 4.0);
         let (setup, id) = ids();
         assert_eq!(

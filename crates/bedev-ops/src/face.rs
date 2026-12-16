@@ -1,8 +1,8 @@
 //! Facing: cutting a flat region down to its plane in straight rows.
 
-use bedev_feature::Flat;
 use bedev_path::{Contact, Path, SetupId, ToolId};
 use bedev_stock::Stock;
+use bedev_surface::Region;
 use bedev_tool::Tool;
 
 use crate::outline::{bounds, grid, reach_in_band};
@@ -43,7 +43,7 @@ fn rows(lo: f64, hi: f64, r: f64, stepover: f64) -> Vec<f64> {
 /// Only a flat-ended tool is planned for, and only an outline that never
 /// turns inward.
 pub fn face(
-    flat: &Flat,
+    flat: &Region,
     tool: &Tool,
     stock: &Stock,
     how: &Cutting,
@@ -107,9 +107,9 @@ mod tests {
     }
 
     /// A 30 by 20 region on a leaning frame, with 1.5 of stock over it.
-    fn leaning_case() -> (Flat, Stock) {
+    fn leaning_case() -> (Region, Stock) {
         let (origin, u, v) = leaning();
-        let flat = Flat::new(origin, u, v, rect(30.0, 20.0)).expect("flat");
+        let flat = Region::new(origin, u, v, rect(30.0, 20.0)).expect("flat");
         let stock = round_blank(&flat, 60.0, 10.0, 1.5);
         (flat, stock)
     }
@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn an_outline_that_is_not_a_rectangle_is_faced_row_by_row_to_its_own_width() {
         let triangle = vec![[0.0, 0.0], [30.0, 0.0], [0.0, 30.0]];
-        let flat = Flat::new(P3::ORIGIN, V3::X, V3::Y, triangle).expect("flat");
+        let flat = Region::new(P3::ORIGIN, V3::X, V3::Y, triangle).expect("flat");
         let stock = round_blank(&flat, 60.0, 10.0, 1.0);
         let tool = endmill(6.0);
         let (setup, id) = ids();
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn a_face_with_nothing_over_it_or_too_much_is_refused() {
-        let flat = Flat::new(P3::ORIGIN, V3::X, V3::Y, rect(20.0, 20.0)).expect("flat");
+        let flat = Region::new(P3::ORIGIN, V3::X, V3::Y, rect(20.0, 20.0)).expect("flat");
         let (setup, id) = ids();
         let bare = Stock::new(
             Blank::Box {
@@ -304,7 +304,7 @@ mod tests {
             [8.0, 20.0],
             [0.0, 20.0],
         ];
-        let flat = Flat::new(P3::ORIGIN, V3::X, V3::Y, l).expect("flat");
+        let flat = Region::new(P3::ORIGIN, V3::X, V3::Y, l).expect("flat");
         let stock = round_blank(&flat, 40.0, 10.0, 1.0);
         let (setup, id) = ids();
         assert_eq!(

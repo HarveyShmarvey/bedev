@@ -1,6 +1,6 @@
-//! Features: the places on a part that a path is planned for.
+//! Surfaces: the faces of a part that a path is planned for.
 //!
-//! A feature is geometry in a setup frame and nothing else. It does not say
+//! A surface is geometry in a setup frame and nothing else. It does not say
 //! which tool cuts it or how.
 
 use std::fmt;
@@ -19,7 +19,7 @@ const FRAME_EPS: f64 = 1e-9;
 /// Which one it is, whether the outline is an open edge the tool may run
 /// past or a wall it must stay inside, is said by the path planned for it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Flat {
+pub struct Region {
     origin: P3,
     u: V3,
     v: V3,
@@ -28,7 +28,7 @@ pub struct Flat {
 
 /// Why a flat region could not be made.
 #[derive(Debug, Clone, PartialEq)]
-pub enum FlatError {
+pub enum RegionError {
     /// The origin or a direction is not finite, a direction is not of unit
     /// length, or the two are not square to each other.
     Frame,
@@ -40,21 +40,21 @@ pub enum FlatError {
     NoArea,
 }
 
-impl fmt::Display for FlatError {
+impl fmt::Display for RegionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FlatError::Frame => write!(
+            RegionError::Frame => write!(
                 f,
                 "the plane's two directions must be finite, of unit length and square to each other"
             ),
-            FlatError::TooFewPoints => write!(f, "an outline needs at least three points"),
-            FlatError::Point(i) => write!(f, "outline point {i} is not a finite number"),
-            FlatError::NoArea => write!(f, "the outline encloses no area"),
+            RegionError::TooFewPoints => write!(f, "an outline needs at least three points"),
+            RegionError::Point(i) => write!(f, "outline point {i} is not a finite number"),
+            RegionError::NoArea => write!(f, "the outline encloses no area"),
         }
     }
 }
 
-impl std::error::Error for FlatError {}
+impl std::error::Error for RegionError {}
 
 /// Twice the area an outline encloses, positive when it runs
 /// counter-clockwise.
@@ -68,36 +68,41 @@ fn twice_area(outline: &[[f64; 2]]) -> f64 {
         .sum()
 }
 
-impl Flat {
+impl Region {
     /// A flat region through `origin`, measured along `u` and `v`. The
     /// outline is kept running counter-clockwise seen from the tool, and
     /// is turned round if it was given the other way.
-    pub fn new(origin: P3, u: V3, v: V3, mut outline: Vec<[f64; 2]>) -> Result<Flat, FlatError> {
+    pub fn new(
+        origin: P3,
+        u: V3,
+        v: V3,
+        mut outline: Vec<[f64; 2]>,
+    ) -> Result<Region, RegionError> {
         let finite = |w: V3| w.x.is_finite() && w.y.is_finite() && w.z.is_finite();
         let unit = |w: V3| (w.length() - 1.0).abs() <= FRAME_EPS;
         let placed = origin.x.is_finite() && origin.y.is_finite() && origin.z.is_finite();
         if !(placed && finite(u) && finite(v) && unit(u) && unit(v) && u.dot(v).abs() <= FRAME_EPS)
         {
-            return Err(FlatError::Frame);
+            return Err(RegionError::Frame);
         }
         if outline.len() < 3 {
-            return Err(FlatError::TooFewPoints);
+            return Err(RegionError::TooFewPoints);
         }
         if let Some(i) = outline
             .iter()
             .position(|p| !(p[0].is_finite() && p[1].is_finite()))
         {
-            return Err(FlatError::Point(i));
+            return Err(RegionError::Point(i));
         }
         let area = twice_area(&outline);
         if area == 0.0 {
-            return Err(FlatError::NoArea);
+            return Err(RegionError::NoArea);
         }
         if area < 0.0 {
             // The first point stays first.
             outline[1..].reverse();
         }
-        Ok(Flat {
+        Ok(Region {
             origin,
             u,
             v,
@@ -194,9 +199,9 @@ mod tests {
 
     #[test]
     fn the_axis_is_square_to_both_directions_and_points_at_the_tool() {
-        let f = Flat::new(P3::ORIGIN, V3::X, V3::Y, square()).expect("flat");
+        let f = Region::new(P3::ORIGIN, V3::X, V3::Y, square()).expect("flat");
         assert_eq!(f.axis(), V3::Z);
-        let g = Flat::new(P3::ORIGIN, V3::Y, V3::Z, square()).expect("flat");
+        let g = Region::new(P3::ORIGIN, V3::Y, V3::Z, square()).expect("flat");
         assert_eq!(g.axis(), V3::X);
     }
 
@@ -204,7 +209,7 @@ mod tests {
     fn a_point_placed_is_found_again() {
         let u = V3::new(0.6, 0.8, 0.0);
         let v = V3::new(0.0, 0.0, 1.0);
-        let f = Flat::new(P3::new(1.0, 2.0, 3.0), u, v, square()).expect("flat");
+        let f = Region::new(P3::new(1.0, 2.0, 3.0), u, v, square()).expect("flat");
         let (uv, h) = f.locate(f.at([2.5, -1.5], 0.75));
         assert!((uv[0] - 2.5).abs() < 1e-12 && (uv[1] + 1.5).abs() < 1e-12);
         assert!((h - 0.75).abs() < 1e-12);
@@ -215,7 +220,7 @@ mod tests {
         let mut clockwise = square();
         clockwise.reverse();
         let first = clockwise[0];
-        let f = Flat::new(P3::ORIGIN, V3::X, V3::Y, clockwise).expect("flat");
+        let f = Region::new(P3::ORIGIN, V3::X, V3::Y, clockwise).expect("flat");
         assert_eq!(f.outline()[0], first);
         assert!(twice_area(f.outline()) > 0.0);
         assert!(f.is_convex());
@@ -231,7 +236,7 @@ mod tests {
             [1.0, 3.0],
             [0.0, 3.0],
         ];
-        assert!(!Flat::new(P3::ORIGIN, V3::X, V3::Y, l)
+        assert!(!Region::new(P3::ORIGIN, V3::X, V3::Y, l)
             .expect("flat")
             .is_convex());
     }
@@ -240,7 +245,7 @@ mod tests {
     fn the_space_over_a_region_is_measured_from_its_walls_and_its_plane() {
         let u = V3::new(0.6, 0.8, 0.0);
         let v = V3::new(0.0, 0.0, 1.0);
-        let f = Flat::new(P3::new(1.0, 2.0, 3.0), u, v, square()).expect("flat");
+        let f = Region::new(P3::new(1.0, 2.0, 3.0), u, v, square()).expect("flat");
         let d = |uv, h| f.distance_above(f.at(uv, h));
         assert!((d([2.0, 1.5], 5.0) + 1.5).abs() < 1e-12);
         assert!((d([2.0, 1.5], 0.25) + 0.25).abs() < 1e-12);
@@ -258,27 +263,27 @@ mod tests {
             [1.0, 3.0],
             [0.0, 3.0],
         ];
-        let f = Flat::new(P3::ORIGIN, V3::X, V3::Y, l).expect("flat");
+        let f = Region::new(P3::ORIGIN, V3::X, V3::Y, l).expect("flat");
         assert!((f.distance_above(P3::new(2.0, 2.0, 5.0)) - 1.0).abs() < 1e-12);
         assert!((f.distance_above(P3::new(0.5, 2.0, 5.0)) + 0.5).abs() < 1e-12);
     }
 
     #[test]
     fn what_is_not_a_flat_region_is_refused() {
-        let make = |u, v, o| Flat::new(P3::ORIGIN, u, v, o);
+        let make = |u, v, o| Region::new(P3::ORIGIN, u, v, o);
         assert_eq!(
             make(V3::new(2.0, 0.0, 0.0), V3::Y, square()),
-            Err(FlatError::Frame)
+            Err(RegionError::Frame)
         );
-        assert_eq!(make(V3::X, V3::X, square()), Err(FlatError::Frame));
+        assert_eq!(make(V3::X, V3::X, square()), Err(RegionError::Frame));
         assert_eq!(
             make(V3::X, V3::Y, square()[..2].to_vec()),
-            Err(FlatError::TooFewPoints)
+            Err(RegionError::TooFewPoints)
         );
         let mut bad = square();
         bad[2][1] = f64::NAN;
-        assert_eq!(make(V3::X, V3::Y, bad), Err(FlatError::Point(2)));
+        assert_eq!(make(V3::X, V3::Y, bad), Err(RegionError::Point(2)));
         let line = vec![[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]];
-        assert_eq!(make(V3::X, V3::Y, line), Err(FlatError::NoArea));
+        assert_eq!(make(V3::X, V3::Y, line), Err(RegionError::NoArea));
     }
 }
