@@ -16,6 +16,26 @@
 //! exact distance says what is there. So a finding is a true statement
 //! about a point, to the tolerance and not to the cell, but a gouge
 //! narrower than a cell can pass between two probes.
+//!
+//! Three more things are reported, each by its own function and none of
+//! them a finding of the three above:
+//! - [`leftover`]: what a stock holds that the finished part does not
+//!   keep;
+//! - [`engagement`]: how much of the tool each cut of a path puts in
+//!   material;
+//! - [`check_body`]: where the tool above its flutes, its neck, shank or
+//!   holder, goes into material.
+
+mod body;
+mod engagement;
+mod leftover;
+mod reached;
+#[cfg(test)]
+mod testing;
+
+pub use body::{check_body, BodyChecked, BodyPart, Touch, Touched};
+pub use engagement::{engagement, Engagement, Worst};
+pub use leftover::{leftover, Leftover, Standing};
 
 use std::collections::BTreeMap;
 use std::fmt;

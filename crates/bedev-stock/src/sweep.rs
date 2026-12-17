@@ -211,11 +211,14 @@ fn rod_d_capped(plan_d: f64, below: f64, above: f64) -> f64 {
 pub(crate) enum Cutter {
     /// A rod of radius `r`, flat or ball ended. `cap` is the height above
     /// the reference point at which it stops cutting; without one it cuts
-    /// as far up as it reaches.
+    /// as far up as it reaches. `base` is how far above the tip its foot
+    /// stands: nothing for a cutter, and the height a rung of the tool's
+    /// body begins at.
     Rod {
         r: f64,
         ball: bool,
         cap: Option<f64>,
+        base: f64,
     },
     /// An outline of points sorted by height, cutting up to its top point.
     Outline { pts: Vec<Pt> },
@@ -228,11 +231,13 @@ impl Cutter {
                 r: *r,
                 ball: false,
                 cap: tool.cutting_top(),
+                base: 0.0,
             },
             Silhouette::Ball { r, .. } => Cutter::Rod {
                 r: *r,
                 ball: true,
                 cap: tool.cutting_top().map(|top| top - r),
+                base: 0.0,
             },
             Silhouette::Profile { pts, .. }
             | Silhouette::Rounder { pts, .. }
@@ -240,8 +245,27 @@ impl Cutter {
         }
     }
 
+    /// A flat-ended rod of radius `r` that stands from `bottom` above the
+    /// tip to `top` above it, or without end.
+    pub(crate) fn rung(r: f64, bottom: f64, top: Option<f64>) -> Cutter {
+        Cutter::Rod {
+            r,
+            ball: false,
+            cap: top.map(|top| top - bottom),
+            base: bottom,
+        }
+    }
+
     /// How far the reference point stands above the tip.
     fn offset(&self) -> f64 {
+        match self {
+            Cutter::Rod { base, .. } => base + self.nose(),
+            Cutter::Outline { .. } => 0.0,
+        }
+    }
+
+    /// How far the cutter reaches below its reference point.
+    fn nose(&self) -> f64 {
         match self {
             Cutter::Rod { r, ball: true, .. } => *r,
             _ => 0.0,
@@ -278,7 +302,7 @@ impl Cutter {
     /// axis by that much for a cutter that never narrows going up.
     fn at_rest(&self, rho: f64, h: f64, lift: f64) -> f64 {
         match self {
-            Cutter::Rod { r, ball, cap } => {
+            Cutter::Rod { r, ball, cap, .. } => {
                 let plan = rho - r;
                 match cap {
                     None => {
@@ -555,7 +579,7 @@ impl Stamp {
                 let gap = (z_lo - p[2]).max(p[2] - (z_hi + top)).max(0.0);
                 (outline_slope_inside(p, e, pts), wide.phypot(gap))
             }
-            Cutter::Rod { r, ball, cap } => {
+            Cutter::Rod { r, ball, cap, .. } => {
                 // The instances whose rod covers the point across the axis
                 // are one interval of the step, from one quadratic. The
                 // reference height is linear over it, so the lowest floor
@@ -607,7 +631,7 @@ impl Stamp {
                 if let Some((t0, t1)) = interval {
                     best = best.min(inst(t0)).min(inst(t1)).min(inst(0.5 * (t0 + t1)));
                 }
-                let bottom = z_lo - self.cutter.offset();
+                let bottom = z_lo - self.cutter.nose();
                 let hull = match cap {
                     None => rod_d((plan - r).max(0.0), bottom - p[2]),
                     Some(c) => rod_d_capped((plan - r).max(0.0), bottom - p[2], p[2] - (z_hi + c)),
