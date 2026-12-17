@@ -4,6 +4,11 @@
 //! pipeline is compared on is written again as a project of this repo's
 //! own format, in `cases/`, in the same frame as its old program.
 //!
+//! `profile_boss` and `profile_pocket` each hold the one pass round the
+//! walls that their old project ends with. What the old `profile_boss`
+//! clears first is not written again: the pass takes all that stands
+//! beside the walls.
+//!
 //! The finished part of a case is its blank less everything on the tool's
 //! side of its surfaces, which is what the paths are checked against.
 //!
@@ -95,6 +100,8 @@ pub const OWN: [&str; 1] = ["tilted_face"];
 pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
     let (text, machine) = match name {
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
+        "profile_boss" => (include_str!("../cases/profile_boss.part"), machine()),
+        "profile_pocket" => (include_str!("../cases/profile_pocket.part"), machine()),
         "profile_pocket_clear" => (
             include_str!("../cases/profile_pocket_clear.part"),
             machine(),
@@ -111,9 +118,17 @@ mod tests {
     use bedev_math::{P3, V3};
     use bedev_path::Motion;
 
+    /// The cases written from the previous engine's projects.
+    const FROM_OLD: [&str; 4] = [
+        "floor_work_offset",
+        "profile_boss",
+        "profile_pocket",
+        "profile_pocket_clear",
+    ];
+
     #[test]
     fn every_case_plans_a_path() {
-        for name in ["floor_work_offset", "profile_pocket_clear"] {
+        for name in FROM_OLD {
             let case = case(name).expect("a case").expect("plans");
             assert!(case.paths().all(|p| p.steps.len() > 4), "{name}");
         }
@@ -122,10 +137,11 @@ mod tests {
 
     #[test]
     fn every_case_is_written_as_a_program_that_reads_back() {
-        for (name, offset) in [
-            ("floor_work_offset", "G55"),
-            ("profile_pocket_clear", "G54"),
-        ] {
+        for name in FROM_OLD {
+            let offset = match name {
+                "floor_work_offset" => "G55",
+                _ => "G54",
+            };
             let case = case(name).expect("a case").expect("plans");
             let text = case.program().expect("written");
             assert!(text.contains(&format!("\n{offset}\n")), "{name}");
@@ -146,7 +162,7 @@ mod tests {
         assert!((axis - V3::new(0.0, -0.5, 3.0_f64.sqrt() / 2.0)).length() < 1e-9);
         assert!(path.has_fixed_axis());
         // Every cut ends on the bevel's plane.
-        let bevel = &case.project.surfaces[0].region;
+        let bevel = case.project.surfaces[0].region().expect("a region");
         let on_plane = |p: P3| bevel.locate(p).1.abs() < 1e-9;
         let cuts = path.steps.iter().filter(|s| s.motion != Motion::Reposition);
         assert!(cuts.clone().count() >= 3);
@@ -172,7 +188,7 @@ mod tests {
 
     #[test]
     fn every_case_is_checked_and_nothing_is_found() {
-        for name in ["floor_work_offset", "profile_pocket_clear"] {
+        for name in FROM_OLD {
             let case = case(name).expect("a case").expect("plans");
             let found = case.findings(0.01).expect("checked");
             assert!(found.iter().all(|f| f.is_empty()), "{name}: {found:?}");

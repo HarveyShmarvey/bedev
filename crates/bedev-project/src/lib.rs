@@ -4,13 +4,16 @@
 //! A project says what the stock is, which tools there are, what surfaces
 //! the part has and which paths cut which surfaces. A surface is drawn in
 //! the file: a frame to draw in, a curve drawn in the frame, and the
-//! surface the curve bounds. Every choice a path is cut with is written
-//! on its own `run` line, and nothing has a default.
+//! surface the curve makes, which is the flat inside it or the walls it
+//! makes when it is carried along the frame's normal. Every choice a path
+//! is cut with is written on its own `run` line, and nothing has a
+//! default.
 //!
 //! Only what something can plan is read. Every other word is refused with
 //! the line it stands on.
 
 mod edit;
+mod kept;
 mod machine;
 mod read;
 #[cfg(test)]
@@ -24,13 +27,14 @@ use bedev_machine::{emit_lines, EmitError, Machine, MachineError};
 
 pub use bedev_machine::Lines;
 use bedev_math::{P3, V3};
-use bedev_ops::{face, pocket, Cutting, Direction, OpsError};
+use bedev_ops::{face, pocket, side, Cutting, Direction, OpsError, Pass};
 use bedev_path::{Path, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
-use bedev_surface::{Region, RegionError};
+use bedev_surface::{Extrude, ExtrudeError, Region, RegionError};
 use bedev_tool::{Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{move_before, set, EditError, Spot};
+pub use kept::{kept_findings, kept_runs};
 pub use machine::machine;
 
 /// A tool a project declares.
@@ -95,26 +99,158 @@ pub struct Curve {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Surface {
     pub name: String,
-    /// Which of the project's curves bounds it.
+    /// Which of the project's curves it is made from.
     pub curve: usize,
-    /// The flat inside a loop.
-    pub region: Region,
+    pub kind: SurfaceKind,
+}
+
+/// What a surface is made of its loop.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SurfaceKind {
+    /// The flat inside the loop.
+    Region(Region),
+    /// The walls the loop makes when it is carried along its frame's
+    /// normal.
+    Extrude(Extrude),
+}
+
+impl SurfaceKind {
+    /// The kind word a surface of this kind is written with.
+    pub fn word(&self) -> &'static str {
+        match self {
+            SurfaceKind::Region(_) => "Region",
+            SurfaceKind::Extrude(_) => "Extrude",
+        }
+    }
+}
+
+impl Surface {
+    /// The flat inside a loop, if the surface is one.
+    pub fn region(&self) -> Option<&Region> {
+        match &self.kind {
+            SurfaceKind::Region(region) => Some(region),
+            SurfaceKind::Extrude(_) => None,
+        }
+    }
+
+    /// The walls a loop makes, if the surface is those.
+    pub fn extrude(&self) -> Option<&Extrude> {
+        match &self.kind {
+            SurfaceKind::Extrude(walls) => Some(walls),
+            SurfaceKind::Region(_) => None,
+        }
+    }
+
+    /// The direction a tool cutting the surface stands along.
+    pub fn axis(&self) -> V3 {
+        match &self.kind {
+            SurfaceKind::Region(region) => region.axis(),
+            SurfaceKind::Extrude(walls) => walls.axis(),
+        }
+    }
+
+    /// The signed distance from a point to the space on the tool's side
+    /// of the surface, negative inside that space. The finished part
+    /// keeps none of it.
+    pub fn distance_tool_side(&self, p: P3) -> f64 {
+        match &self.kind {
+            SurfaceKind::Region(region) => region.distance_above(p),
+            SurfaceKind::Extrude(walls) => walls.distance_tool_side(p),
+        }
+    }
 }
 
 /// What a run cuts, and how its path is planned.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Cut {
-    /// A surface cut down to, its edges open.
+    /// A region cut down to, its edges open.
     Face {
         /// Which of the project's surfaces.
         on: usize,
+        /// The most that neighbouring passes may lie apart, in
+        /// millimetres.
+        stepover: f64,
     },
-    /// A surface cut down to, its edges walls.
+    /// A region cut down to, its edges walls.
     Pocket {
         /// Which of the project's surfaces.
         floor: usize,
+        /// The most that neighbouring passes may lie apart, in
+        /// millimetres.
+        stepover: f64,
         direction: Direction,
     },
+    /// Walls cut with the tool's flank, in one pass round them.
+    Side {
+        /// Which of the project's surfaces.
+        walls: usize,
+        direction: Direction,
+        /// How far the chords a corner's arc is written as may lie from
+        /// it, in millimetres. Stated when the tool is outside the walls,
+        /// and only then.
+        chord: Option<f64>,
+    },
+}
+
+impl Cut {
+    /// The kind word a run that cuts this way is written with.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Cut::Face { .. } => "Face",
+            Cut::Pocket { .. } => "Pocket",
+            Cut::Side { .. } => "Side",
+        }
+    }
+
+    /// Which of the project's surfaces the run cuts.
+    pub fn surface(&self) -> usize {
+        match *self {
+            Cut::Face { on, .. } => on,
+            Cut::Pocket { floor, .. } => floor,
+            Cut::Side { walls, .. } => walls,
+        }
+    }
+
+    /// The kind word of the surfaces a run that cuts this way is pointed
+    /// at.
+    pub fn cuts(&self) -> &'static str {
+        match self {
+            Cut::Face { .. } | Cut::Pocket { .. } => "Region",
+            Cut::Side { .. } => "Extrude",
+        }
+    }
+}
+
+/// A run pointed at a surface of a kind it does not cut.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrongKind {
+    /// The run's kind word.
+    pub run: &'static str,
+    /// The kind word of the surfaces such a run cuts.
+    pub cuts: &'static str,
+    /// The surface the run is pointed at, and its kind word.
+    pub surface: String,
+    pub kind: &'static str,
+}
+
+impl fmt::Display for WrongKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "a `{}` run cuts a surface that is `{}`, and `{}` is `{}`",
+            self.run, self.cuts, self.surface, self.kind
+        )
+    }
+}
+
+/// What is wrong with a run pointed at a surface it does not cut.
+pub(crate) fn wrong_kind(cut: &Cut, surface: &Surface) -> WrongKind {
+    WrongKind {
+        run: cut.word(),
+        cuts: cut.cuts(),
+        surface: surface.name.clone(),
+        kind: surface.kind.word(),
+    }
 }
 
 /// One path a project asks for, with every choice it is cut with.
@@ -127,7 +263,8 @@ pub struct Run {
     /// Which of the project's tools.
     pub tool: usize,
     pub cut: Cut,
-    pub how: Cutting,
+    /// The feeds and the lift the path is cut with.
+    pub how: Pass,
     /// The spindle's speed, in turns a minute.
     pub spindle: f64,
     pub coolant: bool,
@@ -166,6 +303,41 @@ pub enum Line {
     Curve,
     Surface,
     Run,
+}
+
+impl Line {
+    /// Every kind, in the order they are read.
+    pub const ALL: [Line; 9] = [
+        Line::Units,
+        Line::Machine,
+        Line::Stock,
+        Line::Tool,
+        Line::Setup,
+        Line::Frame,
+        Line::Curve,
+        Line::Surface,
+        Line::Run,
+    ];
+
+    /// The word that begins a statement of this kind.
+    pub fn word(self) -> &'static str {
+        match self {
+            Line::Units => "units",
+            Line::Machine => "machine",
+            Line::Stock => "stock",
+            Line::Tool => "tool",
+            Line::Setup => "setup",
+            Line::Frame => "frame",
+            Line::Curve => "curve",
+            Line::Surface => "surface",
+            Line::Run => "run",
+        }
+    }
+
+    /// The kind of statement a word begins, if it begins one.
+    pub fn of(word: &str) -> Option<Line> {
+        Line::ALL.into_iter().find(|line| line.word() == word)
+    }
 }
 
 /// A piece of a project's text that is one value.
@@ -262,6 +434,13 @@ pub enum Fault {
     Frame,
     /// A loop does not bound a flat region.
     Region(RegionError),
+    /// A loop and two heights do not make walls.
+    Extrude(ExtrudeError),
+    /// A run is pointed at a surface of a kind it does not cut.
+    WrongKind(WrongKind),
+    /// A `Side` run states a chord tolerance and its tool is inside the
+    /// walls, where it goes round no corner.
+    ChordInside,
     /// The stock's numbers do not describe a blank.
     Stock(StockError),
     /// A machine's file reads, and what it says is not a machine a
@@ -300,6 +479,12 @@ impl fmt::Display for ProjectError {
                 "a frame needs a normal and a direction square to it, both with length"
             ),
             Fault::Region(e) => write!(f, "{e}"),
+            Fault::Extrude(e) => write!(f, "{e}"),
+            Fault::WrongKind(e) => write!(f, "{e}"),
+            Fault::ChordInside => write!(
+                f,
+                "`chord` is given, and a tool inside the walls goes round no corner"
+            ),
             Fault::Stock(e) => write!(f, "{e}"),
             Fault::Machine(e) => write!(f, "{e}"),
         }
@@ -324,6 +509,8 @@ pub enum Why {
     Stock(StockError),
     /// The run's path could not be planned.
     Plan(OpsError),
+    /// The run is pointed at a surface of a kind it does not cut.
+    WrongKind(WrongKind),
 }
 
 impl fmt::Display for PlanError {
@@ -332,6 +519,7 @@ impl fmt::Display for PlanError {
         match &self.why {
             Why::Stock(e) => write!(f, "{e}"),
             Why::Plan(e) => write!(f, "{e}"),
+            Why::WrongKind(e) => write!(f, "{e}"),
         }
     }
 }
@@ -411,20 +599,43 @@ impl Project {
         for run in &self.runs[planned.len()..] {
             let named = &self.tools[run.tool];
             let setup = SetupId(run.setup as u32);
+            let wrong = |e| fail(run.line, Why::WrongKind(e));
+            let several = |stepover| Cutting {
+                stepover,
+                feed: run.how.feed,
+                plunge: run.how.plunge,
+                lift: run.how.lift,
+            };
             let made = match run.cut {
-                Cut::Face { on } => face(
-                    &self.surfaces[on].region,
+                Cut::Face { stepover, .. } => face(
+                    self.region(&run.cut).map_err(wrong)?,
                     &named.tool,
                     &stock,
-                    &run.how,
+                    &several(stepover),
                     setup,
                     named.id,
                 ),
-                Cut::Pocket { floor, direction } => pocket(
-                    &self.surfaces[floor].region,
+                Cut::Pocket {
+                    stepover,
+                    direction,
+                    ..
+                } => pocket(
+                    self.region(&run.cut).map_err(wrong)?,
+                    &named.tool,
+                    &stock,
+                    &several(stepover),
+                    direction,
+                    setup,
+                    named.id,
+                ),
+                Cut::Side {
+                    direction, chord, ..
+                } => side(
+                    self.walls(&run.cut).map_err(wrong)?,
                     &named.tool,
                     &stock,
                     &run.how,
+                    chord,
                     direction,
                     setup,
                     named.id,
@@ -442,6 +653,18 @@ impl Project {
         Ok(planned)
     }
 
+    /// The region a run cuts down to.
+    fn region(&self, cut: &Cut) -> Result<&Region, WrongKind> {
+        let surface = &self.surfaces[cut.surface()];
+        surface.region().ok_or_else(|| wrong_kind(cut, surface))
+    }
+
+    /// The walls a run cuts.
+    fn walls(&self, cut: &Cut) -> Result<&Extrude, WrongKind> {
+        let surface = &self.surfaces[cut.surface()];
+        surface.extrude().ok_or_else(|| wrong_kind(cut, surface))
+    }
+
     /// What checking each run's path finds, one list for each run:
     /// material the finished part keeps that was cut, a reposition
     /// through material, and stock that gained material. Nothing
@@ -451,10 +674,29 @@ impl Project {
         planned: &[Planned],
         tolerance: f64,
     ) -> Result<Vec<Vec<Finding>>, VerifyError> {
+        self.check_from(planned, Vec::new(), tolerance)
+    }
+
+    /// Checks the runs that come after the ones already checked, and
+    /// gives every run's findings as [`Project::check`] does. `kept` is
+    /// what [`Project::check`] gave, at the same tolerance, for the first
+    /// runs of a project whose stock, surfaces and first runs are still
+    /// what they were: as many as [`kept_findings`] counts, or fewer.
+    pub fn check_from(
+        &self,
+        planned: &[Planned],
+        mut kept: Vec<Vec<Finding>>,
+        tolerance: f64,
+    ) -> Result<Vec<Vec<Finding>>, VerifyError> {
         let part = |p: P3| self.finished(p);
-        let mut before = self.stock().map_err(VerifyError::Stock)?;
-        let mut found = Vec::with_capacity(planned.len());
-        for (run, cut) in self.runs.iter().zip(planned) {
+        kept.truncate(self.runs.len().min(planned.len()));
+        let mut before = match kept.len().checked_sub(1) {
+            Some(last) => planned[last].after.clone(),
+            None => self.stock().map_err(VerifyError::Stock)?,
+        };
+        let mut found = kept;
+        let checked = found.len();
+        for (run, cut) in self.runs.iter().zip(planned).skip(checked) {
             let tool = Silhouette::of(&self.tools[run.tool].tool);
             found.push(check_cut(
                 &part, &before, &cut.after, &tool, &cut.path, tolerance,
@@ -469,7 +711,7 @@ impl Project {
     /// surface.
     pub fn finished(&self, p: P3) -> f64 {
         self.surfaces.iter().fold(self.stock.distance(p), |d, s| {
-            d.max(-s.region.distance_above(p))
+            d.max(-s.distance_tool_side(p))
         })
     }
 

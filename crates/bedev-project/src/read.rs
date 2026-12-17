@@ -1,16 +1,16 @@
 //! Reading a project's statements into a [`Project`].
 
 use bedev_math::{P3, V3};
-use bedev_ops::{Cutting, Direction};
+use bedev_ops::{Direction, Pass};
 use bedev_path::ToolId;
-use bedev_stock::{Blank, Stock};
-use bedev_surface::Region;
+use bedev_stock::Blank;
+use bedev_surface::{Extrude, Region, ToolSide};
 use bedev_tool::{Kind, Tool};
 
 use crate::text::{numbers, statements, Body, Statement};
 use crate::{
-    Curve, Cut, Fault, Field, Frame, Line, NamedTool, Placed, Project, ProjectError, Run, Setup,
-    Surface, Value,
+    wrong_kind, Curve, Cut, Fault, Field, Frame, Line, NamedTool, Placed, Project, ProjectError,
+    Run, Setup, Surface, SurfaceKind, Value,
 };
 
 /// How far a frame's direction may be from square to its normal, as the
@@ -144,9 +144,7 @@ impl Reading {
             min: P3::new(x, y, z - h),
             max: P3::new(x + w, y + l, z),
         };
-        // Whether the blank has volume does not depend on the size of the
-        // stock's cells, so the stock is made with the fewest there are.
-        if let Err(e) = Stock::new(blank.clone(), Some(f64::MAX)) {
+        if let Err(e) = blank.check() {
             return fail(s.line, Fault::Stock(e));
         }
         if self.stock.replace(blank).is_some() {
@@ -298,63 +296,92 @@ impl Reading {
     }
 
     fn surface(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
-        const WAY: &str = "surface Name Region(loop=)";
+        const WAY: &str =
+            "surface Name Region(loop=) or surface Name Extrude(loop=, low=, high=, side=)";
         let [name, kind] = words(s, WAY)?;
         fresh(s.line, name, &self.surfaces, |t| &t.name)?;
-        if matches!(kind, "Extrude" | "Revolve" | "Patch" | "Face") {
+        if matches!(kind, "Revolve" | "Patch" | "Face") {
             return fail(s.line, Fault::NotRead(kind.to_string()));
         }
-        if kind != "Region" {
+        if !matches!(kind, "Region" | "Extrude") {
             return fail(s.line, Fault::Written(WAY));
         }
+        let walls = kind == "Extrude";
         let name = name.to_string();
+        let line = s.line;
         let mut body = bracket(s, WAY)?;
-        let curve = named(&mut body, s.line, "loop", "curve", &self.curves, |l| {
-            &l.name
-        })?;
-        body.done(false)?;
+        let curve = named(&mut body, line, "loop", "curve", &self.curves, |l| &l.name)?;
         let drawn = &self.curves[curve];
         let frame = &self.frames[drawn.frame];
-        match Region::new(frame.origin, frame.u, frame.v(), drawn.corners.clone()) {
-            Ok(region) => self.surfaces.push(Surface {
-                name,
-                curve,
-                region,
-            }),
-            Err(e) => return fail(s.line, Fault::Region(e)),
-        }
+        let (origin, u, v) = (frame.origin, frame.u, frame.v());
+        let kind = if walls {
+            let low = body.need_number(line, "low")?;
+            let high = body.need_number(line, "high")?;
+            let side = match body.need(line, "side")? {
+                (_, "inside") => ToolSide::Inside,
+                (_, "outside") => ToolSide::Outside,
+                (at, _) => return fail(at, Fault::Value("side")),
+            };
+            body.done(false)?;
+            match Extrude::new(origin, u, v, drawn.corners.clone(), low, high, side) {
+                Ok(walls) => SurfaceKind::Extrude(walls),
+                Err(e) => return fail(line, Fault::Extrude(e)),
+            }
+        } else {
+            body.done(false)?;
+            match Region::new(origin, u, v, drawn.corners.clone()) {
+                Ok(region) => SurfaceKind::Region(region),
+                Err(e) => return fail(line, Fault::Region(e)),
+            }
+        };
+        self.surfaces.push(Surface { name, curve, kind });
         Ok(())
     }
 
     fn run(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
-        const WAY: &str = "run Face(...) or run Pocket(...)";
-        let [kind] = words(s, WAY)?;
-        if !matches!(kind, "Face" | "Pocket") {
-            return fail(s.line, Fault::Written(WAY));
-        }
-        let pocket = kind == "Pocket";
+        const WAY: &str = "run Face(...), run Pocket(...) or run Side(...)";
+        let kind = match words(s, WAY)? {
+            ["Face"] => "Face",
+            ["Pocket"] => "Pocket",
+            ["Side"] => "Side",
+            _ => return fail(s.line, Fault::Written(WAY)),
+        };
         let line = s.line;
         let mut body = bracket(s, WAY)?;
         let setup = named(&mut body, line, "setup", "setup", &self.setups, |t| &t.name)?;
         let tool = named(&mut body, line, "tool", "tool", &self.tools, |t| &t.name)?;
-        let mut surface = |field| {
-            named(&mut body, line, field, "surface", &self.surfaces, |t| {
-                &t.name
-            })
+        // The field that names the surface, and the line it is on.
+        let field = match kind {
+            "Face" => "on",
+            "Pocket" => "floor",
+            _ => "walls",
         };
-        let cut = if pocket {
-            let floor = surface("floor")?;
-            let direction = match body.need(line, "direction")? {
-                (_, "climb") => Direction::Climb,
-                (_, "conventional") => Direction::Conventional,
-                (at, _) => return fail(at, Fault::Value("direction")),
-            };
-            Cut::Pocket { floor, direction }
-        } else {
-            Cut::Face { on: surface("on")? }
+        let named_at = body.need(line, field)?.0;
+        let surface = named(&mut body, line, field, "surface", &self.surfaces, |t| {
+            &t.name
+        })?;
+        let direction = |body: &mut Body| match body.need(line, "direction")? {
+            (_, "climb") => Ok(Direction::Climb),
+            (_, "conventional") => Ok(Direction::Conventional),
+            (at, _) => fail(at, Fault::Value("direction")),
         };
-        let how = Cutting {
-            stepover: body.need_number(line, "stepover")?,
+        let cut = match kind {
+            "Face" => Cut::Face {
+                on: surface,
+                stepover: body.need_number(line, "stepover")?,
+            },
+            "Pocket" => Cut::Pocket {
+                floor: surface,
+                stepover: body.need_number(line, "stepover")?,
+                direction: direction(&mut body)?,
+            },
+            _ => Cut::Side {
+                walls: surface,
+                direction: direction(&mut body)?,
+                chord: body.number("chord")?,
+            },
+        };
+        let how = Pass {
             feed: body.need_number(line, "feed")?,
             plunge: body.need_number(line, "plunge")?,
             lift: body.need_number(line, "lift")?,
@@ -366,6 +393,22 @@ impl Reading {
             (at, _) => return fail(at, Fault::Value("coolant")),
         };
         body.done(false)?;
+        let cuts = &self.surfaces[surface];
+        if cuts.kind.word() != cut.cuts() {
+            return fail(named_at, Fault::WrongKind(wrong_kind(&cut, cuts)));
+        }
+        // A tool outside the walls goes round their corners on arcs
+        // written as chords, and a tool inside goes round none.
+        if let (Cut::Side { chord, .. }, Some(walls)) = (&cut, cuts.extrude()) {
+            match (walls.tool_side(), chord) {
+                (ToolSide::Outside, None) => return fail(line, Fault::Missing("chord")),
+                (ToolSide::Inside, Some(_)) => {
+                    let at = body.take("chord").map_or(line, |(at, _)| at);
+                    return fail(at, Fault::ChordInside);
+                }
+                _ => {}
+            }
+        }
         self.runs.push(Run {
             line,
             setup,
@@ -377,22 +420,6 @@ impl Reading {
         });
         Ok(())
     }
-}
-
-/// The kind of line a statement's first word makes it.
-fn kind(word: &str) -> Option<Line> {
-    Some(match word {
-        "units" => Line::Units,
-        "machine" => Line::Machine,
-        "stock" => Line::Stock,
-        "tool" => Line::Tool,
-        "setup" => Line::Setup,
-        "frame" => Line::Frame,
-        "curve" => Line::Curve,
-        "surface" => Line::Surface,
-        "run" => Line::Run,
-        _ => return None,
-    })
 }
 
 /// A piece of the text as a value.
@@ -442,7 +469,7 @@ pub(crate) fn placed(text: &str) -> Result<Vec<(Statement, Placed)>, ProjectErro
     // How many statements of each kind there are so far.
     let mut counts = [0usize; Line::Run as usize + 1];
     for s in statements(text)? {
-        let Some(kind) = kind(&s.word) else {
+        let Some(kind) = Line::of(&s.word) else {
             return fail(s.line, Fault::Line(s.word));
         };
         let index = counts[kind as usize];

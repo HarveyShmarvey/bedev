@@ -1,0 +1,22 @@
+# profile_pocket: a 10 mm end mill goes once round the inside of a 60 by
+# 60 window's walls, 2 deep, in a 100 by 100 block. Nothing is cleared
+# first, so the pass is a slot as wide as the tool.
+units mm
+machine "mill.machine"
+
+stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck
+    20 20
+    80 20
+    80 80
+    20 80
+)
+surface Window Extrude(loop=Rim, low=-2, high=0, side=inside)
+
+run Side(setup=Top, tool=T5, walls=Window, direction=climb,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

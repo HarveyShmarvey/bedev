@@ -56,11 +56,45 @@ run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` `)` | A closed curve with straight sides, a row for each corner, measured along the frame's two directions. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. |
-| `run Face(setup=, tool=, on=, stepover=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a surface down to its plane, running past its edges. |
-| `run Pocket(setup=, tool=, floor=, stepover=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a surface whose edges are walls. `direction` is `climb` or `conventional`. |
+| `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. |
+| `run Face(setup=, tool=, on=, stepover=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. |
+| `run Pocket(setup=, tool=, floor=, stepover=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls. |
+| `run Side(setup=, tool=, walls=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in one pass round them with the tool's tip at their low end. With the tool outside the walls it has `chord=` as well. |
 
 `lift` is how far above the stock's top the tool travels between cuts,
-along its own axis. `coolant` is `on` or `off`.
+along its own axis. `direction` is `climb` or `conventional`. `coolant` is
+`on` or `off`.
+
+A `Face` or a `Pocket` run is pointed at a `Region` and a `Side` run at an
+`Extrude`. A run pointed at the other kind is refused.
+
+A tool outside walls goes round each of their corners on an arc, which is
+written as straight moves. `chord` is how far those may lie from the arc,
+in millimetres. It must be given when the walls' `side` is `outside`. A
+tool inside walls goes round no corner, and `chord` is refused there.
+
+A `Side` run takes everything that stands above the walls' low end where
+the tool goes, in the one pass. It is refused when that is deeper than the
+tool's flutes are long.
+
+## Walls
+
+```
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Edge Loop(frame=Deck
+    10 10
+    90 10
+    90 90
+    10 90
+)
+surface Outline Extrude(loop=Edge, low=-2, high=0, side=outside)
+
+run Side(setup=Top, tool=T5, walls=Outline, direction=climb, chord=0.001,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+```
+
+The walls of a boss 2 high whose top is the block's, and the pass round
+the outside of them.
 
 ## Writing the program
 
@@ -78,10 +112,12 @@ and the line at fault is named.
 ## The finished part
 
 The finished part is the blank less everything on the tool's side of each
-surface. Paths are checked against it.
+surface. Paths are checked against it. The tool's side of a region is all
+that is over it. The tool's side of walls is all that is inside their loop,
+or all that is outside it, between their two heights.
 
 ## Not read yet
 
 `units inch`; `stock Cylinder` and `Profile`; the tools `FormTool`,
 `CornerRounder` and `ChamferMill`; a second `setup`; the curves `Arc` and
-`Spline`; the surfaces `Extrude`, `Revolve`, `Patch` and `Face`.
+`Spline`; the surfaces `Revolve`, `Patch` and `Face`.

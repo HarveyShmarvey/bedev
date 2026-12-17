@@ -1,0 +1,24 @@
+# profile_boss: a 10 mm end mill goes once round the outside of an 80 by
+# 80 boss's walls, 2 high, on a 100 by 100 block. The loop is written
+# clockwise, as the old project has it. Nothing is cleared first: the tool
+# takes the 10 mm of block that stands beside the walls and leaves the
+# block's four corners standing.
+units mm
+machine "mill.machine"
+
+stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Edge Loop(frame=Deck
+    10 10
+    10 90
+    90 90
+    90 10
+)
+surface Outline Extrude(loop=Edge, low=-2, high=0, side=outside)
+
+run Side(setup=Top, tool=T5, walls=Outline, direction=climb, chord=0.001,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

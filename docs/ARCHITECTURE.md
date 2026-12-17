@@ -83,11 +83,19 @@ to one side: it may depend on any core crate and nothing depends on it.
   `bedev-project` planned.
 - **What flows in.** `Project::read`, `Project::statements`,
   `Project::plan`, `Project::plan_from`, `Project::check`,
-  `Project::program` and `Project::program_lines`. The window calls nothing below `bedev-project` to
+  `Project::check_from`, `Project::program` and `Project::program_lines`.
+  The window calls nothing below `bedev-project` to
   compute anything; it reads the types they return. Each of
   `Project::statements` says what its statement says, value by value, with
   the bytes of the text each value stands on, and `Project::statement`
-  finds the statement of a run or of anything else declared.
+  finds the statement of a run or of anything else declared. `Line::word`
+  is the word a kind of statement begins with. `Cut::word` and
+  `Cut::surface` say what kind of run a run is and which surface it cuts,
+  whatever kinds there are.
+- **What is kept.** When the text changes, `kept_runs` counts the leading
+  runs that are still what they were, whose paths `Project::plan_from`
+  keeps, and `kept_findings` the ones whose findings `Project::check_from`
+  keeps.
 - **What flows out.** `bedev_project::set` writes one value of one
   statement anew and `bedev_project::move_before` moves one statement's
   lines. Each takes the project's text and gives the new text, the rest of
@@ -128,8 +136,9 @@ owner's to give.
 | Loop | A closed curve with straight sides, drawn in a frame. |
 | Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |
 | Region | The flat surface inside a loop. |
+| Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. |
 | Floor | A region whose edges are walls: what a pocket is cut down to. |
-| Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. |
+| Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. An extrude is walls and nothing else. |
 | Finished part | The blank less everything on the tool's side of every surface. Paths are checked against it. |
 
 ### Paths
@@ -143,7 +152,10 @@ owner's to give.
 | Cut | A step that moves at a feed and is meant to remove material. |
 | Reposition | A move that does not cut. |
 | Contact | Which part of the tool meets the surface: tip, face or flank. |
+| Pass | One stretch of a path that cuts without lifting. |
+| Face, Pocket, Side | The kinds of run: a region cut down to past its open edges, a region cleared between its walls, and walls cut with the tool's flank in one pass round them. |
 | Stepover | The most that neighbouring passes may lie apart. |
+| Chord | A straight move that stands for part of an arc. A run that goes round corners states how far its chords may lie from the arc. |
 | Plunge | The feed coming down along the tool axis. |
 | Lift | How far above the stock's top, along the tool axis, the tool travels between cuts. |
 | Climb, conventional | Which way the cutting edge meets the material: entering at full chip and leaving at none, or the reverse. |

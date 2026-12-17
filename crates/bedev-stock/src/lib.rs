@@ -59,7 +59,9 @@ pub enum Blank {
 }
 
 impl Blank {
-    fn check(&self) -> Result<(), StockError> {
+    /// Whether the blank's numbers describe a solid: finite, with volume,
+    /// and a cylinder's axis of unit length.
+    pub fn check(&self) -> Result<(), StockError> {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         match self {
             Blank::Box { min, max } => {
