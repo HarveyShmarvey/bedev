@@ -118,6 +118,16 @@ to one side: it may depend on any core crate and nothing depends on it.
   graphics card once and a frame says which of them it shows, where, and
   from what eye. `part.rs` makes a project's shapes from what
   `bedev-project` planned.
+- **The drawing is shown with the stock.** `drawing.rs` makes shapes of
+  the project's frames, curves and surfaces, as `Project::frames`,
+  `Project::curves` and `Project::surfaces` give them, where the rest of
+  the part is made. The 3D view draws each faintly through the stock and
+  in full where nothing hides it, the chosen statement's lit, and the
+  view's top hides them all. A press on one chooses its statement:
+  `Drawing::pick` finds what stands under the cursor from the same shapes
+  and the same eye the frame is drawn with, on the processor, where it is
+  tested without a graphics card. A press that moves is a drag, which
+  turns the eye.
 - **What flows in.** `Project::read`, `Project::statements`,
   `Project::plan`, `Project::plan_from`, `Project::check`,
   `Project::check_from`, `Project::program`, `Project::program_lines` and

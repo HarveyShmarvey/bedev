@@ -5,13 +5,16 @@ use std::sync::Arc;
 /// Floats to a vertex: where it is, then which way its surface looks.
 pub const FLOATS: usize = 6;
 
-/// Triangles lit by their normals, or line segments in one flat colour.
+/// Triangles lit by their normals, or line segments or triangles in one
+/// flat colour.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shape {
     /// True when `indices` names line segments, two to each; false when it
     /// names triangles, three to each, counter-clockwise from outside.
     pub lines: bool,
     /// A vertex of a line has no normal: its last three floats are zero.
+    /// So have the vertices of triangles drawn in one flat colour, which
+    /// are seen from either side.
     pub vertices: Vec<[f32; FLOATS]>,
     pub indices: Vec<u32>,
 }
@@ -31,7 +34,12 @@ pub struct Drawn {
     pub shape: usize,
     /// Takes the shape to where it stands.
     pub placed: Matrix,
+    /// A colour that covers less than all of what is behind it is drawn
+    /// over what the frame has drawn before it, and hides nothing drawn
+    /// after it.
     pub colour: [f32; 4],
+    /// True when the shape is drawn whatever stands before it.
+    pub through: bool,
 }
 
 /// Where a frame is seen from.

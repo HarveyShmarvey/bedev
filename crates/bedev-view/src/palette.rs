@@ -33,6 +33,19 @@ pub struct Palette {
     pub cuts: Color,
     /// The moves of a path that reposition.
     pub repositions: Color,
+    /// The lines of a frame, a curve or a surface in the 3D view: when it
+    /// is the chosen statement's, when the cursor is on it, and otherwise.
+    pub drawn_chosen: Color,
+    pub drawn_hovered: Color,
+    pub drawn: Color,
+    /// How much of what is behind them a surface's faces cover, in the
+    /// same three cases. The faces have their lines' colour.
+    pub face_chosen: f32,
+    pub face_hovered: f32,
+    pub face: f32,
+    /// How much of its cover a frame, a curve or a surface keeps where the
+    /// stock hides it.
+    pub hidden: f32,
     /// The two solids that turn when there is no project.
     pub solids: [Color; 2],
 }
@@ -53,6 +66,13 @@ impl Default for Palette {
             stock: Color::from_rgb(0.66, 0.69, 0.74),
             cuts: Color::from_rgb(1.0, 0.72, 0.2),
             repositions: Color::from_rgb(0.35, 0.75, 1.0),
+            drawn_chosen: Color::from_rgb(1.0, 0.30, 0.80),
+            drawn_hovered: Color::from_rgb(0.65, 1.0, 0.85),
+            drawn: Color::from_rgb(0.20, 0.80, 0.60),
+            face_chosen: 0.35,
+            face_hovered: 0.22,
+            face: 0.10,
+            hidden: 0.30,
             solids: [
                 Color::from_rgb(0.90, 0.55, 0.20),
                 Color::from_rgb(0.25, 0.60, 0.90),

@@ -35,22 +35,26 @@ fn vertex(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>) -> Lit {
     var lit: Lit;
     lit.at = scene.clip * vec4<f32>(at, 1.0);
     lit.normal = (scene.turn * vec4<f32>(normal, 0.0)).xyz;
-    // A line has no normal. It is drawn a little nearer than it is, so a
-    // surface it lies on does not hide it.
+    // A line has no normal, nor has a triangle in one flat colour. It is
+    // drawn a little nearer than it is, so a surface it lies on does not
+    // hide it, and less so when it is seen through, so a line that lies on
+    // it too is not hidden by it.
     if dot(normal, normal) < 0.25 {
-        lit.at.z -= 0.004 * lit.at.w;
+        lit.at.z -= select(0.002, 0.004, scene.colour.a >= 1.0) * lit.at.w;
     }
     return lit;
 }
 
+// The picture holds colour multiplied by its cover.
 @fragment
 fn fragment(lit: Lit) -> @location(0) vec4<f32> {
+    let cover = scene.colour.a;
     if dot(lit.normal, lit.normal) < 0.0625 {
-        return vec4<f32>(scene.colour.rgb, 1.0);
+        return vec4<f32>(scene.colour.rgb * cover, cover);
     }
     let light = normalize(vec3<f32>(0.4, 0.7, 0.6));
     let shade = 0.25 + 0.75 * max(dot(normalize(lit.normal), light), 0.0);
-    return vec4<f32>(scene.colour.rgb * shade, 1.0);
+    return vec4<f32>(scene.colour.rgb * shade * cover, cover);
 }
 ";
 
@@ -102,6 +106,7 @@ impl<Message> shader::Program<Message> for Turning {
             shape: 0,
             placed,
             colour,
+            through: false,
         };
         Frame {
             shapes: self.shapes.clone(),
@@ -155,6 +160,12 @@ pub struct Kept {
     format: wgpu::TextureFormat,
     solid: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
+    /// Triangles that are seen through, behind what hides them and then
+    /// whatever stands before them.
+    faces: wgpu::RenderPipeline,
+    faces_through: wgpu::RenderPipeline,
+    /// Lines drawn whatever stands before them.
+    lines_through: wgpu::RenderPipeline,
     solid_layout: wgpu::BindGroupLayout,
     over: wgpu::RenderPipeline,
     over_layout: wgpu::BindGroupLayout,
@@ -276,15 +287,16 @@ impl shader::Pipeline for Kept {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
         }];
-        let depth = || {
+        let depth = |depth_write_enabled, depth_compare| {
             Some(wgpu::DepthStencilState {
                 format: DEPTH,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
+                depth_write_enabled,
+                depth_compare,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             })
         };
+        let hides = || depth(true, wgpu::CompareFunction::Less);
         let solid = pipeline(
             "bedev solid",
             &solid_layout,
@@ -292,7 +304,7 @@ impl shader::Pipeline for Kept {
             &vertex,
             wgpu::PrimitiveTopology::TriangleList,
             None,
-            depth(),
+            hides(),
             Some(wgpu::Face::Back),
             SAMPLES,
         );
@@ -303,9 +315,39 @@ impl shader::Pipeline for Kept {
             &vertex,
             wgpu::PrimitiveTopology::LineList,
             None,
-            depth(),
+            hides(),
             None,
             SAMPLES,
+        );
+        // What is seen through is drawn over the picture and hides nothing
+        // that comes after it.
+        let seen_through = |label, topology, compare| {
+            pipeline(
+                label,
+                &solid_layout,
+                &shaded,
+                &vertex,
+                topology,
+                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                depth(false, compare),
+                None,
+                SAMPLES,
+            )
+        };
+        let faces = seen_through(
+            "bedev faces",
+            wgpu::PrimitiveTopology::TriangleList,
+            wgpu::CompareFunction::Less,
+        );
+        let faces_through = seen_through(
+            "bedev faces through",
+            wgpu::PrimitiveTopology::TriangleList,
+            wgpu::CompareFunction::Always,
+        );
+        let lines_through = seen_through(
+            "bedev lines through",
+            wgpu::PrimitiveTopology::LineList,
+            wgpu::CompareFunction::Always,
         );
         // The picture holds colour already multiplied by its cover, so it is
         // laid over the window without multiplying again.
@@ -325,6 +367,9 @@ impl shader::Pipeline for Kept {
             format,
             solid,
             lines,
+            faces,
+            faces_through,
+            lines_through,
             solid_layout,
             over,
             over_layout,
@@ -581,10 +626,12 @@ impl shader::Primitive for Frame {
                 else {
                     continue;
                 };
-                pass.set_pipeline(if shape.lines {
-                    &kept.lines
-                } else {
-                    &kept.solid
+                pass.set_pipeline(match (drawn.through, shape.lines) {
+                    (true, true) => &kept.lines_through,
+                    (true, false) => &kept.faces_through,
+                    (false, true) => &kept.lines,
+                    (false, false) if drawn.colour[3] < 1.0 => &kept.faces,
+                    (false, false) => &kept.solid,
                 });
                 pass.set_bind_group(0, group, &[]);
                 pass.set_vertex_buffer(0, shape.vertices.slice(..));

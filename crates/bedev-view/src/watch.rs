@@ -390,6 +390,15 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb,
         assert!(Arc::ptr_eq(&before.shapes.0[3], &after.shapes.0[3]));
         assert!(!Arc::ptr_eq(&before.shapes.0[4], &after.shapes.0[4]));
         assert_ne!(before.shapes.0[5], after.shapes.0[5]);
+        // Nothing of the drawing changed, so its shapes are the ones they
+        // were.
+        assert!(!after.drawing.items.is_empty());
+        assert_eq!(before.drawing, after.drawing);
+        for item in &after.drawing.items {
+            for shape in [Some(item.lines), item.faces].into_iter().flatten() {
+                assert!(Arc::ptr_eq(&before.shapes.0[shape], &after.shapes.0[shape]));
+            }
+        }
 
         // A broken file returns its fault with a line and keeps the last part.
         let broken = edited.replace("stepover=6.0", "stepover=oops");

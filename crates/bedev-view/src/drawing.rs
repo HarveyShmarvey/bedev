@@ -1,0 +1,827 @@
+//! The drawing: a project's frames, curves and surfaces as the 3D view
+//! shows them with the stock, and which of them stands under the cursor.
+
+use std::sync::Arc;
+
+use bedev_math::P3;
+use bedev_project::{Frame, Line, Project, SurfaceKind};
+
+use crate::scene::{Eye, Matrix, Shape, FLOATS};
+
+/// One frame, curve or surface as the 3D view draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    /// Which statement of the outline declares it.
+    pub statement: usize,
+    /// Which of the part's shapes its lines are.
+    pub lines: usize,
+    /// Which of the part's shapes its faces are, for a surface: the flat
+    /// inside a region's loop, or the walls of an extrude.
+    pub faces: Option<usize>,
+}
+
+/// Every frame, curve and surface of a project, as the 3D view draws them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Drawing {
+    /// The frames, then the curves, then the surfaces, each in the order
+    /// the project holds them.
+    pub items: Vec<Item>,
+    /// For each statement of the outline, the item that is lit when the
+    /// statement is chosen: its own, or for a run the surface it cuts.
+    pub lit: Vec<Option<usize>>,
+    /// How far from the part's centre the farthest point of any item is.
+    pub reach: f32,
+}
+
+/// The shapes of one frame, curve or surface before they are among a
+/// part's: its lines, and its faces if it has any.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Made {
+    pub line: Line,
+    /// Which of the project's things of that kind.
+    pub index: usize,
+    pub lines: Shape,
+    pub faces: Option<Shape>,
+}
+
+/// The length of a frame's arrow, as a share of the stock's reach.
+const ARROW: f64 = 0.2;
+
+fn spot(p: P3) -> [f32; FLOATS] {
+    [p.x as f32, p.y as f32, p.z as f32, 0.0, 0.0, 0.0]
+}
+
+fn empty(lines: bool) -> Shape {
+    Shape {
+        lines,
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    }
+}
+
+/// Adds the line segment from `a` to `b`.
+fn stroke(shape: &mut Shape, a: P3, b: P3) {
+    for p in [a, b] {
+        shape.indices.push(shape.vertices.len() as u32);
+        shape.vertices.push(spot(p));
+    }
+}
+
+/// Adds a loop's sides, the loop standing `height` above its frame's plane.
+fn ring(shape: &mut Shape, frame: &Frame, corners: &[[f64; 2]], height: f64) {
+    let lifted = |corner: [f64; 2]| frame.at(corner) + frame.normal * height;
+    for (i, corner) in corners.iter().enumerate() {
+        let next = corners[(i + 1) % corners.len()];
+        stroke(shape, lifted(*corner), lifted(next));
+    }
+}
+
+/// A frame: a square in its plane about its origin, its normal as an arrow
+/// `size` long and its `u` direction as a mark half as long.
+fn frame(frame: &Frame, size: f64) -> Shape {
+    let mut shape = empty(true);
+    let (o, n, u, v) = (frame.origin, frame.normal, frame.u, frame.v());
+    let tip = o + n * size;
+    stroke(&mut shape, o, tip);
+    for across in [u, v, -u, -v] {
+        stroke(
+            &mut shape,
+            tip,
+            tip + n * (-0.22 * size) + across * (0.07 * size),
+        );
+    }
+    stroke(&mut shape, o, o + u * (0.5 * size));
+    let half = 0.1 * size;
+    let square = [[-half, -half], [half, -half], [half, half], [-half, half]];
+    ring(&mut shape, frame, &square, 0.0);
+    shape
+}
+
+/// Twice the area inside a loop, negative when it runs clockwise.
+fn twice_area(corners: &[[f64; 2]]) -> f64 {
+    (0..corners.len())
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+            a[0] * b[1] - a[1] * b[0]
+        })
+        .sum()
+}
+
+/// Twice the area of the triangle `a`, `b`, `c`, negative when clockwise.
+fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// The inside of a loop as triangles, each naming three of its corners.
+/// Corners are cut off one at a time, a corner being cut when it turns
+/// the way the loop runs and no other corner lies in its triangle.
+fn triangles(corners: &[[f64; 2]]) -> Vec<[usize; 3]> {
+    let way = if twice_area(corners) < 0.0 { -1.0 } else { 1.0 };
+    let mut left: Vec<usize> = (0..corners.len()).collect();
+    let mut made = Vec::new();
+    while left.len() >= 3 {
+        let count = left.len();
+        let around = |at: usize| {
+            (
+                left[(at + count - 1) % count],
+                left[at],
+                left[(at + 1) % count],
+            )
+        };
+        let ear = (0..count).find(|at| {
+            let (a, b, c) = around(*at);
+            let (pa, pb, pc) = (corners[a], corners[b], corners[c]);
+            turn(pa, pb, pc) * way > 0.0
+                && !left.iter().any(|other| {
+                    let p = corners[*other];
+                    ![a, b, c].contains(other)
+                        && turn(pa, pb, p) * way >= 0.0
+                        && turn(pb, pc, p) * way >= 0.0
+                        && turn(pc, pa, p) * way >= 0.0
+                })
+        });
+        // A loop with no corner to cut has corners in a line or sides that
+        // cross. A corner that does not turn is dropped with no triangle.
+        let at = ear.unwrap_or(0);
+        let (a, b, c) = around(at);
+        if turn(corners[a], corners[b], corners[c]) * way > 0.0 {
+            made.push([a, b, c]);
+        }
+        left.remove(at);
+    }
+    made
+}
+
+/// The flat inside a loop drawn in a frame.
+fn flat(frame: &Frame, corners: &[[f64; 2]]) -> Shape {
+    Shape {
+        lines: false,
+        vertices: corners.iter().map(|c| spot(frame.at(*c))).collect(),
+        indices: triangles(corners)
+            .into_iter()
+            .flatten()
+            .map(|corner| corner as u32)
+            .collect(),
+    }
+}
+
+/// The walls a loop makes between two heights above its frame's plane.
+fn walls(frame: &Frame, corners: &[[f64; 2]], low: f64, high: f64) -> Shape {
+    let mut shape = empty(false);
+    for height in [low, high] {
+        for corner in corners {
+            shape
+                .vertices
+                .push(spot(frame.at(*corner) + frame.normal * height));
+        }
+    }
+    let count = corners.len() as u32;
+    for a in 0..count {
+        let b = (a + 1) % count;
+        shape
+            .indices
+            .extend([a, b, b + count, a, b + count, a + count]);
+    }
+    shape
+}
+
+/// The shapes of every frame, curve and surface of a project: the frames,
+/// then the curves, then the surfaces. `reach` is how far the stock reaches
+/// from its middle, which a frame's arrow is sized by.
+pub fn made(project: &Project, reach: f32) -> Vec<Made> {
+    let size = f64::from(reach) * ARROW;
+    let mut all = Vec::new();
+    for (index, shown) in project.frames.iter().enumerate() {
+        all.push(Made {
+            line: Line::Frame,
+            index,
+            lines: frame(shown, size),
+            faces: None,
+        });
+    }
+    for (index, curve) in project.curves.iter().enumerate() {
+        let mut lines = empty(true);
+        ring(
+            &mut lines,
+            &project.frames[curve.frame],
+            &curve.corners,
+            0.0,
+        );
+        all.push(Made {
+            line: Line::Curve,
+            index,
+            lines,
+            faces: None,
+        });
+    }
+    for (index, surface) in project.surfaces.iter().enumerate() {
+        let curve = &project.curves[surface.curve];
+        let (plane, corners) = (&project.frames[curve.frame], &curve.corners);
+        let mut lines = empty(true);
+        let faces = match &surface.kind {
+            SurfaceKind::Region(_) => {
+                ring(&mut lines, plane, corners, 0.0);
+                flat(plane, corners)
+            }
+            SurfaceKind::Extrude(extrude) => {
+                let (low, high) = (extrude.low(), extrude.high());
+                ring(&mut lines, plane, corners, low);
+                ring(&mut lines, plane, corners, high);
+                for corner in corners {
+                    let foot = plane.at(*corner);
+                    stroke(
+                        &mut lines,
+                        foot + plane.normal * low,
+                        foot + plane.normal * high,
+                    );
+                }
+                walls(plane, corners, low, high)
+            }
+        };
+        all.push(Made {
+            line: Line::Surface,
+            index,
+            lines,
+            faces: Some(faces),
+        });
+    }
+    all
+}
+
+/// For each statement of a project, which of `items` is lit when it is
+/// chosen: a frame's, a curve's or a surface's own, and for a run the
+/// surface it cuts.
+pub fn lit(project: &Project, items: &[Item]) -> Vec<Option<usize>> {
+    let of = |statement: Option<usize>| {
+        items
+            .iter()
+            .position(|item| Some(item.statement) == statement)
+    };
+    project
+        .statements
+        .iter()
+        .enumerate()
+        .map(|(at, placed)| match placed.line {
+            Line::Frame | Line::Curve | Line::Surface => of(Some(at)),
+            Line::Run => of(project
+                .runs
+                .get(placed.index)
+                .and_then(|run| project.statement(Line::Surface, run.cut.surface()))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How near a line the cursor must be to be on it, in the pixels the 3D
+/// view is measured in.
+pub const NEAR: f32 = 5.0;
+
+/// Where a point is in the eye's own frame.
+fn seen(matrix: &Matrix, vertex: &[f32; FLOATS]) -> [f32; 3] {
+    std::array::from_fn(|row| {
+        (0..3).map(|k| matrix[k][row] * vertex[k]).sum::<f32>() + matrix[3][row]
+    })
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// A picture of the 3D view as the cursor points into it.
+struct Picture {
+    /// The middle of the picture, in pixels.
+    middle: [f32; 2],
+    /// Pixels to each unit across, one unit in front of the eye.
+    scale: f32,
+    /// Nothing nearer the eye than this is drawn.
+    near: f32,
+    /// Where the cursor is, in pixels from the picture's top left.
+    at: [f32; 2],
+}
+
+impl Picture {
+    /// How far in front of the eye a line segment is where it passes the
+    /// cursor, if it passes within [`NEAR`] of it. The ends are in the
+    /// eye's frame.
+    fn line(&self, a: [f32; 3], b: [f32; 3]) -> Option<f32> {
+        // What is nearer than the nearest thing drawn is cut off.
+        let (mut a, mut b) = (a, b);
+        let (deep_a, deep_b) = (-a[2], -b[2]);
+        if deep_a < self.near && deep_b < self.near {
+            return None;
+        }
+        let cut = |from: [f32; 3], to: [f32; 3]| {
+            let along = (self.near + from[2]) / (from[2] - to[2]);
+            std::array::from_fn(|k| from[k] + (to[k] - from[k]) * along)
+        };
+        if deep_a < self.near {
+            a = cut(a, b);
+        } else if deep_b < self.near {
+            b = cut(b, a);
+        }
+        let pixel = |p: [f32; 3]| {
+            [
+                self.middle[0] + p[0] / -p[2] * self.scale,
+                self.middle[1] - p[1] / -p[2] * self.scale,
+            ]
+        };
+        let (from, to) = (pixel(a), pixel(b));
+        let side = [to[0] - from[0], to[1] - from[1]];
+        let length = side[0] * side[0] + side[1] * side[1];
+        let along = if length > 0.0 {
+            let to_cursor = [self.at[0] - from[0], self.at[1] - from[1]];
+            ((to_cursor[0] * side[0] + to_cursor[1] * side[1]) / length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let off = [
+            from[0] + side[0] * along - self.at[0],
+            from[1] + side[1] * along - self.at[1],
+        ];
+        if off[0] * off[0] + off[1] * off[1] > NEAR * NEAR {
+            return None;
+        }
+        // Along a line in the picture it is one over the depth that
+        // changes evenly.
+        Some(1.0 / ((1.0 - along) / -a[2] + along / -b[2]))
+    }
+
+    /// How far in front of the eye a triangle is under the cursor, if it
+    /// is under it. The corners are in the eye's frame.
+    fn triangle(&self, a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<f32> {
+        let ray = [
+            (self.at[0] - self.middle[0]) / self.scale,
+            (self.middle[1] - self.at[1]) / self.scale,
+            -1.0,
+        ];
+        let (ab, ac) = (sub(b, a), sub(c, a));
+        let p = cross(ray, ac);
+        let det = dot(ab, p);
+        if det.abs() < f32::MIN_POSITIVE {
+            return None;
+        }
+        let from = [-a[0], -a[1], -a[2]];
+        let u = dot(from, p) / det;
+        let q = cross(from, ab);
+        let v = dot(ray, q) / det;
+        if u < 0.0 || v < 0.0 || u + v > 1.0 {
+            return None;
+        }
+        // The ray goes one unit deeper for each unit along it.
+        let deep = dot(ac, q) / det;
+        (deep >= self.near).then_some(deep)
+    }
+}
+
+/// Keeps the nearer of what was found so far and something found at
+/// `deep`. Of two as near as each other the first found is kept.
+fn nearer(best: &mut Option<(f32, usize)>, deep: f32, item: usize) {
+    let closer = match best {
+        Some((least, _)) => deep < *least * (1.0 - 1e-4),
+        None => true,
+    };
+    if closer {
+        *best = Some((deep, item));
+    }
+}
+
+impl Drawing {
+    /// Which item stands under the cursor, in a picture `size` pixels
+    /// wide and high seen from `eye`, the cursor `at` pixels from its top
+    /// left. `shapes` are the part's.
+    ///
+    /// Every line shows through every face, so a line the cursor is within
+    /// [`NEAR`] of is chosen before any face, the line nearest the eye
+    /// first. With no line there, the face nearest the eye under the cursor
+    /// is. Of two lines that lie along each other the item made first is
+    /// chosen: a curve before the surface made of it.
+    pub fn pick(
+        &self,
+        shapes: &[Arc<Shape>],
+        eye: &Eye,
+        size: [f32; 2],
+        at: [f32; 2],
+    ) -> Option<usize> {
+        if !(size[0] > 0.0 && size[1] > 0.0) {
+            return None;
+        }
+        let picture = Picture {
+            middle: [size[0] / 2.0, size[1] / 2.0],
+            scale: size[1] / 2.0 / (eye.fov / 2.0).tan(),
+            near: eye.near,
+            at,
+        };
+        let corner = |shape: &Shape, index: u32| {
+            shape
+                .vertices
+                .get(index as usize)
+                .map(|vertex| seen(&eye.seen, vertex))
+        };
+        let (mut line, mut face) = (None, None);
+        for (index, item) in self.items.iter().enumerate() {
+            if let Some(shape) = shapes.get(item.lines) {
+                for [a, b] in shape.indices.as_chunks::<2>().0 {
+                    let (Some(a), Some(b)) = (corner(shape, *a), corner(shape, *b)) else {
+                        continue;
+                    };
+                    if let Some(deep) = picture.line(a, b) {
+                        nearer(&mut line, deep, index);
+                    }
+                }
+            }
+            if let Some(shape) = item.faces.and_then(|faces| shapes.get(faces)) {
+                for [a, b, c] in shape.indices.as_chunks::<3>().0 {
+                    let (Some(a), Some(b), Some(c)) =
+                        (corner(shape, *a), corner(shape, *b), corner(shape, *c))
+                    else {
+                        continue;
+                    };
+                    if let Some(deep) = picture.triangle(a, b, c) {
+                        nearer(&mut face, deep, index);
+                    }
+                }
+            }
+        }
+        line.or(face).map(|(_, item)| item)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bedev_math::V3;
+
+    /// A project with a frame that leans, a loop with a corner that turns
+    /// inward drawn in it, the region inside the loop and the walls it
+    /// makes, and a run on the region.
+    const LEANING: &str = "units mm
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+frame Bevel(origin=5 0 -3, normal=0 -1 2, u=1 0 0)
+curve Ell Loop(frame=Bevel
+    0 0
+    40 0
+    40 3
+    20 3
+    20 6
+    0 6
+)
+surface Chamfer Region(loop=Ell)
+surface Sides Extrude(loop=Ell, low=-4, high=1.5, side=outside)
+run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+";
+
+    fn project() -> Project {
+        Project::read(LEANING).unwrap()
+    }
+
+    fn point(vertex: &[f32; FLOATS]) -> P3 {
+        P3::new(
+            f64::from(vertex[0]),
+            f64::from(vertex[1]),
+            f64::from(vertex[2]),
+        )
+    }
+
+    /// How far above a frame's plane a vertex is.
+    fn above(frame: &Frame, vertex: &[f32; FLOATS]) -> f64 {
+        (point(vertex) - frame.origin).dot(frame.normal)
+    }
+
+    fn well_formed(shape: &Shape) {
+        let corners = if shape.lines { 2 } else { 3 };
+        assert_eq!(shape.indices.len() % corners, 0);
+        assert!(!shape.indices.is_empty());
+        for index in &shape.indices {
+            assert!((*index as usize) < shape.vertices.len());
+        }
+        // Nothing of the drawing has a normal, so all of it is drawn in one
+        // flat colour.
+        for vertex in &shape.vertices {
+            assert!(vertex[..3].iter().all(|f| f.is_finite()));
+            assert_eq!(vertex[3..], [0.0; 3]);
+        }
+    }
+
+    #[test]
+    fn there_is_one_item_for_each_frame_curve_and_surface_in_that_order() {
+        let project = project();
+        let made = made(&project, 50.0);
+        let kinds: Vec<_> = made
+            .iter()
+            .map(|m| (m.line, m.index, m.faces.is_some()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (Line::Frame, 0, false),
+                (Line::Curve, 0, false),
+                (Line::Surface, 0, true),
+                (Line::Surface, 1, true),
+            ]
+        );
+        for one in &made {
+            well_formed(&one.lines);
+            assert!(one.lines.lines);
+            if let Some(faces) = &one.faces {
+                well_formed(faces);
+                assert!(!faces.lines);
+            }
+        }
+    }
+
+    #[test]
+    fn a_curve_and_a_region_lie_in_their_frames_plane_though_it_leans() {
+        let project = project();
+        let plane = &project.frames[0];
+        assert!(plane.normal.y < -0.1, "the frame leans");
+        let made = made(&project, 50.0);
+        let region = made[2].faces.as_ref().unwrap();
+        for shape in [&made[1].lines, &made[2].lines, region] {
+            for vertex in &shape.vertices {
+                assert!(above(plane, vertex).abs() < 1e-4, "{vertex:?}");
+            }
+        }
+        // The loop's corners are where the frame puts them.
+        let corners = &project.curves[0].corners;
+        assert_eq!(made[1].lines.vertices.len(), corners.len() * 2);
+        for (i, corner) in corners.iter().enumerate() {
+            assert_eq!(made[1].lines.vertices[i * 2], spot(plane.at(*corner)));
+        }
+    }
+
+    #[test]
+    fn a_region_is_filled_inside_its_loop_and_nowhere_else() {
+        let project = project();
+        let corners = &project.curves[0].corners;
+        let cut = triangles(corners);
+        // Every triangle runs the way the loop does, and together they
+        // cover what the loop holds: 40 by 3 and 20 by 3.
+        let mut covered = 0.0;
+        for [a, b, c] in &cut {
+            let area = turn(corners[*a], corners[*b], corners[*c]);
+            assert!(area > 0.0);
+            covered += area / 2.0;
+        }
+        assert!((covered - 180.0).abs() < 1e-9, "{covered}");
+        assert_eq!(cut.len(), corners.len() - 2);
+
+        // The same loop written the other way round is filled the same.
+        let mut back = corners.clone();
+        back.reverse();
+        let covered: f64 = triangles(&back)
+            .iter()
+            .map(|[a, b, c]| turn(back[*a], back[*b], back[*c]) / 2.0)
+            .sum();
+        assert!((covered + 180.0).abs() < 1e-9, "{covered}");
+    }
+
+    #[test]
+    fn an_extrudes_ends_stand_at_its_low_and_high_along_the_normal() {
+        let project = project();
+        let plane = &project.frames[0];
+        let made = made(&project, 50.0);
+        let faces = made[3].faces.as_ref().unwrap();
+        for shape in [&made[3].lines, faces] {
+            let heights: Vec<f64> = shape.vertices.iter().map(|v| above(plane, v)).collect();
+            for height in &heights {
+                assert!(
+                    (height + 4.0).abs() < 1e-4 || (height - 1.5).abs() < 1e-4,
+                    "{height}"
+                );
+            }
+            assert!(heights.iter().any(|h| *h < 0.0) && heights.iter().any(|h| *h > 0.0));
+        }
+        // Two loops of six sides and six uprights, and two triangles to
+        // each of six walls.
+        assert_eq!(made[3].lines.indices.len(), (6 + 6 + 6) * 2);
+        assert_eq!(faces.indices.len(), 6 * 2 * 3);
+        // Each end of a wall is over a corner of the loop.
+        for (i, vertex) in faces.vertices.iter().enumerate() {
+            let corner = project.curves[0].corners[i % 6];
+            let over = point(vertex) - plane.at(corner);
+            let aside = over - plane.normal * over.dot(plane.normal);
+            assert!(aside.length() < 1e-4, "{aside:?}");
+        }
+    }
+
+    #[test]
+    fn a_frames_arrow_is_along_its_normal_and_sized_by_the_stock() {
+        let project = project();
+        let plane = &project.frames[0];
+        for reach in [10.0_f32, 500.0] {
+            let shape = &made(&project, reach)[0].lines;
+            let size = f64::from(reach) * ARROW;
+            // The arrow runs from the origin to its tip.
+            assert_eq!(shape.vertices[0], spot(plane.origin));
+            let shaft = point(&shape.vertices[1]) - plane.origin;
+            assert!((shaft.dot(plane.normal) - size).abs() < size * 1e-4);
+            assert!((shaft.length() - size).abs() < size * 1e-4);
+            // Nothing is higher than the tip, and the mark along `u` is
+            // the farthest thing across.
+            let far = |way: V3| {
+                shape
+                    .vertices
+                    .iter()
+                    .map(|v| (point(v) - plane.origin).dot(way))
+                    .fold(f64::NEG_INFINITY, f64::max)
+            };
+            assert!((far(plane.normal) - size).abs() < size * 1e-4);
+            assert!((far(plane.u) - size / 2.0).abs() < size * 1e-4);
+            assert!(far(plane.v()) < size / 4.0);
+        }
+    }
+
+    #[test]
+    fn a_statement_lights_its_own_item_and_a_run_the_surface_it_cuts() {
+        let project = project();
+        let items: Vec<Item> = made(&project, 50.0)
+            .iter()
+            .enumerate()
+            .map(|(at, made)| Item {
+                statement: project.statement(made.line, made.index).unwrap(),
+                lines: at,
+                faces: None,
+            })
+            .collect();
+        let lit = lit(&project, &items);
+        let by_line: Vec<_> = project
+            .statements
+            .iter()
+            .zip(&lit)
+            .map(|(placed, lit)| (placed.line, *lit))
+            .collect();
+        assert_eq!(
+            by_line,
+            [
+                (Line::Units, None),
+                (Line::Stock, None),
+                (Line::Tool, None),
+                (Line::Setup, None),
+                (Line::Frame, Some(0)),
+                (Line::Curve, Some(1)),
+                (Line::Surface, Some(2)),
+                (Line::Surface, Some(3)),
+                (Line::Run, Some(2)),
+            ]
+        );
+    }
+
+    /// An eye at the origin looking down -Z, in a picture 200 by 100.
+    const EYE: Eye = Eye {
+        seen: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        fov: std::f32::consts::FRAC_PI_2,
+        near: 1.0,
+        far: 100.0,
+    };
+    const SIZE: [f32; 2] = [200.0, 100.0];
+
+    /// A square of `half` about the eye's line of sight, `deep` in front
+    /// of the eye: its sides as lines, and its inside as faces if asked.
+    fn square(half: f32, deep: f32, faces: bool) -> Shape {
+        let corner = |x: f32, y: f32| [x * half, y * half, -deep, 0.0, 0.0, 0.0];
+        Shape {
+            lines: !faces,
+            vertices: vec![
+                corner(-1.0, -1.0),
+                corner(1.0, -1.0),
+                corner(1.0, 1.0),
+                corner(-1.0, 1.0),
+            ],
+            indices: if faces {
+                vec![0, 1, 2, 0, 2, 3]
+            } else {
+                vec![0, 1, 1, 2, 2, 3, 3, 0]
+            },
+        }
+    }
+
+    /// A drawing of surfaces, each a square with its sides and its inside.
+    fn squares(all: &[(f32, f32)]) -> (Drawing, Vec<Arc<Shape>>) {
+        let mut drawing = Drawing::default();
+        let mut shapes = Vec::new();
+        for (at, (half, deep)) in all.iter().enumerate() {
+            shapes.push(Arc::new(square(*half, *deep, false)));
+            shapes.push(Arc::new(square(*half, *deep, true)));
+            drawing.items.push(Item {
+                statement: at,
+                lines: at * 2,
+                faces: Some(at * 2 + 1),
+            });
+        }
+        (drawing, shapes)
+    }
+
+    #[test]
+    fn a_press_on_a_face_or_near_a_line_picks_and_a_press_on_nothing_does_not() {
+        // A square of 10 seen 10 away, in a picture whose half height of 50
+        // pixels is one unit across at one unit away: its sides are 50
+        // pixels from the middle.
+        let (drawing, shapes) = squares(&[(10.0, 10.0)]);
+        let pick = |x: f32, y: f32| drawing.pick(&shapes, &EYE, SIZE, [x, y]);
+        assert_eq!(pick(100.0, 50.0), Some(0));
+        assert_eq!(pick(60.0, 20.0), Some(0));
+        // Outside the square but within reach of its side, and then not.
+        assert_eq!(pick(150.0 + NEAR - 0.5, 50.0), Some(0));
+        assert_eq!(pick(150.0 + NEAR + 0.5, 50.0), None);
+        assert_eq!(pick(100.0, 99.0), Some(0));
+        assert_eq!(pick(190.0, 50.0), None);
+        // A picture of no size shows nothing to press.
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, [200.0, 0.0], [100.0, 0.0]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_face_nearest_the_eye_is_picked_whichever_was_made_first() {
+        // A small square in front of a large one, and the other way about.
+        let (drawing, shapes) = squares(&[(10.0, 20.0), (2.0, 10.0)]);
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0]), Some(1));
+        // Beside the small square only the large one is under the cursor.
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 30.0]), Some(0));
+
+        let (drawing, shapes) = squares(&[(2.0, 10.0), (10.0, 20.0)]);
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0]), Some(0));
+    }
+
+    #[test]
+    fn a_line_is_picked_through_a_face_in_front_of_it() {
+        // The far square's side is seen through the near square's face.
+        let (drawing, shapes) = squares(&[(10.0, 10.0), (10.0, 20.0)]);
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [125.0, 50.0]), Some(1));
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [112.0, 50.0]), Some(0));
+    }
+
+    #[test]
+    fn of_two_lines_the_nearer_is_picked_and_of_two_that_coincide_the_first() {
+        // Two squares that look the same size from the eye.
+        let (drawing, shapes) = squares(&[(20.0, 20.0), (10.0, 10.0)]);
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0]), Some(1));
+
+        // A curve and the region made of it share every line.
+        let (mut drawing, shapes) = squares(&[(10.0, 10.0)]);
+        drawing.items.insert(
+            0,
+            Item {
+                statement: 7,
+                lines: 0,
+                faces: None,
+            },
+        );
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0]), Some(0));
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0]), Some(1));
+    }
+
+    #[test]
+    fn nothing_behind_the_eye_or_nearer_than_is_drawn_is_picked() {
+        let (drawing, shapes) = squares(&[(10.0, -10.0)]);
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0]), None);
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0]), None);
+        let (drawing, shapes) = squares(&[(0.5, 0.5)]);
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0]), None);
+
+        // A line that comes from behind the eye is picked where it is in
+        // front of it.
+        let through = Shape {
+            lines: true,
+            vertices: vec![
+                [0.0, -2.0, 5.0, 0.0, 0.0, 0.0],
+                [0.0, -2.0, -20.0, 0.0, 0.0, 0.0],
+            ],
+            indices: vec![0, 1],
+        };
+        let drawing = Drawing {
+            items: vec![Item {
+                statement: 0,
+                lines: 0,
+                faces: None,
+            }],
+            ..Drawing::default()
+        };
+        let shapes = [Arc::new(through)];
+        // Four away the line is half a unit under the line of sight, which
+        // is 25 pixels.
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 75.0]), Some(0));
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [130.0, 75.0]), None);
+    }
+}

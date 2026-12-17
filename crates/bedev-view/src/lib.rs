@@ -1,5 +1,6 @@
 //! The window. Holds no state of its own. Nothing in the core may depend on it.
 
+mod drawing;
 mod edit;
 mod glass;
 mod host;
@@ -25,7 +26,7 @@ use bedev_stock::StockError;
 use bedev_verify::VerifyError;
 use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, pane_grid, row, shader, space, text};
+use iced::widget::{button, column, container, pane_grid, row, shader, space, text};
 use iced::{Element, Fill};
 
 use palette::Palette;
@@ -95,6 +96,8 @@ struct Window {
     /// True when the chosen statement's lines have yet to be brought into
     /// sight in the text and the program.
     unrevealed: bool,
+    /// True when the 3D view shows the part's drawing with the stock.
+    drawing: bool,
     /// Where each pane stands.
     panes: pane_grid::State<Kind>,
     palette: Palette,
@@ -124,6 +127,8 @@ enum Message {
     Line(usize),
     /// Choose the run that wrote this line of the program, from one.
     ProgramLine(usize),
+    /// Show the part's drawing in the 3D view, or hide it.
+    Drawing(bool),
     /// A pane was picked up, or put down somewhere.
     Dragged(pane_grid::DragEvent),
     /// A divider between panes was moved.
@@ -155,6 +160,7 @@ impl Window {
             stage,
             chosen,
             unrevealed: true,
+            drawing: true,
             panes: panes::first(matches!(show, Show::Part(_))),
             show,
             palette: Palette::default(),
@@ -262,6 +268,7 @@ impl Window {
                     self.choose(statement);
                 }
             }
+            Message::Drawing(shown) => self.drawing = shown,
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
                 self.panes.drop(pane, target);
                 // A pane put down elsewhere is scrolled to its top again.
@@ -428,7 +435,10 @@ impl Window {
             Show::Part(part) => shader(part::Showing {
                 part,
                 stage: self.stage,
+                chosen: self.chosen,
+                drawing: self.drawing,
                 palette: self.palette,
+                choose: Message::Choose,
             })
             .width(Fill)
             .height(Fill)
@@ -457,7 +467,18 @@ impl Window {
                 (self.view_3d(), false)
             }
         };
-        let bar = pane_grid::TitleBar::new(title).padding([8, 14]);
+        let mut bar = pane_grid::TitleBar::new(title).padding([8, 14]);
+        if kind == Kind::View && self.part().is_some() {
+            // The drawing is shown or hidden from the view's own top.
+            let shown = self.drawing;
+            let toggle: Element<'_, Message> =
+                button(text("drawing").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::Drawing(!shown))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.row(shown, status))
+                    .into();
+            bar = bar.controls(toggle).always_show_controls();
+        }
         if on_glass {
             pane_grid::Content::new(container(body).padding(iced::Padding {
                 top: 0.0,
@@ -593,6 +614,7 @@ mod tests {
                     drawn: Vec::new(),
                 })
                 .collect(),
+            drawing: drawing::Drawing::default(),
             outline,
             centre: [0.0; 3],
             reach: 1.0,
@@ -647,6 +669,17 @@ mod tests {
         let mut window = Window::new(Show::Solids(Arc::new(Shapes(Vec::new()))));
         window.update(Message::Choose(0));
         assert_eq!((window.stage, window.chosen), (0, None));
+    }
+
+    #[test]
+    fn the_drawing_is_shown_until_it_is_hidden_and_hiding_it_chooses_nothing() {
+        let mut window = Window::new(Show::Part(fake_part("a.part", 2)));
+        assert!(window.drawing);
+        window.update(Message::Drawing(false));
+        assert!(!window.drawing);
+        assert_eq!((window.stage, window.chosen), (2, Some(3)));
+        window.update(Message::Drawing(true));
+        assert!(window.drawing);
     }
 
     #[test]
