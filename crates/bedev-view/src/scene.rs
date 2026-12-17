@@ -1,0 +1,46 @@
+//! What the 3D view can draw: shapes, as the graphics card reads them.
+
+/// Floats to a vertex: where it is, then which way its surface looks.
+pub const FLOATS: usize = 6;
+
+/// Triangles lit by their normals, or line segments in one flat colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    /// True when `indices` names line segments, two to each; false when it
+    /// names triangles, three to each, counter-clockwise from outside.
+    pub lines: bool,
+    /// A vertex of a line has no normal: its last three floats are zero.
+    pub vertices: Vec<[f32; FLOATS]>,
+    pub indices: Vec<u32>,
+}
+
+/// Every shape a view draws from. The graphics card is given them once, for
+/// as long as the view is handed the same ones.
+#[derive(Debug, PartialEq)]
+pub struct Shapes(pub Vec<Shape>);
+
+/// A matrix as the graphics card reads it: four columns of four.
+pub type Matrix = [[f32; 4]; 4];
+
+/// One shape as a frame shows it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drawn {
+    /// Which of the view's shapes.
+    pub shape: usize,
+    /// Takes the shape to where it stands.
+    pub placed: Matrix,
+    pub colour: [f32; 4],
+}
+
+/// Where a frame is seen from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Eye {
+    /// Takes a point to the eye's own frame, where the eye is at the origin
+    /// looking down -Z with +Y up.
+    pub seen: Matrix,
+    /// Radians from the top of the picture to the bottom.
+    pub fov: f32,
+    /// How far from the eye the nearest and farthest things drawn are.
+    pub near: f32,
+    pub far: f32,
+}

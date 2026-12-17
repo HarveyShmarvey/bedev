@@ -16,7 +16,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "ui",
-        "open the window. `--no-vsync` draws frames without waiting for the display, `--own-loop` runs the window on bedev's event loop in place of Iced's",
+        "open the window, on a project when given its file. `--no-vsync` draws frames without waiting for the display, `--own-loop` runs the window on bedev's event loop in place of Iced's",
     ),
 ];
 
@@ -86,17 +86,21 @@ fn main() -> ExitCode {
         Some("ui") => {
             let mut pace = bedev_view::Pace::Display;
             let mut by = bedev_view::Loop::Iced;
+            let mut project = None;
             for word in std::env::args().skip(2) {
                 match word.as_str() {
                     "--no-vsync" => pace = bedev_view::Pace::Free,
                     "--own-loop" => by = bedev_view::Loop::Own,
+                    file if !file.starts_with('-') && project.is_none() => {
+                        project = Some(std::path::PathBuf::from(file));
+                    }
                     _ => {
-                        eprintln!("usage: cargo bedev ui [--no-vsync] [--own-loop]");
+                        eprintln!("usage: cargo bedev ui [file.part] [--no-vsync] [--own-loop]");
                         return ExitCode::from(2);
                     }
                 }
             }
-            match bedev_view::run(pace, by) {
+            match bedev_view::run(pace, by, project.as_deref()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(why) => {
                     eprintln!("bedev ui: {why}");

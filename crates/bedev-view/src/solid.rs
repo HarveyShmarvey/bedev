@@ -1,7 +1,6 @@
 //! The solid the viewport turns: a cube, as triangles with a normal each.
 
-/// Floats to a vertex: where it is, then which way its face looks.
-pub const FLOATS: usize = 6;
+use crate::scene::{Shape, FLOATS};
 
 /// The faces of the cube: the way each looks, and the two ways along it.
 const FACES: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
@@ -37,17 +36,15 @@ fn corners() -> Vec<[f32; FLOATS]> {
     corners
 }
 
-/// The cube's vertices as bytes, [`FLOATS`] floats to each.
-pub fn vertices() -> Vec<u8> {
-    corners()
-        .into_iter()
-        .flatten()
-        .flat_map(f32::to_ne_bytes)
-        .collect()
+/// The cube as a shape, each face with corners of its own.
+pub fn shape() -> Shape {
+    let vertices = corners();
+    Shape {
+        lines: false,
+        indices: (0..vertices.len() as u32).collect(),
+        vertices,
+    }
 }
-
-/// How many vertices [`vertices`] gives.
-pub const COUNT: u32 = (FACES.len() * CORNERS.len()) as u32;
 
 #[cfg(test)]
 mod tests {
@@ -56,8 +53,8 @@ mod tests {
     #[test]
     fn every_vertex_is_a_corner_of_the_cube_on_the_face_its_normal_names() {
         let corners = corners();
-        assert_eq!(corners.len(), COUNT as usize);
-        assert_eq!(vertices().len(), corners.len() * FLOATS * 4);
+        assert_eq!(corners.len(), 36);
+        assert_eq!(shape().indices, (0..36).collect::<Vec<u32>>());
         for vertex in corners {
             let (at, normal) = vertex.split_at(3);
             assert!(at.iter().all(|c| c.abs() == 1.0), "{at:?}");

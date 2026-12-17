@@ -2,13 +2,22 @@
 
 mod glass;
 mod host;
+mod part;
+mod scene;
 mod solid;
 mod viewport;
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::widget::{column, container, shader, stack, text};
+use bedev_project::{PlanError, Project, ProjectError};
+use bedev_stock::StockError;
+use iced::widget::{button, column, container, shader, stack, text};
 use iced::{window, Color, Element, Fill, Subscription, Task};
+
+use part::Part;
+use scene::Shapes;
 
 pub use glass::Glass;
 pub use host::HostError;
@@ -20,6 +29,14 @@ pub enum ViewError {
     Iced(iced::Error),
     /// This crate's event loop failed.
     Host(HostError),
+    /// The project's file could not be opened.
+    File(PathBuf, std::io::Error),
+    /// The project's text does not read.
+    Project(PathBuf, ProjectError),
+    /// The project's stock could not be made.
+    Stock(PathBuf, StockError),
+    /// A run of the project could not be planned.
+    Plan(PathBuf, PlanError),
 }
 
 impl std::fmt::Display for ViewError {
@@ -27,6 +44,10 @@ impl std::fmt::Display for ViewError {
         match self {
             ViewError::Iced(e) => write!(f, "the window could not run: {e}"),
             ViewError::Host(e) => write!(f, "the window could not run: {e}"),
+            ViewError::File(path, e) => write!(f, "{}: {e}", path.display()),
+            ViewError::Project(path, e) => write!(f, "{}: {e}", path.display()),
+            ViewError::Stock(path, e) => write!(f, "{}: {e}", path.display()),
+            ViewError::Plan(path, e) => write!(f, "{}: {e}", path.display()),
         }
     }
 }
@@ -41,7 +62,28 @@ struct Second {
     longest: f32,
 }
 
+/// What the 3D view shows.
+#[derive(Clone)]
+enum Show {
+    /// No project: the solid, turning.
+    Solids(Arc<Shapes>),
+    /// A project, and which of its stages.
+    Part(Arc<Part>, usize),
+}
+
+/// Reads a project's file and plans its runs.
+fn open(path: &Path) -> Result<Part, ViewError> {
+    let at = || path.to_path_buf();
+    let text = std::fs::read_to_string(path).map_err(|e| ViewError::File(at(), e))?;
+    let project = Project::read(&text).map_err(|e| ViewError::Project(at(), e))?;
+    let blank = project.stock().map_err(|e| ViewError::Stock(at(), e))?;
+    let planned = project.plan().map_err(|e| ViewError::Plan(at(), e))?;
+    let name = path.display().to_string();
+    Ok(Part::of(name, &project, &blank, &planned))
+}
+
 struct Window {
+    show: Show,
     opened: Instant,
     /// When the frame before this one came.
     last: Instant,
@@ -56,12 +98,15 @@ struct Window {
 enum Message {
     Frame(Instant),
     Glass(Glass),
+    /// Show this stage of the part.
+    Stage(usize),
 }
 
 impl Window {
-    fn new() -> Self {
+    fn new(show: Show) -> Self {
         let now = Instant::now();
         Self {
+            show,
             opened: now,
             last: now,
             began: now,
@@ -71,8 +116,8 @@ impl Window {
         }
     }
 
-    fn open() -> (Self, Task<Message>) {
-        let window = Self::new();
+    fn open(show: Show) -> (Self, Task<Message>) {
+        let window = Self::new(show);
         let glass = window::latest()
             .and_then(|id| window::run(id, glass::behind))
             .map(Message::Glass);
@@ -81,6 +126,11 @@ impl Window {
 
     fn update(&mut self, message: Message) {
         match message {
+            Message::Stage(stage) => {
+                if let Show::Part(_, shown) = &mut self.show {
+                    *shown = stage;
+                }
+            }
             Message::Glass(glass) => {
                 println!("glass: {glass}");
                 self.glass = Some(glass);
@@ -116,7 +166,32 @@ impl Window {
             Some(glass) => glass.to_string(),
             None => "asking for the glass".to_string(),
         };
-        let pane = container(column![text(frames), text(glass)].spacing(6))
+        let mut lines = column![].spacing(6);
+        if let Show::Part(part, shown) = &self.show {
+            lines = lines.push(text(part.name.as_str()));
+            for (stage, each) in part.stages.iter().enumerate() {
+                let chosen = stage == *shown;
+                lines = lines.push(
+                    button(text(each.label.as_str()))
+                        .on_press(Message::Stage(stage))
+                        .padding([4, 10])
+                        .style(move |_, status| {
+                            let lit = match (chosen, status) {
+                                (true, _) => 0.30,
+                                (false, button::Status::Hovered) => 0.16,
+                                (false, _) => 0.06,
+                            };
+                            button::Style {
+                                background: Some(Color::from_rgba(1.0, 1.0, 1.0, lit).into()),
+                                text_color: Color::WHITE,
+                                border: iced::border::rounded(6),
+                                ..button::Style::default()
+                            }
+                        }),
+                );
+            }
+        }
+        let pane = container(lines.push(text(frames)).push(text(glass)))
             .padding(14)
             .style(|_| container::Style {
                 background: Some(Color::from_rgba(0.10, 0.11, 0.14, 0.55).into()),
@@ -125,13 +200,23 @@ impl Window {
                     .width(1),
                 ..container::Style::default()
             });
-        stack![
-            shader(viewport::Turning { seconds: turned })
-                .width(Fill)
-                .height(Fill),
-            container(pane).padding(18),
-        ]
-        .into()
+        let view: Element<'_, Message> = match &self.show {
+            Show::Solids(shapes) => shader(viewport::Turning {
+                shapes: shapes.clone(),
+                seconds: turned,
+            })
+            .width(Fill)
+            .height(Fill)
+            .into(),
+            Show::Part(part, stage) => shader(part::Showing {
+                part,
+                stage: *stage,
+            })
+            .width(Fill)
+            .height(Fill)
+            .into(),
+        };
+        stack![view, container(pane).padding(18)].into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -165,21 +250,35 @@ const STYLE: iced::theme::Style = iced::theme::Style {
 
 const SIZE: (f32, f32) = (1100.0, 720.0);
 
-/// Opens the window and returns when it is closed.
-pub fn run(pace: Pace, by: Loop) -> Result<(), ViewError> {
+/// Opens the window and returns when it is closed. With a project's file
+/// the window shows its stock and paths, the last run's first; with none it
+/// shows two solids turning.
+pub fn run(pace: Pace, by: Loop, project: Option<&Path>) -> Result<(), ViewError> {
+    let show = match project {
+        Some(path) => {
+            let part = open(path)?;
+            let last = part.stages.len() - 1;
+            Show::Part(Arc::new(part), last)
+        }
+        None => Show::Solids(Arc::new(Shapes(vec![solid::shape()]))),
+    };
     if by == Loop::Own {
-        return host::run(pace).map_err(ViewError::Host);
+        return host::run(pace, show).map_err(ViewError::Host);
     }
-    iced::application(Window::open, Window::update, Window::view)
-        .title("bedev")
-        .subscription(Window::subscription)
-        .transparent(true)
-        .style(|_, _| STYLE)
-        .window_size(SIZE)
-        .settings(iced::Settings {
-            vsync: pace == Pace::Display,
-            ..iced::Settings::default()
-        })
-        .run()
-        .map_err(ViewError::Iced)
+    iced::application(
+        move || Window::open(show.clone()),
+        Window::update,
+        Window::view,
+    )
+    .title("bedev")
+    .subscription(Window::subscription)
+    .transparent(true)
+    .style(|_, _| STYLE)
+    .window_size(SIZE)
+    .settings(iced::Settings {
+        vsync: pace == Pace::Display,
+        ..iced::Settings::default()
+    })
+    .run()
+    .map_err(ViewError::Iced)
 }

@@ -19,7 +19,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
-use crate::{glass, Message, Pace, Window, SIZE, STYLE};
+use crate::{glass, Message, Pace, Show, Window, SIZE, STYLE};
 
 /// Why this crate's event loop could not run the window.
 #[derive(Debug)]
@@ -74,6 +74,7 @@ struct Standing {
 
 struct Host {
     pace: Pace,
+    show: Show,
     standing: Option<Standing>,
     failed: Option<HostError>,
 }
@@ -91,7 +92,7 @@ fn instance() -> wgpu::Instance {
     wgpu::Instance::new(&asked)
 }
 
-fn stand(event_loop: &ActiveEventLoop, pace: Pace) -> Result<Standing, HostError> {
+fn stand(event_loop: &ActiveEventLoop, pace: Pace, show: Show) -> Result<Standing, HostError> {
     let attributes = Shown::default_attributes()
         .with_title("bedev")
         .with_inner_size(winit::dpi::LogicalSize::new(SIZE.0, SIZE.1))
@@ -167,7 +168,7 @@ fn stand(event_loop: &ActiveEventLoop, pace: Pace) -> Result<Standing, HostError
         None,
         Shell::headless(),
     );
-    let mut window = Window::new();
+    let mut window = Window::new(show);
     window.update(Message::Glass(glass::behind(&*shown)));
     Ok(Standing {
         clipboard: Clipboard::connect(shown.clone()),
@@ -258,7 +259,7 @@ impl ApplicationHandler for Host {
         if self.standing.is_some() {
             return;
         }
-        match stand(event_loop, self.pace) {
+        match stand(event_loop, self.pace, self.show.clone()) {
             Ok(standing) => {
                 standing.shown.request_redraw();
                 self.standing = Some(standing);
@@ -312,10 +313,11 @@ impl ApplicationHandler for Host {
 }
 
 /// Opens the window and returns when it is closed.
-pub fn run(pace: Pace) -> Result<(), HostError> {
+pub(crate) fn run(pace: Pace, show: Show) -> Result<(), HostError> {
     let event_loop = EventLoop::new().map_err(HostError::Loop)?;
     let mut host = Host {
         pace,
+        show,
         standing: None,
         failed: None,
     };
