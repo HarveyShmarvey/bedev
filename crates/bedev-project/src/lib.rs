@@ -10,6 +10,7 @@
 //! Only what something can plan is read. Every other word is refused with
 //! the line it stands on.
 
+mod edit;
 mod machine;
 mod read;
 #[cfg(test)]
@@ -17,17 +18,19 @@ mod tests;
 mod text;
 
 use std::fmt;
+use std::ops::Range;
 
 use bedev_machine::{emit_lines, EmitError, Machine, MachineError};
 
 pub use bedev_machine::Lines;
-use bedev_math::P3;
+use bedev_math::{P3, V3};
 use bedev_ops::{face, pocket, Cutting, Direction, OpsError};
 use bedev_path::{Path, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{Region, RegionError};
 use bedev_tool::{Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
+pub use edit::{move_before, set, EditError, Spot};
 pub use machine::machine;
 
 /// A tool a project declares.
@@ -51,11 +54,49 @@ pub struct Setup {
     pub sits: P3,
 }
 
+/// A plane to draw in. Its normal and its direction across are of unit
+/// length and square to each other, whatever lengths the file gives them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub name: String,
+    pub origin: P3,
+    /// The direction a tool stands along.
+    pub normal: V3,
+    /// One direction across the plane.
+    pub u: V3,
+}
+
+impl Frame {
+    /// The second direction across the plane: the normal crossed with
+    /// `u`.
+    pub fn v(&self) -> V3 {
+        self.normal.cross(self.u)
+    }
+
+    /// Where a point drawn in the frame is.
+    pub fn at(&self, [u, v]: [f64; 2]) -> P3 {
+        self.origin + self.u * u + self.v() * v
+    }
+}
+
+/// A closed curve with straight sides, drawn in a frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Curve {
+    pub name: String,
+    /// Which of the project's frames.
+    pub frame: usize,
+    /// The corners in the order they are written, each measured along
+    /// the frame's two directions.
+    pub corners: Vec<[f64; 2]>,
+}
+
 /// A surface of the part. The tool that cuts it is on the side its
 /// normal points to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Surface {
     pub name: String,
+    /// Which of the project's curves bounds it.
+    pub curve: usize,
     /// The flat inside a loop.
     pub region: Region,
 }
@@ -102,6 +143,8 @@ pub struct Project {
     pub stock: Blank,
     pub tools: Vec<NamedTool>,
     pub setups: Vec<Setup>,
+    pub frames: Vec<Frame>,
+    pub curves: Vec<Curve>,
     pub surfaces: Vec<Surface>,
     /// The runs, in the order they are cut.
     pub runs: Vec<Run>,
@@ -125,7 +168,23 @@ pub enum Line {
     Run,
 }
 
-/// Where one statement stands in a project's text.
+/// A piece of a project's text that is one value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Value {
+    /// The value exactly as it is written.
+    pub text: String,
+    /// The bytes of the project's text it stands on.
+    pub at: Range<usize>,
+}
+
+/// One `name=value` of a statement's bracket.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub value: Value,
+}
+
+/// Where one statement stands in a project's text, and what it says.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placed {
     pub line: Line,
@@ -134,6 +193,19 @@ pub struct Placed {
     /// The first and last lines it stands on, from one.
     pub first: usize,
     pub last: usize,
+    /// How many statements of its kind are written above it. That is the
+    /// place of what it declares in the project's list for its kind:
+    /// `tools`, `setups`, `frames`, `curves`, `surfaces` or `runs`.
+    pub index: usize,
+    /// The kind word before the bracket, such as `Box`, `Endmill`, `Loop`,
+    /// `Region` or `Pocket`. A setup and a frame have none.
+    pub kind: Option<Value>,
+    /// What a statement with no bracket says after its first word.
+    pub value: Option<Value>,
+    /// The bracket's fields, in the order they are written.
+    pub fields: Vec<Field>,
+    /// The bracket's rows, in the order they are written.
+    pub rows: Vec<Value>,
 }
 
 /// One run's path, and the stock once it has been cut.
@@ -303,6 +375,14 @@ impl Project {
     /// Reads a project's text.
     pub fn read(text: &str) -> Result<Project, ProjectError> {
         read::project(text)
+    }
+
+    /// Which of the statements declares the `index`th thing of a kind:
+    /// for [`Line::Run`], the statement of that run.
+    pub fn statement(&self, line: Line, index: usize) -> Option<usize> {
+        self.statements
+            .iter()
+            .position(|s| s.line == line && s.index == index)
     }
 
     /// The stock before any path.

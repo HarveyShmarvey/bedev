@@ -417,3 +417,449 @@ fn a_program_is_written_at_the_setups_offset_if_the_machine_lists_it() {
         Err(ProgramError::Paths { runs: 1, paths: 0 })
     );
 }
+
+/// The pocket's project with comments, odd spacing, two rows on a line
+/// and no line end after its last line.
+const ODD: &str = "\
+# top
+units   mm   # the units
+machine \"mill.machine\"# glued on
+stock Box( w = 100 ,l=100, h=20,   # sizes
+    x=0, y=0,
+    z=0 )   # closes
+tool T5 Endmill(dia=10.0)
+setup Top(offset=G54, sits=1  2   3)
+frame Deep(origin=0 0 -5, normal=0 0 2, u=3 0 0)
+curve Rim Loop(frame=Deep, 20 20, 80 20   # two on a line
+    80 80
+    # a comment between rows
+    20 80)
+surface Floor Region(loop=Rim)
+  run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
+           feed=800, plunge=300, lift=5, spindle=3000, coolant=off)   # the last";
+
+/// Every case's text, each also with the other line end, and the texts
+/// above.
+fn texts() -> Vec<String> {
+    let cases = concat!(env!("CARGO_MANIFEST_DIR"), "/../bedev-oracle/cases");
+    let mut found: Vec<String> = std::fs::read_dir(cases)
+        .expect("the cases")
+        .map(|entry| entry.expect("a case").path())
+        .filter(|path| path.extension().is_some_and(|e| e == "part"))
+        .map(|path| std::fs::read_to_string(path).expect("a case's text"))
+        .collect();
+    assert!(found.len() >= 3);
+    found.sort();
+    found.extend([POCKET.to_string(), faced(), ODD.to_string()]);
+    let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
+    let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
+    [unix, dos].concat()
+}
+
+/// Every value a statement has, with how to ask for it.
+fn spots(placed: &Placed) -> Vec<(Spot<'_>, &Value)> {
+    let kind = placed.kind.iter().map(|v| (Spot::Kind, v));
+    let value = placed.value.iter().map(|v| (Spot::Value, v));
+    let fields = placed
+        .fields
+        .iter()
+        .map(|f| (Spot::Field(f.name.as_str()), &f.value));
+    let rows = placed
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(at, v)| (Spot::Row(at), v));
+    kind.chain(value).chain(fields).chain(rows).collect()
+}
+
+/// A statement's kind word, its one value, its fields and its rows.
+type Said<'a> = (
+    Option<&'a str>,
+    Option<&'a str>,
+    Vec<(&'a str, &'a str)>,
+    Vec<&'a str>,
+);
+
+#[test]
+fn a_statement_says_its_kind_its_fields_and_its_rows_as_they_are_written() {
+    let project = Project::read(ODD).expect("read");
+    let said: Vec<Said<'_>> = project
+        .statements
+        .iter()
+        .map(|s| {
+            (
+                s.kind.as_ref().map(|v| v.text.as_str()),
+                s.value.as_ref().map(|v| v.text.as_str()),
+                s.fields
+                    .iter()
+                    .map(|f| (f.name.as_str(), f.value.text.as_str()))
+                    .collect(),
+                s.rows.iter().map(|v| v.text.as_str()).collect(),
+            )
+        })
+        .collect();
+    let pairs = |p: &[(&'static str, &'static str)]| p.to_vec();
+    assert_eq!(
+        said,
+        vec![
+            (None, Some("mm"), vec![], vec![]),
+            (None, Some("\"mill.machine\""), vec![], vec![]),
+            (
+                Some("Box"),
+                None,
+                pairs(&[
+                    ("w", "100"),
+                    ("l", "100"),
+                    ("h", "20"),
+                    ("x", "0"),
+                    ("y", "0"),
+                    ("z", "0")
+                ]),
+                vec![]
+            ),
+            (Some("Endmill"), None, pairs(&[("dia", "10.0")]), vec![]),
+            (
+                None,
+                None,
+                pairs(&[("offset", "G54"), ("sits", "1  2   3")]),
+                vec![]
+            ),
+            (
+                None,
+                None,
+                pairs(&[("origin", "0 0 -5"), ("normal", "0 0 2"), ("u", "3 0 0")]),
+                vec![]
+            ),
+            (
+                Some("Loop"),
+                None,
+                pairs(&[("frame", "Deep")]),
+                vec!["20 20", "80 20", "80 80", "20 80"]
+            ),
+            (Some("Region"), None, pairs(&[("loop", "Rim")]), vec![]),
+            (
+                Some("Pocket"),
+                None,
+                pairs(&[
+                    ("setup", "Top"),
+                    ("tool", "T5"),
+                    ("floor", "Floor"),
+                    ("stepover", "4.0"),
+                    ("direction", "climb"),
+                    ("feed", "800"),
+                    ("plunge", "300"),
+                    ("lift", "5"),
+                    ("spindle", "3000"),
+                    ("coolant", "off")
+                ]),
+                vec![]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn every_value_stands_on_the_bytes_that_spell_it() {
+    for text in texts() {
+        let project = Project::read(&text).expect("read");
+        let mut values = 0;
+        for placed in &project.statements {
+            for (_, value) in spots(placed) {
+                assert_eq!(&text[value.at.clone()], value.text);
+                values += 1;
+            }
+        }
+        assert!(values > 30, "{values}");
+    }
+}
+
+#[test]
+fn a_value_set_to_what_it_is_gives_the_text_back() {
+    for text in texts() {
+        let project = Project::read(&text).expect("read");
+        for (at, placed) in project.statements.iter().enumerate() {
+            for (spot, value) in spots(placed) {
+                assert_eq!(
+                    set(&text, at, spot, &value.text).as_deref(),
+                    Ok(text.as_str())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
+    for text in texts() {
+        let project = Project::read(&text).expect("read");
+        let mut changed = 0;
+        for (at, placed) in project.statements.iter().enumerate() {
+            for (spot, value) in spots(placed) {
+                let Ok(old) = value.text.parse::<f64>() else {
+                    continue;
+                };
+                let new = format!("{}", old + 1.25);
+                let out = set(&text, at, spot, &new).expect("set");
+                let (from, to) = (value.at.start, value.at.end);
+                assert_eq!(out[..from], text[..from]);
+                assert_eq!(out[from..from + new.len()], new);
+                assert_eq!(out[from + new.len()..], text[to..]);
+                let read = Project::read(&out).expect("read");
+                let now = spots(&read.statements[at])
+                    .into_iter()
+                    .find(|(s, _)| *s == spot)
+                    .expect("the value");
+                assert_eq!(now.1.text, new);
+                assert_eq!(read.statements.len(), project.statements.len());
+                changed += 1;
+            }
+        }
+        assert!(changed > 10, "{changed}");
+        // A run's feed, a corner and a frame's origin, each where it
+        // belongs and nothing else with it.
+        let run = project.statement(Line::Run, 0).expect("a run");
+        let out = set(&text, run, Spot::Field("feed"), "912.5").expect("set");
+        let mut read = Project::read(&out).expect("read");
+        assert_eq!(read.runs[0].how.feed, 912.5);
+        read.runs[0].how.feed = project.runs[0].how.feed;
+        assert_eq!(read.runs, project.runs);
+        assert_eq!(read.surfaces, project.surfaces);
+        let curve = project.statement(Line::Curve, 0).expect("a curve");
+        let out = set(&text, curve, Spot::Row(1), "61 0.5").expect("set");
+        let read = Project::read(&out).expect("read");
+        assert_eq!(read.curves[0].corners[1], [61.0, 0.5]);
+        assert_eq!(read.curves[0].corners[0], project.curves[0].corners[0]);
+        assert_eq!(read.curves[0].corners[2..], project.curves[0].corners[2..]);
+        assert_ne!(read.surfaces[0], project.surfaces[0]);
+        assert_eq!(read.surfaces[1..], project.surfaces[1..]);
+        assert_eq!(read.runs, project.runs);
+        let frame = project.statement(Line::Frame, 0).expect("a frame");
+        let out = set(&text, frame, Spot::Field("origin"), "0 0 -7").expect("set");
+        let read = Project::read(&out).expect("read");
+        assert_eq!(read.frames[0].origin, P3::new(0.0, 0.0, -7.0));
+        assert_eq!(read.curves, project.curves);
+    }
+}
+
+#[test]
+fn a_value_that_is_not_there_or_does_not_read_is_refused() {
+    let read = |line: usize, fault: Fault| Err(EditError::Read(ProjectError { line, fault }));
+    for (text, end) in [
+        (POCKET.to_string(), "\n"),
+        (POCKET.replace('\n', "\r\n"), "\r\n"),
+    ] {
+        let feed = |value: &str| set(&text, 8, Spot::Field("feed"), value);
+        assert_eq!(feed("fast"), read(20, Fault::Value("feed")));
+        assert_eq!(feed(""), read(20, Fault::Value("feed")));
+        assert_eq!(feed("5)"), read(20, Fault::Bracket));
+        assert_eq!(feed("5, rapid=2"), Err(EditError::NotOneValue));
+        // A comment would hide the rest of the line, bracket and all.
+        assert_eq!(feed("5 # slow"), read(19, Fault::Bracket));
+        assert_eq!(
+            set(&text, 8, Spot::Field("direction"), "climb # up"),
+            Err(EditError::NotOneValue)
+        );
+        assert_eq!(feed(" 5"), Err(EditError::NotOneValue));
+        assert_eq!(feed("5 "), Err(EditError::NotOneValue));
+        assert_eq!(feed(&format!("5{end}")), Err(EditError::NotOneValue));
+        assert_eq!(feed(&format!("5{end}40 40")), Err(EditError::NotOneValue));
+        assert_eq!(set(&text, 6, Spot::Row(0), ""), Err(EditError::NotOneValue));
+        assert_eq!(
+            set(&text, 6, Spot::Row(0), "20 20, 30 20"),
+            Err(EditError::NotOneValue)
+        );
+        assert_eq!(set(&text, 6, Spot::Row(4), "1 1"), Err(EditError::NoSpot));
+        assert_eq!(
+            set(&text, 8, Spot::Field("on"), "1"),
+            Err(EditError::NoSpot)
+        );
+        assert_eq!(set(&text, 8, Spot::Value, "1"), Err(EditError::NoSpot));
+        assert_eq!(set(&text, 5, Spot::Kind, "Loop"), Err(EditError::NoSpot));
+        assert_eq!(
+            set(&text, 9, Spot::Kind, "Face"),
+            Err(EditError::NoStatement(9))
+        );
+        assert_eq!(
+            set(&text, 7, Spot::Field("loop"), "Brim"),
+            read(
+                17,
+                Fault::NoSuch {
+                    what: "curve",
+                    name: "Brim".to_string()
+                }
+            )
+        );
+        assert_eq!(
+            set(&text, 0, Spot::Value, "inch"),
+            read(2, Fault::NotRead("inch".to_string()))
+        );
+        // A kind word and a value with no bracket are set like any other.
+        let ball = set(&text, 3, Spot::Kind, "Ballmill").expect("set");
+        assert_eq!(ball, text.replace("Endmill", "Ballmill"));
+        let other = set(&text, 1, Spot::Value, "\"other.machine\"").expect("set");
+        assert_eq!(other, text.replace("mill.machine", "other.machine"));
+    }
+    // A text that does not read may be mended.
+    let broken = POCKET.replace("feed=800", "feed=fast");
+    assert_eq!(
+        set(&broken, 8, Spot::Field("feed"), "800").as_deref(),
+        Ok(POCKET)
+    );
+    assert!(matches!(
+        set("units mm\nrun Face(", 0, Spot::Value, "mm"),
+        Err(EditError::Read(_))
+    ));
+}
+
+/// A text's lines, each with its line end, in order.
+fn sorted_lines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    lines.sort_unstable();
+    lines
+}
+
+#[test]
+fn a_statement_moved_before_itself_gives_the_text_back() {
+    for text in texts() {
+        let project = Project::read(&text).expect("read");
+        for at in 0..project.statements.len() {
+            assert_eq!(
+                move_before(&text, at, Some(at)).as_deref(),
+                Ok(text.as_str())
+            );
+        }
+        // The last statement, with nothing under it, is at the end.
+        let last = project.statements.len() - 1;
+        assert_eq!(move_before(&text, last, None).as_deref(), Ok(text.as_str()));
+    }
+}
+
+#[test]
+fn a_run_moved_before_another_is_cut_before_it() {
+    for text in [faced(), faced().replace('\n', "\r\n")] {
+        let project = Project::read(&text).expect("read");
+        let face = project.statement(Line::Run, 0).expect("a run");
+        let pocket = project.statement(Line::Run, 1).expect("a run");
+        let out = move_before(&text, pocket, Some(face)).expect("moved");
+        let moved = Project::read(&out).expect("read");
+        assert_eq!(moved.runs[0].cut, project.runs[1].cut);
+        assert_eq!(moved.runs[1].cut, project.runs[0].cut);
+        assert_eq!(moved.surfaces, project.surfaces);
+        assert_eq!(sorted_lines(&out), sorted_lines(&text));
+        // The runs stand on neighbouring lines, so moving the face back
+        // above the pocket is the text there was.
+        assert_eq!(move_before(&out, pocket, Some(face)), Ok(text.clone()));
+        // So is moving the pocket to the end.
+        let ended = move_before(&out, face, None).expect("moved");
+        assert_eq!(ended, text);
+    }
+}
+
+#[test]
+fn any_statement_moved_anywhere_is_the_same_lines_in_another_order() {
+    for text in texts() {
+        let project = Project::read(&text).expect("read");
+        let count = project.statements.len();
+        let ends = text.ends_with('\n');
+        for at in 0..count {
+            for before in (0..count).map(Some).chain([None]) {
+                let out = move_before(&text, at, before).expect("moved");
+                let moved = Project::read(&out).expect("read");
+                assert_eq!(out.len(), text.len());
+                assert_eq!(out.ends_with('\n'), ends);
+                assert_eq!(out.matches("\r\n").count(), text.matches("\r\n").count());
+                let mut was: Vec<&str> = text.lines().collect();
+                let mut is: Vec<&str> = out.lines().collect();
+                was.sort_unstable();
+                is.sort_unstable();
+                assert_eq!(is, was);
+                // What is declared is the same, whatever the order.
+                assert_eq!(moved.stock, project.stock);
+                assert_eq!(moved.runs.len(), project.runs.len());
+                // The statement stands just above the one it was moved
+                // before, with the lines it had.
+                let now = match before {
+                    Some(b) if b > at => b - 1,
+                    Some(b) => b,
+                    None => count - 1,
+                };
+                let (old, new) = (&project.statements[at], &moved.statements[now]);
+                assert_eq!((new.line, &new.name), (old.line, &old.name));
+                assert_eq!(new.last - new.first, old.last - old.first);
+            }
+        }
+    }
+    assert_eq!(move_before(POCKET, 9, None), Err(EditError::NoStatement(9)));
+    assert_eq!(
+        move_before(POCKET, 0, Some(9)),
+        Err(EditError::NoStatement(9))
+    );
+}
+
+#[test]
+fn frames_and_curves_are_what_the_surfaces_were_made_from() {
+    let project = Project::read(POCKET).expect("read");
+    assert_eq!(
+        project.frames,
+        vec![Frame {
+            name: "Deep".to_string(),
+            origin: P3::new(0.0, 0.0, -5.0),
+            normal: V3::Z,
+            u: V3::X,
+        }]
+    );
+    assert_eq!(project.frames[0].v(), V3::Y);
+    assert_eq!(
+        project.curves,
+        vec![Curve {
+            name: "Rim".to_string(),
+            frame: 0,
+            corners: vec![[20.0, 20.0], [80.0, 20.0], [80.0, 80.0], [20.0, 80.0]],
+        }]
+    );
+    for text in texts() {
+        let project = Project::read(&text).expect("read");
+        assert!(!project.surfaces.is_empty());
+        for surface in &project.surfaces {
+            let curve = &project.curves[surface.curve];
+            let frame = &project.frames[curve.frame];
+            assert!((frame.normal.length() - 1.0).abs() < 1e-12);
+            assert!((frame.u.length() - 1.0).abs() < 1e-12);
+            assert!(frame.normal.dot(frame.u).abs() < 1e-12);
+            assert_eq!(surface.region.axis(), frame.normal);
+            for corner in &curve.corners {
+                assert_eq!(frame.at(*corner), surface.region.at(*corner, 0.0));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_statement_knows_which_of_its_kind_it_declares() {
+    for text in texts() {
+        let project = Project::read(&text).expect("read");
+        for (at, placed) in project.statements.iter().enumerate() {
+            assert_eq!(project.statement(placed.line, placed.index), Some(at));
+            let name = match placed.line {
+                Line::Tool => Some(&project.tools[placed.index].name),
+                Line::Setup => Some(&project.setups[placed.index].name),
+                Line::Frame => Some(&project.frames[placed.index].name),
+                Line::Curve => Some(&project.curves[placed.index].name),
+                Line::Surface => Some(&project.surfaces[placed.index].name),
+                Line::Units | Line::Machine | Line::Stock => {
+                    assert_eq!(placed.index, 0);
+                    None
+                }
+                Line::Run => {
+                    assert_eq!(project.runs[placed.index].line, placed.first);
+                    None
+                }
+            };
+            assert_eq!(name, placed.name.as_ref());
+        }
+        for run in 0..project.runs.len() {
+            assert!(project.statement(Line::Run, run).is_some());
+        }
+        assert_eq!(project.statement(Line::Run, project.runs.len()), None);
+    }
+}
