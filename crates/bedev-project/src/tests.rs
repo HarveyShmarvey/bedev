@@ -1,3 +1,5 @@
+mod edits;
+
 use super::*;
 use bedev_machine::{Carried, Joint, Words};
 use bedev_math::V3;

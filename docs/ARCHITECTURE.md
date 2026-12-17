@@ -177,9 +177,13 @@ to one side: it may depend on any core crate and nothing depends on it.
   `Project::report_from` makes the ones a report given back to it lacks,
   so the parts that cost little can be shown first.
 - **What flows out.** The project's text, to its file. `bedev_project::set`
-  writes one value of one statement anew and `bedev_project::move_before`
-  moves one statement's lines. Each takes the project's text and gives the new text, the rest of
-  it byte for byte, or refuses a change whose result does not read.
+  writes one value of one statement anew. `insert_field` and
+  `remove_field` put a field into a statement's bracket and take one out,
+  `insert_row` and `remove_row` a row. `insert_before`, `insert_after`
+  and `remove_statement` put a whole statement in and take one out, and
+  `move_before` and `move_after` move one statement's lines. Each takes
+  the project's text and gives the new text, the rest of it byte for
+  byte, or refuses a change whose result does not read.
 
 ## Project text
 

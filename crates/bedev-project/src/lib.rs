@@ -34,7 +34,10 @@ use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{Extrude, ExtrudeError, Region, RegionError};
 use bedev_tool::{Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
-pub use edit::{move_before, set, EditError, Spot};
+pub use edit::{
+    insert_after, insert_before, insert_field, insert_row, move_after, move_before, remove_field,
+    remove_row, remove_statement, set, EditError, Spot,
+};
 pub use kept::{kept_findings, kept_runs};
 pub use machine::machine;
 pub use report::{Checks, Report, RunReport};
