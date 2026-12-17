@@ -1,10 +1,11 @@
 //! The properties: what one statement says, one row to a value, each as it
-//! is written.
+//! is written. A value is pressed to type over it.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{column, row, scrollable, space, text};
+use iced::widget::{button, column, row, scrollable, space, text, text_input};
 use iced::{Element, Fill};
 
+use crate::edit::{self, Act, Editing, Spot};
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
 use crate::Message;
@@ -12,22 +13,72 @@ use crate::Message;
 /// How wide the column of the values' names is.
 const NAMES: f32 = 84.0;
 
+/// How far a value's letters stand inside what is pressed to type over it.
+const INSET: f32 = 4.0;
+
+/// The gap between a value's name and what is pressed to type over it.
+const BESIDE: f32 = 8.0 - INSET;
+
+/// A value at a spot: as it is written, to press; or, when it is the one
+/// typed over, what is typed, with why that was refused under it.
+fn written<'a>(
+    value: &'a str,
+    spot: Spot,
+    editing: Option<&'a Editing>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let Some(editing) = editing.filter(|editing| editing.spot == spot) else {
+        return button(text(value).wrapping(Wrapping::WordOrGlyph))
+            .on_press(Message::Edit(Act::Open(spot)))
+            .padding([0.0, INSET])
+            .width(Fill)
+            .style(move |_, status| palette.value(status))
+            .into();
+    };
+    let typed = text_input("", &editing.typed)
+        .id(edit::input())
+        .on_input(|typed| Message::Edit(Act::Typed(typed)))
+        .on_submit(Message::Edit(Act::Commit))
+        .padding([0.0, INSET])
+        .style(move |_, status| palette.input(status));
+    let mut lines = column![typed].spacing(4);
+    if let Some(refused) = &editing.refused {
+        lines = lines.push(
+            text(refused.as_str())
+                .color(palette.fault)
+                .wrapping(Wrapping::WordOrGlyph),
+        );
+    }
+    lines.into()
+}
+
 /// One row: a name, and the value that goes by it.
-fn value<'a>(name: &'a str, value: &'a str, palette: Palette) -> Element<'a, Message> {
+fn value<'a>(
+    name: &'a str,
+    value: &'a str,
+    spot: Spot,
+    editing: Option<&'a Editing>,
+    palette: Palette,
+) -> Element<'a, Message> {
     row![
         text(name)
             .color(palette.quiet)
             .width(NAMES)
             .wrapping(Wrapping::None),
-        text(value).wrapping(Wrapping::WordOrGlyph),
+        written(value, spot, editing, palette),
     ]
-    .spacing(8)
+    .spacing(BESIDE)
     .into()
 }
 
 /// What the chosen statement says: its word and what the outline calls it,
-/// its kind, each field, each row, and what checking found on it.
-pub fn view<'a>(entry: Option<&'a Entry>, palette: Palette) -> Element<'a, Message> {
+/// its kind, each field, each row, and what checking found on it. The
+/// value `editing` names is the one being typed over.
+pub fn view<'a>(
+    entry: Option<&'a Entry>,
+    editing: Option<&'a Editing>,
+    palette: Palette,
+) -> Element<'a, Message> {
     let Some(entry) = entry else {
         return column![
             text("nothing chosen").color(palette.quiet),
@@ -36,25 +87,37 @@ pub fn view<'a>(entry: Option<&'a Entry>, palette: Palette) -> Element<'a, Messa
         .into();
     };
     let placed = &entry.placed;
-    let called = match (&entry.label, &placed.value) {
-        (Some(label), _) => label.as_str(),
-        (None, Some(value)) => value.text.as_str(),
-        (None, None) => "",
-    };
-    let mut rows = column![row![
-        text(outline::word(placed.line)).width(NAMES),
-        text(called).wrapping(Wrapping::WordOrGlyph)
-    ]
-    .spacing(8)]
+    let word = text(outline::word(placed.line)).width(NAMES);
+    // A statement with no bracket is called what it says, which is its one
+    // value.
+    let mut rows = column![match (&entry.label, &placed.value) {
+        (None, Some(said)) =>
+            row![word, written(&said.text, Spot::Value, editing, palette)].spacing(BESIDE),
+        (label, _) => row![
+            word,
+            text(label.as_deref().unwrap_or("")).wrapping(Wrapping::WordOrGlyph)
+        ]
+        .spacing(8),
+    }]
     .spacing(6);
+    if let (Some(_), Some(said)) = (&entry.label, &placed.value) {
+        rows = rows.push(value("", &said.text, Spot::Value, editing, palette));
+    }
     if let Some(kind) = &placed.kind {
-        rows = rows.push(value("kind", &kind.text, palette));
+        rows = rows.push(value("kind", &kind.text, Spot::Kind, editing, palette));
     }
     for field in &placed.fields {
-        rows = rows.push(value(&field.name, &field.value.text, palette));
+        let spot = Spot::Field(field.name.clone());
+        rows = rows.push(value(
+            &field.name,
+            &field.value.text,
+            spot,
+            editing,
+            palette,
+        ));
     }
-    for written in &placed.rows {
-        rows = rows.push(value("", &written.text, palette));
+    for (at, written) in placed.rows.iter().enumerate() {
+        rows = rows.push(value("", &written.text, Spot::Row(at), editing, palette));
     }
     for finding in &entry.found {
         rows = rows.push(

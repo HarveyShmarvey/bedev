@@ -1,6 +1,6 @@
 //! Every colour the window draws, in one value handed down from the window.
 
-use iced::widget::{button, container, pane_grid, scrollable};
+use iced::widget::{button, container, pane_grid, scrollable, text_input};
 use iced::{Border, Color, Shadow};
 
 /// The colours of the window. Nothing that draws holds a colour of its own:
@@ -88,6 +88,38 @@ impl Palette {
             text_color: self.text,
             border: iced::border::rounded(6),
             ..button::Style::default()
+        }
+    }
+
+    /// A button beside a row of a list, which moves the row. One that
+    /// cannot move it is quiet.
+    pub fn mover(&self, can: bool, status: button::Status) -> button::Style {
+        button::Style {
+            text_color: if can { self.text } else { self.quiet },
+            ..self.row(false, status)
+        }
+    }
+
+    /// A value of a statement, which is pressed to type over it.
+    pub fn value(&self, status: button::Status) -> button::Style {
+        let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: lit.then_some(self.hovered.into()),
+            text_color: self.text,
+            border: iced::border::rounded(4),
+            ..button::Style::default()
+        }
+    }
+
+    /// A value while it is typed over.
+    pub fn input(&self, _status: text_input::Status) -> text_input::Style {
+        text_input::Style {
+            background: self.row.into(),
+            border: iced::border::rounded(4).color(self.edge).width(1),
+            icon: self.quiet,
+            placeholder: self.quiet,
+            value: self.text,
+            selection: self.chosen,
         }
     }
 

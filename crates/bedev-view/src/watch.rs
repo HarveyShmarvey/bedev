@@ -15,6 +15,9 @@ use bedev_project::{kept_runs, PlanError, Planned, Project, ProjectError};
 use bedev_stock::{Stock, StockError};
 use bedev_verify::VerifyError;
 
+use crate::edit::Done;
+use crate::lines::Numbered;
+use crate::outline::{self, Entry};
 use crate::part::{Part, Prior};
 use crate::ViewError;
 
@@ -78,7 +81,29 @@ pub(crate) enum Update {
     /// The file read and planned cleanly.
     Part(Arc<Part>),
     /// The file could not be read or planned; the last picture stays.
-    Fault(Arc<LoadError>),
+    /// With it comes the file's text when that reads.
+    Fault(Arc<LoadError>, Option<Arc<Unplanned>>),
+    /// A change the window asked for was tried on the file.
+    Done(Arc<Done>),
+}
+
+/// A project's text that reads and could not be planned, with its
+/// statements as the outline lists them.
+#[derive(Debug)]
+pub(crate) struct Unplanned {
+    pub text: Numbered,
+    pub outline: Vec<Entry>,
+}
+
+impl Unplanned {
+    /// The text and its statements. Nothing when the text does not read.
+    pub(crate) fn of(text: &str) -> Option<Self> {
+        let project = Project::read(text).ok()?;
+        Some(Self {
+            text: Numbered::of(text.to_string()),
+            outline: outline::unplanned(&project),
+        })
+    }
 }
 
 /// The file's modification time and byte length, polled to detect saves.
@@ -200,6 +225,11 @@ impl Source {
         self.loaded.part()
     }
 
+    /// The project's file.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Starts the background thread that polls the file and hands each
     /// reload or fault to `send`. Stops when the returned [`Guard`] is
     /// dropped or `send` returns `false`.
@@ -239,7 +269,10 @@ impl Source {
                         seen_text = Some(text.clone());
                         let update = match self.loaded.reload(&text) {
                             Ok((part, _)) => Update::Part(part),
-                            Err(err) => Update::Fault(Arc::new(err)),
+                            Err(err) => {
+                                let read = Unplanned::of(&text).map(Arc::new);
+                                Update::Fault(Arc::new(err), read)
+                            }
                         };
                         if !send(update) {
                             break;
@@ -250,7 +283,7 @@ impl Source {
                         if !io_faulted {
                             io_faulted = true;
                             seen_text = None;
-                            if !send(Update::Fault(Arc::new(LoadError::File(err)))) {
+                            if !send(Update::Fault(Arc::new(LoadError::File(err)), None)) {
                                 break;
                             }
                         }
@@ -400,15 +433,27 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb,
         let broken = edited.replace("stepover=6.25", "stepover=bad");
         std::fs::write(&path, &broken).unwrap();
         let second = rx.recv_timeout(Duration::from_secs(10)).expect("fault");
-        let Update::Fault(err) = second else {
+        let Update::Fault(err, read) = second else {
             panic!("expected Fault, got {second:?}");
         };
         assert!(err.to_string().contains("line "), "{err}");
+        assert!(read.is_none());
 
         // Restore the valid text and check the watcher clears the fault.
         std::fs::write(&path, &edited).unwrap();
         let third = rx.recv_timeout(Duration::from_secs(10)).expect("recovered");
         assert!(matches!(third, Update::Part(_)), "{third:?}");
+
+        // A text that reads and cannot be planned comes with its fault.
+        let wide = edited.replace("stepover=6.25", "stepover=60");
+        std::fs::write(&path, &wide).unwrap();
+        let fourth = rx.recv_timeout(Duration::from_secs(10)).expect("fault");
+        let Update::Fault(err, Some(read)) = fourth else {
+            panic!("expected Fault with the text, got {fourth:?}");
+        };
+        assert!(matches!(*err, LoadError::Plan(_)), "{err}");
+        assert_eq!(read.text.text(), wide);
+        assert_eq!(read.outline.len(), initial.outline.len());
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);

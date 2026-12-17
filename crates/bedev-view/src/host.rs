@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use iced::advanced::renderer::Style;
 use iced::mouse::Cursor;
-use iced::{wgpu, Event, Font, Pixels, Size, Theme};
+use iced::{keyboard, wgpu, Event, Font, Pixels, Size, Theme};
 use iced_wgpu::graphics::{Shell, Viewport};
 use iced_wgpu::{Engine, Renderer};
 use iced_winit::conversion;
@@ -19,7 +19,9 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
+use crate::edit::Act;
 use crate::watch::{Source, Update};
+use crate::write::Writer;
 use crate::{glass, Message, Pace, Show, Window, SIZE};
 
 /// Why this crate's event loop could not run the window.
@@ -80,6 +82,8 @@ struct Host {
     show: Show,
     standing: Option<Standing>,
     failed: Option<HostError>,
+    /// What writes the project's file, when a project is shown.
+    writer: Option<Writer>,
 }
 
 /// The graphics the window is drawn with. On Windows this is the one that
@@ -230,13 +234,20 @@ impl Standing {
         for mut operation in operations {
             interface.operate(&self.renderer, operation.as_mut());
         }
-        let (state, _) = interface.update(
+        let (state, statuses) = interface.update(
             &self.events,
             self.cursor,
             &mut self.renderer,
             &mut self.clipboard,
             &mut messages,
         );
+        // A key is the window's own to answer, after the widgets.
+        for (event, status) in self.events.iter().zip(&statuses) {
+            if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event {
+                let captured = *status == iced::event::Status::Captured;
+                messages.extend(self.window.key(key, *modifiers, captured));
+            }
+        }
         self.events.clear();
         if let user_interface::State::Updated {
             mouse_interaction, ..
@@ -309,7 +320,13 @@ impl ApplicationHandler<Update> for Host {
         };
         match event {
             Update::Part(part) => standing.window.update(Message::Reloaded(part)),
-            Update::Fault(fault) => standing.window.update(Message::Fault(fault)),
+            Update::Fault(fault, read) => {
+                if let Some(unplanned) = read {
+                    standing.window.update(Message::Unplanned(unplanned));
+                }
+                standing.window.update(Message::Fault(fault));
+            }
+            Update::Done(done) => standing.window.update(Message::Edit(Act::Done(done))),
         }
         standing.shown.request_redraw();
     }
@@ -342,6 +359,9 @@ impl ApplicationHandler<Update> for Host {
                     event_loop.exit();
                     return;
                 }
+                if let (Some(job), Some(writer)) = (standing.window.take_job(), &self.writer) {
+                    writer.send(job);
+                }
                 // The view turns without being asked, so every frame asks
                 // for the next.
                 standing.shown.request_redraw();
@@ -362,12 +382,20 @@ pub(crate) fn run(pace: Pace, show: Show, source: Option<Source>) -> Result<(), 
         .build()
         .map_err(HostError::Loop)?;
     let proxy = event_loop.create_proxy();
+    let writer = source.as_ref().map(|source| {
+        let proxy = proxy.clone();
+        Writer::spawn(source.path().to_path_buf(), move |done| {
+            // A window that has closed has no use for what was done.
+            let _ = proxy.send_event(Update::Done(Arc::new(done)));
+        })
+    });
     let _guard = source.map(|source| source.spawn(move |update| proxy.send_event(update).is_ok()));
     let mut host = Host {
         pace,
         show,
         standing: None,
         failed: None,
+        writer,
     };
     event_loop.run_app(&mut host).map_err(HostError::Loop)?;
     host.failed.map_or(Ok(()), Err)

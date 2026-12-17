@@ -7,6 +7,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, scrollable, text};
 use iced::{Element, Fill};
 
+use crate::edit::Act;
 use crate::palette::Palette;
 use crate::part::Stage;
 use crate::Message;
@@ -74,6 +75,34 @@ pub fn entries(project: &Project, stages: &[Stage], found: &[Vec<Finding>]) -> V
         .collect()
 }
 
+/// The outline of a project that is not planned: no statement has a stage
+/// to show or anything found on it, and a run is called what its stage
+/// would be.
+pub fn unplanned(project: &Project) -> Vec<Entry> {
+    project
+        .statements
+        .iter()
+        .map(|placed| {
+            let run = (placed.line == Line::Run)
+                .then(|| project.runs.get(placed.index))
+                .flatten();
+            let label = match run {
+                Some(run) => project
+                    .surfaces
+                    .get(run.cut.surface())
+                    .map(|surface| format!("{} {}", run.cut.word(), surface.name)),
+                None => placed.name.clone(),
+            };
+            Entry {
+                placed: placed.clone(),
+                label,
+                stage: None,
+                found: Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// Where the statement chosen in `old` stands in `new`: the statement of
 /// its kind with its name, or for a kind with no names the one as far down
 /// its kind. Nothing when `new` has no such statement.
@@ -126,6 +155,10 @@ pub fn strip(at: usize, count: usize, high: f32) -> (f32, f32) {
     (at as f32 * pitch, (at + 1) as f32 * pitch - GAP)
 }
 
+/// What the buttons that move a run say.
+const UP: &str = "\u{2191}";
+const DOWN: &str = "\u{2193}";
+
 /// The gap between two rows of the list.
 const GAP: f32 = 6.0;
 
@@ -145,7 +178,18 @@ fn mark(found: usize) -> String {
     }
 }
 
+/// A small button beside the chosen run that moves it one place among the
+/// runs, or that does nothing when there is no place that way.
+fn mover<'a>(word: &'a str, down: bool, can: bool, palette: Palette) -> Element<'a, Message> {
+    button(text(word).wrapping(Wrapping::None))
+        .on_press_maybe(can.then_some(Message::Edit(Act::Move { down })))
+        .padding([4, 8])
+        .style(move |_, status| palette.mover(can, status))
+        .into()
+}
+
 /// The list of a project's statements, each a row that chooses it. The
+/// chosen run has beside it the buttons that move it among the runs. The
 /// list goes by `id` when it is scrolled.
 pub fn view<'a>(
     id: Id,
@@ -153,6 +197,10 @@ pub fn view<'a>(
     chosen: Option<usize>,
     palette: Palette,
 ) -> Element<'a, Message> {
+    let runs = entries
+        .iter()
+        .filter(|e| e.placed.line == Line::Run)
+        .count();
     let mut rows = column![].spacing(GAP);
     for (at, entry) in entries.iter().enumerate() {
         // A row keeps to one line, and a pane too narrow for it cuts it off.
@@ -170,14 +218,25 @@ pub fn view<'a>(
         }
         line = line.push(text(entry.placed.first).wrapping(Wrapping::None));
         let is_chosen = chosen == Some(at);
-        rows = rows.push(
-            button(line)
-                .on_press(Message::Choose(at))
-                .padding([4, 10])
-                .width(Fill)
-                .clip(true)
-                .style(move |_, status| palette.row(is_chosen, status)),
-        );
+        let chooses = button(line)
+            .on_press(Message::Choose(at))
+            .padding([4, 10])
+            .width(Fill)
+            .clip(true)
+            .style(move |_, status| palette.row(is_chosen, status));
+        if is_chosen && entry.placed.line == Line::Run {
+            let nth = entry.placed.index;
+            rows = rows.push(
+                row![
+                    chooses,
+                    mover(UP, false, nth > 0, palette),
+                    mover(DOWN, true, nth + 1 < runs, palette),
+                ]
+                .spacing(4),
+            );
+        } else {
+            rows = rows.push(chooses);
+        }
     }
     scrollable(rows)
         .id(id)
