@@ -1,0 +1,25 @@
+# profile_pocket_arc: a 10 mm end mill goes once round the inside of an
+# L's walls, half a millimetre deep, on a 120 by 80 block. The L reaches
+# the block's edges on four sides. Where it turns inward the tool goes
+# round the corner on an arc.
+units mm
+machine "mill.machine"
+
+stock Box(w=120, l=80, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck
+    0 0
+    120 0
+    120 80
+    60 80
+    60 40
+    0 40
+)
+surface Ell Extrude(loop=Rim, low=-0.5, high=0, side=inside)
+
+run Side(setup=Top, tool=T5, walls=Ell, direction=climb, stepdown=0.5,
+         chord=0.001, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

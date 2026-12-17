@@ -1,0 +1,26 @@
+# chamfer_profile: a 10 mm end mill clears an L-shaped pocket, 12 deep, in
+# a 120 by 100 block. Only the old project's first run is written again.
+# Its pass round the pocket's walls has nothing left to cut, and nothing
+# plans what it clears round its boss or the chamfers on both.
+units mm
+machine "mill.machine"
+
+stock Box(w=120, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deep(origin=0 0 -12, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    10 20
+    50 20
+    50 50
+    30 50
+    30 80
+    10 80
+)
+surface Cavity Region(loop=Rim)
+
+run Pocket(setup=Top, tool=T5, floor=Cavity, stepover=4.0, stepdown=12,
+           chord=0.001, direction=climb, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on)

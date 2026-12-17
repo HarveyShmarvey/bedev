@@ -738,7 +738,7 @@ curve Rim Loop(frame=Low
     0 30
 )
 surface Top Region(loop=Rim)
-run Face(setup=Top, tool=T1, on=Top, stepover=6.0,
+run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
 

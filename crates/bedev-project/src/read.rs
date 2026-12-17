@@ -374,6 +374,7 @@ impl Reading {
                 floor: surface,
                 stepover: body.need_number(line, "stepover")?,
                 direction: direction(&mut body)?,
+                chord: body.number("chord")?,
             },
             _ => Cut::Side {
                 walls: surface,
@@ -385,6 +386,8 @@ impl Reading {
             feed: body.need_number(line, "feed")?,
             plunge: body.need_number(line, "plunge")?,
             lift: body.need_number(line, "lift")?,
+            stepdown: body.need_number(line, "stepdown")?,
+            leave: body.number("leave")?,
         };
         let spindle = body.need_number(line, "spindle")?;
         let coolant = match body.need(line, "coolant")? {
@@ -397,17 +400,26 @@ impl Reading {
         if cuts.kind.word() != cut.cuts() {
             return fail(named_at, Fault::WrongKind(wrong_kind(&cut, cuts)));
         }
-        // A tool outside the walls goes round their corners on arcs
-        // written as chords, and a tool inside goes round none.
-        if let (Cut::Side { chord, .. }, Some(walls)) = (&cut, cuts.extrude()) {
-            match (walls.tool_side(), chord) {
-                (ToolSide::Outside, None) => return fail(line, Fault::Missing("chord")),
-                (ToolSide::Inside, Some(_)) => {
-                    let at = body.take("chord").map_or(line, |(at, _)| at);
-                    return fail(at, Fault::ChordInside);
-                }
-                _ => {}
+        // A tool goes round a corner that points at it on an arc written
+        // as chords: every corner for a tool outside walls, and for a
+        // tool inside an outline the corners where it turns inward.
+        let stated = match (&cut, &cuts.kind) {
+            (Cut::Pocket { chord, .. }, SurfaceKind::Region(floor)) => {
+                Some((chord, !floor.is_convex()))
             }
+            (Cut::Side { chord, .. }, SurfaceKind::Extrude(walls)) => Some((
+                chord,
+                walls.tool_side() == ToolSide::Outside || !walls.is_convex(),
+            )),
+            _ => None,
+        };
+        match stated {
+            Some((None, true)) => return fail(line, Fault::Missing("chord")),
+            Some((Some(_), false)) => {
+                let at = body.take("chord").map_or(line, |(at, _)| at);
+                return fail(at, Fault::NoCorner);
+            }
+            _ => {}
         }
         self.runs.push(Run {
             line,

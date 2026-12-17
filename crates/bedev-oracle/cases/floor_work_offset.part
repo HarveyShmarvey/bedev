@@ -17,5 +17,5 @@ curve Edge Loop(frame=Level
 )
 surface Deck Region(loop=Edge)
 
-run Face(setup=Top, tool=T1, on=Deck, stepover=6.0,
+run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=0.5,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

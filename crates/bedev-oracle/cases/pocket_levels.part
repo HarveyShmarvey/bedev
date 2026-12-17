@@ -1,0 +1,25 @@
+# pocket_levels: a 10 mm end mill clears a 50 by 40 pocket, 12 deep, in an
+# 80 by 60 block, taking no more than 5 at a level: three levels of 4. The
+# old project's two runs after it, over the floor and round the walls, are
+# not written again: the pocket's own loops leave nothing standing for
+# them.
+units mm
+machine "mill.machine"
+
+stock Box(w=80, l=60, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deep(origin=0 0 -12, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    15 10
+    65 10
+    65 50
+    15 50
+)
+surface Floor Region(loop=Rim)
+
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
+           direction=climb, feed=800, plunge=300, lift=5, spindle=3000,
+           coolant=on)

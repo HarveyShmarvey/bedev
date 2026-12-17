@@ -6,7 +6,7 @@ use bedev_surface::Region;
 use bedev_tool::Tool;
 
 use crate::outline::{bounds, grid, off_edge, reach_in_band, spans_in_band};
-use crate::{flat_radius, stands, top, Cutting, OpsError, Steps, EPS};
+use crate::{flat_radius, levels, stands, top, Cutting, OpsError, Steps, EPS};
 
 /// Where the rows of a facing path lie across a region that reaches from
 /// `lo` to `hi`, for a tool of radius `r`.
@@ -40,20 +40,28 @@ struct Stroke {
     lifted: bool,
 }
 
-/// A path that cuts a flat region down to its plane.
+/// A path that cuts a flat region down to its plane, or to the stock to
+/// leave above it.
 ///
 /// The outline is an open edge: the tool runs past it by its own radius at
 /// both ends of every row, so it enters and leaves each row clear of the
 /// region. Rows run along the region's first direction, back and forth,
-/// from the low side of its second. The whole of what stands over the
-/// region is taken in one pass at the plane.
+/// from the low side of its second.
+///
+/// What stands over the region where the tool goes is cut in levels from
+/// the top down, evenly deep and none deeper than the stepdown, the last
+/// at the plane or the stock to leave above it. Every level is all the
+/// rows, and after each the tool lifts to its travel height and comes
+/// down onto the next. The path is refused when one level is deeper than
+/// the flutes are long, and not because all that stands is: a shank or a
+/// holder that then touches something is for checking to find.
 ///
 /// Where the outline turns inward a row may meet the region in more than
 /// one stretch. Stretches the tool would run together are cut as one.
 /// Those that stay apart are each cut on their own, and the tool lifts
 /// from one and comes down onto the next, as it does going to and from
 /// such a row, so it cuts nothing between them. Between two rows of one
-/// stretch each the tool goes at the feed, at the plane.
+/// stretch each the tool goes at the feed, at the level's height.
 ///
 /// Only a flat-ended tool is planned for.
 pub fn face(
@@ -64,7 +72,7 @@ pub fn face(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let r = flat_radius(tool, how)?;
+    let (r, leave) = flat_radius(tool, how)?;
     let outline = flat.outline();
     let (lo, hi) = bounds(outline);
 
@@ -112,8 +120,11 @@ pub fn face(
 
     // Everywhere the tool might travel: the region and a radius round it.
     let boxed = || grid([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r], stock.cell());
-    let travel = if flat.is_convex() {
-        stands(flat, 0.0, tool, stock, boxed())? + how.lift
+    // What stands above the height the path is cut down to, and the
+    // height the tool travels at.
+    let (stands, travel) = if flat.is_convex() {
+        let stands = stands(flat, leave, stock, boxed())?;
+        (stands, leave + stands + how.lift)
     } else {
         // Everywhere the tool's end goes: within a radius of a cut.
         let mut cuts: Vec<[[f64; 2]; 2]> = Vec::new();
@@ -124,28 +135,34 @@ pub fn face(
             cuts.push([stroke.from, stroke.to]);
         }
         let swept = boxed().filter(|&uv| cuts.iter().any(|c| off_edge(uv, c[0], c[1]) <= r));
-        stands(flat, 0.0, tool, stock, swept)?;
-        top(flat, 0.0, stock, boxed()) + how.lift
+        (
+            stands(flat, leave, stock, swept)?,
+            top(flat, 0.0, stock, boxed()) + how.lift,
+        )
     };
+    let levels = levels(stands, how.stepdown, tool)?;
 
     let mut path = Steps {
         on: flat,
         steps: Vec::new(),
     };
-    for (k, stroke) in strokes.iter().enumerate() {
-        if stroke.lifted {
-            if k > 0 {
-                path.go(strokes[k - 1].to, travel);
+    for above in levels {
+        let height = leave + above;
+        for (k, stroke) in strokes.iter().enumerate() {
+            if stroke.lifted {
+                if k > 0 {
+                    path.go(strokes[k - 1].to, travel);
+                }
+                path.go(stroke.from, travel);
+                path.cut(stroke.from, height, Contact::Face, how.plunge);
+            } else {
+                path.cut(stroke.from, height, Contact::Face, how.feed);
             }
-            path.go(stroke.from, travel);
-            path.cut(stroke.from, 0.0, Contact::Face, how.plunge);
-        } else {
-            path.cut(stroke.from, 0.0, Contact::Face, how.feed);
+            path.cut(stroke.to, height, Contact::Face, how.feed);
         }
-        path.cut(stroke.to, 0.0, Contact::Face, how.feed);
-    }
-    if let Some(last) = strokes.last() {
-        path.go(last.to, travel);
+        if let Some(last) = strokes.last() {
+            path.go(last.to, travel);
+        }
     }
     Ok(Path {
         setup,
@@ -157,7 +174,9 @@ pub fn face(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{endmill, findings, l_shape, leaning, round_blank, HOW};
+    use crate::tests::{
+        by_level, deepest_bite, endmill, findings, l_shape, leaning, raised, round_blank, HOW,
+    };
     use bedev_math::{P3, V3};
     use bedev_path::Motion;
     use bedev_stock::Blank;
@@ -341,8 +360,8 @@ mod tests {
         short.flute_len = Some(3.0);
         short.shank_dia = Some(6.0);
         match face(&flat, &short, &tall, &HOW, setup, id) {
-            Err(OpsError::TooDeep { stands, cuts }) => {
-                assert!((stands - 4.0).abs() < 1e-6 && cuts == 3.0)
+            Err(OpsError::TooDeep { level, cuts }) => {
+                assert!((level - 4.0).abs() < 1e-6 && cuts == 3.0)
             }
             other => panic!("{other:?}"),
         }
@@ -525,5 +544,166 @@ mod tests {
             whole.distance(p).max(height.min(between))
         };
         assert_eq!(findings(&part, &short, &stock, &path), vec![]);
+    }
+
+    /// A 30 by 20 region on a leaning frame, with 6 of stock over it.
+    fn deep_case() -> (Region, Stock) {
+        let (origin, u, v) = leaning();
+        let flat = Region::new(origin, u, v, rect(30.0, 20.0)).expect("flat");
+        let stock = round_blank(&flat, 60.0, 10.0, 6.0);
+        (flat, stock)
+    }
+
+    fn plan(flat: &Region, tool: &Tool, stock: &Stock, how: &Cutting) -> Result<Path, OpsError> {
+        let (setup, id) = ids();
+        face(flat, tool, stock, how, setup, id)
+    }
+
+    #[test]
+    fn what_stands_is_faced_in_even_levels_from_the_top_down_each_all_the_rows() {
+        let (flat, stock) = deep_case();
+        let tool = endmill(6.0);
+        let one = plan(&flat, &tool, &stock, &HOW).expect("one level");
+        assert_eq!(by_level(&one, |p| flat.locate(p).1).len(), 1);
+        // A stepdown of all that stands, or anything more, is one level.
+        for stepdown in [6.0, 6.5, 1000.0] {
+            let how = Cutting { stepdown, ..HOW };
+            assert_eq!(plan(&flat, &tool, &stock, &how).as_ref(), Ok(&one));
+        }
+        for (stepdown, heights) in [
+            (5.9, vec![3.0, 0.0]),
+            (3.0, vec![3.0, 0.0]),
+            (2.5, vec![4.0, 2.0, 0.0]),
+            (1.0, vec![5.0, 4.0, 3.0, 2.0, 1.0, 0.0]),
+        ] {
+            let how = Cutting { stepdown, ..HOW };
+            let path = plan(&flat, &tool, &stock, &how).expect("path");
+            assert!(path.steps.iter().all(|s| s.pose.axis == flat.axis()));
+            let levels = by_level(&path, |p| flat.locate(p).1);
+            assert_eq!(levels.len(), heights.len(), "{stepdown}");
+            for ((at, level), want) in levels.iter().zip(&heights) {
+                assert!((at - want).abs() < 1e-6, "{at} for {want}");
+                // Each level is the one level's steps, that much higher.
+                assert!(raised(level, &one, *at, |p| flat.locate(p)));
+            }
+            let blank = stock.blank().clone();
+            let level = flat.clone();
+            let part = move |p: P3| blank.distance(p).max(level.locate(p).1);
+            assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+        }
+    }
+
+    #[test]
+    fn no_level_of_a_face_takes_more_than_the_stepdown_from_under_the_stocks_top() {
+        let (flat, stock) = deep_case();
+        let tool = endmill(6.0);
+        let over: Vec<P3> = grid([-4.0, -4.0], [34.0, 24.0], 1.0)
+            .map(|uv| flat.at(uv, -5.0))
+            .collect();
+        for stepdown in [2.5, 1.7, 6.0] {
+            let how = Cutting { stepdown, ..HOW };
+            let path = plan(&flat, &tool, &stock, &how).expect("path");
+            let levels = by_level(&path, |p| flat.locate(p).1);
+            let (most, after) = deepest_bite(&stock, &tool, &levels, flat.axis(), &over);
+            assert!(
+                most <= stepdown + 1e-6,
+                "{most} at a stepdown of {stepdown}"
+            );
+            assert!(most > 0.5 * stepdown, "{most}");
+            for uv in grid([0.05, 0.05], [29.95, 19.95], 1.0) {
+                let top = after.top_above(flat.at(uv, -5.0), flat.axis());
+                assert!((top - 5.0).abs() < 1e-6, "{uv:?}: {top}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_face_is_refused_for_a_level_deeper_than_the_flutes_and_not_for_its_whole_depth() {
+        let (flat, stock) = deep_case();
+        let mut short = endmill(6.0);
+        short.flute_len = Some(3.0);
+        short.shank_dia = Some(6.0);
+        let with = |stepdown: f64| plan(&flat, &short, &stock, &Cutting { stepdown, ..HOW });
+        assert!(with(3.0).is_ok());
+        assert!(with(2.0).is_ok());
+        // Six in two levels of three.
+        assert!(with(5.0).is_ok());
+        match with(6.0) {
+            Err(OpsError::TooDeep { level, cuts }) => {
+                assert!((level - 6.0).abs() < 1e-6 && cuts == 3.0)
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(with(0.0).err(), Some(OpsError::Stepdown));
+        assert_eq!(with(-1.0).err(), Some(OpsError::Stepdown));
+        assert_eq!(with(f64::NAN).err(), Some(OpsError::Stepdown));
+    }
+
+    #[test]
+    fn with_stock_to_leave_a_face_stops_that_far_above_its_plane_and_a_second_takes_it() {
+        let tool = endmill(6.0);
+        let (origin, u, v) = leaning();
+        let l = Region::new(origin, u, v, l_shape()).expect("flat");
+        let l_stock = round_blank(&l, 30.0, 10.0, 6.0);
+        for (flat, stock) in [deep_case(), (l, l_stock)] {
+            let rough = Cutting {
+                stepdown: 2.0,
+                leave: Some(0.4),
+                ..HOW
+            };
+            let path = plan(&flat, &tool, &stock, &rough).expect("rough");
+            // Three levels through the 5.6 above the stock to leave.
+            let levels = by_level(&path, |p| flat.locate(p).1);
+            assert_eq!(levels.len(), 3);
+            assert!((levels[2].0 - 0.4).abs() < 1e-9, "{}", levels[2].0);
+            assert!((levels[0].0 - levels[1].0 - 5.6 / 3.0).abs() < 1e-6);
+            for s in &path.steps {
+                assert!(flat.locate(s.pose.tip).1 >= 0.4 - 1e-9);
+            }
+            let blank = stock.blank().clone();
+            let level = flat.clone();
+            let part = move |p: P3| blank.distance(p).max(level.locate(p).1);
+            assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+
+            let inside: Vec<[f64; 2]> = grid([-8.0, -8.0], [30.0, 20.0], 0.5)
+                .filter(|&uv| flat.distance_above(flat.at(uv, 1.0)) <= -0.05)
+                .collect();
+            assert!(inside.len() > 800);
+            let left = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+            for &uv in &inside {
+                let top = left.top_above(flat.at(uv, -5.0), flat.axis());
+                assert!((top - 5.4).abs() < 1e-6, "{uv:?}: {top}");
+            }
+
+            // The same region with none takes what was left, in one
+            // level.
+            let finish = plan(&flat, &tool, &left, &HOW).expect("finish");
+            assert_eq!(by_level(&finish, |p| flat.locate(p).1).len(), 1);
+            assert_eq!(findings(&part, &tool, &left, &finish), vec![]);
+            let done = left.cut(&Silhouette::of(&tool), &finish).expect("cut");
+            for &uv in &inside {
+                let top = done.top_above(flat.at(uv, -5.0), flat.axis());
+                assert!((top - 5.0).abs() < 1e-6, "{uv:?}: {top}");
+            }
+        }
+    }
+
+    #[test]
+    fn stock_to_leave_that_is_no_length_or_all_that_stands_is_refused() {
+        let (flat, stock) = deep_case();
+        let tool = endmill(6.0);
+        let with = |leave: f64| {
+            let how = Cutting {
+                leave: Some(leave),
+                ..HOW
+            };
+            plan(&flat, &tool, &stock, &how)
+        };
+        assert_eq!(with(-0.1).err(), Some(OpsError::Leave));
+        assert_eq!(with(f64::NAN).err(), Some(OpsError::Leave));
+        assert_eq!(with(6.0).err(), Some(OpsError::NothingStands));
+        assert_eq!(with(7.5).err(), Some(OpsError::NothingStands));
+        // None and nothing are the same path.
+        assert_eq!(with(0.0), plan(&flat, &tool, &stock, &HOW));
     }
 }

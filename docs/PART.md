@@ -28,9 +28,16 @@ curve Rim Loop(frame=Deep
 )
 surface Floor Region(loop=Rim)
 
-run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
-           feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=2.5,
+           leave=0.3, direction=climb, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on)
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
+           direction=climb, feed=600, plunge=300, lift=5, spindle=3000,
+           coolant=on)
 ```
+
+The first run clears the pocket in two levels and leaves 0.3 on its floor
+and its walls. The second takes that, in one level.
 
 ## How it is written
 
@@ -57,9 +64,9 @@ run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
 | `curve Name Loop(frame=` then rows `u v` `)` | A closed curve with straight sides, a row for each corner, measured along the frame's two directions. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. |
 | `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. |
-| `run Face(setup=, tool=, on=, stepover=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. |
-| `run Pocket(setup=, tool=, floor=, stepover=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls. |
-| `run Side(setup=, tool=, walls=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in one pass round them with the tool's tip at their low end. With the tool outside the walls it has `chord=` as well. |
+| `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
+| `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls. It may have `leave=` as well, and where the floor's outline turns inward it has `chord=`. |
+| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` as well, and where the tool goes round a corner it has `chord=`. |
 
 `lift` is how far above the stock's top the tool travels between cuts,
 along its own axis. `direction` is `climb` or `conventional`. `coolant` is
@@ -68,14 +75,40 @@ along its own axis. `direction` is `climb` or `conventional`. `coolant` is
 A `Face` or a `Pocket` run is pointed at a `Region` and a `Side` run at an
 `Extrude`. A run pointed at the other kind is refused.
 
-A tool outside walls goes round each of their corners on an arc, which is
-written as straight moves. `chord` is how far those may lie from the arc,
-in millimetres. It must be given when the walls' `side` is `outside`. A
-tool inside walls goes round no corner, and `chord` is refused there.
+`stepdown` is the most a run takes along the tool's axis in one level, in
+millimetres. What stands where the tool goes, over a region or above the
+low end of walls, is read from the stock and cut in levels from the top
+down. The levels are evenly deep, as few as leaves none deeper than the
+stepdown, and the last is at the surface. A stepdown of all that stands,
+or more, is one level. Every level is the whole pattern again: all the
+rows of a `Face`, all the loops of a `Pocket`, the pass of a `Side`.
+Between levels the tool lifts to where it travels and comes down again.
 
-A `Side` run takes everything that stands above the walls' low end where
-the tool goes, in the one pass. It is refused when that is deeper than the
-tool's flutes are long.
+A run is refused when one level is deeper than the tool's flutes are
+long. It is not refused because all that stands is: whether the tool
+above its flutes then touches anything is found when the run is checked.
+
+`leave` is the stock to leave, in millimetres: how far short of its
+surface a run stops. A `Face` stops that far above its plane. A `Pocket`
+stops that far above its floor and that far off its walls. A `Side` stays
+that far off its walls, and its tip still goes to their low end. A run
+with no `leave` cuts its surface to itself. So a run that roughs and a run
+that finishes are two runs pointed at one surface, the first with `leave`
+and the second without.
+
+A tool goes round a corner that points at it on an arc, which is written
+as straight moves. `chord` is how far those may lie from the arc, in
+millimetres. Every corner points at a tool outside walls. Where an outline
+turns inward, its corner there points at a tool inside it. So `chord`
+must be given on a `Side` run when the walls' `side` is `outside` or
+their loop turns inward, and on a `Pocket` run when its floor's loop turns
+inward. A tool inside a loop that never turns inward goes round no
+corner, and `chord` is refused there.
+
+Whatever its `stepover`, a `Pocket` leaves nothing standing that its tool
+can reach inside a loop that never turns inward. Where two loops a
+stepover apart would leave material between their corners, the inner one
+runs a radius from the outer instead.
 
 ## Walls
 
@@ -89,12 +122,12 @@ curve Edge Loop(frame=Deck
 )
 surface Outline Extrude(loop=Edge, low=-2, high=0, side=outside)
 
-run Side(setup=Top, tool=T5, walls=Outline, direction=climb, chord=0.001,
-         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T5, walls=Outline, stepdown=1, direction=climb,
+         chord=0.001, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ```
 
-The walls of a boss 2 high whose top is the block's, and the pass round
-the outside of them.
+The walls of a boss 2 high whose top is the block's, and a pass round the
+outside of them at each of two levels.
 
 ## Starting from a model
 

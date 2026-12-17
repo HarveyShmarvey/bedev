@@ -368,9 +368,9 @@ curve Inner Loop(frame=Floor
     15 45
 )
 surface Pit Region(loop=Inner)
-run Face(setup=Top, tool=T1, on=Deck, stepover=6.0,
+run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=5,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
-run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb,
+run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, stepdown=5,
            feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
 

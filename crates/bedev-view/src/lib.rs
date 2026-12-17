@@ -915,7 +915,7 @@ mod tests {
     }
 
     const TEXT: &str = "units mm
-run Face(setup=Top, tool=T1, on=Deck, stepover=6.0,
+run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=5,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
 tool T1 Endmill(dia=10.0)
@@ -930,7 +930,7 @@ curve Outer Loop(frame=Skim
 surface Deck Region(loop=Outer)
 frame Floor(origin=0 0 -5, normal=0 0 1, u=1 0 0)
 surface Pit Region(loop=Outer)
-run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb,
+run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, stepdown=5,
            feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
 

@@ -33,15 +33,16 @@ curve Inner Loop(frame=Floor
 surface Pit Region(loop=Inner)
 ";
 
-const SKIM: &str = "run Face(setup=Top, tool=T1, on=Deck, stepover=6.0,
+const SKIM: &str = "run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=5,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
 
-const CLEAR: &str = "run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb,\r
+const CLEAR: &str =
+    "run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, stepdown=5,\r
            feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
 
-const AGAIN: &str = "run Face(setup=Top, tool=T1, on=Deck, stepover=5.0,
+const AGAIN: &str = "run Face(setup=Top, tool=T1, on=Deck, stepover=5.0, stepdown=5,
          feed=700, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
 

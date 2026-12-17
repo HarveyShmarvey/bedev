@@ -26,7 +26,7 @@ curve Rim Loop(frame=Deep
 surface Floor Region(loop=Rim)
 
 run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
-           feed=800, plunge=300, lift=5, spindle=3000, coolant=off)
+           stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)
 ";
 
 /// The text with one piece of it replaced, and what reading it says.
@@ -105,12 +105,15 @@ fn a_project_is_read_into_what_it_says() {
             cut: Cut::Pocket {
                 floor: 0,
                 stepover: 4.0,
-                direction: Direction::Climb
+                direction: Direction::Climb,
+                chord: None
             },
             how: Pass {
                 feed: 800.0,
                 plunge: 300.0,
-                lift: 5.0
+                lift: 5.0,
+                stepdown: 5.0,
+                leave: None
             },
             spindle: 3000.0,
             coolant: false,
@@ -283,7 +286,7 @@ fn each_run_is_planned_against_the_stock_the_runs_before_it_left() {
     assert_eq!(paths.len(), 2);
     assert_eq!(paths[1].path.steps[0].pose.tip.z, 3.0);
     // A run that cannot be planned is refused with its line.
-    let again = faced + "run Face(setup=Top, tool=T5, on=Deck, stepover=6.0, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)\n";
+    let again = faced + "run Face(setup=Top, tool=T5, on=Deck, stepover=6.0, stepdown=2, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)\n";
     assert_eq!(
         Project::read(&again).expect("read").plan().err(),
         Some(PlanError {
@@ -305,7 +308,7 @@ curve Edge Loop(frame=Skim
     0 100
 )
 surface Deck Region(loop=Edge)
-run Face(setup=Top, tool=T5, on=Deck, stepover=6.0,
+run Face(setup=Top, tool=T5, on=Deck, stepover=6.0, stepdown=2,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=off)
 run Pocket",
     )
@@ -442,7 +445,7 @@ curve Rim Loop(frame=Deep, 20 20, 80 20   # two on a line
     20 80)
 surface Floor Region(loop=Rim)
   run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
-           feed=800, plunge=300, lift=5, spindle=3000, coolant=off)   # the last";
+           stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)   # the last";
 
 /// Every case's text, each also with the other line end, and the texts
 /// above.
@@ -558,6 +561,7 @@ fn a_statement_says_its_kind_its_fields_and_its_rows_as_they_are_written() {
                     ("floor", "Floor"),
                     ("stepover", "4.0"),
                     ("direction", "climb"),
+                    ("stepdown", "5"),
                     ("feed", "800"),
                     ("plunge", "300"),
                     ("lift", "5"),
@@ -610,7 +614,7 @@ fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
                 let Ok(old) = value.text.parse::<f64>() else {
                     continue;
                 };
-                let new = format!("{}", old + 1.25);
+                let new = format!("{}", old + 0.25);
                 let out = set(&text, at, spot, &new).expect("set");
                 let (from, to) = (value.at.start, value.at.end);
                 assert_eq!(out[..from], text[..from]);
@@ -637,9 +641,12 @@ fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
         assert_eq!(read.runs, project.runs);
         assert_eq!(read.surfaces, project.surfaces);
         let curve = project.statement(Line::Curve, 0).expect("a curve");
-        let out = set(&text, curve, Spot::Row(1), "61 0.5").expect("set");
+        // A corner moved a little, so that the loop turns as it did.
+        let [u, v] = project.curves[0].corners[1];
+        let moved = format!("{} {}", u + 0.5, v + 0.25);
+        let out = set(&text, curve, Spot::Row(1), &moved).expect("set");
         let read = Project::read(&out).expect("read");
-        assert_eq!(read.curves[0].corners[1], [61.0, 0.5]);
+        assert_eq!(read.curves[0].corners[1], [u + 0.5, v + 0.25]);
         assert_eq!(read.curves[0].corners[0], project.curves[0].corners[0]);
         assert_eq!(read.curves[0].corners[2..], project.curves[0].corners[2..]);
         assert_ne!(read.surfaces[0], project.surfaces[0]);
@@ -908,9 +915,9 @@ surface Floor Region(loop=Rough)
 surface Wall Extrude(loop=Rim, low=0, high=5, side=inside)
 
 run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, direction=climb,
-           feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+           stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 run Side(setup=Top, tool=T1, walls=Wall, direction=conventional,
-         feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+         stepdown=5, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
 
 /// A frame that lies flat, 12 below the top of a block.
@@ -943,7 +950,7 @@ curve Rim Loop(frame=Base
 )
 surface Wall Extrude(loop=Rim, low=0, high=12, side={side})
 run Side(setup=Top, tool=T1, walls=Wall, direction=climb,{chord}
-         feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+         stepdown=20, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
 "
     )
 }
@@ -983,7 +990,9 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
             how: Pass {
                 feed: 600.0,
                 plunge: 300.0,
-                lift: 5.0
+                lift: 5.0,
+                stepdown: 5.0,
+                leave: None
             },
             spindle: 3000.0,
             coolant: true,
@@ -1103,7 +1112,7 @@ fn walls_and_a_pass_that_are_not_written_right_are_refused_with_their_line() {
     // only then.
     assert_eq!(
         fault("feed=600,", "feed=600, chord=0.01,"),
-        Some((28, Fault::ChordInside))
+        Some((28, Fault::NoCorner))
     );
     assert_eq!(
         fault("side=inside", "side=outside"),
@@ -1322,5 +1331,407 @@ fn a_line_begins_with_its_kinds_word() {
             let first = lines[placed.first - 1].trim_start();
             assert!(first.starts_with(placed.line.word()), "{first}");
         }
+    }
+}
+
+#[test]
+fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_elsewhere() {
+    // Every run has a stepdown, and none has one unless it is written.
+    assert_eq!(
+        fault("stepdown=5, ", ""),
+        Some((19, Fault::Missing("stepdown")))
+    );
+    assert_eq!(
+        fault("stepdown=5", "stepdown=deep"),
+        Some((20, Fault::Value("stepdown")))
+    );
+    assert_eq!(
+        fault("stepdown=5,", "stepdown=5, leave=thin,"),
+        Some((20, Fault::Value("leave")))
+    );
+    let rough = POCKET.replace("stepdown=5,", "stepdown=2.5, leave=0.5,");
+    let how = Project::read(&rough).expect("read").runs[0].how;
+    assert_eq!((how.stepdown, how.leave), (2.5, Some(0.5)));
+    for kind in ["Face", "Side"] {
+        let text = match kind {
+            "Face" => WALLS.replace(
+                "run Side(setup=Top, tool=T1, walls=Wall, direction=conventional,",
+                "run Face(setup=Top, tool=T1, on=Floor, stepover=4.0,",
+            ),
+            _ => WALLS.to_string(),
+        };
+        let fault = |from: &str, to: &str| {
+            assert!(text.contains(from), "{from}");
+            Project::read(&text.replacen(from, to, 1))
+                .err()
+                .map(|e| (e.line, e.fault))
+        };
+        assert_eq!(fault("feed=600", "feed=600"), None, "{kind}");
+        assert_eq!(
+            fault("stepdown=5, feed=600", "feed=600"),
+            Some((27, Fault::Missing("stepdown"))),
+            "{kind}"
+        );
+        assert_eq!(fault("feed=600", "leave=0.25, feed=600"), None, "{kind}");
+        assert_eq!(
+            fault("feed=600", "leave=, feed=600"),
+            Some((28, Fault::Value("leave"))),
+            "{kind}"
+        );
+    }
+
+    // A pocket whose floor never turns inward goes round no corner.
+    assert_eq!(
+        fault("stepdown=5,", "stepdown=5, chord=0.01,"),
+        Some((20, Fault::NoCorner))
+    );
+    // One whose floor does needs a chord tolerance.
+    let turned = POCKET.replace(
+        "    80 80\n    20 80\n",
+        "    80 50\n    50 50\n    50 80\n    20 80\n",
+    );
+    assert_eq!(
+        Project::read(&turned).err().map(|e| (e.line, e.fault)),
+        Some((21, Fault::Missing("chord")))
+    );
+    let turned = turned.replace("stepdown=5,", "stepdown=5, chord=0.01,");
+    let project = Project::read(&turned).expect("read");
+    assert_eq!(
+        project.runs[0].cut,
+        Cut::Pocket {
+            floor: 0,
+            stepover: 4.0,
+            direction: Direction::Climb,
+            chord: Some(0.01)
+        }
+    );
+    let planned = project.plan().expect("planned");
+    let found = project.check(&planned, 0.01).expect("checked");
+    assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
+    assert_eq!(
+        Project::read(&turned.replace("chord=0.01", "chord=fine"))
+            .err()
+            .map(|e| (e.line, e.fault)),
+        Some((22, Fault::Value("chord")))
+    );
+    // A face goes round nothing and has no such field.
+    let faced = faced().replace("stepdown=2,", "stepdown=2, chord=0.01,");
+    assert_eq!(
+        Project::read(&faced).err().map(|e| (e.line, e.fault)),
+        Some((27, Fault::Field("chord".to_string())))
+    );
+
+    // A tool inside walls that turn inward goes round the corners where
+    // they do.
+    let turned = WALLS.replace(
+        "    50 50\n    10 50\n)\nsurface Floor",
+        "    50 30\n    30 30\n    30 50\n    10 50\n)\nsurface Floor",
+    );
+    assert_ne!(turned, WALLS);
+    assert_eq!(
+        Project::read(&turned).err().map(|e| (e.line, e.fault)),
+        Some((29, Fault::Missing("chord")))
+    );
+    let turned = turned.replace("feed=600,", "chord=0.01, feed=600,");
+    let project = Project::read(&turned).expect("read");
+    assert_eq!(
+        project.runs[1].cut,
+        Cut::Side {
+            walls: 1,
+            direction: Direction::Conventional,
+            chord: Some(0.01)
+        }
+    );
+    assert_eq!(
+        ProjectError {
+            line: 28,
+            fault: Fault::NoCorner
+        }
+        .to_string(),
+        "line 28: `chord` is given, and a tool inside an outline that never turns inward goes round no corner"
+    );
+}
+
+#[test]
+fn a_stepdown_or_stock_to_leave_that_is_no_length_is_refused_by_name_when_planned() {
+    let refused = |from: &str, to: &str| {
+        assert!(POCKET.contains(from), "{from}");
+        Project::read(&POCKET.replacen(from, to, 1))
+            .expect("read")
+            .plan()
+            .err()
+    };
+    let plan = |why| {
+        Some(PlanError {
+            line: 19,
+            why: Why::Plan(why),
+        })
+    };
+    assert_eq!(refused("stepdown=5", "stepdown=5"), None);
+    assert_eq!(
+        refused("stepdown=5", "stepdown=0"),
+        plan(OpsError::Stepdown)
+    );
+    assert_eq!(
+        refused("stepdown=5", "stepdown=-2"),
+        plan(OpsError::Stepdown)
+    );
+    assert_eq!(
+        refused("stepdown=5,", "stepdown=5, leave=-0.5,"),
+        plan(OpsError::Leave)
+    );
+    assert_eq!(refused("stepdown=5,", "stepdown=5, leave=0,"), None);
+    assert_eq!(
+        PlanError {
+            line: 19,
+            why: Why::Plan(OpsError::Stepdown)
+        }
+        .to_string(),
+        "line 19: the stepdown must be a positive length"
+    );
+    // Flutes shorter than a level are refused, and shorter than the
+    // whole pocket are not.
+    let short = POCKET.replace("flute_len=22", "flute_len=3");
+    let with = |stepdown: &str| {
+        Project::read(&short.replace("stepdown=5", stepdown))
+            .expect("read")
+            .plan()
+    };
+    assert!(matches!(
+        with("stepdown=5").err(),
+        Some(PlanError {
+            line: 19,
+            why: Why::Plan(OpsError::TooDeep { .. })
+        })
+    ));
+    assert!(with("stepdown=2.5").is_ok());
+}
+
+/// A run that leaves half a millimetre in levels of 4 at most, and a
+/// second on the same surface that leaves none, through a block nothing
+/// has been cut from. The surface is drawn in the frame named `Base`:
+/// the whole of its plane that lies in the block for a `Face`, and a
+/// loop 30 by 16 for the others.
+fn pair(frame: &str, kind: &str) -> String {
+    let rim = match (kind, frame == FLAT) {
+        ("Face", true) => "0 0\n    60 0\n    60 60\n    0 60",
+        ("Face", false) => "0 0\n    60 0\n    60 24\n    0 24",
+        _ => "15 4\n    45 4\n    45 20\n    15 20",
+    };
+    let (surface, run) = match kind {
+        "Face" => (
+            "Region(loop=Rim)",
+            "run Face(setup=Top, tool=T1, on=Cut, stepover=6.0,",
+        ),
+        "Pocket" => (
+            "Region(loop=Rim)",
+            "run Pocket(setup=Top, tool=T1, floor=Cut, stepover=4.0, direction=climb,",
+        ),
+        "Inside" => (
+            "Extrude(loop=Rim, low=0, high=12, side=inside)",
+            "run Side(setup=Top, tool=T1, walls=Cut, direction=climb,",
+        ),
+        _ => (
+            "Extrude(loop=Rim, low=0, high=12, side=outside)",
+            "run Side(setup=Top, tool=T1, walls=Cut, direction=climb, chord=0.01,",
+        ),
+    };
+    format!(
+        "\
+units mm
+machine \"tilting_mill.machine\"
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+setup Top(offset=G54, sits=100 170 -220)
+{frame}
+curve Rim Loop(frame=Base
+    {rim}
+)
+surface Cut {surface}
+{run}
+    stepdown=4, leave=0.5, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+{run}
+    stepdown=20, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+"
+    )
+}
+
+#[test]
+fn a_rough_run_and_the_finish_after_it_are_planned_checked_and_written_and_read_back() {
+    rough_and_finish(FLAT);
+}
+
+#[test]
+fn a_rough_run_and_the_finish_after_it_go_through_every_stage_in_a_frame_that_leans() {
+    rough_and_finish(LEANING);
+    let leaning = Project::read(&pair(LEANING, "Pocket")).expect("read");
+    assert!(leaning.surfaces[0].axis().z < 0.9, "the frame really leans");
+}
+
+/// Takes a rough run and its finish, of every kind of run, drawn in a
+/// frame, through every stage.
+fn rough_and_finish(frame: &str) {
+    let mill = tilting_mill();
+    {
+        for kind in ["Face", "Pocket", "Inside", "Outside"] {
+            let text = pair(frame, kind);
+            let project = Project::read(&text).expect("read");
+            let (rough, finish) = (&project.runs[0], &project.runs[1]);
+            assert_eq!((rough.how.stepdown, rough.how.leave), (4.0, Some(0.5)));
+            assert_eq!((finish.how.stepdown, finish.how.leave), (20.0, None));
+            assert_eq!(rough.cut, finish.cut);
+            let planned = project.plan().expect("planned");
+            assert_eq!(planned.len(), 2);
+            let found = project.check(&planned, 0.01).expect("checked");
+            assert!(found.iter().all(|f| f.is_empty()), "{found:?}\n{text}");
+
+            // Where each cut of a path is: across the surface, how high
+            // over its plane, and how far from its loop on the tool's
+            // side.
+            let surface = &project.surfaces[0];
+            let axis = surface.axis();
+            let cuts = |path: &Path| -> Vec<(f64, f64)> {
+                path.steps
+                    .iter()
+                    .filter(|s| s.motion != bedev_path::Motion::Reposition)
+                    .map(|s| {
+                        assert_eq!(s.pose.axis, axis);
+                        let (uv, h) = match &surface.kind {
+                            SurfaceKind::Region(region) => region.locate(s.pose.tip),
+                            SurfaceKind::Extrude(walls) => walls.locate(s.pose.tip),
+                        };
+                        let (du, dv) = (
+                            (15.0 - uv[0]).max(uv[0] - 45.0),
+                            (4.0 - uv[1]).max(uv[1] - 20.0),
+                        );
+                        let out = du.max(0.0).hypot(dv.max(0.0)) + du.max(dv).min(0.0);
+                        (h, if kind == "Outside" { out } else { -out })
+                    })
+                    .collect()
+            };
+            let lowest = |at: &[(f64, f64)]| at.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+            let nearest = |at: &[(f64, f64)]| at.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+            let (first, second) = (cuts(&planned[0].path), cuts(&planned[1].path));
+            // The rough run goes down in more levels than one.
+            let mut heights: Vec<f64> = first.iter().map(|c| c.0).collect();
+            heights.sort_by(f64::total_cmp);
+            heights.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+            assert!(heights.len() > 1, "{kind}: {heights:?}");
+            for w in heights.windows(2) {
+                assert!(w[1] - w[0] <= 4.0 + 1e-9, "{kind}: {heights:?}");
+            }
+            // It stops half a millimetre short of the surface, and the
+            // finish goes to it.
+            match kind {
+                "Face" => {
+                    assert!((lowest(&first) - 0.5).abs() < 1e-9);
+                    assert!(lowest(&second).abs() < 1e-9);
+                }
+                "Pocket" => {
+                    assert!((lowest(&first) - 0.5).abs() < 1e-9);
+                    assert!((nearest(&first) - 5.5).abs() < 1e-9);
+                    assert!(lowest(&second).abs() < 1e-9);
+                    assert!((nearest(&second) - 5.0).abs() < 1e-9);
+                }
+                _ => {
+                    assert!(lowest(&first).abs() < 1e-9, "the tip at the low end");
+                    assert!((nearest(&first) - 5.5).abs() < 1e-9);
+                    assert!(lowest(&second).abs() < 1e-9);
+                    assert!((nearest(&second) - 5.0).abs() < 1e-9);
+                }
+            }
+            // A place in what the rough run left: over the middle of the
+            // region, or beside the middle of a wall. It is material
+            // until the finish.
+            let frame = &project.frames[0];
+            let place = match kind {
+                "Face" => frame.at([30.0, 10.0]) + axis * 0.25,
+                "Pocket" => frame.at([30.0, 12.0]) + axis * 0.25,
+                "Inside" => frame.at([30.0, 4.25]) + axis * 3.0,
+                _ => frame.at([30.0, 3.75]) + axis * 3.0,
+            };
+            let blank = project.stock().expect("stock");
+            assert!(blank.distance_at(place) < -0.2, "{kind}");
+            assert!(planned[0].after.distance_at(place) < -0.2, "{kind}");
+            assert!(planned[1].after.distance_at(place) > 0.2, "{kind}");
+            // And what the finished part keeps under it still stands.
+            let under = match kind {
+                "Face" => frame.at([30.0, 10.0]) + axis * -0.25,
+                "Pocket" => frame.at([30.0, 12.0]) + axis * -0.25,
+                "Inside" => frame.at([30.0, 3.75]) + axis * 3.0,
+                _ => frame.at([30.0, 4.25]) + axis * 3.0,
+            };
+            assert!(planned[1].after.distance_at(under) < -0.2, "{kind}");
+
+            // The program has a section for each run, and read back it
+            // puts the tool where the paths do.
+            let (program, wrote) = project.program_lines(&mill, &planned).expect("written");
+            assert_eq!(wrote.len(), 2);
+            let sections = bedev_machine::read(&mill, &program).expect("read back");
+            assert_eq!(sections.len(), 2);
+            for (section, cut) in sections.iter().zip(&planned) {
+                assert_eq!(section.moves.len(), cut.path.steps.len());
+                for (m, s) in section.moves.iter().zip(&cut.path.steps) {
+                    let pose = mill.pose(&m.values, project.setups[0].sits);
+                    assert!((pose.tip - s.pose.tip).length() < 2e-3, "{text}");
+                    assert!((pose.axis - s.pose.axis).length() < 1e-5, "{text}");
+                }
+            }
+            let again = Project::read(&text).expect("read");
+            let replanned = again.plan().expect("planned");
+            assert_eq!(again.program(&mill, &replanned).as_ref(), Ok(&program));
+        }
+    }
+}
+
+#[test]
+fn a_stepdown_set_anew_changes_only_its_own_bytes_and_the_runs_from_that_one_on() {
+    for kind in ["Face", "Pocket", "Inside", "Outside"] {
+        let text = pair(LEANING, kind);
+        let project = Project::read(&text).expect("read");
+        for (run, field, new) in [
+            (0, "stepdown", "2.5"),
+            (1, "stepdown", "7"),
+            (0, "leave", "0.25"),
+        ] {
+            let at = project.statement(Line::Run, run).expect("a run");
+            let value = &project.statements[at]
+                .fields
+                .iter()
+                .find(|f| f.name == field)
+                .expect("the field")
+                .value;
+            let out = set(&text, at, Spot::Field(field), new).expect("set");
+            let (from, to) = (value.at.start, value.at.end);
+            assert_eq!(out[..from], text[..from]);
+            assert_eq!(out[from..from + new.len()], *new);
+            assert_eq!(out[from + new.len()..], text[to..]);
+            let read = Project::read(&out).expect("read");
+            let number: f64 = new.parse().expect("a number");
+            let mut how = project.runs[run].how;
+            match field {
+                "stepdown" => how.stepdown = number,
+                _ => how.leave = Some(number),
+            }
+            assert_eq!(read.runs[run].how, how);
+            assert_eq!(read.runs[1 - run], project.runs[1 - run]);
+            assert_eq!(read.runs[run].cut, project.runs[run].cut);
+            // The runs above the one changed are kept, and no other.
+            assert_eq!(kept_runs(&project, &read), run);
+            assert_eq!(kept_findings(&project, &read), run);
+        }
+        // The finish has no stock to leave to set.
+        let finish = project.statement(Line::Run, 1).expect("a run");
+        assert_eq!(
+            set(&text, finish, Spot::Field("leave"), "0.1"),
+            Err(EditError::NoSpot)
+        );
+        // Either run may be moved, and the text still reads.
+        let rough = project.statement(Line::Run, 0).expect("a run");
+        let out = move_before(&text, finish, Some(rough)).expect("moved");
+        let moved = Project::read(&out).expect("read");
+        assert_eq!(moved.runs[0].how, project.runs[1].how);
+        assert_eq!(moved.runs[1].how, project.runs[0].how);
+        assert_eq!(kept_runs(&project, &moved), 0);
     }
 }
