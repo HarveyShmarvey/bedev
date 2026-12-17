@@ -6,18 +6,20 @@ mod part;
 mod scene;
 mod solid;
 mod viewport;
+mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bedev_project::{PlanError, Project, ProjectError};
+use bedev_project::{PlanError, ProjectError};
 use bedev_stock::StockError;
 use iced::widget::{button, column, container, shader, stack, text};
 use iced::{Color, Element, Fill};
 
 use part::Part;
 use scene::Shapes;
+use watch::{LoadError, Source};
 
 pub use glass::Glass;
 pub use host::HostError;
@@ -68,19 +70,13 @@ enum Show {
     Part(Arc<Part>, usize),
 }
 
-/// Reads a project's file and plans its runs.
-fn open(path: &Path) -> Result<Part, ViewError> {
-    let at = || path.to_path_buf();
-    let text = std::fs::read_to_string(path).map_err(|e| ViewError::File(at(), e))?;
-    let project = Project::read(&text).map_err(|e| ViewError::Project(at(), e))?;
-    let blank = project.stock().map_err(|e| ViewError::Stock(at(), e))?;
-    let planned = project.plan().map_err(|e| ViewError::Plan(at(), e))?;
-    let name = path.display().to_string();
-    Ok(Part::of(name, &project, &blank, &planned))
-}
+/// The colour of a file fault shown in the pane.
+const FAULT: Color = Color::from_rgb(1.0, 0.55, 0.50);
 
 struct Window {
     show: Show,
+    /// Why the latest save of the file could not be read or planned, if so.
+    fault: Option<Arc<LoadError>>,
     opened: Instant,
     /// When the frame before this one came.
     last: Instant,
@@ -97,6 +93,10 @@ enum Message {
     Glass(Glass),
     /// Show this stage of the part.
     Stage(usize),
+    /// The file changed and planned cleanly.
+    Reloaded(Arc<Part>),
+    /// The file changed and could not be read or planned.
+    Fault(Arc<LoadError>),
 }
 
 impl Window {
@@ -104,6 +104,7 @@ impl Window {
         let now = Instant::now();
         Self {
             show,
+            fault: None,
             opened: now,
             last: now,
             began: now,
@@ -119,6 +120,18 @@ impl Window {
                 if let Show::Part(_, shown) = &mut self.show {
                     *shown = stage;
                 }
+            }
+            Message::Reloaded(part) => {
+                println!("reloaded: {}", part.name);
+                self.fault = None;
+                if let Show::Part(shown_part, shown) = &mut self.show {
+                    *shown = (*shown).min(part.stages.len().saturating_sub(1));
+                    *shown_part = part;
+                }
+            }
+            Message::Fault(fault) => {
+                println!("fault: {fault}");
+                self.fault = Some(fault);
             }
             Message::Glass(glass) => {
                 println!("glass: {glass}");
@@ -180,6 +193,9 @@ impl Window {
                 );
             }
         }
+        if let Some(fault) = &self.fault {
+            lines = lines.push(container(text(fault.to_string()).color(FAULT)).max_width(360));
+        }
         let pane = container(lines.push(text(frames)).push(text(glass)))
             .padding(14)
             .style(|_| container::Style {
@@ -227,16 +243,69 @@ const STYLE: iced::theme::Style = iced::theme::Style {
 const SIZE: (f32, f32) = (1100.0, 720.0);
 
 /// Opens the window and returns when it is closed. With a project's file
-/// the window shows its stock and paths, the last run's first; with none it
-/// shows two solids turning.
+/// the window shows its stock and paths, the last run's first, and follows
+/// saves to that file; with none it shows two solids turning.
 pub fn run(pace: Pace, project: Option<&Path>) -> Result<(), ViewError> {
-    let show = match project {
+    let (show, source) = match project {
         Some(path) => {
-            let part = open(path)?;
-            let last = part.stages.len() - 1;
-            Show::Part(Arc::new(part), last)
+            let source = Source::open(path)?;
+            let part = source.part();
+            let last = part.stages.len().saturating_sub(1);
+            (Show::Part(part, last), Some(source))
         }
-        None => Show::Solids(Arc::new(Shapes(vec![solid::shape()]))),
+        None => (
+            Show::Solids(Arc::new(Shapes(vec![Arc::new(solid::shape())]))),
+            None,
+        ),
     };
-    host::run(pace, show).map_err(ViewError::Host)
+    host::run(pace, show, source).map_err(ViewError::Host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bedev_project::{Fault, ProjectError};
+    use part::Stage;
+
+    fn fake_part(name: &str, stages: usize) -> Arc<Part> {
+        Arc::new(Part {
+            name: name.to_string(),
+            shapes: Arc::new(Shapes(Vec::new())),
+            stages: (0..stages)
+                .map(|i| Stage {
+                    label: format!("stage {i}"),
+                    drawn: Vec::new(),
+                })
+                .collect(),
+            centre: [0.0; 3],
+            reach: 1.0,
+        })
+    }
+
+    #[test]
+    fn reload_keeps_stage_clamps_when_fewer_and_clears_fault() {
+        let initial = fake_part("a.part", 3);
+        let mut window = Window::new(Show::Part(initial.clone(), 1));
+
+        // A fault records the message and leaves the shown part untouched.
+        let err = Arc::new(LoadError::Project(ProjectError {
+            line: 7,
+            fault: Fault::Missing("lift"),
+        }));
+        window.update(Message::Fault(err));
+        assert!(window.fault.is_some());
+        assert!(matches!(&window.show, Show::Part(p, 1) if Arc::ptr_eq(p, &initial)));
+
+        // Reloading with the same stage count keeps stage 1 and clears the fault.
+        let same = fake_part("a.part", 3);
+        window.update(Message::Reloaded(same.clone()));
+        assert!(window.fault.is_none());
+        assert!(matches!(&window.show, Show::Part(p, 1) if Arc::ptr_eq(p, &same)));
+
+        // Moving to stage 2 then reloading with only 2 stages clamps to stage 1.
+        window.update(Message::Stage(2));
+        let shorter = fake_part("a.part", 2);
+        window.update(Message::Reloaded(shorter.clone()));
+        assert!(matches!(&window.show, Show::Part(p, 1) if Arc::ptr_eq(p, &shorter)));
+    }
 }
