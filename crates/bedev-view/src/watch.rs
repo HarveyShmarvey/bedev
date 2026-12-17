@@ -1,6 +1,7 @@
 //! Watching a project's file off the drawing thread: when the file changes,
-//! the project is read and planned again, keeping the runs above the first
-//! change, and the window is woken with the new part or the fault.
+//! the project is read, planned and checked again, keeping the paths of the
+//! runs above the first change, and the window is woken with the new part
+//! or the fault.
 
 use std::fmt;
 use std::io::ErrorKind;
@@ -12,8 +13,9 @@ use std::time::{Duration, SystemTime};
 
 use bedev_project::{Cut, PlanError, Planned, Project, ProjectError};
 use bedev_stock::{Stock, StockError};
+use bedev_verify::VerifyError;
 
-use crate::part::Part;
+use crate::part::{Part, Prior};
 use crate::ViewError;
 
 /// How often the watcher checks the file's modification time and size.
@@ -36,7 +38,13 @@ pub enum LoadError {
     Stock(StockError),
     /// A run of the project could not be planned.
     Plan(PlanError),
+    /// The project's paths could not be checked.
+    Check(VerifyError),
 }
+
+/// How deep a gouge or a reposition through material must be to be found,
+/// in millimetres.
+const TOLERANCE: f64 = 0.01;
 
 impl LoadError {
     pub(crate) fn into_view(self, path: PathBuf) -> ViewError {
@@ -45,6 +53,7 @@ impl LoadError {
             LoadError::Project(e) => ViewError::Project(path, e),
             LoadError::Stock(e) => ViewError::Stock(path, e),
             LoadError::Plan(e) => ViewError::Plan(path, e),
+            LoadError::Check(e) => ViewError::Check(path, e),
         }
     }
 }
@@ -56,6 +65,7 @@ impl fmt::Display for LoadError {
             LoadError::Project(e) => write!(f, "{e}"),
             LoadError::Stock(e) => write!(f, "{e}"),
             LoadError::Plan(e) => write!(f, "{e}"),
+            LoadError::Check(e) => write!(f, "{e}"),
         }
     }
 }
@@ -142,7 +152,10 @@ impl Loaded {
         let project = Project::read(text).map_err(LoadError::Project)?;
         let blank = project.stock().map_err(LoadError::Stock)?;
         let planned = project.plan().map_err(LoadError::Plan)?;
-        let part = Arc::new(Part::of(name.clone(), &project, &blank, &planned));
+        let found = project
+            .check(&planned, TOLERANCE)
+            .map_err(LoadError::Check)?;
+        let part = Arc::new(Part::of(name.clone(), &project, &blank, &planned, &found));
         Ok(Self {
             name,
             project,
@@ -170,14 +183,20 @@ impl Loaded {
         let planned = project
             .plan_from(self.planned[..kept].to_vec())
             .map_err(LoadError::Plan)?;
+        let found = project
+            .check(&planned, TOLERANCE)
+            .map_err(LoadError::Check)?;
         let part = Arc::new(Part::update(
             self.name.clone(),
             &project,
             &blank,
             &planned,
-            Some(&self.part),
-            same_stock,
-            kept,
+            &found,
+            Some(Prior {
+                part: &self.part,
+                same_stock,
+                kept_runs: kept,
+            }),
         ));
         self.project = project;
         self.blank = blank;

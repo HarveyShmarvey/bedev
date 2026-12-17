@@ -8,17 +8,34 @@ use bedev_math::P3;
 use bedev_path::{Motion, Path};
 use bedev_project::{Cut, Planned, Project};
 use bedev_stock::Stock;
+use bedev_verify::Finding;
 use iced::widget::shader::{self, Action};
 use iced::{mouse, Event, Point, Rectangle};
 
+use crate::outline::{self, Entry};
+use crate::palette::{floats, Palette};
 use crate::scene::{Drawn, Eye, Matrix, Shape, Shapes};
 use crate::viewport::{multiply, translation, turn, Frame};
 
-const STOCK: [f32; 4] = [0.66, 0.69, 0.74, 1.0];
-/// The colour of the moves of a path that cut.
-const CUTS: [f32; 4] = [1.0, 0.72, 0.2, 1.0];
-/// The colour of the moves of a path that reposition.
-const REPOSITIONS: [f32; 4] = [0.35, 0.75, 1.0, 1.0];
+/// What a shape of a stage is, which says the colour it is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paint {
+    Stock,
+    /// The moves of a path that cut.
+    Cuts,
+    /// The moves of a path that reposition.
+    Repositions,
+}
+
+impl Paint {
+    fn colour(self, palette: &Palette) -> [f32; 4] {
+        floats(match self {
+            Paint::Stock => palette.stock,
+            Paint::Cuts => palette.cuts,
+            Paint::Repositions => palette.repositions,
+        })
+    }
+}
 
 const PLACED: Matrix = [
     [1.0, 0.0, 0.0, 0.0],
@@ -32,8 +49,9 @@ const PLACED: Matrix = [
 pub struct Stage {
     /// What the window calls the moment.
     pub label: String,
-    /// The stock, and the path of the run that left it so.
-    pub drawn: Vec<Drawn>,
+    /// The stock, and the path of the run that left it so: which of the
+    /// part's shapes each is, and what it is.
+    pub drawn: Vec<(usize, Paint)>,
 }
 
 /// Everything the view draws of a project.
@@ -44,6 +62,8 @@ pub struct Part {
     pub shapes: Arc<Shapes>,
     /// The blank, then the stock after each run, in the runs' order.
     pub stages: Vec<Stage>,
+    /// The project's statements, as the outline lists them.
+    pub outline: Vec<Entry>,
     /// A ball that holds every shape: its centre and its radius.
     pub centre: [f32; 3],
     pub reach: f32,
@@ -93,38 +113,50 @@ fn moves(path: &Path, cuts: bool) -> Shape {
     shape
 }
 
+/// The part a project showed before it changed, and what of it the
+/// changed project keeps.
+#[derive(Debug, Clone, Copy)]
+pub struct Prior<'a> {
+    pub part: &'a Part,
+    /// True when the stock is what it was.
+    pub same_stock: bool,
+    /// How many of the first runs left the stock they did before.
+    pub kept_runs: usize,
+}
+
 impl Part {
     /// The view of a project whose runs are planned: `blank` is its stock
-    /// before any run and `planned` holds one path for each run.
-    pub fn of(name: String, project: &Project, blank: &Stock, planned: &[Planned]) -> Part {
-        Self::update(name, project, blank, planned, None, false, 0)
+    /// before any run, `planned` holds one path for each run and `found`
+    /// what checking found on each.
+    pub fn of(
+        name: String,
+        project: &Project,
+        blank: &Stock,
+        planned: &[Planned],
+        found: &[Vec<Finding>],
+    ) -> Part {
+        Self::update(name, project, blank, planned, found, None)
     }
 
-    /// Like [`Part::of`], reusing the blank and the first `kept_runs` runs'
-    /// shapes from `prior` so unchanged meshes are neither extracted nor
-    /// sent to the graphics card again.
+    /// Like [`Part::of`], reusing the shapes `prior` says are still what
+    /// they were, so unchanged meshes are neither extracted nor sent to the
+    /// graphics card again.
     pub fn update(
         name: String,
         project: &Project,
         blank: &Stock,
         planned: &[Planned],
-        prior: Option<&Part>,
-        same_stock: bool,
-        kept_runs: usize,
+        found: &[Vec<Finding>],
+        prior: Option<Prior<'_>>,
     ) -> Part {
-        let drawn = |shape, colour| Drawn {
-            shape,
-            placed: PLACED,
-            colour,
-        };
         let blank_shape = prior
-            .filter(|_| same_stock)
-            .and_then(|p| p.shapes.0.first().cloned())
+            .filter(|p| p.same_stock)
+            .and_then(|p| p.part.shapes.0.first().cloned())
             .unwrap_or_else(|| Arc::new(surface(blank)));
         let mut shapes = vec![blank_shape];
         let mut stages = vec![Stage {
             label: "blank".to_string(),
-            drawn: vec![drawn(0, STOCK)],
+            drawn: vec![(0, Paint::Stock)],
         }];
         for (index, (run, planned)) in project.runs.iter().zip(planned).enumerate() {
             let (word, surface_at) = match run.cut {
@@ -133,8 +165,8 @@ impl Part {
             };
             let first = shapes.len();
             let reused = prior
-                .filter(|_| index < kept_runs)
-                .and_then(|p| p.shapes.0.get(first..first + 3));
+                .filter(|p| index < p.kept_runs)
+                .and_then(|p| p.part.shapes.0.get(first..first + 3));
             if let Some(kept) = reused {
                 shapes.extend(kept.iter().cloned());
             } else {
@@ -145,9 +177,9 @@ impl Part {
             stages.push(Stage {
                 label: format!("{word} {}", project.surfaces[surface_at].name),
                 drawn: vec![
-                    drawn(first, STOCK),
-                    drawn(first + 1, CUTS),
-                    drawn(first + 2, REPOSITIONS),
+                    (first, Paint::Stock),
+                    (first + 1, Paint::Cuts),
+                    (first + 2, Paint::Repositions),
                 ],
             });
         }
@@ -169,6 +201,7 @@ impl Part {
         Part {
             name,
             shapes: Arc::new(Shapes(shapes)),
+            outline: outline::entries(project, &stages, found),
             stages,
             centre,
             reach,
@@ -209,11 +242,12 @@ impl Default for Camera {
 
 impl Camera {
     /// The eye looking at the middle of a ball with the frame's Z axis up
-    /// the picture.
-    fn eye(&self, centre: [f32; 3], reach: f32) -> Eye {
+    /// the picture, which is `wide` times as wide as it is high.
+    fn eye(&self, centre: [f32; 3], reach: f32, wide: f32) -> Eye {
         // From this far the ball just fits between the top of the picture
-        // and the bottom.
-        let whole = reach / (FOV / 2.0).sin();
+        // and the bottom, or between its sides when they are nearer.
+        let half = (FOV / 2.0).min(((FOV / 2.0).tan() * wide).atan());
+        let whole = reach / half.sin();
         let away = whole * self.back;
         let seen = [
             translation([0.0, 0.0, -away]),
@@ -249,6 +283,7 @@ pub struct Showing<'a> {
     pub part: &'a Part,
     /// Which of the part's stages.
     pub stage: usize,
+    pub palette: Palette,
 }
 
 impl<Message> shader::Program<Message> for Showing<'_> {
@@ -291,15 +326,31 @@ impl<Message> shader::Program<Message> for Showing<'_> {
         }
     }
 
-    fn draw(&self, camera: &Camera, _cursor: mouse::Cursor, _bounds: Rectangle) -> Frame {
+    fn draw(&self, camera: &Camera, _cursor: mouse::Cursor, bounds: Rectangle) -> Frame {
+        // A view with no height shows nothing, whatever the eye.
+        let wide = if bounds.height > 0.0 && bounds.width > 0.0 {
+            bounds.width / bounds.height
+        } else {
+            1.0
+        };
         Frame {
             shapes: self.part.shapes.clone(),
             drawn: self
                 .part
                 .stages
                 .get(self.stage)
-                .map_or_else(Vec::new, |stage| stage.drawn.clone()),
-            eye: camera.eye(self.part.centre, self.part.reach),
+                .map_or_else(Vec::new, |stage| {
+                    stage
+                        .drawn
+                        .iter()
+                        .map(|(shape, paint)| Drawn {
+                            shape: *shape,
+                            placed: PLACED,
+                            colour: paint.colour(&self.palette),
+                        })
+                        .collect()
+                }),
+            eye: camera.eye(self.part.centre, self.part.reach, wide),
         }
     }
 
@@ -345,7 +396,7 @@ mod tests {
     fn the_eye_looks_at_the_middle_of_the_part() {
         let centre = [30.0, -20.0, 7.0];
         for camera in cameras() {
-            let eye = camera.eye(centre, 50.0);
+            let eye = camera.eye(centre, 50.0, 1.5);
             let [x, y, z] = apply(eye.seen, centre);
             assert!(x.abs() < 1e-3 && y.abs() < 1e-3 && z < 0.0, "{camera:?}");
         }
@@ -355,7 +406,7 @@ mod tests {
     fn everything_in_reach_is_between_near_and_far_when_the_whole_part_is_in_view() {
         let (centre, reach) = ([30.0, -20.0, 7.0], 50.0);
         for camera in cameras().into_iter().filter(|c| c.back >= 1.0) {
-            let eye = camera.eye(centre, reach);
+            let eye = camera.eye(centre, reach, 0.5);
             for way in [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]] {
                 let edge = std::array::from_fn(|a| centre[a] + way[a] * reach * 0.999);
                 let depth = -apply(eye.seen, edge)[2];
@@ -367,10 +418,21 @@ mod tests {
     #[test]
     fn the_frames_z_axis_is_never_down_the_picture() {
         for camera in cameras() {
-            let eye = camera.eye([0.0; 3], 10.0);
+            let eye = camera.eye([0.0; 3], 10.0, 1.5);
             let (low, high) = (apply(eye.seen, [0.0; 3]), apply(eye.seen, [0.0, 0.0, 1.0]));
             assert!(high[1] - low[1] > -1e-5, "{camera:?}");
         }
+    }
+
+    #[test]
+    fn a_narrow_picture_is_seen_from_farther_back_and_a_wide_one_is_not() {
+        let camera = Camera::default();
+        let depth = |wide: f32| -apply(camera.eye([0.0; 3], 10.0, wide).seen, [0.0; 3])[2];
+        assert_eq!(depth(1.0), depth(2.0));
+        assert!(depth(0.5) > depth(1.0) * 1.5, "{}", depth(0.5));
+        // The ball's side just touches the side of a narrow picture.
+        let across = 10.0 / (depth(0.5).powi(2) - 100.0).sqrt();
+        assert!((across - (FOV / 2.0).tan() * 0.5).abs() < 1e-4, "{across}");
     }
 
     #[test]
@@ -404,13 +466,14 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0,
         let project = Project::read(TEXT).unwrap();
         let blank = project.stock().unwrap();
         let planned = project.plan().unwrap();
-        let part = Part::of("a.part".to_string(), &project, &blank, &planned);
+        let found = project.check(&planned, 0.01).unwrap();
+        let part = Part::of("a.part".to_string(), &project, &blank, &planned, &found);
 
         let labels: Vec<&str> = part.stages.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(labels, ["blank", "Face Top"]);
         for stage in &part.stages {
-            for drawn in &stage.drawn {
-                assert!(drawn.shape < part.shapes.0.len());
+            for (shape, _) in &stage.drawn {
+                assert!(*shape < part.shapes.0.len());
             }
         }
         for shape in &part.shapes.0 {
@@ -434,6 +497,27 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0,
                 }
             }
         }
+        // Every statement is in the outline in the order it is written, the
+        // stock showing the blank and the run its own stage.
+        let listed: Vec<_> = part
+            .outline
+            .iter()
+            .map(|e| (outline::word(e.placed.line), e.label.as_deref(), e.stage))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("units", None, None),
+                ("stock", None, Some(0)),
+                ("tool", Some("T1"), None),
+                ("setup", Some("Top"), None),
+                ("frame", Some("Low"), None),
+                ("curve", Some("Rim"), None),
+                ("surface", Some("Top"), None),
+                ("run", Some("Face Top"), Some(1)),
+            ]
+        );
+        assert_eq!(part.outline[7].found, found[0]);
         // The run's path both cuts and repositions, and the cut stock has a
         // surface of its own.
         assert!(part.shapes.0.iter().all(|s| !s.indices.is_empty()));
