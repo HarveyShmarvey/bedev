@@ -9,7 +9,9 @@ One pinned GitHub issue, labelled `board`. `cargo xtask board` prints it, and
 a session-start hook runs that for you.
 
 - **Baton**: who is working, on which branch, since when.
-- **Next**: the ordered queue. Take the top item unless the owner says otherwise.
+- **Next**: the ordered queue, in two lists: **Window** and **Core**. The owner
+  says which list a session works. Take the top item of yours unless the
+  owner says otherwise. There is still one baton: the lists take turns.
 - **Needs you**: questions only the owner can answer.
 - **Recently done**: a short log, including decisions made without the owner.
 
@@ -43,6 +45,27 @@ Add the question to **Needs you** and @mention them in a comment. Summon for:
 Everything else, decide yourself and log the decision under **Recently done**.
 While waiting, move to the next item that does not depend on the answer. If
 nothing is independent, release the baton and stop.
+
+## Working on the window
+
+A session on the **Window** list follows every rule here, and these:
+
+- **Stay in the window.** Change only `crates/bedev-view` and the `ui`
+  command in `crates/bedev-cli`. Read any crate; change no other.
+- **Ask the core, do not grow one.** When the window needs something
+  `bedev-project` does not give, add it to the **Core** list and build the
+  next item that can do without it. Never plan, cut, check or write G-code
+  inside the view, and never read a `.part` or `.machine` file there by hand.
+- **The window holds no project state.** What it shows comes from the
+  project's text through `bedev-project`. An edit writes new text and the
+  window reads it again. What the window may keep is how it is looked at:
+  what is selected, where the eye is, which panes are open.
+- **Nothing slow on the thread that draws.** Reading, planning and checking
+  run off it. The window prints its frames a second and longest wait; a
+  change that makes a wait longer than two frames is not finished.
+- **Show the owner.** Every item ends with a `cargo bedev ui ...` command
+  that shows it, run by you first. Looks and words are the owner's: use what
+  the board records, and put anything new under **Needs you**.
 
 ## Engineering rules
 
