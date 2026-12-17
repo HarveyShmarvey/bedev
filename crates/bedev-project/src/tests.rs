@@ -398,6 +398,12 @@ fn a_program_is_written_at_the_setups_offset_if_the_machine_lists_it() {
         "{text}"
     );
     assert!(!text.contains("M08"));
+    // The one run wrote every line but the machine's own first and last.
+    let (same, wrote) = project.program_lines(&mill(), &paths).expect("written");
+    assert_eq!(same, text);
+    assert_eq!(wrote.len(), 1);
+    assert_eq!(text.lines().nth(wrote[0].first - 1), Some("T5 M06"));
+    assert!(wrote[0].last < text.lines().count());
     let elsewhere = Project::read(&POCKET.replace("offset=G54", "offset=G59")).expect("read");
     assert_eq!(
         elsewhere.program(&mill(), &paths),

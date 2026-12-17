@@ -31,6 +31,14 @@ pub struct Run<'a> {
     pub origin: P3,
 }
 
+/// The lines of a program that one path wrote, counted from one: from
+/// the first line that readies its tool to the last that stops it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lines {
+    pub first: usize,
+    pub last: usize,
+}
+
 /// One move read from a program.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Move {
@@ -347,14 +355,18 @@ fn check_travel(machine: &Machine, values: &[Vec<Vec<f64>>]) -> Result<(), EmitE
 }
 
 /// The program's text, every line ended by a line feed.
-fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> String {
+fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> (String, Vec<Lines>) {
     let words = &machine.words;
     let along = machine.along_spindle();
     let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
     let mut out = String::new();
+    let mut written = 0;
+    let mut wrote = Vec::with_capacity(runs.len());
     let mut line = |text: &str| {
         out.push_str(text);
         out.push('\n');
+        written += 1;
+        written
     };
     let joints_at = |v: &[f64], which: &dyn Fn(usize) -> bool| -> String {
         machine
@@ -368,7 +380,9 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> String {
     for text in &words.start {
         line(text);
     }
+    let mut last = words.start.len();
     for (run, values) in runs.iter().zip(values) {
+        let first = last + 1;
         for text in &words.ready {
             line(&fill(machine, text, run));
         }
@@ -394,7 +408,9 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> String {
         for (step, v) in run.path.steps.iter().zip(values) {
             let all = joints_at(v, &|_| true);
             match step.motion {
-                Motion::Reposition => line(&format!("{}{all}", words.rapid)),
+                Motion::Reposition => {
+                    line(&format!("{}{all}", words.rapid));
+                }
                 Motion::Cut { feed, .. } => {
                     let feed = words.number(feed);
                     if feed == fed {
@@ -407,13 +423,14 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> String {
             }
         }
         for text in &words.stop {
-            line(text);
+            last = line(text);
         }
+        wrote.push(Lines { first, last });
     }
     for text in &words.end {
         line(text);
     }
-    out
+    (out, wrote)
 }
 
 /// A number as this crate writes one: digits, a point and digits, with a
@@ -686,13 +703,20 @@ fn differs(machine: &Machine, run: &Run, section: &Section) -> Option<Differs> {
 /// from one path's last pose to the next path's first is not in either
 /// path, so the machine's own lines take it clear between them.
 pub fn emit(machine: &Machine, runs: &[Run]) -> Result<String, EmitError> {
+    emit_lines(machine, runs).map(|(text, _)| text)
+}
+
+/// The program [`emit`] gives, with the lines each path wrote, one for
+/// each path in their order. The lines before the first path's and after
+/// the last's are the machine's own and belong to no path.
+pub fn emit_lines(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>), EmitError> {
     machine.check().map_err(EmitError::Machine)?;
     if runs.is_empty() {
         return Err(EmitError::Nothing);
     }
     let values = solve(machine, runs)?;
     check_travel(machine, &values)?;
-    let text = write(machine, runs, &values);
+    let (text, wrote) = write(machine, runs, &values);
     let sections = read(machine, &text).map_err(EmitError::Unreadable)?;
     if sections.len() != runs.len() {
         return Err(EmitError::ReadBack {
@@ -705,7 +729,7 @@ pub fn emit(machine: &Machine, runs: &[Run]) -> Result<String, EmitError> {
             return Err(EmitError::ReadBack { path, differs });
         }
     }
-    Ok(text)
+    Ok((text, wrote))
 }
 
 #[cfg(test)]
@@ -781,6 +805,42 @@ M30
 %
 ";
         assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn each_paths_lines_are_its_own_section_and_together_they_are_the_program() {
+        for machine in [upright(), lying()] {
+            let path = path(&machine);
+            let (text, wrote) =
+                emit_lines(&machine, &[run(&path), run(&path), run(&path)]).expect("written");
+            assert_eq!(emit(&machine, &[run(&path); 3]).as_ref(), Ok(&text));
+            let lines: Vec<&str> = text.lines().collect();
+            let (start, end) = (&machine.words.start, &machine.words.end);
+
+            // The paths' lines follow one another with nothing between,
+            // from the machine's first lines to its last.
+            assert_eq!(wrote.len(), 3);
+            assert_eq!(wrote[0].first, start.len() + 1);
+            assert_eq!(wrote[2].last, lines.len() - end.len());
+            for pair in wrote.windows(2) {
+                assert_eq!(pair[1].first, pair[0].last + 1);
+            }
+
+            // A path's lines between the machine's own are a program of
+            // that path alone.
+            let sections = read(&machine, &text).expect("read");
+            for (wrote, section) in wrote.iter().zip(&sections) {
+                let own = lines[wrote.first - 1..wrote.last].iter().copied();
+                let alone: String = start
+                    .iter()
+                    .map(String::as_str)
+                    .chain(own)
+                    .chain(end.iter().map(String::as_str))
+                    .flat_map(|line| [line, "\n"])
+                    .collect();
+                assert_eq!(read(&machine, &alone).as_ref(), Ok(&vec![section.clone()]));
+            }
+        }
     }
 
     #[test]
