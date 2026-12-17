@@ -52,10 +52,10 @@ multi-solid STEP (an assembly) refuses with a per-solid inventory unless
 machine (default z+) -- the sidecar rotates that axis onto +Z before
 recognition, so a Y-up CAD export reads like its Z-up twin.
 
-Writes <outdir>/report.json (always) and <outdir>/proposed.part (when at
-least one face is proposed). On any error: one-line stderr, exit 1, no
-partial output files -- both outputs are fully built and the totality
-invariant asserted before either file is written.
+Writes <outdir>/report.json and <outdir>/faces.json (always) and
+<outdir>/proposed.part (when at least one face is proposed). On any error:
+one-line stderr, exit 1, no partial output files -- the outputs are fully
+built and the totality invariant asserted before any file is written.
 """
 
 import argparse
@@ -4338,6 +4338,266 @@ def model_stl_text(solid):
     return "\n".join(lines) + "\n"
 
 
+FACES_SCHEMA = "bedev-model-faces"
+FACES_VERSION = 1
+
+# The least volume (mm^3) of the part's own material in a space that counts
+# as standing in it. Below this is what the kernel leaves where the space
+# only touches the part.
+COVER_VOLUME = 1e-3
+
+CURVE_WORD = {
+    GeomAbs_CurveType.GeomAbs_Line: "line",
+    GeomAbs_CurveType.GeomAbs_Circle: "circle",
+    GeomAbs_CurveType.GeomAbs_Ellipse: "ellipse",
+}
+
+
+def num(v):
+    """A number of `faces.json`: `fmt`'s rounding, as a JSON number."""
+    return round(v, 3) + 0.0
+
+
+def part_stands_in(space, solid):
+    """Whether the part's own material stands in a space: the two share
+    volume."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    common = BRepAlgoAPI_Common(space, solid.wrapped)
+    if not common.IsDone():
+        raise ValueError("the kernel could not say whether the part stands in a space")
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(common.Shape(), props)
+    return props.Mass() > COVER_VOLUME
+
+
+def carried(shape, n, length):
+    """A flat shape carried `length` along the direction `n`."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+
+    return BRepPrimAPI_MakePrism(shape, gp_Vec(n[0] * length, n[1] * length, n[2] * length)).Shape()
+
+
+def corners_of(points):
+    """A closed loop of 3D points without the ones that lie on the segment
+    between their neighbours (within LIN_TOL of it)."""
+    out = list(points)
+    i = 0
+    while len(out) > 3 and i < len(out):
+        a, b, c = out[i - 1], out[i], out[(i + 1) % len(out)]
+        ac = [c[k] - a[k] for k in range(3)]
+        ab = [b[k] - a[k] for k in range(3)]
+        length = math.sqrt(sum(x * x for x in ac))
+        along = sum(ab[k] * ac[k] for k in range(3)) / length if length > LIN_TOL else 0.0
+        off = math.sqrt(max(0.0, sum(x * x for x in ab) - along * along))
+        if length > LIN_TOL and off < LIN_TOL and 0.0 < along < length:
+            del out[i]
+            i = max(i - 1, 0)
+        else:
+            i += 1
+    return out
+
+
+def between(a, b, c):
+    """Whether `b` lies on the segment from `a` to `c`, within LIN_TOL."""
+    ac = [c[k] - a[k] for k in range(3)]
+    ab = [b[k] - a[k] for k in range(3)]
+    length = math.sqrt(sum(x * x for x in ac))
+    if length <= LIN_TOL:
+        return False
+    along = sum(ab[k] * ac[k] for k in range(3)) / length
+    off = math.sqrt(max(0.0, sum(x * x for x in ab) - along * along))
+    return off < LIN_TOL and 0.0 < along < length
+
+
+def near(p, q):
+    return math.dist(p, q) < 2.0 * LIN_TOL
+
+
+def walls_round(loop, n, flats):
+    """The walls a straight-sided loop of a flat face makes, if the faces
+    across its edges are nothing else: each one flat, square to the face,
+    and exactly the rectangle its edge sweeps over one height, all to the
+    same side of the face. Returns (face indexes in loop order, height),
+    the height along the face's normal `n` and negative for walls that
+    descend; or None.
+
+    `loop` is the face's edges as (start, end, straight, across index);
+    `flats` maps a face index to its one straight-sided loop's corners, and
+    holds only the faces that have one."""
+    if any(not straight or other is None for _, _, straight, other in loop):
+        return None
+    # One wall may meet the face along several edges in a line.
+    sides = []
+    for start, end, _, other in loop:
+        if sides and sides[-1][2] == other and between(sides[-1][0], start, end):
+            sides[-1] = (sides[-1][0], end, other)
+        else:
+            sides.append((start, end, other))
+    if len(sides) > 1 and sides[0][2] == sides[-1][2] and \
+            between(sides[-1][0], sides[0][0], sides[0][1]):
+        sides[0] = (sides[-1][0], sides[0][1], sides[0][2])
+        sides.pop()
+    if len(sides) < 3 or len({other for _, _, other in sides}) != len(sides):
+        return None
+    height = None
+    for a, b, other in sides:
+        rect = flats.get(other)
+        if rect is None or len(rect) != 4:
+            return None
+        lifts = [sum((q[k] - a[k]) * n[k] for k in range(3)) for q in rect]
+        far = [h for h in lifts if abs(h) > 2.0 * LIN_TOL]
+        if len(far) != 2 or abs(far[0] - far[1]) > 2.0 * LIN_TOL:
+            return None
+        if height is None:
+            height = far[0]
+        if abs(far[0] - height) > 2.0 * LIN_TOL:
+            return None
+        want = [a, b] + [tuple(q[k] + height * n[k] for k in range(3)) for q in (a, b)]
+        if not all(any(near(w, q) for q in rect) for w in want):
+            return None
+    return [other for _, _, other in sides], height
+
+
+def faces_text(step_path, solid, entries):
+    """`faces.json` (CONTRACT.md "faces.json"): the solid's box and, for
+    every flat face, its outward normal, whether the part stands over it,
+    its boundary edge by edge, and the walls its loops make. Faces are in
+    the report's order under the report's ids."""
+    faces = solid.Faces()
+    emap = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(solid.wrapped, TopAbs_ShapeEnum.TopAbs_EDGE,
+                                   TopAbs_ShapeEnum.TopAbs_FACE, emap)
+    bb = solid.BoundingBox()
+    reach = math.dist((bb.xmin, bb.ymin, bb.zmin), (bb.xmax, bb.ymax, bb.zmax)) + 1.0
+
+    def across(edge, own):
+        """The index of the other face on an edge, if there is one."""
+        for other in emap.FindFromKey(edge):
+            for j, g in enumerate(faces, start=1):
+                if j != own and g.wrapped.IsSame(other):
+                    return j
+        return None
+
+    def loop_of(wire, face, own):
+        """A wire's edges in order as (start, end, kind, across index),
+        beginning after the edge that ends at the least corner, so the same
+        loop is written the same way wherever the kernel began it."""
+        ends = []
+        wexp = BRepTools_WireExplorer(wire, face.wrapped)
+        while wexp.More():
+            edge = wexp.Current()
+            c = BRepAdaptor_Curve(edge)
+            t = (c.FirstParameter()
+                 if edge.Orientation() == TopAbs_Orientation.TopAbs_REVERSED
+                 else c.LastParameter())
+            q = c.Value(t)
+            ends.append(((q.X(), q.Y(), q.Z()), c.GetType(), across(edge, own)))
+            wexp.Next()
+        k = min(range(len(ends)), key=lambda i: [num(x) for x in ends[i][0]])
+        ends = ends[k + 1:] + ends[:k + 1]
+        return [(ends[i - 1][0], q, kind, other) for i, (q, kind, other) in enumerate(ends)]
+
+    def straight(loop):
+        return all(kind == GeomAbs_CurveType.GeomAbs_Line for _, _, kind, _ in loop)
+
+    # Every flat face's loops, the outer one first.
+    loops, normals = {}, {}
+    for i, face in enumerate(faces, start=1):
+        if face.geomType() != "PLANE":
+            continue
+        _, n = face_normal(face)
+        normals[i] = (n.X(), n.Y(), n.Z())
+        inner = sorted((loop_of(w.wrapped, face, i) for w in face.innerWires()),
+                       key=lambda l: [num(x) for x in l[-1][1]])
+        loops[i] = [loop_of(BRepTools.OuterWire_s(face.wrapped), face, i)] + inner
+    # The faces that can be a wall: one loop, straight-sided.
+    flats = {i: corners_of([end for _, end, _, _ in ls[0]])
+             for i, ls in loops.items() if len(ls) == 1 and straight(ls[0])}
+
+    def clear(loop, n, height, inside):
+        """Whether the tool's side of a loop's walls holds none of the part:
+        inside the loop between the walls' two ends, or outside it there."""
+        ring = cq.Wire.makePolygon([cq.Vector(*end) for _, end, _, _ in loop], close=True)
+        if inside:
+            space = cq.Face.makeFromWires(ring)
+        else:
+            # A square in the loop's plane that reaches past the whole
+            # part, with the loop cut out of it.
+            o = loop[0][1]
+            u = min(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+                    key=lambda axis: abs(sum(axis[k] * n[k] for k in range(3))))
+            u = [u[k] - n[k] * sum(u[j] * n[j] for j in range(3)) for k in range(3)]
+            size = math.sqrt(sum(x * x for x in u))
+            u = [x / size for x in u]
+            v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]]
+            square = cq.Wire.makePolygon(
+                [cq.Vector(*[o[k] + 2.0 * reach * (su * u[k] + sv * v[k]) for k in range(3)])
+                 for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))], close=True)
+            space = cq.Face.makeFromWires(square, [ring])
+        return not part_stands_in(carried(space.wrapped, n, height), solid)
+
+    out = []
+    for i, (face, entry) in enumerate(zip(faces, entries), start=1):
+        e = dict(id=f"F{i}", surface=entry["surface"])
+        if i in loops:
+            n = normals[i]
+            e["normal"] = [num(x) for x in n]
+            e["covered"] = part_stands_in(carried(face.wrapped, n, reach), solid)
+            e["loops"] = [
+                [dict(curve=CURVE_WORD.get(kind, "other"), to=[num(x) for x in end],
+                      **({} if other is None else {"across": f"F{other}"}))
+                 for _, end, kind, other in loop]
+                for loop in loops[i]]
+            walls = []
+            for k, loop in enumerate(loops[i]):
+                found = walls_round([(a, b, kind == GeomAbs_CurveType.GeomAbs_Line, other)
+                                     for a, b, kind, other in loop], n, flats)
+                if found is None:
+                    continue
+                members, height = found
+                # Walls that rise from a face's outer loop stand round a
+                # pocket and ones that descend from it round a boss; from an
+                # inner loop it is the other way about.
+                inside = (k == 0) == (height > 0.0)
+                walls.append(dict(loop=k, faces=[f"F{j}" for j in members],
+                                  height=num(height),
+                                  side="inside" if inside else "outside",
+                                  clear=clear(loop, n, height, inside)))
+            if walls:
+                e["walls"] = walls
+        out.append(e)
+
+    # One line for each face that has no boundary here and one for each
+    # edge of one that has, so a change to a model reads as a change to
+    # the lines of the faces it touched.
+    def line(value):
+        return json.dumps(value, sort_keys=True)
+
+    box = dict(min=[num(bb.xmin), num(bb.ymin), num(bb.zmin)],
+               max=[num(bb.xmax), num(bb.ymax), num(bb.zmax)])
+    lines = ["{", f' "schema": {line(FACES_SCHEMA)},', f' "version": {FACES_VERSION},',
+             f' "source": {line(step_path.name)},', ' "units": "mm",',
+             f' "box": {line(box)},', ' "faces": [']
+    for k, e in enumerate(out):
+        end = "" if k == len(out) - 1 else ","
+        loops_of_e = e.pop("loops", None)
+        if loops_of_e is None:
+            lines.append(f"  {line(e)}{end}")
+            continue
+        lines.append(f"  {line(e)[:-1]}, \"loops\": [")
+        for j, loop in enumerate(loops_of_e):
+            lines.append("   [")
+            lines += [f"    {line(edge)}{'' if m == len(loop) - 1 else ','}"
+                      for m, edge in enumerate(loop)]
+            lines.append("   ]" if j == len(loops_of_e) - 1 else "   ],")
+        lines.append(f"  ]}}{end}")
+    lines += [" ]", "}"]
+    return "\n".join(lines) + "\n"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("step", type=Path, help="input STEP file")
@@ -4407,11 +4667,13 @@ def main():
         n_faces = len(solid.Faces())
         report_text, part_text = build_outputs(args.step, entries, proposals,
                                                n_faces, meta)
+        geometry_text = faces_text(args.step, solid, entries)
     except Exception as e:
         sys.exit(f"error: {args.step}: {e}")
 
     args.outdir.mkdir(parents=True, exist_ok=True)
     (args.outdir / "report.json").write_text(report_text, encoding="utf-8", newline="\n")
+    (args.outdir / "faces.json").write_text(geometry_text, encoding="utf-8", newline="\n")
     if part_text is not None:
         (args.outdir / "proposed.part").write_text(part_text, encoding="utf-8", newline="\n")
     # The model as triangles, for the window to draw. A picture only: a

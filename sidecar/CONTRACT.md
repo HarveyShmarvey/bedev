@@ -100,6 +100,7 @@ Outputs, written into `<outdir>/`:
 | File            | When                | What                                        |
 |-----------------|---------------------|---------------------------------------------|
 | `report.json`   | always on success   | the total-accounting recognition report     |
+| `faces.json`    | always on success   | the flat faces' boundaries and the walls their loops make |
 | `proposed.part` | when ≥ 1 proposal   | `feature` lines ready for human review      |
 | `model.stl`     | when the mesher succeeds | the whole solid as triangles, a picture of the model |
 
@@ -207,6 +208,65 @@ Per-face fields:
   wall F8's) — not the first member in traversal order, which on
   `pocket_plate` is a wall. A consumer that must place the block reads the
   prefix; every group names exactly one member this way.
+
+## `faces.json` — schema v1
+
+Where the report says what recognition made of each face, `faces.json`
+says how the flat ones lie: the same faces, in the same order, under the
+same ids, in the frame `--up` and `--origin` leave the model in.
+
+```json
+{
+ "schema": "bedev-model-faces",
+ "version": 1,
+ "source": "pocket_plate.step",
+ "units": "mm",
+ "box": {"max": [100.0, 80.0, 15.0], "min": [0.0, 0.0, 0.0]},
+ "faces": [
+  {"covered": false, "id": "F27", "normal": [0.0, 0.0, 1.0], "surface": "plane", "walls": [{"clear": true, "faces": ["F7", "F9", "F10", "F8"], "height": 6.0, "loop": 0, "side": "inside"}], "loops": [
+   [
+    {"across": "F7", "curve": "line", "to": [40.0, 10.0, 9.0]},
+    {"across": "F9", "curve": "line", "to": [40.0, 30.0, 9.0]},
+    {"across": "F10", "curve": "line", "to": [10.0, 30.0, 9.0]},
+    {"across": "F8", "curve": "line", "to": [10.0, 10.0, 9.0]}
+   ]
+  ]},
+  {"id": "F12", "surface": "cylinder"}
+ ]
+}
+```
+
+- `box` — the corners of the box that bounds the solid, along the axes.
+- `faces` — one entry per face. `id` and `surface` are the report's. A
+  face that is not a plane carries nothing more.
+- `normal` — a flat face's unit normal, pointing out of the material, to
+  three decimals. It says the side; the plane is the corners'.
+- `covered` — whether the part's own material stands over the face: the
+  face carried along its normal past the whole part shares volume with the
+  solid.
+- `loops` — the face's boundary, the outer wire first, then the inner
+  wires in the order of their least corners. A loop is its edges in the
+  wire's order, ending with the edge that ends at the loop's least corner.
+  An edge has `curve` (`line`, `circle`, `ellipse` or `other`), `to` (the
+  point it ends at, where the next begins) and, when another face shares
+  it, `across` (that face's id). A loop may run either way round.
+- `walls` — present when a loop of the face makes walls: every edge of the
+  loop is a line, and the face across each is flat, has one straight-sided
+  loop and is exactly the rectangle the edge sweeps over one `height` along
+  the face's normal, the same for all. `height` is negative for walls that
+  descend from the face. `loop` is the loop's place in `loops`, `faces` the
+  wall faces in the loop's order, and `side` the side of the walls that is
+  not the part: `inside` for walls that rise from an outer loop or descend
+  from an inner one, `outside` for the other two. `clear` says whether that
+  side, between the walls' two ends, holds none of the part (inside the
+  loop, or everywhere outside it). One set of wall faces may be found from
+  more than one face: a pocket's from its floor and from the face its
+  mouth is in.
+
+Numbers are rounded as `fmt()` rounds them. One line holds a face that has
+no boundary here, or one edge, so a change to a model reads as a change to
+the lines of the faces it touched. The schema grows as the report's does:
+additively under one version.
 
 ## The totality invariant (total accounting)
 
@@ -776,6 +836,9 @@ not be reused:
 - `outer_profile_anchor_cap`
 - `outer_profile_walls_stepped`
 
+Every report golden has the `faces.json` of the same import beside it
+(`*.faces.golden.json`).
+
 The committed goldens
 (`sidecar/fixtures/block_bore.report.golden.json`,
 `sidecar/fixtures/quadric_boss.report.golden.json`,
@@ -788,7 +851,8 @@ the setup-declaration fields) are the normative examples of this schema.
 
 ## What the Rust side reads
 
-`crates/bedev-import` runs `import_step.py` and reads `report.json`.
+`crates/bedev-import` runs `import_step.py` and reads `report.json` and
+`faces.json`.
 `bedev_geom::mesh::parse_stl` reads the STL form, and
 `bedev_geom::nurbs::parse_spline` / `parse_patch` read the `.spline` and
 `.patch` forms. Nothing in this repo reads `.part` text yet.
