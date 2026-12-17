@@ -18,7 +18,9 @@ use std::fmt;
 use bedev_math::{Portable, P3, V3};
 use bedev_path::Pose;
 
-pub use program::{emit, read, Differs, EmitError, Fault, Move, ReadError, Run, Section};
+pub use program::{
+    emit, emit_lines, read, Differs, EmitError, Fault, Lines, Move, ReadError, Run, Section,
+};
 pub use words::Words;
 
 /// How far a direction may be from unit length, and two directions from

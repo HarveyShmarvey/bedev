@@ -75,8 +75,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   from what eye. `part.rs` makes a project's shapes from what
   `bedev-project` planned.
 - **What flows in.** `Project::read`, `Project::statements`,
-  `Project::plan`, `Project::plan_from`, `Project::check` and
-  `Project::program`. The window calls nothing below `bedev-project` to
+  `Project::plan`, `Project::plan_from`, `Project::check`,
+  `Project::program` and `Project::program_lines`. The window calls nothing below `bedev-project` to
   compute anything; it reads the types they return.
 
 ## Project text

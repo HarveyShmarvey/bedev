@@ -18,8 +18,9 @@ mod text;
 
 use std::fmt;
 
-use bedev_machine::{emit, EmitError, Machine, MachineError};
+use bedev_machine::{emit_lines, EmitError, Machine, MachineError};
 
+pub use bedev_machine::Lines;
 use bedev_math::P3;
 use bedev_ops::{face, pocket, Cutting, Direction, OpsError};
 use bedev_path::{Path, SetupId, ToolId};
@@ -395,6 +396,17 @@ impl Project {
     /// Writes the runs' paths, as [`Project::plan`] gives them, as a
     /// program for a machine.
     pub fn program(&self, machine: &Machine, planned: &[Planned]) -> Result<String, ProgramError> {
+        self.program_lines(machine, planned).map(|(text, _)| text)
+    }
+
+    /// The program [`Project::program`] writes, with the lines of it each
+    /// run wrote, one for each run in their order. The program's first
+    /// and last lines are the machine's own and belong to no run.
+    pub fn program_lines(
+        &self,
+        machine: &Machine,
+        planned: &[Planned],
+    ) -> Result<(String, Vec<Lines>), ProgramError> {
         if planned.len() != self.runs.len() {
             return Err(ProgramError::Paths {
                 runs: self.runs.len(),
@@ -422,6 +434,6 @@ impl Project {
                 origin: setup.sits,
             });
         }
-        emit(machine, &runs).map_err(ProgramError::Emit)
+        emit_lines(machine, &runs).map_err(ProgramError::Emit)
     }
 }
