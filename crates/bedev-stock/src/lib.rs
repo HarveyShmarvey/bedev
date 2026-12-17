@@ -14,6 +14,10 @@
 //! from it, so keeping every state of a program costs what changed.
 //!
 //! The stock and the paths that cut it are in one frame.
+//!
+//! A check that has to know what a path met on its way asks for the
+//! path's sweeps, one solid for each step, and for the cells of material
+//! inside a solid.
 
 mod surface;
 mod sweep;
@@ -217,6 +221,46 @@ impl Changed {
     }
 }
 
+/// The solid something round sweeps in one step of a path: the cutting
+/// part of a tool, or a rod that stands on the tool's axis.
+#[derive(Clone, Debug)]
+pub struct Sweep(Stamp);
+
+impl Sweep {
+    /// The signed distance from `p` to the solid, negative inside it. It
+    /// changes by no more than the distance moved and never overstates.
+    /// On a step that turns the tool axis, a point nearer the outside of
+    /// the solid than a quarter of a cell may read as outside.
+    pub fn distance(&self, p: P3) -> f64 {
+        self.0.distance(p)
+    }
+
+    /// Whether the solid may come within `pad` of `p`. Where it says no,
+    /// `distance` is more than `pad`.
+    pub fn near(&self, p: P3, pad: f64) -> bool {
+        let q = to_array(p);
+        self.0.intersects(q, q, pad + self.0.eps)
+    }
+}
+
+/// Material that [`Stock::material_inside`] found inside a solid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Inside {
+    /// One cell with material at its centre, and its centre inside the
+    /// solid: the cell's index along each axis, its centre, the stored
+    /// distance there and the solid's distance there.
+    Cell {
+        at: [usize; 3],
+        centre: P3,
+        value: f32,
+        solid: f64,
+    },
+    /// A cube of cells, every one of material deeper than the band and
+    /// with its centre inside the solid: the least index along each axis
+    /// and the cells along the cube's edge.
+    Cube { min: [usize; 3], cells: usize },
+}
+
 /// The material that remains.
 #[derive(Clone, Debug)]
 pub struct Stock {
@@ -274,14 +318,28 @@ impl Stock {
     /// there. The first step removes what the tool occupies standing at
     /// its pose; how the tool came to it is not in the path.
     pub fn cut(&self, tool: &Silhouette, path: &Path) -> Result<Stock, StockError> {
-        let cutter = Arc::new(Cutter::of(tool));
+        let added = self.stamps_of(Arc::new(Cutter::of(tool)), path)?;
+        let mut next = Stock {
+            stamps: self.stamps.iter().chain(&added).cloned().collect(),
+            cuts: self.cuts + 1,
+            ..self.clone()
+        };
+        let all: Vec<usize> = (0..next.stamps.len()).collect();
+        let changed = Changed(Some(added));
+        next.root = next.build_node(next.origin, next.cells, &all, Some((&self.root, &changed)));
+        Ok(next)
+    }
+
+    /// The sweep of `cutter` for each step of `path`, as this stock's next
+    /// cut would stamp them.
+    fn stamps_of(&self, cutter: Arc<Cutter>, path: &Path) -> Result<Vec<Stamp>, StockError> {
         let half = 0.5 * self.cells as f64 * self.cell;
         let reach = Reach {
             centre: to_point(self.origin.map(|o| o + half)),
             radius: half * 3f64.sqrt(),
             cell: self.cell,
         };
-        let mut added = Vec::with_capacity(path.steps.len());
+        let mut stamps = Vec::with_capacity(path.steps.len());
         for (i, step) in path.steps.iter().enumerate() {
             let pose = &step.pose;
             if !(to_array(pose.tip).iter().all(|v| v.is_finite()) && is_unit(pose.axis)) {
@@ -293,17 +351,33 @@ impl Stock {
                 &path.steps[i - 1].pose
             };
             let stamp = Stamp::new(self.cuts, i, cutter.clone(), from, pose, &reach);
-            added.push(stamp.ok_or(StockError::TurnTooCoarse { step: i })?);
+            stamps.push(stamp.ok_or(StockError::TurnTooCoarse { step: i })?);
         }
-        let mut next = Stock {
-            stamps: self.stamps.iter().chain(&added).cloned().collect(),
-            cuts: self.cuts + 1,
-            ..self.clone()
-        };
-        let all: Vec<usize> = (0..next.stamps.len()).collect();
-        let changed = Changed(Some(added));
-        next.root = next.build_node(next.origin, next.cells, &all, Some((&self.root, &changed)));
-        Ok(next)
+        Ok(stamps)
+    }
+
+    /// What the cutting part of `tool` sweeps in each step of `path`: the
+    /// solids [`Stock::cut`] removes, one for each step and in their
+    /// order. The first is the tool standing at the first pose.
+    pub fn cutting_sweeps(&self, tool: &Silhouette, path: &Path) -> Result<Vec<Sweep>, StockError> {
+        let stamps = self.stamps_of(Arc::new(Cutter::of(tool)), path)?;
+        Ok(stamps.into_iter().map(Sweep).collect())
+    }
+
+    /// What a rod on the tool's axis sweeps in each step of `path`, one
+    /// solid for each step and in their order. The rod has a `radius` and
+    /// stands from `bottom` above the tip to `top` above it, or without
+    /// end. A rod with no radius or no height sweeps nothing that holds a
+    /// point.
+    pub fn rod_sweeps(
+        &self,
+        radius: f64,
+        bottom: f64,
+        top: Option<f64>,
+        path: &Path,
+    ) -> Result<Vec<Sweep>, StockError> {
+        let stamps = self.stamps_of(Arc::new(Cutter::rung(radius, bottom, top)), path)?;
+        Ok(stamps.into_iter().map(Sweep).collect())
     }
 
     /// Where this stock differs from another. Two stocks of one blank at
@@ -417,6 +491,12 @@ impl Stock {
         self.tau
     }
 
+    /// How many sweeps have been cut from the blank, one for each step of
+    /// each path: what one reading of `distance_at` goes through.
+    pub fn sweeps_cut(&self) -> usize {
+        self.stamps.len()
+    }
+
     /// The blank this stock was cut from.
     pub fn blank(&self) -> &Blank {
         &self.blank
@@ -460,6 +540,83 @@ impl Stock {
                     node = &ch[oct];
                 }
             }
+        }
+    }
+
+    /// The index along each axis of the cell holding `p`. `None` outside
+    /// the cube the field is kept in.
+    pub fn cell_of(&self, p: P3) -> Option<[usize; 3]> {
+        let p = to_array(p);
+        let mut at = [0usize; 3];
+        for a in 0..3 {
+            let t = (p[a] - self.origin[a]) / self.cell;
+            if !(t >= 0.0 && t < self.cells as f64) {
+                return None;
+            }
+            at[a] = t as usize;
+        }
+        Some(at)
+    }
+
+    /// Calls `visit` for the material inside a solid: every cell whose
+    /// stored distance is negative and whose centre the solid holds, once,
+    /// alone or in a cube of such cells. Cubes that are all air are passed
+    /// over, and so are cubes the solid does not reach.
+    ///
+    /// `solid` is the solid's signed distance, negative inside. It must
+    /// not change by more than the distance moved, or else must never
+    /// overstate the distance to the solid's surface on either side.
+    pub fn material_inside(&self, solid: &dyn Fn(P3) -> f64, visit: &mut dyn FnMut(Inside)) {
+        self.walk_inside(&self.root, [0; 3], self.cells, solid, visit);
+    }
+
+    fn walk_inside(
+        &self,
+        node: &Node,
+        min: [usize; 3],
+        cells: usize,
+        solid: &dyn Fn(P3) -> f64,
+        visit: &mut dyn FnMut(Inside),
+    ) {
+        if matches!(node, Node::Air) {
+            return;
+        }
+        let middle = (cells - 1) as f64 * 0.5;
+        let centre = to_point(self.lattice_point(min.map(|m| m as f64 + middle)));
+        // No cell centre of the cube is farther than this from the cube's.
+        let reach = middle * self.cell * 3f64.sqrt();
+        let d = solid(centre);
+        if d > reach {
+            return;
+        }
+        let value = match node {
+            Node::Branch(_) => None,
+            Node::Material if d < -reach => return visit(Inside::Cube { min, cells }),
+            Node::Material => Some(-self.tau as f32),
+            Node::Leaf(brick) => Some(brick[((min[2] % 8) * 8 + min[1] % 8) * 8 + min[0] % 8]),
+            Node::Air => return,
+        };
+        if let (1, Some(value)) = (cells, value) {
+            if value < 0.0 && d < 0.0 {
+                visit(Inside::Cell {
+                    at: min,
+                    centre,
+                    value,
+                    solid: d,
+                });
+            }
+            return;
+        }
+        // A brick, or a cube of one value, is divided as a branch is: each
+        // eighth of it is read from the same node.
+        let half = cells / 2;
+        for oct in 0..8 {
+            let omin = [0, 1, 2].map(|a| min[a] + if oct & (1 << a) != 0 { half } else { 0 });
+            let child = match node {
+                Node::Branch(ch) => &ch[oct],
+                whole => whole,
+            };
+            self.walk_inside(child, omin, half, solid, visit);
         }
     }
 
@@ -954,6 +1111,132 @@ mod tests {
         assert_eq!(cut.first_cut_at(P3::new(9.0, 11.0, -2.5)), None);
         let again = cut.cut(&flat(3.0), &there_and_back).expect("cut");
         assert_eq!(again.first_cut_at(P3::new(9.0, 6.0, -2.5)), Some((0, 2)));
+    }
+
+    #[test]
+    fn the_material_inside_a_solid_is_every_cell_of_it_once() {
+        // A block deep enough to hold cubes of one value, and a slot.
+        let blank = Blank::Box {
+            min: P3::new(0.0, 0.0, -32.0),
+            max: P3::new(32.0, 32.0, 0.0),
+        };
+        let stock = Stock::new(blank, Some(1.0)).unwrap();
+        let cut = stock
+            .cut(
+                &ball(3.0),
+                &path(&[
+                    pose([4.0, 16.0, -6.0], V3::Z),
+                    pose([28.0, 16.0, -9.0], V3::Z),
+                ]),
+            )
+            .unwrap();
+        for (centre, radius) in [
+            (P3::new(16.0, 16.0, -14.0), 11.0),
+            (P3::new(30.0, 3.0, -1.0), 4.5),
+            (P3::new(16.0, 16.0, 9.0), 4.0),
+        ] {
+            let solid = |p: P3| (p - centre).length() - radius;
+            let mut found = std::collections::HashMap::new();
+            let mut cubes = 0;
+            cut.material_inside(&solid, &mut |inside| match inside {
+                Inside::Cell {
+                    at,
+                    centre,
+                    value,
+                    solid: d,
+                } => {
+                    assert_eq!(centre, cut.cell_centre(at[0], at[1], at[2]));
+                    assert_eq!((value, d), (cut.value(centre), solid(centre)));
+                    assert!(found.insert(at, ()).is_none(), "{at:?} twice");
+                }
+                Inside::Cube { min, cells } => {
+                    cubes += 1;
+                    for n in 0..cells * cells * cells {
+                        let at = [
+                            min[0] + n % cells,
+                            min[1] + n / cells % cells,
+                            min[2] + n / (cells * cells),
+                        ];
+                        assert!(found.insert(at, ()).is_none(), "{at:?} twice");
+                    }
+                }
+            });
+            let n = cut.cells();
+            let mut held = 0;
+            for at in 0..n * n * n {
+                let at = [at % n, at / n % n, at / (n * n)];
+                let p = cut.cell_centre(at[0], at[1], at[2]);
+                assert_eq!(cut.cell_of(p), Some(at));
+                let inside = cut.value(p) < 0.0 && solid(p) < 0.0;
+                assert_eq!(found.contains_key(&at), inside, "{at:?}");
+                held += usize::from(inside);
+            }
+            assert_eq!(found.len(), held);
+            // The first ball is deep in the block, the last is over it.
+            assert_eq!(cubes > 0, radius == 11.0, "{radius}");
+            assert_eq!(held > 0, centre.z < 0.0);
+        }
+        assert_eq!(cut.cell_of(P3::new(-0.5, 3.0, -3.0)), None);
+    }
+
+    #[test]
+    fn a_rod_above_the_tip_sweeps_what_a_cutter_carried_up_sweeps() {
+        let stock = Stock::new(block(), Some(0.5)).unwrap();
+        let axis = V3::new(0.0, -0.6, 0.8);
+        let tips = [[3.0, 9.0, 1.0], [12.0, 9.0, 1.0], [13.0, 4.0, -2.0]];
+        let low = path(&tips.map(|tip| pose(tip, axis)));
+        // The same path with the tip where the rod's foot is, and a
+        // cutter whose flutes are as long as the rod.
+        let (bottom, top) = (2.5, 6.0);
+        let raised = path(&tips.map(|tip| Pose {
+            tip: P3::new(tip[0], tip[1], tip[2]) + axis * bottom,
+            axis,
+        }));
+        let fluted = Silhouette::Flat {
+            r: 1.5,
+            body: Some(bedev_tool::BodyLadder {
+                shank: Some(bedev_tool::ShankRung {
+                    flute_top: top - bottom,
+                    shank_r: 1.5,
+                    neck: None,
+                }),
+                holder: None,
+            }),
+        };
+        let rods = stock.rod_sweeps(1.5, bottom, Some(top), &low).unwrap();
+        let cutters = stock.cutting_sweeps(&fluted, &raised).unwrap();
+        assert_eq!((rods.len(), cutters.len()), (3, 3));
+        let mut state = 11u64;
+        let mut inside = 0;
+        for _ in 0..3000 {
+            let p = P3::new(
+                lcg(&mut state) * 18.0,
+                lcg(&mut state) * 14.0,
+                lcg(&mut state) * 12.0 - 4.0,
+            );
+            for (rod, cutter) in rods.iter().zip(&cutters) {
+                let (a, b) = (rod.distance(p), cutter.distance(p));
+                assert!((a - b).abs() < 1e-9, "{p:?}: {a} vs {b}");
+                assert!(rod.near(p, a.max(0.0)));
+                inside += usize::from(a < 0.0);
+            }
+        }
+        assert!(inside > 50);
+
+        // On a step that turns, the rod stands on the turned axis: its
+        // middle is inside the sweep and a point under its foot is not.
+        let turned = V3::new(0.05, -0.6, 0.8).unit().unwrap();
+        let turning = path(&[
+            pose(tips[0], axis),
+            Pose {
+                tip: P3::new(3.0, 9.0, 1.0),
+                axis: turned,
+            },
+        ]);
+        let rod = &stock.rod_sweeps(1.5, 10.0, None, &turning).unwrap()[1];
+        let foot = P3::new(3.0, 9.0, 1.0) + turned * 10.0;
+        assert!(rod.distance(foot + turned * 4.0) < -1.0);
+        assert!(rod.distance(foot + turned * -1.0) > 0.5);
     }
 
     #[test]

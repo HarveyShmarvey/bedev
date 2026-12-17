@@ -1,0 +1,502 @@
+//! The tool above its flutes: the neck, the shank and the holder, which
+//! remove nothing and must meet nothing.
+//!
+//! Each is a rod on the tool axis, as the tool's silhouette gives it.
+//! What a rod sweeps in a step is set against the material that stands
+//! at that moment: the stock as it was when the path began, less what
+//! the path's cutting has reached by the end of that step.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+
+use bedev_math::P3;
+use bedev_path::Path;
+use bedev_stock::{Inside, Stock, Sweep};
+use bedev_tool::Silhouette;
+
+use crate::reached::{cells_of, Reached};
+use crate::{Target, VerifyError};
+
+/// How many of a step's cells are measured exactly, at least, before the
+/// deepest of them is taken.
+const EXACT_LOOKS: usize = 8;
+
+/// A part of the tool above its flutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BodyPart {
+    /// The relieved neck between the flutes and the shank.
+    Neck,
+    /// The shank, from the flutes or the neck up to the holder.
+    Shank,
+    /// The holder, nose and body.
+    Holder,
+}
+
+impl fmt::Display for BodyPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            BodyPart::Neck => "neck",
+            BodyPart::Shank => "shank",
+            BodyPart::Holder => "holder",
+        })
+    }
+}
+
+/// What a part of the tool above its flutes went into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Touched {
+    /// Material that stood at that moment.
+    Stock,
+    /// The finished part, where the path's own cutting had already
+    /// removed it.
+    FinishedPart,
+}
+
+/// A part of the tool above its flutes going where it must not.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Touch {
+    /// The step of the path, from zero.
+    pub step: usize,
+    /// Which part of the tool.
+    pub part: BodyPart,
+    /// What it went into.
+    pub into: Touched,
+    /// The deepest point found: a cell's centre.
+    pub at: P3,
+    /// How deep that point is in both: the least of its distances to the
+    /// outside of what the tool's part swept and to the outside of what
+    /// it went into. Never more than is so.
+    pub depth: f64,
+}
+
+impl fmt::Display for Touch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let into = match self.into {
+            Touched::Stock => "the stock",
+            Touched::FinishedPart => "the finished part",
+        };
+        write!(
+            f,
+            "step {} takes the tool's {} {:.3} mm into {into} at ({:.3}, {:.3}, {:.3})",
+            self.step, self.part, self.depth, self.at.x, self.at.y, self.at.z
+        )
+    }
+}
+
+/// A path whose tool has been checked above its flutes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyChecked {
+    /// What was found, in the order of the path's steps. At most one for
+    /// a step, a part of the tool and what it went into: the deepest.
+    pub touches: Vec<Touch>,
+    /// The parts the tool does not state, which could not be judged. A
+    /// shank is stated by where the flutes end, and a holder by how far
+    /// the tool sticks out of it and how wide its nose is. A neck is
+    /// never here: a tool that states none has none.
+    pub unjudged: Vec<BodyPart>,
+}
+
+/// Follows `path` with what `tool` has above its flutes and reports
+/// where that went into material, measured against `before`, the stock
+/// as it is when the path begins, and into the finished part, `target`.
+/// Every step is followed, cut or reposition. Nothing shallower than
+/// `tolerance`, in millimetres, is reported.
+///
+/// The material that stands at a step is what `before` holds less what
+/// the cutting part has swept up to the end of that step. The flutes of
+/// a step clear the way for what follows them down a plunge, so their
+/// sweep counts for the whole step; a place the body meets early in a
+/// step that the flutes reach later in the same step is not found.
+///
+/// The stock's cells say where to look: a touch is a cell whose centre
+/// the body's sweep holds and that held material. So a touch that holds
+/// no cell centre can pass unseen, and anything that holds a ball of
+/// 0.87 cells is seen. Of a step's cells, those the stored distances
+/// promise the deepest are measured exactly, eight at least, and the
+/// depth given is the deepest of those: never more than is there.
+///
+/// The finished part is looked for only where `before` held material
+/// that the path's cutting had removed by then, which is a gouge of this
+/// path. Where an earlier path gouged, the body passes through air and
+/// nothing is reported.
+///
+/// The last part of the tool goes on up without end, as its silhouette
+/// has it. A drawn or ground tool's silhouette has no holder, so its
+/// holder is never judged.
+pub fn check_body(
+    target: &dyn Target,
+    before: &Stock,
+    tool: &Silhouette,
+    path: &Path,
+    tolerance: f64,
+) -> Result<BodyChecked, VerifyError> {
+    if !(tolerance.is_finite() && tolerance > 0.0) {
+        return Err(VerifyError::Tolerance);
+    }
+    let (rungs, unjudged) = rungs_of(tool);
+    let mut reached = Reached::new(before, tool, path)?;
+    let mut swept: Vec<(BodyPart, Vec<Sweep>)> = Vec::with_capacity(rungs.len());
+    for rung in &rungs {
+        let sweeps = before
+            .rod_sweeps(rung.radius, rung.bottom, rung.top, path)
+            .map_err(VerifyError::Stock)?;
+        swept.push((rung.part, sweeps));
+    }
+
+    let band = before.band() as f32;
+    // How far inside the finished part a cell's centre is, kept from one
+    // step to the next.
+    let mut in_part: HashMap<[usize; 3], f64> = HashMap::new();
+    let mut found: BTreeMap<(usize, BodyPart, Touched), (f64, P3)> = BTreeMap::new();
+    let mut keep = |step: usize, part: BodyPart, into: Touched, depth: f64, at: P3| {
+        let entry = found.entry((step, part, into)).or_insert((depth, at));
+        if depth > entry.0 {
+            *entry = (depth, at);
+        }
+    };
+    for step in 0..path.steps.len() {
+        for (part, sweeps) in &swept {
+            let sweep = &sweeps[step];
+            // Each cell of material the body's sweep holds: its index,
+            // its centre, its stored distance and how deep in the sweep.
+            let mut cells: Vec<([usize; 3], P3, f32, f64)> = Vec::new();
+            before.material_inside(&|p| sweep.distance(p), &mut |inside| match inside {
+                Inside::Cell {
+                    at,
+                    centre,
+                    value,
+                    solid,
+                } => cells.push((at, centre, value, -solid)),
+                Inside::Cube { min, cells: side } => {
+                    for at in cells_of(min, side) {
+                        let centre = before.cell_centre(at[0], at[1], at[2]);
+                        cells.push((at, centre, -band, -sweep.distance(centre)));
+                    }
+                }
+            });
+            if cells.is_empty() {
+                continue;
+            }
+            reached.through(step + 1);
+
+            // What still stands, with the most its depth can be: the
+            // stock was no shallower when the path began.
+            let mut standing: Vec<(f64, P3, f32, f64)> = Vec::new();
+            for (at, centre, value, inside) in cells {
+                if reached.holds(at) {
+                    let part_depth = *in_part
+                        .entry(at)
+                        .or_insert_with(|| -target.distance(centre));
+                    let depth = inside.min(part_depth);
+                    if depth > tolerance {
+                        keep(step, *part, Touched::FinishedPart, depth, centre);
+                    }
+                    continue;
+                }
+                let most = if value > -band {
+                    inside.min(-f64::from(value))
+                } else {
+                    inside
+                };
+                standing.push((most, centre, value, inside));
+            }
+            standing.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut deepest = 0.0_f64;
+            for (looks, &(most, centre, value, inside)) in standing.iter().enumerate() {
+                if most <= deepest.max(tolerance) || (looks >= EXACT_LOOKS && deepest > tolerance) {
+                    break;
+                }
+                // Within the band the stored distance is the stock's own
+                // at the centre.
+                let mut depth = inside.min(if value > -band {
+                    -f64::from(value)
+                } else {
+                    -before.distance_at(centre)
+                });
+                for cut in reached.sweeps() {
+                    if depth <= tolerance {
+                        break;
+                    }
+                    if cut.near(centre, depth) {
+                        depth = depth.min(cut.distance(centre));
+                    }
+                }
+                if depth > tolerance {
+                    keep(step, *part, Touched::Stock, depth, centre);
+                    deepest = deepest.max(depth);
+                }
+            }
+        }
+    }
+    let touches = found
+        .into_iter()
+        .map(|((step, part, into), (depth, at))| Touch {
+            step,
+            part,
+            into,
+            at,
+            depth,
+        })
+        .collect();
+    Ok(BodyChecked { touches, unjudged })
+}
+
+/// A rod of the tool's body: from `bottom` above the tip to `top` above
+/// it, or without end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rung {
+    part: BodyPart,
+    radius: f64,
+    bottom: f64,
+    top: Option<f64>,
+}
+
+/// The rods a tool has above its flutes, from the lowest up, and the
+/// parts it does not state.
+fn rungs_of(tool: &Silhouette) -> (Vec<Rung>, Vec<BodyPart>) {
+    let mut rungs = Vec::new();
+    let mut unjudged = Vec::new();
+    let mut add = |part: BodyPart, radius: f64, bottom: f64, top: Option<f64>| {
+        if radius > 0.0 && top.is_none_or(|top| top > bottom) {
+            rungs.push(Rung {
+                part,
+                radius,
+                bottom,
+                top,
+            });
+        }
+    };
+    match tool {
+        Silhouette::Flat { body, .. } | Silhouette::Ball { body, .. } => {
+            let shank = body.and_then(|b| b.shank);
+            let holder = body.and_then(|b| b.holder);
+            // From the holder's nose face up, the holder covers the tool.
+            let face = holder.map(|h| h.nose_face);
+            let under = |top: f64| face.map_or(top, |face| face.min(top));
+            match shank {
+                Some(s) => {
+                    let mut from = s.flute_top;
+                    if let Some((neck_top, neck_r)) = s.neck {
+                        add(BodyPart::Neck, neck_r, from, Some(under(neck_top)));
+                        from = neck_top;
+                    }
+                    add(BodyPart::Shank, s.shank_r, from, face);
+                }
+                None => unjudged.push(BodyPart::Shank),
+            }
+            match holder {
+                Some(h) => {
+                    let nose_top = h.body.map(|(nose_top, _)| nose_top);
+                    add(BodyPart::Holder, h.nose_r, h.nose_face, nose_top);
+                    if let Some((nose_top, body_r)) = h.body {
+                        add(BodyPart::Holder, body_r, nose_top, None);
+                    }
+                }
+                None => unjudged.push(BodyPart::Holder),
+            }
+        }
+        Silhouette::Profile { shank_r, .. }
+        | Silhouette::Rounder { shank_r, .. }
+        | Silhouette::Chamfer { shank_r, .. } => {
+            match tool.cutting_top() {
+                Some(top) => add(BodyPart::Shank, *shank_r, top, None),
+                None => unjudged.push(BodyPart::Shank),
+            }
+            unjudged.push(BodyPart::Holder);
+        }
+    }
+    (rungs, unjudged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Bench;
+    use bedev_path::Motion;
+    use bedev_tool::{Kind, Tool};
+
+    /// A blank with a slot six wide cut five deep across it, and a pass
+    /// beside the slot at the same depth that takes two more.
+    fn beside_a_slot() -> (Bench, Stock, Path) {
+        let bench = Bench::new(20.0);
+        let slot = bench.cuts(&[(-26.0, 0.0, -3.0), (26.0, 0.0, -3.0)]);
+        let cut = bench.stock.cut(&bench.rod(6.0), &slot).expect("cut");
+        let beside = bench.cuts(&[(26.0, 2.0, -3.0), (-26.0, 2.0, -3.0)]);
+        (bench, cut, beside)
+    }
+
+    fn check(bench: &Bench, stock: &Stock, tool: &Tool, path: &Path) -> BodyChecked {
+        let blank = bench.stock.blank().clone();
+        let nothing_kept = move |p: P3| blank.distance(p).max(bench.local(p).2 + 9.0);
+        check_body(&nothing_kept, stock, &Silhouette::of(tool), path, 0.01).expect("checked")
+    }
+
+    #[test]
+    fn a_shank_as_wide_as_the_cutter_is_found_below_the_stock_top() {
+        let (bench, cut, beside) = beside_a_slot();
+        // Flutes three long, five deep: two of shank against the wall.
+        let stubby = Tool {
+            flute_len: Some(3.0),
+            ..Tool::new(Kind::Endmill, 6.0)
+        };
+        let found = check(&bench, &cut, &stubby, &beside);
+        assert_eq!(found.unjudged, vec![BodyPart::Holder]);
+        let [touch] = found.touches[..] else {
+            panic!("{:?}", found.touches);
+        };
+        assert_eq!(
+            (touch.step, touch.part, touch.into),
+            (1, BodyPart::Shank, Touched::Stock)
+        );
+        // The wall left above the flutes is two wide and two high, so
+        // nothing in it is deeper than one.
+        assert!(touch.depth > 0.5 && touch.depth <= 1.0 + 1e-9, "{touch:?}");
+        let (_, b, h) = bench.local(touch.at);
+        assert!(b > 3.0 && b < 5.0 && h > 0.0 && h < 2.0, "{touch:?}");
+
+        // Flutes as long as the cut is deep keep the shank out of it.
+        let long = Tool {
+            flute_len: Some(5.0),
+            ..Tool::new(Kind::Endmill, 6.0)
+        };
+        assert_eq!(check(&bench, &cut, &long, &beside).touches, vec![]);
+    }
+
+    #[test]
+    fn a_neck_that_clears_the_wall_is_not_found_and_one_that_does_not_is() {
+        let (bench, cut, beside) = beside_a_slot();
+        let necked = |neck_dia: f64| Tool {
+            flute_len: Some(3.0),
+            neck_dia: Some(neck_dia),
+            neck_len: Some(10.0),
+            ..Tool::new(Kind::Endmill, 6.0)
+        };
+        // The wall stands a millimetre inside the cutter's side.
+        let found = check(&bench, &cut, &necked(1.6), &beside);
+        assert_eq!(found.touches, vec![]);
+        assert_eq!(found.unjudged, vec![BodyPart::Holder]);
+        let found = check(&bench, &cut, &necked(5.0), &beside);
+        let [touch] = found.touches[..] else {
+            panic!("{:?}", found.touches);
+        };
+        assert_eq!((touch.step, touch.part), (1, BodyPart::Neck));
+        assert!(
+            touch.depth > 0.25 && touch.depth <= 0.75 + 1e-9,
+            "{touch:?}"
+        );
+    }
+
+    #[test]
+    fn a_holder_that_comes_down_on_the_stock_beside_a_pocket_is_found() {
+        let bench = Bench::new(20.0);
+        let held = Tool {
+            stickout: Some(13.0),
+            holder_nose_dia: Some(20.0),
+            ..Tool::new(Kind::Endmill, 6.0)
+        };
+        // The nose face a millimetre over the blank's top, and then a
+        // millimetre under it.
+        let over = bench.cuts(&[(-34.0, 0.0, -10.0), (34.0, 0.0, -10.0)]);
+        let found = check(&bench, &bench.stock, &held, &over);
+        assert_eq!(found.touches, vec![]);
+        assert_eq!(found.unjudged, vec![BodyPart::Shank]);
+        let mut under = bench.cuts(&[(-34.0, 0.0, -12.0), (34.0, 0.0, -12.0)]);
+        for reposition in [false, true] {
+            if reposition {
+                under.steps[1].motion = Motion::Reposition;
+            }
+            let found = check(&bench, &bench.stock, &held, &under);
+            let [touch] = found.touches[..] else {
+                panic!("{:?}", found.touches);
+            };
+            assert_eq!(
+                (touch.step, touch.part, touch.into),
+                (1, BodyPart::Holder, Touched::Stock)
+            );
+            assert!(touch.depth > 0.05 && touch.depth <= 0.5 + 1e-9, "{touch:?}");
+            let (_, b, h) = bench.local(touch.at);
+            assert!(b.abs() > 3.0 && b.abs() < 10.0 && h > 1.0 && h < 2.0);
+        }
+    }
+
+    #[test]
+    fn a_tool_that_states_no_shank_and_no_holder_is_not_judged() {
+        let (bench, cut, beside) = beside_a_slot();
+        let bare = Tool::new(Kind::Endmill, 6.0);
+        let found = check(&bench, &cut, &bare, &beside);
+        assert_eq!(found.touches, vec![]);
+        assert_eq!(found.unjudged, vec![BodyPart::Shank, BodyPart::Holder]);
+        let blank = |p: P3| bench.stock.blank().distance(p);
+        assert_eq!(
+            check_body(&blank, &cut, &Silhouette::of(&bare), &beside, 0.0).err(),
+            Some(VerifyError::Tolerance)
+        );
+    }
+
+    #[test]
+    fn a_holder_in_the_place_of_a_gouge_is_in_the_finished_part() {
+        let bench = Bench::new(20.0);
+        let held = Tool {
+            stickout: Some(13.0),
+            holder_nose_dia: Some(8.0),
+            ..Tool::new(Kind::Endmill, 6.0)
+        };
+        // The part keeps the whole blank, the slot gouges it, and the
+        // holder's nose follows a millimetre under the top: half of it
+        // in the slot's own width, the rest in what stands beside.
+        let blank = bench.stock.blank().clone();
+        let part = move |p: P3| blank.distance(p);
+        let slot = bench.cuts(&[(-34.0, 0.0, -12.0), (34.0, 0.0, -12.0)]);
+        let found = check_body(&part, &bench.stock, &Silhouette::of(&held), &slot, 0.01)
+            .expect("checked")
+            .touches;
+        let into: Vec<Touched> = found.iter().map(|t| t.into).collect();
+        assert_eq!(into, vec![Touched::Stock, Touched::FinishedPart]);
+        assert!(found
+            .iter()
+            .all(|t| t.step == 1 && t.part == BodyPart::Holder));
+    }
+
+    #[test]
+    fn the_parts_of_a_tool_stand_one_on_another() {
+        let tool = Tool {
+            flute_len: Some(10.0),
+            neck_dia: Some(5.0),
+            neck_len: Some(8.0),
+            shank_dia: Some(8.0),
+            stickout: Some(30.0),
+            holder_nose_dia: Some(20.0),
+            holder_nose_len: Some(15.0),
+            holder_body_dia: Some(40.0),
+            ..Tool::new(Kind::Ballmill, 6.0)
+        };
+        let (rungs, unjudged) = rungs_of(&Silhouette::of(&tool));
+        assert_eq!(unjudged, vec![]);
+        let rung = |part, radius, bottom, top| Rung {
+            part,
+            radius,
+            bottom,
+            top,
+        };
+        assert_eq!(
+            rungs,
+            vec![
+                rung(BodyPart::Neck, 2.5, 10.0, Some(18.0)),
+                rung(BodyPart::Shank, 4.0, 18.0, Some(30.0)),
+                rung(BodyPart::Holder, 10.0, 30.0, Some(45.0)),
+                rung(BodyPart::Holder, 20.0, 45.0, None),
+            ]
+        );
+        // A drawn tool has a shank over its outline and no holder.
+        let drawn = Silhouette::Profile {
+            pts: vec![
+                bedev_tool::Pt { r: 2.0, h: 0.0 },
+                bedev_tool::Pt { r: 2.0, h: 6.0 },
+            ],
+            shank_r: 3.0,
+        };
+        let (rungs, unjudged) = rungs_of(&drawn);
+        assert_eq!(rungs, vec![rung(BodyPart::Shank, 3.0, 6.0, None)]);
+        assert_eq!(unjudged, vec![BodyPart::Holder]);
+    }
+}
