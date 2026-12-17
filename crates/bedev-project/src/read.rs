@@ -8,26 +8,14 @@ use bedev_surface::Region;
 use bedev_tool::{Kind, Tool};
 
 use crate::text::{numbers, statements, Body, Statement};
-use crate::{Cut, Fault, Line, NamedTool, Placed, Project, ProjectError, Run, Setup, Surface};
+use crate::{
+    Curve, Cut, Fault, Field, Frame, Line, NamedTool, Placed, Project, ProjectError, Run, Setup,
+    Surface, Value,
+};
 
 /// How far a frame's direction may be from square to its normal, as the
 /// cosine of the angle between them.
 const SQUARE_EPS: f64 = 1e-6;
-
-/// A plane to draw in.
-struct Frame {
-    name: String,
-    origin: P3,
-    u: V3,
-    v: V3,
-}
-
-/// A closed curve with straight sides, drawn in a frame.
-struct Loop {
-    name: String,
-    frame: usize,
-    points: Vec<[f64; 2]>,
-}
 
 /// Everything read so far.
 #[derive(Default)]
@@ -38,7 +26,7 @@ struct Reading {
     tools: Vec<NamedTool>,
     setups: Vec<Setup>,
     frames: Vec<Frame>,
-    loops: Vec<Loop>,
+    curves: Vec<Curve>,
     surfaces: Vec<Surface>,
     runs: Vec<Run>,
 }
@@ -156,7 +144,9 @@ impl Reading {
             min: P3::new(x, y, z - h),
             max: P3::new(x + w, y + l, z),
         };
-        if let Err(e) = Stock::new(blank.clone(), None) {
+        // Whether the blank has volume does not depend on the size of the
+        // stock's cells, so the stock is made with the fewest there are.
+        if let Err(e) = Stock::new(blank.clone(), Some(f64::MAX)) {
             return fail(s.line, Fault::Stock(e));
         }
         if self.stock.replace(blank).is_some() {
@@ -270,8 +260,8 @@ impl Reading {
         self.frames.push(Frame {
             name,
             origin: P3::new(x, y, z),
+            normal,
             u,
-            v: normal.cross(u),
         });
         Ok(())
     }
@@ -279,7 +269,7 @@ impl Reading {
     fn curve(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
         const WAY: &str = "curve Name Loop(frame=, then a row `u v` for each corner)";
         let [name, kind] = words(s, WAY)?;
-        fresh(s.line, name, &self.loops, |t| &t.name)?;
+        fresh(s.line, name, &self.curves, |t| &t.name)?;
         if matches!(kind, "Arc" | "Spline") {
             return fail(s.line, Fault::NotRead(kind.to_string()));
         }
@@ -292,17 +282,17 @@ impl Reading {
             &f.name
         })?;
         body.done(true)?;
-        let mut points = Vec::with_capacity(body.rows.len());
-        for (line, row) in &body.rows {
-            match numbers::<2>(row) {
-                Some(point) => points.push(point),
-                None => return fail(*line, Fault::Row(row.clone())),
+        let mut corners = Vec::with_capacity(body.rows.len());
+        for row in &body.rows {
+            match numbers::<2>(&row.text) {
+                Some(corner) => corners.push(corner),
+                None => return fail(row.line, Fault::Row(row.text.clone())),
             }
         }
-        self.loops.push(Loop {
+        self.curves.push(Curve {
             name,
             frame,
-            points,
+            corners,
         });
         Ok(())
     }
@@ -319,12 +309,18 @@ impl Reading {
         }
         let name = name.to_string();
         let mut body = bracket(s, WAY)?;
-        let drawn = named(&mut body, s.line, "loop", "curve", &self.loops, |l| &l.name)?;
+        let curve = named(&mut body, s.line, "loop", "curve", &self.curves, |l| {
+            &l.name
+        })?;
         body.done(false)?;
-        let drawn = &self.loops[drawn];
+        let drawn = &self.curves[curve];
         let frame = &self.frames[drawn.frame];
-        match Region::new(frame.origin, frame.u, frame.v, drawn.points.clone()) {
-            Ok(region) => self.surfaces.push(Surface { name, region }),
+        match Region::new(frame.origin, frame.u, frame.v(), drawn.corners.clone()) {
+            Ok(region) => self.surfaces.push(Surface {
+                name,
+                curve,
+                region,
+            }),
             Err(e) => return fail(s.line, Fault::Region(e)),
         }
         Ok(())
@@ -399,27 +395,71 @@ fn kind(word: &str) -> Option<Line> {
     })
 }
 
-/// Reads a project's text.
-pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
+/// A piece of the text as a value.
+fn value((text, at): (&str, std::ops::Range<usize>)) -> Value {
+    Value {
+        text: text.to_string(),
+        at,
+    }
+}
+
+/// Where a statement stands and what it says, before any of it is
+/// understood. `index` is how many statements of its kind stand above it.
+fn place(kind: Line, index: usize, s: &Statement) -> Placed {
+    let mut words = s.words().map(value);
+    // A statement that is named has its name before its kind word, or
+    // alone. One with no bracket has one value.
+    let (name, said, whole) = match kind {
+        Line::Units | Line::Machine => (None, None, s.body.is_none()),
+        Line::Stock | Line::Run => (None, words.next(), false),
+        Line::Setup | Line::Frame => (words.next(), None, false),
+        Line::Tool | Line::Curve | Line::Surface => (words.next(), words.next(), false),
+    };
+    let fields = s.body.iter().flat_map(|body| body.fields());
+    let rows = s.body.iter().flat_map(|body| &body.rows);
+    Placed {
+        line: kind,
+        name: name.map(|n| n.text),
+        first: s.line,
+        last: s.last,
+        index,
+        kind: said,
+        value: whole.then(|| value((&s.rest, s.rest_at.clone()))),
+        fields: fields
+            .map(|(name, text, at)| Field {
+                name: name.to_string(),
+                value: value((text, at)),
+            })
+            .collect(),
+        rows: rows.map(|row| value((&row.text, row.at.clone()))).collect(),
+    }
+}
+
+/// Cuts a project's text into its statements, each with its kind and
+/// where it stands, in the order they are written.
+pub(crate) fn placed(text: &str) -> Result<Vec<(Statement, Placed)>, ProjectError> {
     let mut found = Vec::new();
-    let mut placed = Vec::new();
+    // How many statements of each kind there are so far.
+    let mut counts = [0usize; Line::Run as usize + 1];
     for s in statements(text)? {
         let Some(kind) = kind(&s.word) else {
             return fail(s.line, Fault::Line(s.word));
         };
-        // A statement that is named has its name before its kind word,
-        // or alone.
-        let name = match kind {
-            Line::Units | Line::Machine | Line::Stock | Line::Run => None,
-            _ => s.rest.split_whitespace().next().map(str::to_string),
-        };
-        placed.push(Placed {
-            line: kind,
-            name,
-            first: s.line,
-            last: s.last,
-        });
-        found.push((kind, s));
+        let index = counts[kind as usize];
+        counts[kind as usize] += 1;
+        let placed = place(kind, index, &s);
+        found.push((s, placed));
+    }
+    Ok(found)
+}
+
+/// Reads a project's text.
+pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
+    let mut found = Vec::new();
+    let mut placed = Vec::new();
+    for (s, at) in self::placed(text)? {
+        found.push((at.line, s));
+        placed.push(at);
     }
     // A name may be used above the statement that declares it, so what
     // is named is read before what names it. Statements of one kind stay
@@ -451,6 +491,8 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
         stock,
         tools: reading.tools,
         setups: reading.setups,
+        frames: reading.frames,
+        curves: reading.curves,
         surfaces: reading.surfaces,
         runs: reading.runs,
         statements: placed,

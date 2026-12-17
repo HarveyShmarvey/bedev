@@ -4,6 +4,8 @@
 //! bracket closes. What is in the bracket is cut at commas and at line
 //! ends into fields, `name=value`, and rows, which have no `=`.
 
+use std::ops::Range;
+
 use crate::{Fault, ProjectError};
 
 /// One statement of a project.
@@ -17,6 +19,8 @@ pub(crate) struct Statement {
     pub word: String,
     /// What stands between that word and the bracket, or the line's end.
     pub rest: String,
+    /// The bytes of the text `rest` stands on.
+    pub rest_at: Range<usize>,
     /// What the bracket holds. `None` for a statement with no bracket.
     pub body: Option<Body>,
 }
@@ -25,8 +29,17 @@ pub(crate) struct Statement {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Body {
     fields: Vec<Field>,
-    /// The rows, each with its line.
-    pub rows: Vec<(usize, String)>,
+    /// The rows, in the order they are written.
+    pub rows: Vec<Row>,
+}
+
+/// One row of a bracket.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Row {
+    pub line: usize,
+    pub text: String,
+    /// The bytes of the text the row stands on.
+    pub at: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,7 +47,16 @@ struct Field {
     line: usize,
     name: String,
     value: String,
+    /// The bytes of the text the value stands on.
+    at: Range<usize>,
     read: bool,
+}
+
+/// The bytes of `text` that `part`, a piece cut from it, stands on.
+fn at(text: &str, part: &str) -> Range<usize> {
+    let start = part.as_ptr() as usize - text.as_ptr() as usize;
+    debug_assert!(start + part.len() <= text.len());
+    start..start + part.len()
 }
 
 fn fail<T>(line: usize, fault: Fault) -> Result<T, ProjectError> {
@@ -79,12 +101,16 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
             if head.contains(')') && !quoted {
                 return fail(line, Fault::Bracket);
             }
-            let (word, between) = head.split_once(char::is_whitespace).unwrap_or((head, ""));
+            let (word, between) = head
+                .split_once(char::is_whitespace)
+                .unwrap_or((head, &head[head.len()..]));
+            let between = between.trim();
             let statement = Statement {
                 line,
                 last: line,
                 word: word.to_string(),
-                rest: between.trim().to_string(),
+                rest: between.to_string(),
+                rest_at: at(text, between),
                 body: after.map(|_| Body::default()),
             };
             match after {
@@ -112,16 +138,22 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
         let body = statement.body.get_or_insert_with(Body::default);
         for item in inside.split(',').map(str::trim).filter(|i| !i.is_empty()) {
             match item.split_once('=') {
-                None => body.rows.push((line, item.to_string())),
+                None => body.rows.push(Row {
+                    line,
+                    text: item.to_string(),
+                    at: at(text, item),
+                }),
                 Some((name, value)) => {
                     let name = name.trim();
+                    let value = value.trim();
                     if body.fields.iter().any(|f| f.name == name) {
                         return fail(line, Fault::Twice(name.to_string()));
                     }
                     body.fields.push(Field {
                         line,
                         name: name.to_string(),
-                        value: value.trim().to_string(),
+                        value: value.to_string(),
+                        at: at(text, value),
                         read: false,
                     });
                 }
@@ -156,7 +188,27 @@ pub(crate) fn numbers<const N: usize>(text: &str) -> Option<[f64; N]> {
     parts.next().is_none().then_some(out)
 }
 
+impl Statement {
+    /// The words between the first word and the bracket, each with the
+    /// bytes of the text it stands on.
+    pub fn words(&self) -> impl Iterator<Item = (&str, Range<usize>)> {
+        self.rest.split_whitespace().map(|word| {
+            let within = at(&self.rest, word);
+            let from = self.rest_at.start;
+            (word, from + within.start..from + within.end)
+        })
+    }
+}
+
 impl Body {
+    /// Every field in the order it is written: its name, its value and
+    /// the bytes of the text the value stands on.
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &str, Range<usize>)> {
+        self.fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.value.as_str(), f.at.clone()))
+    }
+
     /// The value of a field and the line it is on, if the bracket holds
     /// it. The field counts as read from then on.
     pub fn take(&mut self, name: &'static str) -> Option<(usize, &str)> {
@@ -212,7 +264,7 @@ impl Body {
             return fail(field.line, Fault::Field(field.name.clone()));
         }
         match self.rows.first() {
-            Some((line, row)) if !rows => fail(*line, Fault::Row(row.clone())),
+            Some(row) if !rows => fail(row.line, Fault::Row(row.text.clone())),
             _ => Ok(()),
         }
     }
@@ -244,14 +296,12 @@ run Face(tool=T1, lift=5,
         assert_eq!((found[0].last, found[1].last, found[2].last), (2, 7, 9));
         let mut body = found[1].body.clone().expect("a bracket");
         assert_eq!(body.take("frame"), Some((4, "Deep")));
-        assert_eq!(
-            body.rows,
-            vec![
-                (5, "20 20".to_string()),
-                (6, "80 20".to_string()),
-                (6, "80 80".to_string())
-            ]
-        );
+        let rows: Vec<(usize, &str)> = body
+            .rows
+            .iter()
+            .map(|r| (r.line, r.text.as_str()))
+            .collect();
+        assert_eq!(rows, vec![(5, "20 20"), (6, "80 20"), (6, "80 80")]);
         let mut body = found[2].body.clone().expect("a bracket");
         assert_eq!(body.need_number(8, "feed"), Ok(800.0));
         assert_eq!(body.take("lift"), Some((8, "5")));
@@ -262,6 +312,36 @@ run Face(tool=T1, lift=5,
                 line: 8,
                 fault: Fault::Field("tool".to_string())
             })
+        );
+    }
+
+    #[test]
+    fn every_piece_cut_stands_on_the_bytes_it_was_cut_from() {
+        for text in [
+            "units   mm  # millimetres\r\nmachine \"a (b).machine\"\r\ncurve  Rim   Loop( frame = Deep ,\r\n\t20  20 ,80 20  # two\r\n  )\r\nrun Face(lift=,tool=T1)",
+            "é units mm\ncurve Ré Loop(frame=Dé # é\n 1 2\n)\n",
+        ] {
+            let found = statements(text).expect("cut");
+            for s in &found {
+                assert_eq!(&text[s.rest_at.clone()], s.rest);
+                let rest: Vec<&str> = s.rest.split_whitespace().collect();
+                let words: Vec<&str> = s.words().map(|(_, at)| &text[at]).collect();
+                assert_eq!(words, rest);
+                let Some(body) = &s.body else { continue };
+                for (_, value, at) in body.fields() {
+                    assert_eq!(&text[at], value);
+                }
+                for row in &body.rows {
+                    assert_eq!(&text[row.at.clone()], row.text);
+                }
+            }
+        }
+        // A value that is not written stands just after its `=`.
+        let found = statements("run Face(lift=,tool=T1)").expect("cut");
+        let body = found[0].body.as_ref().expect("a bracket");
+        assert_eq!(
+            body.fields().collect::<Vec<_>>(),
+            vec![("lift", "", 14..14), ("tool", "T1", 20..22)]
         );
     }
 
