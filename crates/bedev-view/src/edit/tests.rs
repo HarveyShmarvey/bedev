@@ -66,6 +66,7 @@ fn part_of(text: &str) -> Arc<Part> {
         stages,
         centre: [0.0; 3],
         reach: 1.0,
+        drawing: crate::drawing::Drawing::default(),
     })
 }
 
