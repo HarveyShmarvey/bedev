@@ -1,12 +1,15 @@
 //! The `bedev` binary. Run it as `cargo bedev <command>`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bedev_project::Project;
 
 const COMMANDS: &[(&str, &str)] = &[
-    ("import", "STEP file -> geometry"),
+    (
+        "import",
+        "a STEP file -> the statements that say its surfaces. `--up z-` and `--solid 2` say how the model sits",
+    ),
     ("plan", "surfaces, tools and runs -> paths"),
     ("simulate", "paths -> material state"),
     ("verify", "check gouges, leftover, collisions, engagement"),
@@ -54,6 +57,49 @@ fn emit(path: &Path) -> Result<(String, Vec<String>), String> {
     Ok((program, warnings))
 }
 
+/// Where the sidecar is: in the workspace this binary was built from.
+const SIDECAR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sidecar");
+
+const IMPORT_USAGE: &str =
+    "usage: cargo bedev import <file.step> [--up x+|x-|y+|y-|z+|z-] [--solid N]";
+
+/// What follows `import` on the command line: the STEP file and how the
+/// model sits. `None` when it is not written that way.
+fn import_words(words: &[String]) -> Option<(PathBuf, bedev_import::Setup)> {
+    let mut setup = bedev_import::Setup::default();
+    let mut file = None;
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--up" => setup.up = bedev_import::Up::from_word(words.next()?)?,
+            "--solid" => setup.solid = Some(words.next()?.parse().ok()?),
+            path if !path.starts_with('-') && file.is_none() => file = Some(PathBuf::from(path)),
+            _ => return None,
+        }
+    }
+    Some((file?, setup))
+}
+
+/// Runs the sidecar on a STEP file and gives the text that says the
+/// model's surfaces, with a line for each thing the text cannot say.
+fn import(path: &Path, setup: &bedev_import::Setup) -> Result<(String, Vec<String>), String> {
+    let at = path.display();
+    let sidecar = bedev_import::Sidecar::at(SIDECAR).map_err(|e| e.to_string())?;
+    // The sidecar's files go to a folder of this run's own, removed after.
+    let out = std::env::temp_dir().join(format!("bedev_import_{}", std::process::id()));
+    let imported = sidecar.import_step(path, &out, setup);
+    // A folder left behind is not worth failing the import for.
+    let _ = std::fs::remove_dir_all(&out);
+    let imported = imported.map_err(|e| format!("{at}: {e}"))?;
+    let proposals = bedev_import::propose(&imported.faces);
+    let unsaid = proposals
+        .unsaid
+        .iter()
+        .map(|unsaid| format!("{at}: {unsaid}"))
+        .collect();
+    Ok((proposals.text(), unsaid))
+}
+
 fn main() -> ExitCode {
     let arg = std::env::args().nth(1);
     match arg.as_deref() {
@@ -79,6 +125,26 @@ fn main() -> ExitCode {
                 }
                 Err(why) => {
                     eprintln!("bedev emit: {why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("import") => {
+            let words: Vec<String> = std::env::args().skip(2).collect();
+            let Some((path, setup)) = import_words(&words) else {
+                eprintln!("{IMPORT_USAGE}");
+                return ExitCode::from(2);
+            };
+            match import(&path, &setup) {
+                Ok((text, unsaid)) => {
+                    for line in unsaid {
+                        eprintln!("not said: {line}");
+                    }
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("bedev import: {why}");
                     ExitCode::FAILURE
                 }
             }

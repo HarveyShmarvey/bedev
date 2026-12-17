@@ -7,14 +7,22 @@
 //! into an error, and reads the files that have a reader here:
 //!
 //! - `report.json`, the recognition report, as `Report`
+//! - `faces.json`, the flat faces' boundaries and walls, as `Model`
 //! - `model.stl` and `mesh.stl` as triangles
 //! - `.spline` and `.patch` files as exact b-splines
 //!
 //! Recognition itself stays in Python. A proposal arrives as a feature
 //! statement in the sidecar's own text form and is carried as text.
+//!
+//! `propose` turns a `Model` into the statements of a `.part` file that
+//! say its surfaces, and `Proposals::text` writes them.
 
+mod faces;
+mod propose;
 mod report;
 
+pub use faces::{Curve, Edge, Flat, Model, ModelError, Shape, Walls, FACES_SCHEMA, FACES_VERSION};
+pub use propose::{propose, Bounds, Frame, Kind, Proposal, Proposals, Unsaid, Why};
 pub use report::{Face, Outcome, Report, ReportError, SolidChoice, Surface, Up, SCHEMA, VERSION};
 
 use bedev_geom::mesh::{parse_stl, StlError, Tri};
@@ -43,6 +51,11 @@ pub enum ImportError {
     },
     /// The report breaks its contract.
     Report(ReportError),
+    /// `faces.json` breaks its contract.
+    Faces(ModelError),
+    /// `faces.json` and the report do not hold the same faces: they
+    /// differ at the face with this number, from one.
+    FacesDiffer { face: usize },
     /// A mesh the sidecar wrote is not an STL.
     Mesh { path: PathBuf, source: StlError },
     /// A curve or surface the sidecar wrote is not well formed.
@@ -66,6 +79,11 @@ impl fmt::Display for ImportError {
             Refused { tool, message } => write!(f, "{tool} refused the input: {message}"),
             Unreadable { path, source } => write!(f, "cannot read {}: {source}", path.display()),
             Report(e) => e.fmt(f),
+            Faces(e) => e.fmt(f),
+            FacesDiffer { face } => write!(
+                f,
+                "faces.json and the report do not hold the same faces: they differ at F{face}"
+            ),
             Mesh { path, source } => write!(f, "{}: {source}", path.display()),
             Nurbs { path, source } => write!(f, "{}: {source}", path.display()),
             NothingRead { out_dir } => write!(
@@ -83,9 +101,10 @@ impl std::error::Error for ImportError {
         match self {
             CannotStart { source, .. } | Unreadable { source, .. } => Some(source),
             Report(e) => Some(e),
+            Faces(e) => Some(e),
             Mesh { source, .. } => Some(source),
             Nurbs { source, .. } => Some(source),
-            NotInstalled { .. } | Refused { .. } | NothingRead { .. } => None,
+            NotInstalled { .. } | Refused { .. } | NothingRead { .. } | FacesDiffer { .. } => None,
         }
     }
 }
@@ -93,6 +112,12 @@ impl std::error::Error for ImportError {
 impl From<ReportError> for ImportError {
     fn from(e: ReportError) -> Self {
         ImportError::Report(e)
+    }
+}
+
+impl From<ModelError> for ImportError {
+    fn from(e: ModelError) -> Self {
+        ImportError::Faces(e)
     }
 }
 
@@ -133,6 +158,9 @@ impl Setup {
 pub struct Import {
     /// Every face of the solid, proposed or unsupported.
     pub report: Report,
+    /// The same faces as they lie: the flat ones' boundaries and the
+    /// walls their loops make.
+    pub faces: Model,
     /// The whole solid as triangles, in the frame the setup leaves it in.
     /// A picture: nothing is measured from it. `None` when the mesher
     /// refused the model, which does not stop the import.
@@ -175,8 +203,8 @@ impl Sidecar {
     }
 
     /// Recognise the faces of a STEP file. The sidecar writes its files
-    /// into `out_dir`, which it creates, and this reads the report and the
-    /// model's triangles back.
+    /// into `out_dir`, which it creates, and this reads the report, the
+    /// faces and the model's triangles back.
     pub fn import_step(
         &self,
         model: &Path,
@@ -185,13 +213,29 @@ impl Sidecar {
     ) -> Result<Import, ImportError> {
         self.run("import_step.py", model, out_dir, &setup.args())?;
         let report = Report::parse(&read_text(&out_dir.join("report.json"))?)?;
+        let faces = Model::parse(&read_text(&out_dir.join("faces.json"))?)?;
+        let same = |(shape, face): (&Shape, &Face)| shape.surface == face.surface;
+        let differ = (0..report.faces.len().max(faces.faces.len())).find(|&i| {
+            !faces
+                .faces
+                .get(i)
+                .zip(report.faces.get(i))
+                .is_some_and(same)
+        });
+        if let Some(at) = differ {
+            return Err(ImportError::FacesDiffer { face: at + 1 });
+        }
         let stl = out_dir.join("model.stl");
         let model = if stl.is_file() {
             Some(read_stl(&stl)?)
         } else {
             None
         };
-        Ok(Import { report, model })
+        Ok(Import {
+            report,
+            faces,
+            model,
+        })
     }
 
     /// Tessellate the freeform faces of a STEP file, the ones no equation
@@ -524,6 +568,10 @@ mod tests {
             let held = fixture(&format!("{golden}.report.golden.json"));
             assert!(written == held, "{golden}: report.json is not its golden");
             assert_eq!(import.report, Report::parse(&held).unwrap(), "{golden}");
+            let written = std::fs::read_to_string(out.0.join("faces.json")).unwrap();
+            let held = fixture(&format!("{golden}.faces.golden.json"));
+            assert!(written == held, "{golden}: faces.json is not its golden");
+            assert_eq!(import.faces, Model::parse(&held).unwrap(), "{golden}");
             assert_eq!(import.report.up, setup.up, "{golden}");
 
             // The picture of the model is a closed solid: a point far

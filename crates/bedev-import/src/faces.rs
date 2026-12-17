@@ -1,0 +1,492 @@
+//! The sidecar's `faces.json`, as `sidecar/CONTRACT.md` defines it: the
+//! box that bounds the imported solid and, for each of its flat faces, the
+//! face's boundary and the walls its loops make.
+//!
+//! The faces are the report's, in the report's order under the report's
+//! ids. Reading checks that every face a line refers to is there.
+
+use crate::report::Surface;
+use bedev_math::{P3, V3};
+use bedev_surface::ToolSide;
+use serde_json::{Map, Value};
+use std::fmt;
+
+/// The schema name every `faces.json` carries.
+pub const FACES_SCHEMA: &str = "bedev-model-faces";
+/// The schema version this reader understands.
+pub const FACES_VERSION: i64 = 1;
+
+/// The kind of curve under an edge, as the kernel names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Curve {
+    Line,
+    Circle,
+    /// A kind this reader has no name for.
+    Other(String),
+}
+
+impl Curve {
+    /// The kernel's word for the kind.
+    pub fn word(&self) -> &str {
+        match self {
+            Curve::Line => "line",
+            Curve::Circle => "circle",
+            Curve::Other(word) => word,
+        }
+    }
+}
+
+/// One edge of a flat face's boundary.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edge {
+    pub curve: Curve,
+    /// Where the edge ends, which is where the next one starts.
+    pub to: P3,
+    /// The id of the face on the other side of the edge.
+    pub across: Option<String>,
+}
+
+/// The walls one loop of a flat face makes: the faces across its edges,
+/// when each is flat, square to the face and exactly the rectangle its
+/// edge sweeps over one height.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Walls {
+    /// Which of the face's loops, from zero.
+    pub of_loop: usize,
+    /// The ids of the wall faces, in the loop's order.
+    pub faces: Vec<String>,
+    /// How far the walls run from the face's plane along its normal.
+    /// Negative for walls that descend from it.
+    pub height: f64,
+    /// The side of the walls that is not the part's material.
+    pub side: ToolSide,
+    /// Whether that side, between the walls' two ends, holds none of the
+    /// part.
+    pub clear: bool,
+}
+
+/// What `faces.json` says of a flat face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flat {
+    /// The unit normal that points out of the material, to three decimals.
+    /// It says the side; the plane itself is the corners'.
+    pub normal: V3,
+    /// Whether the part's own material stands somewhere over the face,
+    /// along that normal.
+    pub covered: bool,
+    /// The face's boundary, the outer loop first.
+    pub loops: Vec<Vec<Edge>>,
+    /// The walls its loops make.
+    pub walls: Vec<Walls>,
+}
+
+/// One face of the imported solid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    /// `F1`, `F2` and so on: the report's id for the same face.
+    pub id: String,
+    pub surface: Surface,
+    /// Present when the face is flat.
+    pub flat: Option<Flat>,
+}
+
+/// The imported solid's faces, in the frame the import's setup leaves it
+/// in. Lengths are millimetres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    /// The name of the STEP file, without its folder.
+    pub source: String,
+    /// The low corner of the box that bounds the solid.
+    pub min: P3,
+    /// The high corner of that box.
+    pub max: P3,
+    pub faces: Vec<Shape>,
+}
+
+/// Why text is not a `faces.json` this reader accepts.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModelError {
+    /// The text is not JSON, or its top level is not an object.
+    NotJson(String),
+    /// A field is absent or is not the type the contract gives it. `face`
+    /// is the position of the face entry, from zero, when the field is one
+    /// of a face's.
+    Field {
+        face: Option<usize>,
+        field: &'static str,
+    },
+    /// The schema name is not `FACES_SCHEMA`.
+    Schema(String),
+    /// The schema version is not `FACES_VERSION`.
+    Version(i64),
+    /// The units are not millimetres.
+    Units(String),
+    /// A face's id is not `F` and its position from one.
+    FaceId { position: usize, found: String },
+    /// A flat face has no loop, or a loop with no edge.
+    NoBoundary { face: String },
+    /// A face names a face, or a loop of its own, that is not there.
+    Dangling { face: String, reference: String },
+}
+
+impl fmt::Display for ModelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use ModelError::*;
+        match self {
+            NotJson(e) => write!(f, "faces.json is not a JSON object: {e}"),
+            Field { face: None, field } => write!(f, "faces.json has no usable `{field}`"),
+            Field {
+                face: Some(i),
+                field,
+            } => write!(f, "face entry {i} of faces.json has no usable `{field}`"),
+            Schema(found) => write!(f, "faces.json's schema is `{found}`, not `{FACES_SCHEMA}`"),
+            Version(found) => write!(f, "faces.json is version {found}, not {FACES_VERSION}"),
+            Units(found) => write!(f, "faces.json's units are `{found}`, not `mm`"),
+            FaceId { position, found } => write!(
+                f,
+                "face entry {position} of faces.json is `{found}`, not `F{}`",
+                position + 1
+            ),
+            NoBoundary { face } => write!(f, "flat face {face} has a boundary with nothing in it"),
+            Dangling { face, reference } => write!(
+                f,
+                "face {face} refers to `{reference}`, which faces.json does not hold"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ModelError {}
+
+/// Reads the fields of one JSON object, saying where it sits when one is
+/// missing.
+struct Entry<'a> {
+    map: &'a Map<String, Value>,
+    face: Option<usize>,
+}
+
+impl<'a> Entry<'a> {
+    fn of(value: &'a Value, face: Option<usize>, field: &'static str) -> Result<Self, ModelError> {
+        match value.as_object() {
+            Some(map) => Ok(Entry { map, face }),
+            None => Err(ModelError::Field { face, field }),
+        }
+    }
+
+    fn missing(&self, field: &'static str) -> ModelError {
+        ModelError::Field {
+            face: self.face,
+            field,
+        }
+    }
+
+    fn get(&self, field: &'static str) -> Result<&'a Value, ModelError> {
+        self.map.get(field).ok_or(self.missing(field))
+    }
+
+    fn text(&self, field: &'static str) -> Result<&'a str, ModelError> {
+        self.get(field)?.as_str().ok_or(self.missing(field))
+    }
+
+    fn list(&self, field: &'static str) -> Result<&'a Vec<Value>, ModelError> {
+        self.get(field)?.as_array().ok_or(self.missing(field))
+    }
+
+    fn flag(&self, field: &'static str) -> Result<bool, ModelError> {
+        self.get(field)?.as_bool().ok_or(self.missing(field))
+    }
+
+    fn number(&self, field: &'static str) -> Result<f64, ModelError> {
+        self.get(field)?.as_f64().ok_or(self.missing(field))
+    }
+
+    fn triple(&self, field: &'static str) -> Result<[f64; 3], ModelError> {
+        let found: Option<Vec<f64>> = self.list(field)?.iter().map(Value::as_f64).collect();
+        found
+            .and_then(|v| <[f64; 3]>::try_from(v).ok())
+            .ok_or(self.missing(field))
+    }
+
+    fn point(&self, field: &'static str) -> Result<P3, ModelError> {
+        let [x, y, z] = self.triple(field)?;
+        Ok(P3::new(x, y, z))
+    }
+}
+
+impl Model {
+    /// Read the text of a `faces.json` and check what it refers to.
+    pub fn parse(text: &str) -> Result<Model, ModelError> {
+        let json: Value =
+            serde_json::from_str(text).map_err(|e| ModelError::NotJson(e.to_string()))?;
+        let top = Entry {
+            map: json
+                .as_object()
+                .ok_or(ModelError::NotJson("the top level is not an object".into()))?,
+            face: None,
+        };
+        let schema = top.text("schema")?;
+        if schema != FACES_SCHEMA {
+            return Err(ModelError::Schema(schema.to_string()));
+        }
+        let version = top.get("version")?.as_i64().ok_or(top.missing("version"))?;
+        if version != FACES_VERSION {
+            return Err(ModelError::Version(version));
+        }
+        let units = top.text("units")?;
+        if units != "mm" {
+            return Err(ModelError::Units(units.to_string()));
+        }
+        let bounds = Entry::of(top.get("box")?, None, "box")?;
+        let faces = top
+            .list("faces")?
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| shape(position, entry))
+            .collect::<Result<Vec<Shape>, ModelError>>()?;
+        let model = Model {
+            source: top.text("source")?.to_string(),
+            min: bounds.point("min")?,
+            max: bounds.point("max")?,
+            faces,
+        };
+        model.check_refs()?;
+        Ok(model)
+    }
+
+    /// The face with this id.
+    pub fn face(&self, id: &str) -> Option<&Shape> {
+        let number: usize = id.strip_prefix('F')?.parse().ok()?;
+        self.faces.get(number.checked_sub(1)?)
+    }
+
+    /// Every face and loop a face names is there.
+    fn check_refs(&self) -> Result<(), ModelError> {
+        for shape in &self.faces {
+            let Some(flat) = &shape.flat else { continue };
+            let dangling = |reference: &str| ModelError::Dangling {
+                face: shape.id.clone(),
+                reference: reference.to_string(),
+            };
+            let named = flat
+                .loops
+                .iter()
+                .flatten()
+                .filter_map(|edge| edge.across.as_ref())
+                .chain(flat.walls.iter().flat_map(|walls| &walls.faces));
+            for id in named {
+                if self.face(id).is_none() {
+                    return Err(dangling(id));
+                }
+            }
+            for walls in &flat.walls {
+                if walls.of_loop >= flat.loops.len() {
+                    return Err(dangling(&format!("loop {}", walls.of_loop)));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn shape(position: usize, entry: &Value) -> Result<Shape, ModelError> {
+    let at = Some(position);
+    let entry = Entry::of(entry, at, "id")?;
+    let id = entry.text("id")?.to_string();
+    if id != format!("F{}", position + 1) {
+        return Err(ModelError::FaceId {
+            position,
+            found: id,
+        });
+    }
+    let surface = Surface::from_word(entry.text("surface")?);
+    let flat = if entry.map.contains_key("loops") {
+        let mut loops = Vec::new();
+        for edges in entry.list("loops")? {
+            let edges = edges.as_array().ok_or(entry.missing("loops"))?;
+            let read: Result<Vec<Edge>, ModelError> = edges.iter().map(|e| edge(e, at)).collect();
+            loops.push(read?);
+        }
+        if loops.is_empty() || loops.iter().any(Vec::is_empty) {
+            return Err(ModelError::NoBoundary { face: id });
+        }
+        let walls = match entry.map.get("walls") {
+            None => Vec::new(),
+            Some(_) => entry
+                .list("walls")?
+                .iter()
+                .map(|w| walls(w, at))
+                .collect::<Result<Vec<Walls>, ModelError>>()?,
+        };
+        let [x, y, z] = entry.triple("normal")?;
+        Some(Flat {
+            normal: V3::new(x, y, z),
+            covered: entry.flag("covered")?,
+            loops,
+            walls,
+        })
+    } else {
+        None
+    };
+    Ok(Shape { id, surface, flat })
+}
+
+fn edge(value: &Value, face: Option<usize>) -> Result<Edge, ModelError> {
+    let entry = Entry::of(value, face, "loops")?;
+    let curve = match entry.text("curve")? {
+        "line" => Curve::Line,
+        "circle" => Curve::Circle,
+        other => Curve::Other(other.to_string()),
+    };
+    let across = match entry.map.get("across") {
+        None => None,
+        Some(_) => Some(entry.text("across")?.to_string()),
+    };
+    Ok(Edge {
+        curve,
+        to: entry.point("to")?,
+        across,
+    })
+}
+
+fn walls(value: &Value, face: Option<usize>) -> Result<Walls, ModelError> {
+    let entry = Entry::of(value, face, "walls")?;
+    let faces: Option<Vec<String>> = entry
+        .list("faces")?
+        .iter()
+        .map(|id| id.as_str().map(str::to_string))
+        .collect();
+    let side = match entry.text("side")? {
+        "inside" => ToolSide::Inside,
+        "outside" => ToolSide::Outside,
+        _ => return Err(entry.missing("side")),
+    };
+    let of_loop = entry.get("loop")?.as_u64().ok_or(entry.missing("loop"))?;
+    Ok(Walls {
+        of_loop: of_loop as usize,
+        faces: faces.ok_or(entry.missing("faces"))?,
+        height: entry.number("height")?,
+        side,
+        clear: entry.flag("clear")?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{fixture, fixtures_named};
+    use crate::Report;
+
+    const SMALL: &str = r#"{
+     "schema": "bedev-model-faces", "version": 1, "source": "a.step", "units": "mm",
+     "box": {"min": [0.0, 0.0, 0.0], "max": [4.0, 3.0, 2.0]},
+     "faces": [
+      {"id": "F1", "surface": "plane", "normal": [0.0, 0.0, 1.0], "covered": false,
+       "walls": [{"loop": 0, "faces": ["F2"], "height": -2.0, "side": "outside", "clear": true}],
+       "loops": [[
+        {"curve": "line", "to": [4.0, 0.0, 2.0], "across": "F2"},
+        {"curve": "circle", "to": [0.0, 0.0, 2.0]}
+       ]]},
+      {"id": "F2", "surface": "cylinder"}
+     ]
+    }"#;
+
+    /// `SMALL` with one piece of its text replaced.
+    fn refused(from: &str, to: &str) -> ModelError {
+        assert!(SMALL.contains(from), "{from}");
+        Model::parse(&SMALL.replacen(from, to, 1)).expect_err("the change must be refused")
+    }
+
+    #[test]
+    fn the_faces_read_to_their_boundaries_and_walls() {
+        let m = Model::parse(SMALL).unwrap();
+        assert_eq!((m.min, m.max), (P3::ORIGIN, P3::new(4.0, 3.0, 2.0)));
+        let flat = m.face("F1").unwrap().flat.as_ref().unwrap();
+        assert_eq!(flat.loops[0][0].across.as_deref(), Some("F2"));
+        assert_eq!(flat.loops[0][1].curve, Curve::Circle);
+        assert_eq!(flat.walls[0].side, ToolSide::Outside);
+        assert_eq!(flat.walls[0].height, -2.0);
+        assert!(m.face("F2").unwrap().flat.is_none());
+        assert!(m.face("F3").is_none() && m.face("F0").is_none());
+    }
+
+    #[test]
+    fn a_file_that_breaks_its_contract_is_refused_with_the_reason() {
+        assert!(matches!(Model::parse("[]"), Err(ModelError::NotJson(_))));
+        assert_eq!(
+            refused("bedev-model-faces", "other"),
+            ModelError::Schema("other".to_string())
+        );
+        assert_eq!(
+            refused("\"version\": 1", "\"version\": 2"),
+            ModelError::Version(2)
+        );
+        assert_eq!(
+            refused("\"mm\"", "\"inch\""),
+            ModelError::Units("inch".to_string())
+        );
+        assert_eq!(
+            refused("\"id\": \"F2\"", "\"id\": \"F5\""),
+            ModelError::FaceId {
+                position: 1,
+                found: "F5".to_string()
+            }
+        );
+        assert_eq!(
+            refused("\"across\": \"F2\"", "\"across\": \"F9\""),
+            ModelError::Dangling {
+                face: "F1".to_string(),
+                reference: "F9".to_string()
+            }
+        );
+        assert_eq!(
+            refused("\"loop\": 0", "\"loop\": 1"),
+            ModelError::Dangling {
+                face: "F1".to_string(),
+                reference: "loop 1".to_string()
+            }
+        );
+        assert_eq!(
+            refused("\"covered\": false,", ""),
+            ModelError::Field {
+                face: Some(0),
+                field: "covered"
+            }
+        );
+        assert_eq!(
+            refused("[4.0, 0.0, 2.0]", "[4.0, 0.0]"),
+            ModelError::Field {
+                face: Some(0),
+                field: "to"
+            }
+        );
+        assert_eq!(
+            refused("\"side\": \"outside\"", "\"side\": \"up\""),
+            ModelError::Field {
+                face: Some(0),
+                field: "side"
+            }
+        );
+    }
+
+    #[test]
+    fn every_carried_faces_file_holds_its_reports_faces() {
+        let files = fixtures_named(".faces.golden.json");
+        assert_eq!(files.len(), 29);
+        for name in files {
+            let model = Model::parse(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let report = name.replace(".faces.", ".report.");
+            let report = Report::parse(&fixture(&report)).unwrap();
+            assert_eq!(model.source, report.source, "{name}");
+            assert_eq!(model.faces.len(), report.faces.len(), "{name}");
+            for (shape, face) in model.faces.iter().zip(&report.faces) {
+                assert_eq!((&shape.id, &shape.surface), (&face.id, &face.surface));
+                assert_eq!(
+                    shape.flat.is_some(),
+                    shape.surface == Surface::Plane,
+                    "{name} {}",
+                    shape.id
+                );
+            }
+        }
+    }
+}

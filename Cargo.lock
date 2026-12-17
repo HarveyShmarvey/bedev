@@ -135,6 +135,8 @@ version = "0.1.0"
 dependencies = [
  "bedev-geom",
  "bedev-math",
+ "bedev-project",
+ "bedev-stock",
  "bedev-surface",
  "serde_json",
 ]

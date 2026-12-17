@@ -48,7 +48,8 @@ impl Up {
         }
     }
 
-    fn from_word(word: &str) -> Option<Up> {
+    /// The axis a word names, if it is one of the six.
+    pub fn from_word(word: &str) -> Option<Up> {
         Up::ALL.into_iter().find(|up| up.word() == word)
     }
 }
@@ -67,7 +68,7 @@ pub enum Surface {
 }
 
 impl Surface {
-    fn from_word(word: &str) -> Surface {
+    pub(crate) fn from_word(word: &str) -> Surface {
         match word {
             "plane" => Surface::Plane,
             "cylinder" => Surface::Cylinder,
@@ -75,6 +76,18 @@ impl Surface {
             "sphere" => Surface::Sphere,
             "torus" => Surface::Torus,
             other => Surface::Other(other.to_string()),
+        }
+    }
+
+    /// The kernel's word for the kind.
+    pub fn word(&self) -> &str {
+        match self {
+            Surface::Plane => "plane",
+            Surface::Cylinder => "cylinder",
+            Surface::Cone => "cone",
+            Surface::Sphere => "sphere",
+            Surface::Torus => "torus",
+            Surface::Other(word) => word,
         }
     }
 }

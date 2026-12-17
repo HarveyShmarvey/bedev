@@ -12,7 +12,7 @@ Each stage is a pure function of the stages before it.
 
 | Stage | Crate | In | Out |
 |---|---|---|---|
-| Import | `bedev-import` (+ `sidecar/`) | STEP file | exact surfaces, face graph |
+| Import | `bedev-import` (+ `sidecar/`) | STEP file | exact surfaces, face graph, the statements that say the model's surfaces (`docs/IMPORT.md`) |
 | Surfaces | `bedev-project`, `bedev-surface` | project text | the part's surfaces, each with the side the tool is on |
 | Tool | `bedev-tool` | tool text | revolved profile, flutes, limits |
 | Plan | `bedev-ops` | surface, tool, the run's choices, stock | `Path` |

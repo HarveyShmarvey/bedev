@@ -96,6 +96,12 @@ run Side(setup=Top, tool=T5, walls=Outline, direction=climb, chord=0.001,
 The walls of a boss 2 high whose top is the block's, and the pass round
 the outside of them.
 
+## Starting from a model
+
+`cargo bedev import model.step` prints the `units`, `stock`, `frame`,
+`curve` and `surface` statements for a STEP file's surfaces.
+`docs/IMPORT.md` says what it writes and what it cannot yet say.
+
 ## Writing the program
 
 ```

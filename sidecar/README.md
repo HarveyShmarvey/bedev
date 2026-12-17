@@ -42,7 +42,9 @@ sidecar/.venv/bin/python sidecar/import_step.py <model.step> -o <outdir>/
 ```
 
 Writes `<outdir>/report.json` (every face accounted for: proposed primitive
-or explicit `unsupported` + its `checklist_row` label) and
+or explicit `unsupported` + its `checklist_row` label),
+`<outdir>/faces.json` (the flat faces' boundaries and the walls their loops
+make, which `cargo bedev import` writes a project's surfaces from) and
 `<outdir>/proposed.part` (feature lines to review and paste into a project).
 A multi-solid STEP (an
 assembly) rejects with a per-solid inventory unless `--solid` names the
@@ -136,8 +138,8 @@ setup declarations. The full contract is in `sidecar/CONTRACT.md`.
 ## Fixtures
 
 Each generator in `sidecar/fixtures/` makes a committed STEP file that sits
-beside it there, most of them paired with a committed golden
-(`*.report.golden.json`). The STEP files are regenerated only
+beside it there, most of them paired with committed goldens
+(`*.report.golden.json` and the `*.faces.golden.json` of the same import). The STEP files are regenerated only
 deliberately: STEP headers carry a timestamp, so regeneration is a real
 diff, not noise. Run from the repo root:
 
