@@ -77,7 +77,14 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **What flows in.** `Project::read`, `Project::statements`,
   `Project::plan`, `Project::plan_from`, `Project::check`,
   `Project::program` and `Project::program_lines`. The window calls nothing below `bedev-project` to
-  compute anything; it reads the types they return.
+  compute anything; it reads the types they return. Each of
+  `Project::statements` says what its statement says, value by value, with
+  the bytes of the text each value stands on, and `Project::statement`
+  finds the statement of a run or of anything else declared.
+- **What flows out.** `bedev_project::set` writes one value of one
+  statement anew and `bedev_project::move_before` moves one statement's
+  lines. Each takes the project's text and gives the new text, the rest of
+  it byte for byte, or refuses a change whose result does not read.
 
 ## Project text
 
