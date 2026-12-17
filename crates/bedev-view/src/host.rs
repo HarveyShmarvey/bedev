@@ -20,7 +20,7 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
 use crate::watch::{Source, Update};
-use crate::{glass, Message, Pace, Show, Window, SIZE, STYLE};
+use crate::{glass, Message, Pace, Show, Window, SIZE};
 
 /// Why this crate's event loop could not run the window.
 #[derive(Debug)]
@@ -69,6 +69,8 @@ struct Standing {
     /// What has happened to the window since the last frame.
     events: Vec<Event>,
     cursor: Cursor,
+    /// What the cursor last looked like, as the widgets asked.
+    pointer: iced::mouse::Interaction,
     modifiers: ModifiersState,
     window: Window,
 }
@@ -181,6 +183,7 @@ fn stand(event_loop: &ActiveEventLoop, pace: Pace, show: Show) -> Result<Standin
         cache: user_interface::Cache::new(),
         events: Vec::new(),
         cursor: Cursor::Unavailable,
+        pointer: iced::mouse::Interaction::default(),
         modifiers: ModifiersState::empty(),
         window,
     })
@@ -210,7 +213,7 @@ impl Standing {
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
-        let _ = interface.update(
+        let (state, _) = interface.update(
             &self.events,
             self.cursor,
             &mut self.renderer,
@@ -218,11 +221,23 @@ impl Standing {
             &mut messages,
         );
         self.events.clear();
+        if let user_interface::State::Updated {
+            mouse_interaction, ..
+        } = state
+        {
+            if mouse_interaction != self.pointer {
+                self.pointer = mouse_interaction;
+                if let Some(icon) = conversion::mouse_interaction(mouse_interaction) {
+                    self.shown.set_cursor(icon);
+                }
+            }
+        }
+        let palette = self.window.palette;
         interface.draw(
             &mut self.renderer,
             &Theme::Dark,
             &Style {
-                text_color: STYLE.text_color,
+                text_color: palette.text,
             },
             self.cursor,
         );
@@ -244,12 +259,8 @@ impl Standing {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.renderer.present(
-            Some(STYLE.background_color),
-            self.drawn.format,
-            &view,
-            &viewport,
-        );
+        self.renderer
+            .present(Some(palette.behind), self.drawn.format, &view, &viewport);
         frame.present();
         Ok(())
     }
@@ -274,8 +285,7 @@ impl ApplicationHandler<Update> for Host {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: Update) {
         let Some(standing) = &mut self.standing else {
-            if let (Update::Part(part), Show::Part(shown, stage)) = (event, &mut self.show) {
-                *stage = (*stage).min(part.stages.len().saturating_sub(1));
+            if let (Update::Part(part), Show::Part(shown)) = (event, &mut self.show) {
                 *shown = part;
             }
             return;

@@ -84,6 +84,8 @@ pub struct Turning {
     pub shapes: Arc<Shapes>,
     /// Seconds the solids have turned for.
     pub seconds: f32,
+    /// The colour of the large solid, then of the small.
+    pub colours: [[f32; 4]; 2],
 }
 
 impl<Message> shader::Program<Message> for Turning {
@@ -103,10 +105,7 @@ impl<Message> shader::Program<Message> for Turning {
         };
         Frame {
             shapes: self.shapes.clone(),
-            drawn: vec![
-                drawn(large, [0.90, 0.55, 0.20, 1.0]),
-                drawn(small, [0.25, 0.60, 0.90, 1.0]),
-            ],
+            drawn: vec![drawn(large, self.colours[0]), drawn(small, self.colours[1])],
             eye: Eye {
                 seen: translation([0.0, 0.0, -7.0]),
                 fov: 0.7,
