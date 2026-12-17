@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bedev_math::P3;
 use bedev_path::{Motion, Path};
-use bedev_project::{Cut, Planned, Project};
+use bedev_project::{Planned, Project};
 use bedev_stock::Stock;
 use bedev_verify::Finding;
 use iced::widget::shader::{self, Action};
@@ -159,10 +159,7 @@ impl Part {
             drawn: vec![(0, Paint::Stock)],
         }];
         for (index, (run, planned)) in project.runs.iter().zip(planned).enumerate() {
-            let (word, surface_at) = match run.cut {
-                Cut::Face { on } => ("Face", on),
-                Cut::Pocket { floor, .. } => ("Pocket", floor),
-            };
+            let (word, surface_at) = (run.cut.word(), run.cut.surface());
             let first = shapes.len();
             let reused = prior
                 .filter(|p| index < p.kept_runs)

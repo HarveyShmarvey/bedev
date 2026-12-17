@@ -1,0 +1,192 @@
+//! What of an earlier plan a changed project may keep.
+
+use crate::{Cut, Project, Run};
+
+/// Whether a run of one project and a run of another plan the same path
+/// through the same stock: the same setup, tool and choices, and a cut of
+/// the same kind into a surface that is the same.
+fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
+    if a.setup != b.setup
+        || old.setups[a.setup] != new.setups[b.setup]
+        || old.tools[a.tool] != new.tools[b.tool]
+        || a.how != b.how
+        || a.spindle != b.spindle
+        || a.coolant != b.coolant
+        || old.surfaces[a.cut.surface()] != new.surfaces[b.cut.surface()]
+    {
+        return false;
+    }
+    // The surfaces are the same. What is left is the kind of cut and its
+    // own choices, wherever each project keeps the surface.
+    match (a.cut, b.cut) {
+        (Cut::Face { stepover: sa, .. }, Cut::Face { stepover: sb, .. }) => sa == sb,
+        (
+            Cut::Pocket {
+                stepover: sa,
+                direction: da,
+                ..
+            },
+            Cut::Pocket {
+                stepover: sb,
+                direction: db,
+                ..
+            },
+        ) => sa == sb && da == db,
+        (
+            Cut::Side {
+                direction: da,
+                chord: ca,
+                ..
+            },
+            Cut::Side {
+                direction: db,
+                chord: cb,
+                ..
+            },
+        ) => da == db && ca == cb,
+        _ => false,
+    }
+}
+
+/// How many leading runs of `new` are still what they were in `old`, with
+/// the stock they start from: the runs whose paths, as planned for `old`,
+/// [`Project::plan_from`] may keep for `new`. A run counts while the
+/// blank, its setup, its tool, its surface and every choice it is cut with
+/// are unchanged. The line it stands on may change.
+pub fn kept_runs(old: &Project, new: &Project) -> usize {
+    if old.stock != new.stock {
+        return 0;
+    }
+    old.runs
+        .iter()
+        .zip(&new.runs)
+        .take_while(|(a, b)| run_same(old, a, new, b))
+        .count()
+}
+
+/// How many leading runs of `new` keep what checking them found for
+/// `old`: the findings [`Project::check_from`] may keep. Findings are
+/// measured against the finished part, which every surface shapes, so
+/// none are kept unless all the surfaces are what they were.
+pub fn kept_findings(old: &Project, new: &Project) -> usize {
+    if old.surfaces != new.surfaces {
+        return 0;
+    }
+    kept_runs(old, new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const THREE_RUNS: &str = "units mm
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+frame Skim(origin=0 0 -2, normal=0 0 1, u=1 0 0)
+curve Outer Loop(frame=Skim
+    0 0
+    60 0
+    60 60
+    0 60
+)
+surface Deck Region(loop=Outer)
+frame Floor(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+curve Inner Loop(frame=Floor
+    15 15
+    45 15
+    45 45
+    15 45
+)
+surface Pit Region(loop=Inner)
+curve Edge Loop(frame=Floor
+    14 14
+    46 14
+    46 46
+    14 46
+)
+surface Wall Extrude(loop=Edge, low=0, high=3, side=inside)
+run Face(setup=Top, tool=T1, on=Deck, stepover=6.0,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb,
+           feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T1, walls=Wall, direction=climb,
+         feed=700, plunge=300, lift=5, spindle=3000, coolant=on)
+";
+
+    /// How many runs, and how many runs' findings, are kept when one
+    /// piece of the text is replaced.
+    fn kept(from: &str, to: &str) -> (usize, usize) {
+        assert!(THREE_RUNS.contains(from), "{from}");
+        let old = Project::read(THREE_RUNS).expect("read");
+        let new = Project::read(&THREE_RUNS.replacen(from, to, 1)).expect("read");
+        (kept_runs(&old, &new), kept_findings(&old, &new))
+    }
+
+    #[test]
+    fn runs_above_the_first_change_are_kept_and_the_rest_are_not() {
+        // Nothing changed.
+        assert_eq!(kept("units mm", "units mm"), (3, 3));
+        // The second run's stepover keeps the first run.
+        assert_eq!(kept("stepover=4.0", "stepover=5.0"), (1, 1));
+        // A surface only the second run cuts keeps the first run's path,
+        // and no findings: the finished part is another.
+        assert_eq!(kept("origin=0 0 -5", "origin=0 0 -6"), (1, 0));
+        // The first run's stepover keeps nothing.
+        assert_eq!(kept("stepover=6.0", "stepover=7.0"), (0, 0));
+        // Nor does the stock.
+        assert_eq!(kept("h=20", "h=25"), (0, 0));
+        // Nor a tool the first run uses, wherever it is declared.
+        assert_eq!(kept("dia=10.0", "dia=8.0"), (0, 0));
+        // A comment moves every line and changes no run.
+        assert_eq!(kept("units mm", "# note\nunits mm"), (3, 3));
+    }
+
+    #[test]
+    fn a_pass_round_walls_is_kept_until_it_or_its_walls_change() {
+        assert_eq!(kept("feed=700", "feed=650"), (2, 2));
+        assert_eq!(
+            kept(
+                "direction=climb,\n         feed=700",
+                "direction=conventional,\n         feed=700"
+            ),
+            (2, 2)
+        );
+        assert_eq!(kept("high=3", "high=3.5"), (2, 0));
+        assert_eq!(kept("    46 46\n", "    46 46.5\n"), (2, 0));
+        // A run of another kind in a run's place is another run.
+        let old = Project::read(THREE_RUNS).expect("read");
+        let mut new = old.clone();
+        new.runs.swap(1, 2);
+        assert_eq!(kept_runs(&old, &new), 1);
+        // Walls with the tool outside them and a chord tolerance: only
+        // the tolerance changes.
+        let outside = THREE_RUNS
+            .replace("side=inside", "side=outside")
+            .replace("feed=700", "chord=0.01, feed=700");
+        let old = Project::read(&outside).expect("read");
+        let new = Project::read(&outside.replace("chord=0.01", "chord=0.02")).expect("read");
+        assert_eq!((kept_runs(&old, &new), kept_findings(&old, &new)), (2, 2));
+        assert_eq!(kept_runs(&old, &old), 3);
+    }
+
+    #[test]
+    fn what_is_kept_plans_and_checks_as_the_whole_project_does() {
+        let old = Project::read(THREE_RUNS).expect("read");
+        let planned = old.plan().expect("planned");
+        let found = old.check(&planned, 0.01).expect("checked");
+        let new = Project::read(&THREE_RUNS.replace("feed=700", "feed=650")).expect("read");
+        let whole = new.plan().expect("planned");
+        let runs = kept_runs(&old, &new);
+        let resumed = new.plan_from(planned[..runs].to_vec()).expect("planned");
+        assert_eq!(resumed.len(), whole.len());
+        for (a, b) in resumed.iter().zip(&whole) {
+            assert_eq!(a.path, b.path);
+        }
+        let findings = kept_findings(&old, &new);
+        assert_eq!(
+            new.check_from(&resumed, found[..findings].to_vec(), 0.01),
+            new.check(&whole, 0.01)
+        );
+    }
+}

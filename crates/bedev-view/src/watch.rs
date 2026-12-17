@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use bedev_project::{Cut, PlanError, Planned, Project, ProjectError};
+use bedev_project::{kept_runs, PlanError, Planned, Project, ProjectError};
 use bedev_stock::{Stock, StockError};
 use bedev_verify::VerifyError;
 
@@ -94,47 +94,6 @@ fn stamp(path: &Path) -> Option<Stamp> {
         modified: meta.modified().ok(),
         len: meta.len(),
     })
-}
-
-/// True when `a` in `old` and `b` in `new` plan to the same path on the same
-/// stock and appear under the same stage label.
-fn run_same(old: &Project, a: &bedev_project::Run, new: &Project, b: &bedev_project::Run) -> bool {
-    if a.setup != b.setup
-        || old.setups[a.setup] != new.setups[b.setup]
-        || old.tools[a.tool] != new.tools[b.tool]
-        || a.how != b.how
-        || a.spindle != b.spindle
-        || a.coolant != b.coolant
-    {
-        return false;
-    }
-    match (a.cut, b.cut) {
-        (Cut::Face { on: oa }, Cut::Face { on: ob }) => old.surfaces[oa] == new.surfaces[ob],
-        (
-            Cut::Pocket {
-                floor: oa,
-                direction: da,
-            },
-            Cut::Pocket {
-                floor: ob,
-                direction: db,
-            },
-        ) => da == db && old.surfaces[oa] == new.surfaces[ob],
-        _ => false,
-    }
-}
-
-/// How many leading runs of `new` keep the paths and stock already planned
-/// for `old`.
-fn kept_runs(old: &Project, new: &Project) -> usize {
-    if old.stock != new.stock {
-        return 0;
-    }
-    old.runs
-        .iter()
-        .zip(&new.runs)
-        .take_while(|(a, b)| run_same(old, a, new, b))
-        .count()
 }
 
 /// The last valid project, its planned runs and the view's meshes, held off
@@ -373,35 +332,6 @@ run Face(setup=Top, tool=T1, on=Deck, stepover=6.0,
 run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb,
            feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
-
-    #[test]
-    fn kept_runs_keeps_runs_above_the_first_change_and_drops_affected_ones() {
-        let base = Project::read(TWO_RUNS).unwrap();
-
-        // Changing the second run's stepover keeps the first run.
-        let step = Project::read(&TWO_RUNS.replace("stepover=4.0", "stepover=5.0")).unwrap();
-        assert_eq!(kept_runs(&base, &step), 1);
-
-        // Changing a surface used only by the second run keeps the first run.
-        let floor = Project::read(&TWO_RUNS.replace("origin=0 0 -5", "origin=0 0 -6")).unwrap();
-        assert_eq!(kept_runs(&base, &floor), 1);
-
-        // Changing the first run's stepover drops both.
-        let first = Project::read(&TWO_RUNS.replace("stepover=6.0", "stepover=7.0")).unwrap();
-        assert_eq!(kept_runs(&base, &first), 0);
-
-        // Changing the stock drops all runs.
-        let stock = Project::read(&TWO_RUNS.replace("h=20", "h=25")).unwrap();
-        assert_eq!(kept_runs(&base, &stock), 0);
-
-        // Changing a tool declared after the first run drops the first run too.
-        let tool = Project::read(&TWO_RUNS.replace("dia=10.0", "dia=8.0")).unwrap();
-        assert_eq!(kept_runs(&base, &tool), 0);
-
-        // Adding a comment shifts line numbers without invalidating any run.
-        let comment = Project::read(&format!("# note\n{TWO_RUNS}")).unwrap();
-        assert_eq!(kept_runs(&base, &comment), 2);
-    }
 
     #[test]
     #[ignore = "slow"]
