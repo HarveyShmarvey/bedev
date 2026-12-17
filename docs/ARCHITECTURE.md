@@ -98,20 +98,66 @@ its machine's `.machine` file, which `docs/MACHINE.md` describes.
 
 ## Glossary
 
-Seeded here. The transplant brings over the old glossary, pruned.
+The words the code and these docs use. Keep to them. A new one is the
+owner's to give.
+
+### The part and its text
 
 | Term | Meaning |
 |---|---|
-| Pose | Tool tip point plus tool axis, in a setup frame. |
+| Project | One part and everything said about cutting it: a `.part` file. |
+| Statement | One thing a project's text says, on a line or in a bracket that runs over several. |
+| Blank | The stock before any path. |
+| Stock | The material that remains. It starts as the blank and each path leaves a new one. |
 | Setup | A frame fixed to the part: how it is held for a group of paths. |
-| Contact | Which part of the tool meets the surface: tip, face or flank. |
-| Reposition | A move that does not cut. |
-| Stock to leave | Material deliberately left on a surface for a later path. |
-| Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |
 | Frame | A plane to draw in: a point, the normal a tool stands along, and one direction across. |
 | Loop | A closed curve with straight sides, drawn in a frame. |
+| Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |
 | Region | The flat surface inside a loop. |
+| Floor | A region whose edges are walls: what a pocket is cut down to. |
+| Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. |
+| Finished part | The blank less everything on the tool's side of every surface. Paths are checked against it. |
+
+### Paths
+
+| Term | Meaning |
+|---|---|
 | Run | One path a project asks for, with every choice it is cut with. |
+| Path | The poses a tool goes through for one run, in a setup's frame. |
+| Pose | Tool tip point plus tool axis, in a setup frame. |
+| Step | One pose of a path and the motion that arrives at it. |
+| Cut | A step that moves at a feed and is meant to remove material. |
+| Reposition | A move that does not cut. |
+| Contact | Which part of the tool meets the surface: tip, face or flank. |
+| Stepover | The most that neighbouring passes may lie apart. |
+| Plunge | The feed coming down along the tool axis. |
+| Lift | How far above the stock's top, along the tool axis, the tool travels between cuts. |
+| Climb, conventional | Which way the cutting edge meets the material: entering at full chip and leaving at none, or the reverse. |
+| Stock to leave | Material deliberately left on a surface for a later path. |
+
+### Checking
+
+| Term | Meaning |
+|---|---|
+| Finding | Something a path did that it should not have. |
+| Gouge | Material the finished part keeps, removed. |
+| Tolerance | The depth below which nothing is reported. Stated by the caller. |
+
+### The machine and its program
+
+| Term | Meaning |
+|---|---|
+| Machine | A `.machine` file: joints, their limits, the direction the spindle holds the tool along, and a table of words. |
+| Joint | One thing of a machine that moves: a slide along a line, or a turn about one. It carries the tool or the part. |
+| Work offset | The machine's word for where a setup's origin is. |
+| Program | The G-code written for a project's runs on one machine. |
 | Spindle swap | Putting a different tool in the spindle during a program. |
 | Tool replacement | Retiring a worn tool for a fresh one of the same kind. |
 | Tool substitution | Using a different tool definition for the same job. |
+
+### The window
+
+| Term | Meaning |
+|---|---|
+| Stage | The stock as it is after one run, with that run's path; or the blank. |
+| Pane | One part of the window: the 3D view, or a list or text beside it. |
