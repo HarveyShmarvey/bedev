@@ -1,5 +1,7 @@
 //! What the 3D view can draw: shapes, as the graphics card reads them.
 
+use std::sync::Arc;
+
 /// Floats to a vertex: where it is, then which way its surface looks.
 pub const FLOATS: usize = 6;
 
@@ -14,10 +16,10 @@ pub struct Shape {
     pub indices: Vec<u32>,
 }
 
-/// Every shape a view draws from. The graphics card is given them once, for
-/// as long as the view is handed the same ones.
+/// Every shape a view draws from. Each shape is shared by reference so a
+/// reload sends only the shapes that changed to the graphics card.
 #[derive(Debug, PartialEq)]
-pub struct Shapes(pub Vec<Shape>);
+pub struct Shapes(pub Vec<Arc<Shape>>);
 
 /// A matrix as the graphics card reads it: four columns of four.
 pub type Matrix = [[f32; 4]; 4];

@@ -19,6 +19,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
+use crate::watch::{Source, Update};
 use crate::{glass, Message, Pace, Show, Window, SIZE, STYLE};
 
 /// Why this crate's event loop could not run the window.
@@ -254,7 +255,7 @@ impl Standing {
     }
 }
 
-impl ApplicationHandler for Host {
+impl ApplicationHandler<Update> for Host {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.standing.is_some() {
             return;
@@ -269,6 +270,21 @@ impl ApplicationHandler for Host {
                 event_loop.exit();
             }
         }
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: Update) {
+        let Some(standing) = &mut self.standing else {
+            if let (Update::Part(part), Show::Part(shown, stage)) = (event, &mut self.show) {
+                *stage = (*stage).min(part.stages.len().saturating_sub(1));
+                *shown = part;
+            }
+            return;
+        };
+        match event {
+            Update::Part(part) => standing.window.update(Message::Reloaded(part)),
+            Update::Fault(fault) => standing.window.update(Message::Fault(fault)),
+        }
+        standing.shown.request_redraw();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -312,9 +328,14 @@ impl ApplicationHandler for Host {
     }
 }
 
-/// Opens the window and returns when it is closed.
-pub(crate) fn run(pace: Pace, show: Show) -> Result<(), HostError> {
-    let event_loop = EventLoop::new().map_err(HostError::Loop)?;
+/// Opens the window and returns when it is closed. When `source` is given,
+/// a background thread watches its file and wakes the event loop on changes.
+pub(crate) fn run(pace: Pace, show: Show, source: Option<Source>) -> Result<(), HostError> {
+    let event_loop = EventLoop::<Update>::with_user_event()
+        .build()
+        .map_err(HostError::Loop)?;
+    let proxy = event_loop.create_proxy();
+    let _guard = source.map(|source| source.spawn(move |update| proxy.send_event(update).is_ok()));
     let mut host = Host {
         pace,
         show,

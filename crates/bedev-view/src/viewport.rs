@@ -145,6 +145,12 @@ struct Held {
     lines: bool,
 }
 
+/// The shapes last handed over, each paired with its buffers on the card.
+struct Uploaded {
+    shapes: Arc<Shapes>,
+    entries: Vec<(Arc<Shape>, Held)>,
+}
+
 /// What the view keeps on the graphics card between frames.
 pub struct Kept {
     format: wgpu::TextureFormat,
@@ -155,7 +161,7 @@ pub struct Kept {
     over_layout: wgpu::BindGroupLayout,
     nearest: wgpu::Sampler,
     /// The shapes last handed over, as the card holds them.
-    held: Option<(Arc<Shapes>, Vec<Held>)>,
+    held: Option<Uploaded>,
     /// The uniforms of each shape a frame draws, with the group that binds
     /// them. As many as the fullest frame so far drew.
     uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
@@ -332,41 +338,65 @@ impl shader::Pipeline for Kept {
     }
 }
 
-/// A buffer holding `bytes`, whose length is a whole number of floats.
-fn filled(
+/// A buffer of `byte_len` bytes filled by `write` directly into the mapped
+/// range, without an intermediate copy.
+fn mapped(
     device: &wgpu::Device,
     label: &str,
     usage: wgpu::BufferUsages,
-    bytes: &[u8],
+    byte_len: usize,
+    write: impl FnOnce(&mut [u8]),
 ) -> wgpu::Buffer {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         // A buffer of no size cannot be bound.
-        size: bytes.len().max(4) as u64,
+        size: byte_len.max(4) as u64,
         usage,
         mapped_at_creation: true,
     });
-    buffer.slice(..).get_mapped_range_mut()[..bytes.len()].copy_from_slice(bytes);
+    if byte_len > 0 {
+        let mut range = buffer.slice(..byte_len as u64).get_mapped_range_mut();
+        write(&mut range);
+    }
     buffer.unmap();
     buffer
 }
 
 fn held(device: &wgpu::Device, shape: &Shape) -> Held {
-    let vertices: Vec<u8> = shape
-        .vertices
-        .iter()
-        .flatten()
-        .flat_map(|f| f.to_ne_bytes())
-        .collect();
-    let indices: Vec<u8> = shape.indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
+    let vertex_bytes = shape.vertices.len() * FLOATS * 4;
+    let vertices = mapped(
+        device,
+        "bedev vertices",
+        wgpu::BufferUsages::VERTEX,
+        vertex_bytes,
+        |out| {
+            for (dst, vertex) in out
+                .as_chunks_mut::<{ FLOATS * 4 }>()
+                .0
+                .iter_mut()
+                .zip(&shape.vertices)
+            {
+                for (slot, float) in dst.as_chunks_mut::<4>().0.iter_mut().zip(vertex) {
+                    *slot = float.to_ne_bytes();
+                }
+            }
+        },
+    );
+    let index_bytes = shape.indices.len() * 4;
+    let indices = mapped(
+        device,
+        "bedev indices",
+        wgpu::BufferUsages::INDEX,
+        index_bytes,
+        |out| {
+            for (dst, index) in out.as_chunks_mut::<4>().0.iter_mut().zip(&shape.indices) {
+                *dst = index.to_ne_bytes();
+            }
+        },
+    );
     Held {
-        vertices: filled(
-            device,
-            "bedev vertices",
-            wgpu::BufferUsages::VERTEX,
-            &vertices,
-        ),
-        indices: filled(device, "bedev indices", wgpu::BufferUsages::INDEX, &indices),
+        vertices,
+        indices,
         count: shape.indices.len() as u32,
         lines: shape.lines,
     }
@@ -469,10 +499,21 @@ impl shader::Primitive for Frame {
             kept.pictures = Some(kept.pictures(device, width, height));
         }
 
-        let same = |(shapes, _): &(Arc<Shapes>, Vec<Held>)| Arc::ptr_eq(shapes, &self.shapes);
+        let same = |uploaded: &Uploaded| Arc::ptr_eq(&uploaded.shapes, &self.shapes);
         if !kept.held.as_ref().is_some_and(same) {
-            let on_card = self.shapes.0.iter().map(|s| held(device, s)).collect();
-            kept.held = Some((self.shapes.clone(), on_card));
+            let mut prior = kept.held.take().map_or_else(Vec::new, |u| u.entries);
+            let mut entries = Vec::with_capacity(self.shapes.0.len());
+            for shape in &self.shapes.0 {
+                let entry = match prior.iter().position(|(old, _)| Arc::ptr_eq(old, shape)) {
+                    Some(index) => prior.swap_remove(index),
+                    None => (shape.clone(), held(device, shape)),
+                };
+                entries.push(entry);
+            }
+            kept.held = Some(Uploaded {
+                shapes: self.shapes.clone(),
+                entries,
+            });
         }
         while kept.uniforms.len() < self.drawn.len() {
             let more = kept.uniforms(device);
@@ -507,7 +548,7 @@ impl shader::Primitive for Frame {
         target: &wgpu::TextureView,
         clip: &Rectangle<u32>,
     ) {
-        let (Some(pictures), Some((_, held))) = (&kept.pictures, &kept.held) else {
+        let (Some(pictures), Some(uploaded)) = (&kept.pictures, &kept.held) else {
             return;
         };
         {
@@ -534,7 +575,11 @@ impl shader::Primitive for Frame {
                 occlusion_query_set: None,
             });
             for (drawn, (_, group)) in self.drawn.iter().zip(&kept.uniforms) {
-                let Some(shape) = held.get(drawn.shape).filter(|s| s.count > 0) else {
+                let Some((_, shape)) = uploaded
+                    .entries
+                    .get(drawn.shape)
+                    .filter(|(_, s)| s.count > 0)
+                else {
                     continue;
                 };
                 pass.set_pipeline(if shape.lines {

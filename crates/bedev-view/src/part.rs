@@ -97,25 +97,51 @@ impl Part {
     /// The view of a project whose runs are planned: `blank` is its stock
     /// before any run and `planned` holds one path for each run.
     pub fn of(name: String, project: &Project, blank: &Stock, planned: &[Planned]) -> Part {
+        Self::update(name, project, blank, planned, None, false, 0)
+    }
+
+    /// Like [`Part::of`], reusing the blank and the first `kept_runs` runs'
+    /// shapes from `prior` so unchanged meshes are neither extracted nor
+    /// sent to the graphics card again.
+    pub fn update(
+        name: String,
+        project: &Project,
+        blank: &Stock,
+        planned: &[Planned],
+        prior: Option<&Part>,
+        same_stock: bool,
+        kept_runs: usize,
+    ) -> Part {
         let drawn = |shape, colour| Drawn {
             shape,
             placed: PLACED,
             colour,
         };
-        let mut shapes = vec![surface(blank)];
+        let blank_shape = prior
+            .filter(|_| same_stock)
+            .and_then(|p| p.shapes.0.first().cloned())
+            .unwrap_or_else(|| Arc::new(surface(blank)));
+        let mut shapes = vec![blank_shape];
         let mut stages = vec![Stage {
             label: "blank".to_string(),
             drawn: vec![drawn(0, STOCK)],
         }];
-        for (run, planned) in project.runs.iter().zip(planned) {
+        for (index, (run, planned)) in project.runs.iter().zip(planned).enumerate() {
             let (word, surface_at) = match run.cut {
                 Cut::Face { on } => ("Face", on),
                 Cut::Pocket { floor, .. } => ("Pocket", floor),
             };
             let first = shapes.len();
-            shapes.push(surface(&planned.after));
-            shapes.push(moves(&planned.path, true));
-            shapes.push(moves(&planned.path, false));
+            let reused = prior
+                .filter(|_| index < kept_runs)
+                .and_then(|p| p.shapes.0.get(first..first + 3));
+            if let Some(kept) = reused {
+                shapes.extend(kept.iter().cloned());
+            } else {
+                shapes.push(Arc::new(surface(&planned.after)));
+                shapes.push(Arc::new(moves(&planned.path, true)));
+                shapes.push(Arc::new(moves(&planned.path, false)));
+            }
             stages.push(Stage {
                 label: format!("{word} {}", project.surfaces[surface_at].name),
                 drawn: vec![
