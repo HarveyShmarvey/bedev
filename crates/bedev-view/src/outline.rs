@@ -159,14 +159,17 @@ pub fn strip(at: usize, count: usize, high: f32) -> (f32, f32) {
 const UP: &str = "\u{2191}";
 const DOWN: &str = "\u{2193}";
 
+/// The size of the number of the line a statement begins on.
+const NUMBER: f32 = 11.0;
+
 /// The gap between two rows of the list.
-const GAP: f32 = 6.0;
+pub const GAP: f32 = 2.0;
 
 /// The bar a pane's contents are scrolled by.
 pub fn bar() -> scrollable::Scrollbar {
     scrollable::Scrollbar::new()
-        .width(4)
-        .scroller_width(4)
+        .width(6)
+        .scroller_width(6)
         .spacing(6)
 }
 
@@ -184,7 +187,7 @@ fn mover<'a>(word: &'a str, down: bool, can: bool, palette: Palette) -> Element<
     button(text(word).wrapping(Wrapping::None))
         .on_press_maybe(can.then_some(Message::Edit(Act::Move { down })))
         .padding([4, 8])
-        .style(move |_, status| palette.mover(can, status))
+        .style(move |_, status| palette.small(can, status))
         .into()
 }
 
@@ -203,8 +206,20 @@ pub fn view<'a>(
         .count();
     let mut rows = column![].spacing(GAP);
     for (at, entry) in entries.iter().enumerate() {
+        let is_chosen = chosen == Some(at);
+        // What stands beside a statement's name is quiet, but on the
+        // chosen row, where everything is read.
+        let beside = if is_chosen {
+            palette.text
+        } else {
+            palette.quiet
+        };
         // A row keeps to one line, and a pane too narrow for it cuts it off.
-        let mut line = row![text(word(entry.placed.line)).wrapping(Wrapping::None)].spacing(8);
+        let mut line = row![text(word(entry.placed.line))
+            .color(beside)
+            .wrapping(Wrapping::None)]
+        .spacing(8)
+        .align_y(iced::Center);
         if let Some(label) = &entry.label {
             line = line.push(text(label.as_str()).wrapping(Wrapping::None));
         }
@@ -216,8 +231,12 @@ pub fn view<'a>(
                     .wrapping(Wrapping::None),
             );
         }
-        line = line.push(text(entry.placed.first).wrapping(Wrapping::None));
-        let is_chosen = chosen == Some(at);
+        line = line.push(
+            text(entry.placed.first)
+                .size(NUMBER)
+                .color(beside)
+                .wrapping(Wrapping::None),
+        );
         let chooses = button(line)
             .on_press(Message::Choose(at))
             .padding([4, 10])
@@ -309,11 +328,11 @@ mod tests {
 
     #[test]
     fn rows_stand_one_under_another_with_gaps_between() {
-        // Three rows of 30 with two gaps of 6.
+        // Three rows of 30 with two gaps between them.
         let high = 3.0 * 30.0 + 2.0 * GAP;
         assert_eq!(strip(0, 3, high), (0.0, 30.0));
-        assert_eq!(strip(1, 3, high), (36.0, 66.0));
-        assert_eq!(strip(2, 3, high), (72.0, 102.0));
+        assert_eq!(strip(1, 3, high), (30.0 + GAP, 60.0 + GAP));
+        assert_eq!(strip(2, 3, high), (60.0 + 2.0 * GAP, 90.0 + 2.0 * GAP));
     }
 
     #[test]

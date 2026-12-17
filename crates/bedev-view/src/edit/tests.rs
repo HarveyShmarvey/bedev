@@ -7,6 +7,7 @@ use super::*;
 use crate::lines::Numbered;
 use crate::part::{Part, Stage};
 use crate::program::NoProgram;
+use crate::remembered::Remembered;
 use crate::scene::Shapes;
 use crate::watch::LoadError;
 use crate::{write, Show};
@@ -88,7 +89,7 @@ impl Bench {
         Self {
             dir,
             path,
-            window: Window::new(Show::Part(part_of(text))),
+            window: Window::new(Show::Part(part_of(text)), Remembered::default()),
         }
     }
 

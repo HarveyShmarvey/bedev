@@ -62,7 +62,12 @@ impl Numbered {
 const LETTERS: f32 = 13.0;
 const LINE: f32 = 18.0;
 
-/// The room between a line's number and its text.
+/// How wide the line down the left of the lit lines is.
+const MARK: f32 = 2.0;
+
+/// The room before a line's number, which the lit lines' mark stands in,
+/// and between the number and the line's text.
+const BEFORE_NUMBER: f32 = 6.0;
 const AFTER_NUMBER: f32 = 12.0;
 
 /// How many lines stay in sight above lines that are scrolled to.
@@ -149,7 +154,8 @@ where
             let one = written("0", f32::INFINITY, text::Alignment::Left);
             Renderer::Paragraph::with_text(one).min_width()
         });
-        let wide = self.numbers(letter) + AFTER_NUMBER + self.text.widest as f32 * letter;
+        let wide =
+            BEFORE_NUMBER + self.numbers(letter) + AFTER_NUMBER + self.text.widest as f32 * letter;
         layout::Node::new(Size::new(
             wide + UNDER_BARS,
             self.text.len() as f32 * LINE + UNDER_BARS,
@@ -197,6 +203,19 @@ where
                     },
                     self.palette.lit,
                 );
+                // And a line down their left says where they begin and end.
+                renderer.fill_quad(
+                    Quad {
+                        bounds: Rectangle {
+                            x: viewport.x,
+                            y: from,
+                            width: MARK,
+                            height: to - from,
+                        },
+                        ..Quad::default()
+                    },
+                    self.palette.accent,
+                );
             }
         }
         let numbers = self.numbers(letter);
@@ -209,14 +228,14 @@ where
             let y = bounds.y + at as f32 * LINE;
             renderer.fill_text(
                 written((at + 1).to_string(), numbers, text::Alignment::Right),
-                Point::new(bounds.x + numbers, y),
+                Point::new(bounds.x + BEFORE_NUMBER + numbers, y),
                 self.palette.quiet,
                 seen,
             );
             if !line.is_empty() {
                 renderer.fill_text(
                     written(line.to_string(), bounds.width, text::Alignment::Left),
-                    Point::new(bounds.x + numbers + AFTER_NUMBER, y),
+                    Point::new(bounds.x + BEFORE_NUMBER + numbers + AFTER_NUMBER, y),
                     self.palette.text,
                     seen,
                 );

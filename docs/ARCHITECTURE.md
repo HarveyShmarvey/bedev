@@ -61,6 +61,7 @@ to one side: it may depend on any core crate and nothing depends on it.
 ## The window
 
 `bedev-view` is the window and `cargo bedev ui [file.part]` opens it.
+`--fresh` opens it as it first looked, whatever is remembered.
 
 - **The event loop is ours.** `host.rs` makes the window and its graphics
   surface and hands Iced each frame to lay the widgets out and draw them.
@@ -73,7 +74,21 @@ to one side: it may depend on any core crate and nothing depends on it.
   holds them in Iced's `pane_grid`, the 3D view among them, so each can be
   moved and resized. A new kind of pane is one more kind and one function
   that draws it. The kinds are the outline, the properties of the chosen
-  statement, the 3D view, the project's text and its program.
+  statement, the 3D view, the project's text, its program, and the look.
+- **Panes merge into tabs.** Each place in the grid holds tabs, one to a
+  kind of pane, of which the one in front shows. A pane dropped on the
+  middle of another is merged into it, a tab pressed comes to the front,
+  and `split out` at a pane's top makes the tab in front a pane of its own
+  again. A pane's top is dragged by what of it is not a tab.
+- **The look is the user's.** `look.rs` holds which theme the window has,
+  which clouds, and the colours the user gave of their own, and the look
+  pane changes each. None of it is the project's.
+- **What is looked at is remembered.** `remembered.rs` writes the look and
+  how the panes of a window on a project are arranged to a small text,
+  `bedev/window.txt` among the user's settings or the file `BEDEV_WINDOW`
+  names, off the thread that draws, whenever one of them changes. A window
+  opens as that text says. A text that does not read is taken to say
+  nothing, and is left as it is until something changes.
 - **One statement is chosen.** `Window` holds which statement of the
   project is chosen, and every pane shows that one: the outline its row,
   the properties what it says, the text its lines, and for a run the
@@ -112,11 +127,22 @@ to one side: it may depend on any core crate and nothing depends on it.
   pane.
 - **Colours are one palette.** `palette.rs` holds every colour the window
   draws, widgets and 3D view alike, as one value on `Window`. A shape says
-  what it is, not what colour it has.
+  what it is, not what colour it has. Each colour has a role, which is the
+  word it goes by.
+- **A palette is made from a theme.** `theme.rs` holds the themes, each a
+  few colours as an editor's theme names them, and `Palette::of` gives
+  every role its colour from one, so the whole window changes together.
+  A colour of the user's own then stands in the place of its role's.
+- **Clouds are behind the panes.** `clouds.rs` draws them under every
+  widget with one triangle that covers the window, each pixel worked out
+  on the graphics card from the theme's colours and the time, so they cost
+  the processor nothing. Where they are thin the glass shows through.
 - **The 3D view is one shader widget.** It draws shapes (`scene.rs`):
   triangles lit by their normals, or lines. Shapes are handed to the
   graphics card once and a frame says which of them it shows, where, and
-  from what eye. `part.rs` makes a project's shapes from what
+  from what eye. A line is drawn as a strip that faces the eye, as many
+  pixels wide as the frame says, so what is chosen and what cuts is drawn
+  wider than the rest. `part.rs` makes a project's shapes from what
   `bedev-project` planned.
 - **The drawing is shown with the stock.** `drawing.rs` makes shapes of
   the project's frames, curves and surfaces, as `Project::frames`,

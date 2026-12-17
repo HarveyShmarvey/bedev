@@ -1,18 +1,22 @@
 //! The window. Holds no state of its own. Nothing in the core may depend on it.
 
+mod clouds;
 mod drawing;
 mod edit;
 mod glass;
 mod host;
 mod lines;
+mod look;
 mod outline;
 mod palette;
 mod panes;
 mod part;
 mod program;
 mod properties;
+mod remembered;
 mod scene;
 mod solid;
+mod theme;
 mod viewport;
 mod watch;
 mod write;
@@ -26,12 +30,17 @@ use bedev_stock::StockError;
 use bedev_verify::VerifyError;
 use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, pane_grid, row, shader, space, text};
-use iced::{Element, Fill};
+use iced::widget::{
+    button, column, container, pane_grid, row, scrollable, shader, space, stack, text,
+};
+use iced::{Center, Element, Fill, Font};
 
+use clouds::Clouds;
+use look::Look;
 use palette::Palette;
-use panes::Kind;
+use panes::{Arrangement, Kind, Tabs};
 use part::Part;
+use remembered::Remembered;
 use scene::Shapes;
 use watch::{LoadError, Source, Unplanned};
 
@@ -98,9 +107,19 @@ struct Window {
     unrevealed: bool,
     /// True when the 3D view shows the part's drawing with the stock.
     drawing: bool,
-    /// Where each pane stands.
-    panes: pane_grid::State<Kind>,
+    /// Where each pane stands, and the tabs of each.
+    panes: pane_grid::State<Tabs>,
+    /// How the panes of a window on a project were last arranged, while
+    /// this window is on none.
+    arranged: Option<Arrangement>,
+    /// How the window looks, and every colour that gives it.
+    look: Look,
     palette: Palette,
+    /// The colour of a role half typed in the look pane.
+    typing: Option<look::Typing>,
+    /// True when what the window remembers has changed since it was last
+    /// taken to be written.
+    changed: bool,
     /// Why the latest save of the file could not be read or planned, if so.
     fault: Option<Arc<LoadError>>,
     opened: Instant,
@@ -129,6 +148,12 @@ enum Message {
     ProgramLine(usize),
     /// Show the part's drawing in the 3D view, or hide it.
     Drawing(bool),
+    /// Bring this tab of a pane to the front.
+    Tab(pane_grid::Pane, usize),
+    /// Split the tab in front of a pane out into a pane of its own.
+    SplitOut(pane_grid::Pane),
+    /// Change how the window looks.
+    Look(look::Act),
     /// A pane was picked up, or put down somewhere.
     Dragged(pane_grid::DragEvent),
     /// A divider between panes was moved.
@@ -144,10 +169,19 @@ enum Message {
 }
 
 impl Window {
-    /// A window on `show`. A project opens with its last run chosen, and
-    /// so with the stock as every run has left it.
-    fn new(show: Show) -> Self {
+    /// A window on `show`, looking as it is remembered to. A project
+    /// opens with its last run chosen, and so with the stock as every run
+    /// has left it.
+    fn new(show: Show, remembered: Remembered) -> Self {
         let now = Instant::now();
+        let project = matches!(show, Show::Part(_));
+        // The panes of a window on no project stand as they first do, for
+        // most have nothing to show.
+        let arrangement = remembered
+            .arrangement
+            .clone()
+            .filter(|_| project)
+            .unwrap_or_else(|| Arrangement::first(project));
         let (stage, chosen) = match &show {
             Show::Solids(_) => (0, None),
             Show::Part(part) => {
@@ -160,10 +194,14 @@ impl Window {
             stage,
             chosen,
             unrevealed: true,
-            drawing: true,
-            panes: panes::first(matches!(show, Show::Part(_))),
+            drawing: remembered.drawing,
+            panes: arrangement.state(),
+            arranged: remembered.arrangement.filter(|_| !project),
             show,
-            palette: Palette::default(),
+            palette: remembered.look.palette(),
+            look: remembered.look,
+            typing: None,
+            changed: false,
             fault: None,
             opened: now,
             last: now,
@@ -182,6 +220,24 @@ impl Window {
             Show::Part(part) => Some(part),
             Show::Solids(_) => None,
         }
+    }
+
+    /// What the window remembers of how it is looked at.
+    fn remembered(&self) -> Remembered {
+        Remembered {
+            look: self.look.clone(),
+            drawing: self.drawing,
+            arrangement: match &self.show {
+                Show::Part(_) => Arrangement::of(&self.panes),
+                Show::Solids(_) => self.arranged.clone(),
+            },
+        }
+    }
+
+    /// The text that remembers the window, when what it remembers has
+    /// changed since this was last asked.
+    pub(crate) fn take_remembered(&mut self) -> Option<String> {
+        std::mem::take(&mut self.changed).then(|| remembered::write(&self.remembered()))
     }
 
     /// The chosen statement, as the outline lists it.
@@ -268,15 +324,48 @@ impl Window {
                     self.choose(statement);
                 }
             }
-            Message::Drawing(shown) => self.drawing = shown,
+            Message::Drawing(shown) => {
+                self.drawing = shown;
+                self.changed = true;
+            }
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
-                self.panes.drop(pane, target);
+                match target {
+                    // A pane put down on the middle of another is merged
+                    // into it, and on its edge stands beside it.
+                    pane_grid::Target::Pane(onto, pane_grid::Region::Center) => {
+                        panes::merge(&mut self.panes, pane, onto);
+                    }
+                    _ => self.panes.drop(pane, target),
+                }
                 // A pane put down elsewhere is scrolled to its top again.
                 self.unrevealed = true;
+                self.changed = true;
             }
             Message::Dragged(_) => {}
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
                 self.panes.resize(split, ratio);
+                self.changed = true;
+            }
+            Message::Tab(pane, tab) => {
+                if panes::show(&mut self.panes, pane, tab) {
+                    // A pane that comes to the front is scrolled to its top.
+                    self.unrevealed = true;
+                    self.changed = true;
+                }
+            }
+            Message::SplitOut(pane) => {
+                if panes::split_out(&mut self.panes, pane).is_some() {
+                    self.unrevealed = true;
+                    self.changed = true;
+                }
+            }
+            Message::Look(act) => {
+                let before = self.look.clone();
+                self.typing = self.look.act(act);
+                if self.look != before {
+                    self.palette = self.look.palette();
+                    self.changed = true;
+                }
             }
             Message::Reloaded(part) => {
                 println!("reloaded: {}", part.name);
@@ -320,9 +409,42 @@ impl Window {
         }
     }
 
-    /// The outline pane: the project's file and statements, then any fault
-    /// in the file, then how the window itself is doing.
+    /// What says a fault, or why a change was refused.
+    fn said(&self, what: String) -> Element<'_, Message> {
+        let palette = self.palette;
+        container(text(what).wrapping(Wrapping::WordOrGlyph))
+            .padding([6, 10])
+            .width(Fill)
+            .style(move |_| palette.faulted())
+            .into()
+    }
+
+    /// The outline pane: the project's statements, then any fault in the
+    /// file and why the last change was refused.
     fn outline(&self) -> Element<'_, Message> {
+        let mut lines = column![].spacing(8);
+        lines = match &self.show {
+            Show::Part(_) => lines.push(outline::view(
+                scrolled(Kind::Outline),
+                self.entries(),
+                self.chosen,
+                self.palette,
+            )),
+            Show::Solids(_) => lines.push(no_project(self.palette)),
+        };
+        if let Some(fault) = &self.fault {
+            lines = lines.push(self.said(fault.to_string()));
+        }
+        if let Some(said) = &self.edits.said {
+            lines = lines.push(self.said(said.clone()));
+        }
+        lines.into()
+    }
+
+    /// The strip along the window's bottom: the project's file, a mark
+    /// when it has a fault, and how the window itself is doing.
+    fn status(&self) -> Element<'_, Message> {
+        let palette = self.palette;
         let frames = match self.counted {
             Some(second) => format!(
                 "{} frames a second, the longest wait {:.1} ms",
@@ -334,37 +456,30 @@ impl Window {
             Some(glass) => glass.to_string(),
             None => "asking for the glass".to_string(),
         };
-        let mut lines = column![].spacing(6);
-        match &self.show {
-            Show::Part(part) => {
-                lines = lines
-                    .push(text(part.name.as_str()).wrapping(Wrapping::WordOrGlyph))
-                    .push(outline::view(
-                        scrolled(Kind::Outline),
-                        self.entries(),
-                        self.chosen,
-                        self.palette,
-                    ));
-            }
-            Show::Solids(_) => lines = lines.push(space::vertical()),
+        let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
+        // The file goes by its own name here, without the folders it is in.
+        let name = match &self.show {
+            Show::Part(part) => Path::new(&part.name).file_name().map_or_else(
+                || part.name.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+            Show::Solids(_) => "no project".to_string(),
+        };
+        let mut strip = row![small(name).font(Font::MONOSPACE).color(palette.text)]
+            .spacing(14)
+            .align_y(Center);
+        if self.fault.is_some() {
+            strip = strip.push(dot(palette.fault, true, palette));
         }
-        if let Some(fault) = &self.fault {
-            lines = lines.push(
-                text(fault.to_string())
-                    .color(self.palette.fault)
-                    .wrapping(Wrapping::WordOrGlyph),
-            );
-        }
-        if let Some(said) = &self.edits.said {
-            lines = lines.push(
-                text(said.as_str())
-                    .color(self.palette.fault)
-                    .wrapping(Wrapping::WordOrGlyph),
-            );
-        }
-        lines
-            .push(text(frames).size(STATUS))
-            .push(text(glass).size(STATUS))
+        strip = strip
+            .push(space::horizontal())
+            .push(small(frames))
+            .push(small(glass));
+        container(strip)
+            .padding([4, 12])
+            .width(Fill)
+            .clip(true)
+            .style(move |_| palette.status())
             .into()
     }
 
@@ -374,6 +489,11 @@ impl Window {
             Some(_) => properties::view(self.entry(), self.edits.editing.as_ref(), self.palette),
             None => no_project(self.palette),
         }
+    }
+
+    /// The look pane: how the window looks, to change.
+    fn look(&self) -> Element<'_, Message> {
+        look::view(&self.look, self.typing.as_ref(), self.palette)
     }
 
     /// The text pane: the project's text as it was read, the chosen
@@ -446,65 +566,169 @@ impl Window {
         }
     }
 
-    /// One pane of a kind: its word at the top, which it is dragged by,
-    /// and its contents under it.
-    fn pane(&self, kind: Kind) -> pane_grid::Content<'_, Message> {
+    /// The tabs at a pane's top, one to each kind of pane merged into it.
+    /// One is pressed to bring its pane to the front. Among several, the
+    /// one in front has a line under it.
+    fn tabs(&self, pane: pane_grid::Pane, tabs: &Tabs) -> Element<'_, Message> {
         let palette = self.palette;
-        let mut title = row![text(kind.word()).wrapping(Wrapping::None)].spacing(12);
-        let (body, on_glass) = match kind {
-            Kind::Outline => (self.outline(), true),
-            Kind::Properties => (self.properties(), true),
-            Kind::Text => (self.text(), true),
-            Kind::Program => (self.program(), true),
-            Kind::View => {
-                // The view says which stage it shows, since the statement
-                // chosen in the outline need not be the one that set it.
-                if let Show::Part(part) = &self.show {
-                    if let Some(stage) = part.stages.get(self.stage) {
-                        title = title.push(text(stage.label.as_str()).wrapping(Wrapping::None));
-                    }
-                }
-                (self.view_3d(), false)
+        let several = tabs.kinds.len() > 1;
+        let mut strip = row![].spacing(2);
+        for (at, kind) in tabs.kinds.iter().enumerate() {
+            let front = *kind == tabs.shown();
+            let word = text(kind.word().to_uppercase())
+                .size(TAB)
+                .font(STRONG)
+                .wrapping(Wrapping::None);
+            // The line lies along the bottom of the tab, as wide as its word.
+            let line = container(
+                container(space::horizontal().height(2))
+                    .style(move |_| palette.under_tab(front && several)),
+            )
+            .padding([0, 8])
+            .height(Fill)
+            .align_y(iced::Bottom);
+            strip = strip.push(stack![
+                button(word)
+                    .on_press(Message::Tab(pane, at))
+                    .padding([6, 8])
+                    .style(move |_, status| palette.tab(front, status)),
+                line,
+            ]);
+        }
+        // A pane too narrow for its tabs shows as many as it has room
+        // for, and the rest are scrolled to.
+        let unseen = scrollable::Scrollbar::new().width(0).scroller_width(0);
+        scrollable(strip)
+            .direction(scrollable::Direction::Horizontal(unseen))
+            .into()
+    }
+
+    /// What stands at the right of a pane's top: for the 3D view the stage
+    /// it shows and whether it shows the drawing, and for a pane with
+    /// several tabs what splits the one in front out.
+    fn controls(&self, pane: pane_grid::Pane, tabs: &Tabs) -> Element<'_, Message> {
+        let palette = self.palette;
+        let mut controls = row![].spacing(8).align_y(Center);
+        if let (Kind::View, Show::Part(part)) = (tabs.shown(), &self.show) {
+            // The view says which stage it shows, since the statement
+            // chosen in the outline need not be the one that set it.
+            if let Some(stage) = part.stages.get(self.stage) {
+                controls = controls.push(
+                    text(stage.label.as_str())
+                        .size(STATUS)
+                        .color(palette.quiet)
+                        .wrapping(Wrapping::None),
+                );
             }
-        };
-        let mut bar = pane_grid::TitleBar::new(title).padding([8, 14]);
-        if kind == Kind::View && self.part().is_some() {
-            // The drawing is shown or hidden from the view's own top.
             let shown = self.drawing;
-            let toggle: Element<'_, Message> =
-                button(text("drawing").size(STATUS).wrapping(Wrapping::None))
+            let word = row![
+                dot(palette.accent, shown, palette),
+                text("drawing").size(STATUS).wrapping(Wrapping::None)
+            ]
+            .spacing(6)
+            .align_y(Center);
+            controls = controls.push(
+                button(word)
                     .on_press(Message::Drawing(!shown))
                     .padding([2, 8])
-                    .style(move |_, status| palette.row(shown, status))
-                    .into();
-            bar = bar.controls(toggle).always_show_controls();
+                    .style(move |_, status| palette.switch(shown, status)),
+            );
         }
-        if on_glass {
-            pane_grid::Content::new(container(body).padding(iced::Padding {
-                top: 0.0,
-                right: 14.0,
-                bottom: 14.0,
-                left: 14.0,
-            }))
-            .title_bar(bar)
-            .style(move |_| palette.glass())
-        } else {
+        if tabs.kinds.len() > 1 {
+            controls = controls.push(
+                button(text("split out").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::SplitOut(pane))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.small(true, status)),
+            );
+        }
+        controls.into()
+    }
+
+    /// One pane of the grid: its tabs at the top, which it is dragged by
+    /// the rest of, and under them the contents of the kind in front.
+    fn pane(&self, pane: pane_grid::Pane, tabs: &Tabs) -> pane_grid::Content<'_, Message> {
+        let palette = self.palette;
+        let kind = tabs.shown();
+        let body = match kind {
+            Kind::Outline => self.outline(),
+            Kind::Properties => self.properties(),
+            Kind::Text => self.text(),
+            Kind::Program => self.program(),
+            Kind::Look => self.look(),
+            Kind::View => self.view_3d(),
+        };
+        // A pane too narrow for both keeps its tabs and not what stands
+        // at their right.
+        let bar = pane_grid::TitleBar::new(self.tabs(pane, tabs))
+            .controls(pane_grid::Controls::dynamic(
+                self.controls(pane, tabs),
+                space::horizontal().width(0),
+            ))
+            .always_show_controls()
+            .padding([3, 6]);
+        if kind == Kind::View {
             // Nothing stands between the 3D view and the glass but its
             // top, which is what the pane is dragged by.
             pane_grid::Content::new(body).title_bar(bar.style(move |_| palette.glass()))
+        } else {
+            pane_grid::Content::new(container(body).padding(iced::Padding {
+                top: 4.0,
+                right: INSIDE,
+                bottom: INSIDE,
+                left: INSIDE,
+            }))
+            .title_bar(bar)
+            .style(move |_| palette.glass())
         }
+    }
+
+    /// The clouds behind the panes, if there are any.
+    fn clouds(&self) -> Option<Element<'_, Message>> {
+        if self.look.clouds == Clouds::None {
+            return None;
+        }
+        let drifted = if self.look.drifting {
+            self.last.duration_since(self.opened).as_secs_f32()
+        } else {
+            0.0
+        };
+        let sky = clouds::Sky {
+            clouds: self.look.clouds,
+            seconds: drifted,
+            colours: self.palette.clouds.map(palette::floats),
+            most: if self.look.theme().dark { 0.26 } else { 0.30 },
+        };
+        Some(shader(sky).width(Fill).height(Fill).into())
     }
 
     fn view(&self) -> Element<'_, Message> {
         let palette = self.palette;
-        let grid = pane_grid(&self.panes, |_, kind, _| self.pane(*kind))
+        let grid = pane_grid(&self.panes, |pane, tabs, _| self.pane(pane, tabs))
             .spacing(GAP)
             .min_size(SMALLEST)
             .on_drag(Message::Dragged)
             .on_resize(GAP, Message::Resized)
             .style(move |_| palette.grid());
-        container(grid).padding(GAP).into()
+        let over = container(column![grid, self.status()].spacing(GAP)).padding(GAP);
+        match self.clouds() {
+            Some(clouds) => stack![clouds, over].into(),
+            None => over.into(),
+        }
     }
+}
+
+/// A small round mark: filled when `on`, and a ring otherwise.
+fn dot<'a>(colour: iced::Color, on: bool, palette: Palette) -> Element<'a, Message> {
+    container(iced::widget::Space::new().width(7).height(7))
+        .style(move |_| container::Style {
+            background: on.then_some(colour.into()),
+            border: iced::border::rounded(4)
+                .color(if on { colour } else { palette.quiet })
+                .width(1),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// What a pane that shows something of a project says when there is none.
@@ -518,11 +742,26 @@ fn scrolled(kind: Kind) -> Id {
     Id::new(kind.word())
 }
 
-/// The size of the lines that say how the window itself is doing.
-const STATUS: f32 = 12.0;
+/// The size of the words the window's own text is written in, when
+/// nothing says otherwise.
+pub(crate) const WORDS: f32 = 13.0;
+
+/// The size of the lines that say how the window itself is doing, and of
+/// what stands at the right of a pane's top.
+const STATUS: f32 = 11.0;
+
+/// The size of a tab's word, and the letters it is written in.
+const TAB: f32 = 11.0;
+pub(crate) const STRONG: Font = Font {
+    weight: iced::font::Weight::Semibold,
+    ..Font::DEFAULT
+};
 
 /// The width of the gap between two panes, and round them all.
-const GAP: f32 = 10.0;
+const GAP: f32 = 8.0;
+
+/// How far a pane's contents stand inside it.
+const INSIDE: f32 = 10.0;
 
 /// The least width and height a pane is resized to.
 const SMALLEST: f32 = 120.0;
@@ -541,7 +780,10 @@ const SIZE: (f32, f32) = (1100.0, 720.0);
 /// Opens the window and returns when it is closed. With a project's file
 /// the window shows its outline, stock and paths, the last run's first, and
 /// follows saves to that file; with none it shows two solids turning.
-pub fn run(pace: Pace, project: Option<&Path>) -> Result<(), ViewError> {
+///
+/// The window looks as it is remembered to and its panes stand where they
+/// were left, unless `fresh`, when it opens as it first did.
+pub fn run(pace: Pace, project: Option<&Path>, fresh: bool) -> Result<(), ViewError> {
     let (show, source) = match project {
         Some(path) => {
             let source = Source::open(path)?;
@@ -552,7 +794,13 @@ pub fn run(pace: Pace, project: Option<&Path>) -> Result<(), ViewError> {
             None,
         ),
     };
-    host::run(pace, show, source).map_err(ViewError::Host)
+    let place = remembered::place();
+    let remembered = match &place {
+        Some(file) if !fresh => remembered::load(file),
+        _ => Remembered::default(),
+    };
+    let saver = place.map(remembered::Saver::spawn);
+    host::run(pace, show, source, remembered, saver).map_err(ViewError::Host)
 }
 
 #[cfg(test)]
@@ -621,6 +869,10 @@ mod tests {
         })
     }
 
+    fn opened(show: Show) -> Window {
+        Window::new(show, Remembered::default())
+    }
+
     fn shown(window: &Window) -> &Arc<Part> {
         match &window.show {
             Show::Part(part) => part,
@@ -630,16 +882,16 @@ mod tests {
 
     #[test]
     fn a_project_opens_on_its_last_run() {
-        let window = Window::new(Show::Part(fake_part("a.part", 2)));
+        let window = opened(Show::Part(fake_part("a.part", 2)));
         assert_eq!((window.stage, window.chosen), (2, Some(3)));
 
-        let none = Window::new(Show::Part(fake_part("a.part", 0)));
+        let none = opened(Show::Part(fake_part("a.part", 0)));
         assert_eq!((none.stage, none.chosen), (0, None));
     }
 
     #[test]
     fn choosing_a_run_shows_its_stage_and_the_stock_shows_the_blank() {
-        let mut window = Window::new(Show::Part(fake_part("a.part", 2)));
+        let mut window = opened(Show::Part(fake_part("a.part", 2)));
 
         window.update(Message::Choose(2));
         assert_eq!((window.stage, window.chosen), (1, Some(2)));
@@ -653,7 +905,7 @@ mod tests {
 
     #[test]
     fn choosing_anything_else_leaves_the_stage() {
-        let mut window = Window::new(Show::Part(fake_part("a.part", 2)));
+        let mut window = opened(Show::Part(fake_part("a.part", 2)));
         window.update(Message::Choose(2));
 
         window.update(Message::Choose(1));
@@ -666,14 +918,14 @@ mod tests {
 
     #[test]
     fn with_no_project_nothing_is_chosen() {
-        let mut window = Window::new(Show::Solids(Arc::new(Shapes(Vec::new()))));
+        let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
         window.update(Message::Choose(0));
         assert_eq!((window.stage, window.chosen), (0, None));
     }
 
     #[test]
     fn the_drawing_is_shown_until_it_is_hidden_and_hiding_it_chooses_nothing() {
-        let mut window = Window::new(Show::Part(fake_part("a.part", 2)));
+        let mut window = opened(Show::Part(fake_part("a.part", 2)));
         assert!(window.drawing);
         window.update(Message::Drawing(false));
         assert!(!window.drawing);
@@ -685,7 +937,7 @@ mod tests {
     #[test]
     fn reload_keeps_stage_clamps_when_fewer_and_clears_fault() {
         let initial = fake_part("a.part", 2);
-        let mut window = Window::new(Show::Part(initial.clone()));
+        let mut window = opened(Show::Part(initial.clone()));
         window.update(Message::Choose(2));
 
         // A fault records the message and leaves the shown part untouched.
@@ -716,7 +968,7 @@ mod tests {
 
     #[test]
     fn reload_keeps_the_chosen_statement_where_it_now_stands() {
-        let mut window = Window::new(Show::Part(fake_part("a.part", 2)));
+        let mut window = opened(Show::Part(fake_part("a.part", 2)));
         window.update(Message::Choose(1));
 
         // A statement written above the tool moves it down the outline.
@@ -763,7 +1015,7 @@ mod tests {
 
     #[test]
     fn pressing_a_line_of_the_text_chooses_the_statement_standing_on_it() {
-        let mut window = Window::new(Show::Part(fake_part("a.part", 2)));
+        let mut window = opened(Show::Part(fake_part("a.part", 2)));
         assert_eq!(window.lit_text(), Some((7, 8)));
 
         // Either line of the first run chooses it and shows its stage.
@@ -792,7 +1044,7 @@ mod tests {
 
     #[test]
     fn pressing_a_line_of_the_program_chooses_the_run_that_wrote_it() {
-        let mut window = Window::new(Show::Part(programmed("a.part", 2)));
+        let mut window = opened(Show::Part(programmed("a.part", 2)));
         assert_eq!(window.lit_program(), Some((13, 22)));
 
         // The first and last lines a run wrote choose it.
@@ -821,12 +1073,12 @@ mod tests {
 
     #[test]
     fn a_part_with_no_program_lights_and_chooses_nothing_by_it() {
-        let mut window = Window::new(Show::Part(fake_part("a.part", 2)));
+        let mut window = opened(Show::Part(fake_part("a.part", 2)));
         assert_eq!(window.lit_program(), None);
         window.update(Message::ProgramLine(5));
         assert_eq!((window.stage, window.chosen), (2, Some(3)));
 
-        let mut none = Window::new(Show::Solids(Arc::new(Shapes(Vec::new()))));
+        let mut none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
         none.update(Message::Line(1));
         none.update(Message::ProgramLine(1));
         assert_eq!((none.stage, none.chosen), (0, None));
@@ -835,7 +1087,7 @@ mod tests {
 
     #[test]
     fn the_chosen_lines_are_brought_into_sight_once_after_each_choice() {
-        let mut window = Window::new(Show::Part(programmed("a.part", 2)));
+        let mut window = opened(Show::Part(programmed("a.part", 2)));
         // A window opens with its last run to show in the outline and in
         // both texts.
         assert_eq!(window.operations().len(), 3);
@@ -857,7 +1109,10 @@ mod tests {
         let panes: Vec<_> = window.panes.iter().map(|(pane, _)| *pane).collect();
         window.update(Message::Dragged(pane_grid::DragEvent::Dropped {
             pane: panes[0],
-            target: pane_grid::Target::Pane(panes[1], pane_grid::Region::Center),
+            target: pane_grid::Target::Pane(
+                panes[1],
+                pane_grid::Region::Edge(pane_grid::Edge::Top),
+            ),
         }));
         assert_eq!(window.operations().len(), 3);
 
@@ -869,7 +1124,7 @@ mod tests {
 
     #[test]
     fn reload_keeps_the_chosen_run_and_lights_where_it_now_stands() {
-        let mut window = Window::new(Show::Part(programmed("a.part", 2)));
+        let mut window = opened(Show::Part(programmed("a.part", 2)));
         window.update(Message::ProgramLine(5));
         assert_eq!((window.stage, window.chosen), (1, Some(2)));
 
@@ -892,26 +1147,142 @@ mod tests {
         assert_eq!(window.lit_program(), Some((7, 16)));
     }
 
+    /// Every kind of pane a window holds, in the order of their words.
+    fn kinds(window: &Window) -> Vec<Kind> {
+        let tabs = window.panes.iter().flat_map(|(_, tabs)| tabs.kinds.clone());
+        let mut kinds: Vec<Kind> = tabs.collect();
+        kinds.sort_by_key(|kind| kind.word());
+        kinds
+    }
+
     #[test]
     fn a_window_opens_the_panes_that_have_something_to_show() {
-        let kinds = |window: &Window| {
-            let mut kinds: Vec<Kind> = window.panes.iter().map(|(_, kind)| *kind).collect();
-            kinds.sort_by_key(|kind| kind.word());
-            kinds
-        };
-        let project = Window::new(Show::Part(fake_part("a.part", 1)));
+        let project = opened(Show::Part(fake_part("a.part", 1)));
         assert_eq!(
             kinds(&project),
             [
                 Kind::View,
+                Kind::Look,
                 Kind::Outline,
                 Kind::Program,
                 Kind::Properties,
                 Kind::Text
             ]
         );
-        let none = Window::new(Show::Solids(Arc::new(Shapes(Vec::new()))));
-        assert_eq!(kinds(&none), [Kind::View, Kind::Outline]);
+        let none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+        assert_eq!(kinds(&none), [Kind::View, Kind::Look, Kind::Outline]);
+    }
+
+    /// The pane of a window that holds a kind.
+    fn holding(window: &Window, kind: Kind) -> pane_grid::Pane {
+        let found = window
+            .panes
+            .iter()
+            .find(|(_, tabs)| tabs.kinds.contains(&kind));
+        *found.expect("the kind is in the window").0
+    }
+
+    fn dropped(pane: pane_grid::Pane, onto: pane_grid::Pane, region: pane_grid::Region) -> Message {
+        Message::Dragged(pane_grid::DragEvent::Dropped {
+            pane,
+            target: pane_grid::Target::Pane(onto, region),
+        })
+    }
+
+    #[test]
+    fn panes_are_merged_shown_and_split_out_and_what_is_chosen_stays() {
+        let mut window = opened(Show::Part(programmed("a.part", 2)));
+        window.operations();
+        let (text, program) = (
+            holding(&window, Kind::Text),
+            holding(&window, Kind::Program),
+        );
+
+        // Dropped on the middle of the text, the program is a tab of its
+        // pane and in front.
+        window.update(dropped(program, text, pane_grid::Region::Center));
+        assert_eq!(window.panes.len(), 4);
+        assert_eq!(window.panes.get(text).map(Tabs::shown), Some(Kind::Program));
+        assert_eq!(window.operations().len(), 3);
+
+        // The text's tab pressed brings it to the front, and what comes
+        // to the front has the chosen lines brought into sight.
+        window.update(Message::Tab(text, 0));
+        assert_eq!(window.panes.get(text).map(Tabs::shown), Some(Kind::Text));
+        assert_eq!(window.operations().len(), 3);
+        window.update(Message::Tab(text, 0));
+        assert!(window.operations().is_empty());
+
+        // Split out, the text is a pane of its own again.
+        window.update(Message::SplitOut(text));
+        assert_eq!(window.panes.len(), 5);
+        assert_eq!(kinds(&window).len(), Kind::ALL.len());
+        assert_ne!(
+            holding(&window, Kind::Text),
+            holding(&window, Kind::Program)
+        );
+        window.update(Message::SplitOut(text));
+        assert_eq!(window.panes.len(), 5);
+
+        // Dropped on an edge, a pane stands beside the other.
+        let (text, program) = (
+            holding(&window, Kind::Text),
+            holding(&window, Kind::Program),
+        );
+        let edge = pane_grid::Region::Edge(pane_grid::Edge::Left);
+        window.update(dropped(program, text, edge));
+        assert_eq!(window.panes.len(), 5);
+        assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    }
+
+    #[test]
+    fn a_window_opens_as_it_is_remembered_and_remembers_what_changes() {
+        let mut first = opened(Show::Part(fake_part("a.part", 2)));
+        // Nothing has changed, so there is nothing to write.
+        assert_eq!(first.take_remembered(), None);
+        first.update(Message::Choose(1));
+        assert_eq!(first.take_remembered(), None);
+
+        let (text, look) = (holding(&first, Kind::Text), holding(&first, Kind::Look));
+        first.update(dropped(look, text, pane_grid::Region::Center));
+        first.update(Message::Look(look::Act::Theme(6)));
+        first.update(Message::Look(look::Act::Clouds(Clouds::Glows)));
+        first.update(Message::Look(look::Act::Typed(
+            palette::Role::Fault,
+            "#00ff00".to_string(),
+        )));
+        first.update(Message::Drawing(false));
+        let written = first.take_remembered().expect("the window has changed");
+        assert_eq!(first.take_remembered(), None);
+        // A colour typed again as it stands changes nothing.
+        first.update(Message::Look(look::Act::Typed(
+            palette::Role::Fault,
+            "#00ff00".to_string(),
+        )));
+        assert_eq!(first.take_remembered(), None);
+
+        let remembered = remembered::read(&written).expect("what is written reads");
+        let again = Window::new(Show::Part(fake_part("b.part", 1)), remembered.clone());
+        assert_eq!(Arrangement::of(&again.panes), Arrangement::of(&first.panes));
+        assert_eq!(again.look, first.look);
+        assert_eq!(again.palette, first.palette);
+        assert_eq!(again.palette.fault, iced::Color::from_rgb8(0, 255, 0));
+        assert!(!again.drawing);
+        assert_eq!(again.remembered(), remembered);
+
+        // A window on no project looks as remembered, opens its panes as
+        // it first does, and keeps the arrangement it does not show.
+        let mut none = Window::new(
+            Show::Solids(Arc::new(Shapes(Vec::new()))),
+            remembered.clone(),
+        );
+        assert_eq!(kinds(&none), [Kind::View, Kind::Look, Kind::Outline]);
+        assert_eq!(none.palette, first.palette);
+        none.update(Message::Look(look::Act::Drift(false)));
+        let kept = remembered::read(&none.take_remembered().expect("the look has changed"));
+        let kept = kept.expect("what is written reads");
+        assert_eq!(kept.arrangement, remembered.arrangement);
+        assert!(!kept.look.drifting);
     }
 
     const TEXT: &str = "units mm

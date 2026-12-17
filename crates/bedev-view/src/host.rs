@@ -20,9 +20,10 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
 use crate::edit::Act;
+use crate::remembered::{Remembered, Saver};
 use crate::watch::{Source, Update};
 use crate::write::Writer;
-use crate::{glass, Message, Pace, Show, Window, SIZE};
+use crate::{glass, Message, Pace, Show, Window, SIZE, WORDS};
 
 /// Why this crate's event loop could not run the window.
 #[derive(Debug)]
@@ -84,6 +85,10 @@ struct Host {
     failed: Option<HostError>,
     /// What writes the project's file, when a project is shown.
     writer: Option<Writer>,
+    /// How the window is remembered to look, until it stands.
+    remembered: Remembered,
+    /// What writes the file the window remembers in, when there is one.
+    saver: Option<Saver>,
 }
 
 /// The graphics the window is drawn with. On Windows this is the one that
@@ -99,7 +104,12 @@ fn instance() -> wgpu::Instance {
     wgpu::Instance::new(&asked)
 }
 
-fn stand(event_loop: &ActiveEventLoop, pace: Pace, show: Show) -> Result<Standing, HostError> {
+fn stand(
+    event_loop: &ActiveEventLoop,
+    pace: Pace,
+    show: Show,
+    remembered: Remembered,
+) -> Result<Standing, HostError> {
     let attributes = Shown::default_attributes()
         .with_title("bedev")
         .with_inner_size(winit::dpi::LogicalSize::new(SIZE.0, SIZE.1))
@@ -175,7 +185,7 @@ fn stand(event_loop: &ActiveEventLoop, pace: Pace, show: Show) -> Result<Standin
         None,
         Shell::headless(),
     );
-    let mut window = Window::new(show);
+    let mut window = Window::new(show, remembered);
     window.update(Message::Glass(glass::behind(&*shown)));
     let mut standing = Standing {
         clipboard: Clipboard::connect(shown.clone()),
@@ -183,7 +193,7 @@ fn stand(event_loop: &ActiveEventLoop, pace: Pace, show: Show) -> Result<Standin
         surface,
         device,
         drawn,
-        renderer: Renderer::new(engine, Font::default(), Pixels(16.0)),
+        renderer: Renderer::new(engine, Font::default(), Pixels(WORDS)),
         cache: user_interface::Cache::new(),
         events: Vec::new(),
         cursor: Cursor::Unavailable,
@@ -261,9 +271,14 @@ impl Standing {
             }
         }
         let palette = self.window.palette;
+        let theme = if self.window.look.theme().dark {
+            Theme::Dark
+        } else {
+            Theme::Light
+        };
         interface.draw(
             &mut self.renderer,
-            &Theme::Dark,
+            &theme,
             &Style {
                 text_color: palette.text,
             },
@@ -299,7 +314,12 @@ impl ApplicationHandler<Update> for Host {
         if self.standing.is_some() {
             return;
         }
-        match stand(event_loop, self.pace, self.show.clone()) {
+        match stand(
+            event_loop,
+            self.pace,
+            self.show.clone(),
+            self.remembered.clone(),
+        ) {
             Ok(standing) => {
                 standing.shown.request_redraw();
                 self.standing = Some(standing);
@@ -362,6 +382,10 @@ impl ApplicationHandler<Update> for Host {
                 if let (Some(job), Some(writer)) = (standing.window.take_job(), &self.writer) {
                     writer.send(job);
                 }
+                if let (Some(text), Some(saver)) = (standing.window.take_remembered(), &self.saver)
+                {
+                    saver.send(text);
+                }
                 // The view turns without being asked, so every frame asks
                 // for the next.
                 standing.shown.request_redraw();
@@ -377,7 +401,15 @@ impl ApplicationHandler<Update> for Host {
 
 /// Opens the window and returns when it is closed. When `source` is given,
 /// a background thread watches its file and wakes the event loop on changes.
-pub(crate) fn run(pace: Pace, show: Show, source: Option<Source>) -> Result<(), HostError> {
+/// The window looks as `remembered`, and `saver` is handed what it is to
+/// remember whenever that changes.
+pub(crate) fn run(
+    pace: Pace,
+    show: Show,
+    source: Option<Source>,
+    remembered: Remembered,
+    saver: Option<Saver>,
+) -> Result<(), HostError> {
     let event_loop = EventLoop::<Update>::with_user_event()
         .build()
         .map_err(HostError::Loop)?;
@@ -396,6 +428,8 @@ pub(crate) fn run(pace: Pace, show: Show, source: Option<Source>) -> Result<(), 
         standing: None,
         failed: None,
         writer,
+        remembered,
+        saver,
     };
     event_loop.run_app(&mut host).map_err(HostError::Loop)?;
     host.failed.map_or(Ok(()), Err)
