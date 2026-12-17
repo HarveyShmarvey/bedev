@@ -1,7 +1,181 @@
 //! Every colour the window draws, in one value handed down from the window.
+//! It is made from a theme, and then from the colours the user gave of
+//! their own.
 
 use iced::widget::{button, container, pane_grid, scrollable, text_input};
 use iced::{Border, Color, Shadow};
+
+use crate::theme::{mix, readable, Theme};
+
+/// What a colour of the window is for. Each goes by a word, which is how a
+/// colour of the user's own names the one it stands in for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Behind,
+    Pane,
+    Text,
+    Quiet,
+    Edge,
+    Accent,
+    Chosen,
+    Hovered,
+    Row,
+    Lit,
+    Fault,
+    Stock,
+    Cuts,
+    Repositions,
+    Drawn,
+    DrawnChosen,
+    DrawnHovered,
+    SolidLarge,
+    SolidSmall,
+    CloudFirst,
+    CloudSecond,
+    CloudThird,
+}
+
+impl Role {
+    pub const ALL: [Role; 22] = [
+        Role::Behind,
+        Role::Pane,
+        Role::Text,
+        Role::Quiet,
+        Role::Edge,
+        Role::Accent,
+        Role::Chosen,
+        Role::Hovered,
+        Role::Row,
+        Role::Lit,
+        Role::Fault,
+        Role::Stock,
+        Role::Cuts,
+        Role::Repositions,
+        Role::Drawn,
+        Role::DrawnChosen,
+        Role::DrawnHovered,
+        Role::SolidLarge,
+        Role::SolidSmall,
+        Role::CloudFirst,
+        Role::CloudSecond,
+        Role::CloudThird,
+    ];
+
+    /// The word the role goes by, which has no space in it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Role::Behind => "behind",
+            Role::Pane => "pane",
+            Role::Text => "text",
+            Role::Quiet => "quiet",
+            Role::Edge => "edge",
+            Role::Accent => "accent",
+            Role::Chosen => "chosen",
+            Role::Hovered => "hovered",
+            Role::Row => "row",
+            Role::Lit => "lit",
+            Role::Fault => "fault",
+            Role::Stock => "stock",
+            Role::Cuts => "cuts",
+            Role::Repositions => "repositions",
+            Role::Drawn => "drawing",
+            Role::DrawnChosen => "drawing-chosen",
+            Role::DrawnHovered => "drawing-hovered",
+            Role::SolidLarge => "solid-large",
+            Role::SolidSmall => "solid-small",
+            Role::CloudFirst => "cloud-1",
+            Role::CloudSecond => "cloud-2",
+            Role::CloudThird => "cloud-3",
+        }
+    }
+
+    /// The role that goes by this word, if one does.
+    pub fn named(word: &str) -> Option<Role> {
+        Role::ALL.into_iter().find(|role| role.word() == word)
+    }
+}
+
+/// A colour as it is typed: `#` and six hex digits, or eight when it says
+/// how much it covers of what is behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hex {
+    pub rgb: [u8; 3],
+    pub cover: Option<u8>,
+}
+
+impl Hex {
+    /// The colour a text types, if it types one.
+    pub fn read(typed: &str) -> Option<Hex> {
+        let digits = typed.strip_prefix('#')?;
+        if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let byte = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+        Some(Hex {
+            rgb: [byte(0)?, byte(2)?, byte(4)?],
+            cover: if digits.len() == 8 { byte(6) } else { None },
+        })
+    }
+
+    /// How a colour is typed. One that covers everything behind it is
+    /// typed without its cover.
+    pub fn of(colour: Color) -> Hex {
+        let [r, g, b, a] = colour.into_rgba8();
+        Hex {
+            rgb: [r, g, b],
+            cover: (a < 255).then_some(a),
+        }
+    }
+
+    /// The colour typed, in the place of `was`. One typed without its
+    /// cover covers as much as `was` did.
+    pub fn over(self, was: Color) -> Color {
+        let [r, g, b] = self.rgb;
+        match self.cover {
+            Some(cover) => Color::from_rgba8(r, g, b, f32::from(cover) / 255.0),
+            None => Color::from_rgba8(r, g, b, was.a),
+        }
+    }
+}
+
+impl std::fmt::Display for Hex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [r, g, b] = self.rgb;
+        write!(f, "#{r:02x}{g:02x}{b:02x}")?;
+        match self.cover {
+            Some(cover) => write!(f, "{cover:02x}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The colours the user gave of their own, each in the place of a role's.
+/// They are kept in the roles' order.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Own(Vec<(Role, Hex)>);
+
+impl Own {
+    /// Gives a role a colour of the user's own, or with nothing gives it
+    /// back to the theme.
+    pub fn set(&mut self, role: Role, colour: Option<Hex>) {
+        self.0.retain(|(given, _)| *given != role);
+        if let Some(colour) = colour {
+            self.0.push((role, colour));
+            self.0.sort_by_key(|(role, _)| *role);
+        }
+    }
+
+    pub fn get(&self, role: Role) -> Option<Hex> {
+        self.0
+            .iter()
+            .find(|(given, _)| *given == role)
+            .map(|(_, colour)| *colour)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (Role, Hex)> + '_ {
+        self.0.iter().copied()
+    }
+}
 
 /// The colours of the window. Nothing that draws holds a colour of its own:
 /// each is handed this and reads what it needs.
@@ -17,6 +191,9 @@ pub struct Palette {
     pub pane: Color,
     /// The line round a pane, and a divider the cursor is over.
     pub edge: Color,
+    /// What marks the one thing attended to: the tab in front, what is
+    /// switched on, where the keyboard is.
+    pub accent: Color,
     /// What a row of a list stands on: when it is the one chosen, when the
     /// cursor is over it, and otherwise.
     pub chosen: Color,
@@ -48,50 +225,136 @@ pub struct Palette {
     pub hidden: f32,
     /// The two solids that turn when there is no project.
     pub solids: [Color; 2],
+    /// What the clouds behind the panes are tinted with.
+    pub clouds: [Color; 3],
 }
 
 impl Default for Palette {
     fn default() -> Self {
-        Self {
-            behind: Color::from_rgba(0.04, 0.05, 0.07, 0.35),
-            text: Color::WHITE,
-            quiet: Color::from_rgba(1.0, 1.0, 1.0, 0.50),
-            pane: Color::from_rgba(0.10, 0.11, 0.14, 0.55),
-            edge: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
-            chosen: Color::from_rgba(1.0, 1.0, 1.0, 0.30),
-            hovered: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
-            row: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
-            lit: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-            fault: Color::from_rgb(1.0, 0.55, 0.50),
-            stock: Color::from_rgb(0.66, 0.69, 0.74),
-            cuts: Color::from_rgb(1.0, 0.72, 0.2),
-            repositions: Color::from_rgb(0.35, 0.75, 1.0),
-            drawn_chosen: Color::from_rgb(1.0, 0.30, 0.80),
-            drawn_hovered: Color::from_rgb(0.65, 1.0, 0.85),
-            drawn: Color::from_rgb(0.20, 0.80, 0.60),
+        Self::of(&crate::theme::THEMES[0], &Own::default())
+    }
+}
+
+/// The least a pane's quiet text stands apart from the pane.
+pub const QUIET_APART: f32 = 4.0;
+
+/// A colour as the 3D view's shaders read it: as light adds up, which is
+/// how the graphics card keeps the window's picture.
+pub fn floats(colour: Color) -> [f32; 4] {
+    colour.into_linear()
+}
+
+impl Palette {
+    /// The colours a theme gives, with the user's own in their places.
+    pub fn of(theme: &Theme, own: &Own) -> Self {
+        // A light pane lets less through, since what is behind the window
+        // is as often dark as not.
+        let (behind, pane) = if theme.dark {
+            (0.55, 0.88)
+        } else {
+            (0.60, 0.92)
+        };
+        let soft = |colour: Color, cover: f32| Color { a: cover, ..colour };
+        let mut palette = Self {
+            behind: soft(theme.behind, behind),
+            text: theme.text,
+            quiet: readable(theme.quiet, theme.text, theme.pane, QUIET_APART),
+            pane: soft(theme.pane, pane),
+            edge: soft(theme.text, if theme.dark { 0.13 } else { 0.20 }),
+            accent: theme.accent,
+            chosen: soft(theme.accent, 0.18),
+            hovered: soft(theme.text, 0.08),
+            row: soft(theme.text, 0.04),
+            lit: soft(theme.accent, 0.12),
+            fault: theme.red,
+            stock: mix(theme.pane, theme.text, if theme.dark { 0.42 } else { 0.25 }),
+            cuts: theme.yellow,
+            repositions: theme.blue,
+            drawn_chosen: theme.purple,
+            drawn_hovered: theme.cyan,
+            drawn: theme.green,
             face_chosen: 0.35,
             face_hovered: 0.22,
             face: 0.10,
             hidden: 0.30,
-            solids: [
-                Color::from_rgb(0.90, 0.55, 0.20),
-                Color::from_rgb(0.25, 0.60, 0.90),
-            ],
+            solids: [theme.orange, theme.blue],
+            clouds: [theme.accent, theme.purple, theme.green],
+        };
+        for (role, colour) in own.iter() {
+            let slot = palette.slot(role);
+            *slot = colour.over(*slot);
+        }
+        palette
+    }
+
+    fn slot(&mut self, role: Role) -> &mut Color {
+        match role {
+            Role::Behind => &mut self.behind,
+            Role::Pane => &mut self.pane,
+            Role::Text => &mut self.text,
+            Role::Quiet => &mut self.quiet,
+            Role::Edge => &mut self.edge,
+            Role::Accent => &mut self.accent,
+            Role::Chosen => &mut self.chosen,
+            Role::Hovered => &mut self.hovered,
+            Role::Row => &mut self.row,
+            Role::Lit => &mut self.lit,
+            Role::Fault => &mut self.fault,
+            Role::Stock => &mut self.stock,
+            Role::Cuts => &mut self.cuts,
+            Role::Repositions => &mut self.repositions,
+            Role::Drawn => &mut self.drawn,
+            Role::DrawnChosen => &mut self.drawn_chosen,
+            Role::DrawnHovered => &mut self.drawn_hovered,
+            Role::SolidLarge => &mut self.solids[0],
+            Role::SolidSmall => &mut self.solids[1],
+            Role::CloudFirst => &mut self.clouds[0],
+            Role::CloudSecond => &mut self.clouds[1],
+            Role::CloudThird => &mut self.clouds[2],
         }
     }
-}
 
-/// A colour as the 3D view's shader reads it: its numbers as they stand.
-pub fn floats(colour: Color) -> [f32; 4] {
-    [colour.r, colour.g, colour.b, colour.a]
-}
+    /// The colour a role has.
+    pub fn get(&self, role: Role) -> Color {
+        let mut palette = *self;
+        *palette.slot(role)
+    }
 
-impl Palette {
-    /// A pane, or a strip of one, that stands on the glass.
+    /// A pane that stands on the glass.
     pub fn glass(&self) -> container::Style {
         container::Style {
             background: Some(self.pane.into()),
-            border: iced::border::rounded(10).color(self.edge).width(1),
+            border: iced::border::rounded(ROUND).color(self.edge).width(1),
+            ..container::Style::default()
+        }
+    }
+
+    /// The strip along the window's bottom, which says how it is doing.
+    pub fn status(&self) -> container::Style {
+        container::Style {
+            background: Some(self.pane.into()),
+            text_color: Some(self.quiet),
+            border: iced::border::rounded(SMALL).color(self.edge).width(1),
+            ..container::Style::default()
+        }
+    }
+
+    /// A tab at a pane's top: the one in front, or one behind it.
+    pub fn tab(&self, front: bool, status: button::Status) -> button::Style {
+        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: (over && !front).then_some(self.hovered.into()),
+            text_color: if front || over { self.text } else { self.quiet },
+            border: iced::border::rounded(SMALL),
+            ..button::Style::default()
+        }
+    }
+
+    /// The line under the tab in front.
+    pub fn under_tab(&self, front: bool) -> container::Style {
+        container::Style {
+            background: front.then_some(self.accent.into()),
+            border: iced::border::rounded(1),
             ..container::Style::default()
         }
     }
@@ -100,23 +363,57 @@ impl Palette {
     pub fn row(&self, chosen: bool, status: button::Status) -> button::Style {
         let lit = match (chosen, status) {
             (true, _) => self.chosen,
-            (false, button::Status::Hovered) => self.hovered,
+            (false, button::Status::Hovered | button::Status::Pressed) => self.hovered,
             (false, _) => self.row,
+        };
+        // The chosen row has a line round it besides, which shows where a
+        // theme's own mark of it is faint.
+        let line = if chosen {
+            Color {
+                a: 0.55,
+                ..self.accent
+            }
+        } else {
+            Color::TRANSPARENT
         };
         button::Style {
             background: Some(lit.into()),
             text_color: self.text,
-            border: iced::border::rounded(6),
+            border: iced::border::rounded(SMALL).color(line).width(1),
             ..button::Style::default()
         }
     }
 
-    /// A button beside a row of a list, which moves the row. One that
-    /// cannot move it is quiet.
-    pub fn mover(&self, can: bool, status: button::Status) -> button::Style {
+    /// A small button that does one thing: beside a row of a list, or at a
+    /// pane's top. One that can do nothing is quiet.
+    pub fn small(&self, can: bool, status: button::Status) -> button::Style {
+        let over = can && matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
+            background: Some(if over { self.hovered } else { self.row }.into()),
             text_color: if can { self.text } else { self.quiet },
-            ..self.row(false, status)
+            border: iced::border::rounded(SMALL)
+                .color(if can { self.edge } else { Color::TRANSPARENT })
+                .width(1),
+            ..button::Style::default()
+        }
+    }
+
+    /// Something that is switched on or off, or one of a few of which one
+    /// is on.
+    pub fn switch(&self, on: bool, status: button::Status) -> button::Style {
+        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let ground = match (on, over) {
+            (true, _) => self.chosen,
+            (false, true) => self.hovered,
+            (false, false) => self.row,
+        };
+        button::Style {
+            background: Some(ground.into()),
+            text_color: if on || over { self.text } else { self.quiet },
+            border: iced::border::rounded(SMALL)
+                .color(if on { self.accent } else { self.edge })
+                .width(1),
+            ..button::Style::default()
         }
     }
 
@@ -131,11 +428,18 @@ impl Palette {
         }
     }
 
-    /// A value while it is typed over.
-    pub fn input(&self, _status: text_input::Status) -> text_input::Style {
+    /// A value while it is typed over. `wrong` is true when what is typed
+    /// cannot stand.
+    pub fn input(&self, wrong: bool, status: text_input::Status) -> text_input::Style {
+        let focused = matches!(status, text_input::Status::Focused { .. });
+        let line = match (wrong, focused) {
+            (true, _) => self.fault,
+            (false, true) => self.accent,
+            (false, false) => self.edge,
+        };
         text_input::Style {
-            background: self.row.into(),
-            border: iced::border::rounded(4).color(self.edge).width(1),
+            background: self.hovered.into(),
+            border: iced::border::rounded(4).color(line).width(1),
             icon: self.quiet,
             placeholder: self.quiet,
             value: self.text,
@@ -143,15 +447,45 @@ impl Palette {
         }
     }
 
+    /// What says a fault stands on: the fault's colour, faintly.
+    pub fn faulted(&self) -> container::Style {
+        container::Style {
+            background: Some(
+                Color {
+                    a: 0.12,
+                    ..self.fault
+                }
+                .into(),
+            ),
+            text_color: Some(self.fault),
+            border: iced::border::rounded(SMALL)
+                .color(Color {
+                    a: 0.45,
+                    ..self.fault
+                })
+                .width(1),
+            ..container::Style::default()
+        }
+    }
+
+    /// A patch of one colour, to show the colour.
+    pub fn swatch(&self, colour: Color) -> container::Style {
+        container::Style {
+            background: Some(colour.into()),
+            border: iced::border::rounded(4).color(self.edge).width(1),
+            ..container::Style::default()
+        }
+    }
+
     /// The dividers between panes, and where a dragged pane would land.
     pub fn grid(&self) -> pane_grid::Style {
         pane_grid::Style {
             hovered_region: pane_grid::Highlight {
-                background: self.hovered.into(),
-                border: iced::border::rounded(10).color(self.edge).width(1),
+                background: self.chosen.into(),
+                border: iced::border::rounded(ROUND).color(self.accent).width(1),
             },
             picked_split: pane_grid::Line {
-                color: self.chosen,
+                color: self.accent,
                 width: 2.0,
             },
             hovered_split: pane_grid::Line {
@@ -167,16 +501,17 @@ impl Palette {
             scrollable::Status::Active { .. } => false,
             scrollable::Status::Hovered {
                 is_vertical_scrollbar_hovered,
+                is_horizontal_scrollbar_hovered,
                 ..
-            } => is_vertical_scrollbar_hovered,
+            } => is_vertical_scrollbar_hovered || is_horizontal_scrollbar_hovered,
             scrollable::Status::Dragged { .. } => true,
         };
         let rail = scrollable::Rail {
             background: None,
             border: Border::default(),
             scroller: scrollable::Scroller {
-                background: if held { self.chosen } else { self.edge }.into(),
-                border: iced::border::rounded(2),
+                background: if held { self.quiet } else { self.edge }.into(),
+                border: iced::border::rounded(3),
             },
         };
         scrollable::Style {
@@ -191,5 +526,151 @@ impl Palette {
                 icon: self.text,
             },
         }
+    }
+}
+
+/// How round the corners of a pane are, and of what is as large.
+pub const ROUND: u32 = 9;
+
+/// How round the corners of a row are, and of what is as small.
+pub const SMALL: u32 = 6;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{contrast, THEMES};
+
+    /// A colour as it shows over another that covers everything.
+    fn over(colour: Color, ground: Color) -> Color {
+        mix(Color { a: 1.0, ..ground }, colour, colour.a)
+    }
+
+    #[test]
+    fn every_role_goes_by_a_word_of_its_own_with_no_space() {
+        for (at, role) in Role::ALL.into_iter().enumerate() {
+            assert!(!role.word().contains(char::is_whitespace));
+            assert_eq!(Role::named(role.word()), Some(role));
+            assert!(Role::ALL[..at]
+                .iter()
+                .all(|other| other.word() != role.word()));
+        }
+        assert_eq!(Role::named("glow"), None);
+    }
+
+    #[test]
+    fn every_theme_gives_every_role_a_colour_that_shows() {
+        for theme in &THEMES {
+            let palette = Palette::of(theme, &Own::default());
+            for role in Role::ALL {
+                let colour = palette.get(role);
+                for part in [colour.r, colour.g, colour.b, colour.a] {
+                    assert!((0.0..=1.0).contains(&part), "{} {role:?}", theme.name);
+                }
+                assert!(colour.a > 0.0, "{} {role:?}", theme.name);
+            }
+        }
+    }
+
+    #[test]
+    fn text_stands_apart_from_the_pane_in_every_theme() {
+        // What the guidelines for the web ask of text of this size is 4.5,
+        // and 3 of what is large or beside the point.
+        let mut short = Vec::new();
+        for theme in &THEMES {
+            let palette = Palette::of(theme, &Own::default());
+            let pane = Color {
+                a: 1.0,
+                ..palette.pane
+            };
+            let mut least = |what: &str, colour: Color, ground: Color, least: f32| {
+                let apart = contrast(colour, over(ground, pane));
+                if apart < least {
+                    short.push(format!("{} {what}: {apart:.2} < {least}", theme.name));
+                }
+            };
+            least("text", palette.text, pane, 4.5);
+            least("quiet", palette.quiet, pane, QUIET_APART);
+            least("fault", palette.fault, pane, 3.0);
+            // Text is read on a row that is chosen or under the cursor,
+            // and on the lit lines of a text, nearly as well as on the
+            // pane.
+            // A chosen row has no quiet text on it.
+            least("text on chosen", palette.text, palette.chosen, 4.0);
+            for (what, ground) in [("hovered", palette.hovered), ("lit", palette.lit)] {
+                least(&format!("text on {what}"), palette.text, ground, 4.0);
+                least(&format!("quiet on {what}"), palette.quiet, ground, 3.0);
+            }
+            // A light theme's text is dark, and a dark one's light.
+            assert_eq!(theme.dark, contrast(palette.text, Color::WHITE) < 4.5);
+        }
+        assert!(short.is_empty(), "{short:#?}");
+    }
+
+    #[test]
+    fn the_stock_and_what_is_drawn_on_it_stand_apart() {
+        let mut short = Vec::new();
+        for theme in &THEMES {
+            let palette = Palette::of(theme, &Own::default());
+            for (what, colour) in [
+                ("cuts", palette.cuts),
+                ("repositions", palette.repositions),
+                ("drawing", palette.drawn),
+                ("drawing chosen", palette.drawn_chosen),
+            ] {
+                let apart = contrast(colour, palette.stock);
+                if apart < 1.4 {
+                    short.push(format!("{} {what}: {apart:.2}", theme.name));
+                }
+            }
+        }
+        assert!(short.is_empty(), "{short:#?}");
+    }
+
+    #[test]
+    fn a_colour_is_typed_as_six_or_eight_hex_digits() {
+        let plain = Hex::read("#ff8000").unwrap();
+        assert_eq!((plain.rgb, plain.cover), ([255, 128, 0], None));
+        assert_eq!(plain.to_string(), "#ff8000");
+        let covering = Hex::read("#FF800040").unwrap();
+        assert_eq!((covering.rgb, covering.cover), ([255, 128, 0], Some(64)));
+        assert_eq!(covering.to_string(), "#ff800040");
+        for wrong in [
+            "", "#", "ff8000", "#ff80", "#ff80000", "#gg8000", "#ff8000 ",
+        ] {
+            assert_eq!(Hex::read(wrong), None, "{wrong:?}");
+        }
+        assert_eq!(Hex::of(plain.over(Color::WHITE)), plain);
+    }
+
+    #[test]
+    fn a_colour_of_the_users_own_stands_in_the_place_of_the_themes() {
+        let theme = &THEMES[0];
+        let plain = Palette::of(theme, &Own::default());
+        let mut own = Own::default();
+        own.set(Role::Fault, Hex::read("#00ff00"));
+        own.set(Role::Pane, Hex::read("#102030"));
+        own.set(Role::Behind, Hex::read("#10203040"));
+        own.set(Role::CloudSecond, Hex::read("#ffffff"));
+        let palette = Palette::of(theme, &own);
+
+        assert_eq!(palette.fault, Color::from_rgb8(0, 255, 0));
+        // One typed without its cover covers what the theme's did.
+        assert_eq!(palette.pane, Color::from_rgba8(16, 32, 48, plain.pane.a));
+        assert_eq!(palette.behind, Color::from_rgba8(16, 32, 48, 64.0 / 255.0));
+        assert_eq!(palette.clouds[1], Color::WHITE);
+        // Every other role keeps the theme's colour.
+        let given = [Role::Fault, Role::Pane, Role::Behind, Role::CloudSecond];
+        for role in Role::ALL.into_iter().filter(|role| !given.contains(role)) {
+            assert_eq!(palette.get(role), plain.get(role), "{role:?}");
+        }
+        // And the same colours stand over any other theme.
+        let other = Palette::of(&THEMES[6], &own);
+        assert_eq!(other.fault, palette.fault);
+        assert_ne!(other.text, palette.text);
+
+        // A role given back has the theme's colour again.
+        own.set(Role::Fault, None);
+        assert_eq!(Palette::of(theme, &own).fault, plain.fault);
+        assert_eq!(own.iter().count(), 3);
     }
 }

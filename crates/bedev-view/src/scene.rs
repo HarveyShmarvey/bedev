@@ -40,6 +40,9 @@ pub struct Drawn {
     pub colour: [f32; 4],
     /// True when the shape is drawn whatever stands before it.
     pub through: bool,
+    /// How wide the shape's lines are drawn, in the window's own pixels.
+    /// Triangles have no use for it.
+    pub width: f32,
 }
 
 /// Where a frame is seen from.

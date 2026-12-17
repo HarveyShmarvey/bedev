@@ -45,6 +45,18 @@ pub enum Regard {
 }
 
 impl Paint {
+    /// How wide the lines of what is painted so are drawn. What is
+    /// attended to is drawn wider, and a path's cuts wider than the moves
+    /// between them.
+    fn width(self) -> f32 {
+        match self {
+            Paint::Cuts | Paint::Drawn(Regard::Hovered) => 2.0,
+            Paint::Drawn(Regard::Chosen) => 2.75,
+            Paint::Repositions | Paint::Drawn(Regard::Quiet) => 1.25,
+            Paint::Stock | Paint::Faces(_) => 1.0,
+        }
+    }
+
     fn colour(self, palette: &Palette) -> [f32; 4] {
         let drawn = |regard| match regard {
             Regard::Chosen => (palette.drawn_chosen, palette.face_chosen),
@@ -472,6 +484,7 @@ impl<Message> Showing<'_, Message> {
                 placed: PLACED,
                 colour,
                 through,
+                width: paint.width(),
             }
         };
         let lines = |item: usize, through: bool| {
@@ -562,6 +575,7 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
                             placed: PLACED,
                             colour: paint.colour(&self.palette),
                             through: false,
+                            width: paint.width(),
                         })
                         .collect()
                 });

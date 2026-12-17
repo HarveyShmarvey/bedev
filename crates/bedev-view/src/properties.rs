@@ -2,7 +2,7 @@
 //! is written. A value is pressed to type over it.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, row, scrollable, space, text, text_input};
+use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Element, Fill};
 
 use crate::edit::{self, Act, Editing, Spot};
@@ -28,10 +28,13 @@ fn written<'a>(
     palette: Palette,
 ) -> Element<'a, Message> {
     let Some(editing) = editing.filter(|editing| editing.spot == spot) else {
-        return button(text(value).wrapping(Wrapping::WordOrGlyph))
+        // A value is broken between its words, and a pane too narrow for a
+        // word cuts it off.
+        return button(text(value).wrapping(Wrapping::Word))
             .on_press(Message::Edit(Act::Open(spot)))
             .padding([0.0, INSET])
             .width(Fill)
+            .clip(true)
             .style(move |_, status| palette.value(status))
             .into();
     };
@@ -40,7 +43,7 @@ fn written<'a>(
         .on_input(|typed| Message::Edit(Act::Typed(typed)))
         .on_submit(Message::Edit(Act::Commit))
         .padding([0.0, INSET])
-        .style(move |_, status| palette.input(status));
+        .style(move |_, status| palette.input(editing.refused.is_some(), status));
     let mut lines = column![typed].spacing(4);
     if let Some(refused) = &editing.refused {
         lines = lines.push(
@@ -87,7 +90,9 @@ pub fn view<'a>(
         .into();
     };
     let placed = &entry.placed;
-    let word = text(outline::word(placed.line)).width(NAMES);
+    let word = text(outline::word(placed.line))
+        .color(palette.quiet)
+        .width(NAMES);
     // A statement with no bracket is called what it says, which is its one
     // value.
     let mut rows = column![match (&entry.label, &placed.value) {
@@ -95,7 +100,9 @@ pub fn view<'a>(
             row![word, written(&said.text, Spot::Value, editing, palette)].spacing(BESIDE),
         (label, _) => row![
             word,
-            text(label.as_deref().unwrap_or("")).wrapping(Wrapping::WordOrGlyph)
+            text(label.as_deref().unwrap_or(""))
+                .font(crate::STRONG)
+                .wrapping(Wrapping::WordOrGlyph)
         ]
         .spacing(8),
     }]
@@ -121,9 +128,10 @@ pub fn view<'a>(
     }
     for finding in &entry.found {
         rows = rows.push(
-            text(finding.to_string())
-                .color(palette.fault)
-                .wrapping(Wrapping::WordOrGlyph),
+            container(text(finding.to_string()).wrapping(Wrapping::WordOrGlyph))
+                .padding([4, 8])
+                .width(Fill)
+                .style(move |_| palette.faulted()),
         );
     }
     scrollable(rows)

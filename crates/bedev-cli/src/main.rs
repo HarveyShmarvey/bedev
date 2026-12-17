@@ -19,7 +19,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "ui",
-        "open the window, on a project when given its file. `--no-vsync` draws frames without waiting for the display",
+        "open the window, on a project when given its file. `--fresh` opens it as it first looked, whatever is remembered. `--no-vsync` draws frames without waiting for the display",
     ),
 ];
 
@@ -152,19 +152,21 @@ fn main() -> ExitCode {
         Some("ui") => {
             let mut pace = bedev_view::Pace::Display;
             let mut project = None;
+            let mut fresh = false;
             for word in std::env::args().skip(2) {
                 match word.as_str() {
                     "--no-vsync" => pace = bedev_view::Pace::Free,
+                    "--fresh" => fresh = true,
                     file if !file.starts_with('-') && project.is_none() => {
                         project = Some(std::path::PathBuf::from(file));
                     }
                     _ => {
-                        eprintln!("usage: cargo bedev ui [file.part] [--no-vsync]");
+                        eprintln!("usage: cargo bedev ui [file.part] [--fresh] [--no-vsync]");
                         return ExitCode::from(2);
                     }
                 }
             }
-            match bedev_view::run(pace, project.as_deref()) {
+            match bedev_view::run(pace, project.as_deref(), fresh) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(why) => {
                     eprintln!("bedev ui: {why}");

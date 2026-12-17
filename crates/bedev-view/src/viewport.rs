@@ -14,14 +14,20 @@ const SAMPLES: u32 = 4;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Bytes of one drawn shape's uniforms: two matrices and a colour.
-const UNIFORMS: usize = (16 + 16 + 4) * 4;
+/// Bytes of one drawn shape's uniforms: two matrices, a colour, and how
+/// wide its lines are with the picture's width and height.
+const UNIFORMS: usize = (16 + 16 + 4 + 4) * 4;
+
+/// Floats to a line segment as the graphics card reads it: where it
+/// begins, then where it ends.
+const SEGMENT: usize = 6;
 
 const SOLID: &str = "
 struct Scene {
     clip: mat4x4<f32>,
     turn: mat4x4<f32>,
     colour: vec4<f32>,
+    lines: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 
@@ -55,6 +61,71 @@ fn fragment(lit: Lit) -> @location(0) vec4<f32> {
     let light = normalize(vec3<f32>(0.4, 0.7, 0.6));
     let shade = 0.25 + 0.75 * max(dot(normalize(lit.normal), light), 0.0);
     return vec4<f32>(scene.colour.rgb * shade * cover, cover);
+}
+";
+
+/// A line segment is drawn as a strip of two triangles that faces the eye
+/// and is as many pixels wide however far away it is.
+const LINE: &str = "
+struct Scene {
+    clip: mat4x4<f32>,
+    turn: mat4x4<f32>,
+    colour: vec4<f32>,
+    // How wide a line is in pixels, then the picture's width and height.
+    lines: vec4<f32>,
+}
+@group(0) @binding(0) var<uniform> scene: Scene;
+
+@vertex
+fn vertex(
+    @builtin(vertex_index) index: u32,
+    @location(0) begins: vec3<f32>,
+    @location(1) ends: vec3<f32>,
+) -> @builtin(position) vec4<f32> {
+    var a = scene.clip * vec4<f32>(begins, 1.0);
+    var b = scene.clip * vec4<f32>(ends, 1.0);
+    // What of the segment is nearer than the nearest the eye draws is cut
+    // off, so no end of it is behind the eye.
+    if a.z < 0.0 && b.z < 0.0 {
+        return vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    }
+    if a.z < 0.0 {
+        a = mix(a, b, a.z / (a.z - b.z));
+    } else if b.z < 0.0 {
+        b = mix(b, a, b.z / (b.z - a.z));
+    }
+    let size = scene.lines.yz;
+    var along = (b.xy / b.w - a.xy / a.w) * size;
+    let span = length(along);
+    if span > 0.000001 {
+        along = along / span;
+    } else {
+        along = vec2<f32>(1.0, 0.0);
+    }
+    let across = vec2<f32>(-along.y, along.x);
+    // The strip's corners: which end each is at, and which side of it.
+    var which = array<f32, 6>(0.0, 1.0, 0.0, 0.0, 1.0, 1.0);
+    var side = array<f32, 6>(-1.0, -1.0, 1.0, 1.0, -1.0, 1.0);
+    var at = a;
+    if which[index] > 0.5 {
+        at = b;
+    }
+    // Each end reaches half the width past itself, so segments that meet
+    // at a corner leave no notch.
+    let reach = across * side[index] + along * (which[index] * 2.0 - 1.0);
+    at = vec4<f32>(at.xy + reach * scene.lines.x / size * at.w, at.z, at.w);
+    // A line is drawn a little nearer than it is, so a surface it lies on
+    // does not hide it, and less so when it is seen through, so a line
+    // that lies on it too is not hidden by it.
+    at.z -= select(0.002, 0.004, scene.colour.a >= 1.0) * at.w;
+    return at;
+}
+
+// The picture holds colour multiplied by its cover.
+@fragment
+fn fragment() -> @location(0) vec4<f32> {
+    let cover = scene.colour.a;
+    return vec4<f32>(scene.colour.rgb * cover, cover);
 }
 ";
 
@@ -107,6 +178,7 @@ impl<Message> shader::Program<Message> for Turning {
             placed,
             colour,
             through: false,
+            width: 1.0,
         };
         Frame {
             shapes: self.shapes.clone(),
@@ -143,10 +215,12 @@ struct Pictures {
 
 /// A shape on the graphics card.
 struct Held {
+    /// The shape's vertices, or for lines its segments, each whole.
     vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
+    /// What names the corners of the shape's triangles. Lines have none.
+    indices: Option<wgpu::Buffer>,
+    /// How many indices there are, or how many segments.
     count: u32,
-    lines: bool,
 }
 
 /// The shapes last handed over, each paired with its buffers on the card.
@@ -308,12 +382,18 @@ impl shader::Pipeline for Kept {
             Some(wgpu::Face::Back),
             SAMPLES,
         );
+        let strips = module("bedev lines", LINE);
+        let segment = [wgpu::VertexBufferLayout {
+            array_stride: (SEGMENT * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        }];
         let lines = pipeline(
             "bedev lines",
             &solid_layout,
-            &shaded,
-            &vertex,
-            wgpu::PrimitiveTopology::LineList,
+            &strips,
+            &segment,
+            wgpu::PrimitiveTopology::TriangleList,
             None,
             hides(),
             None,
@@ -321,32 +401,30 @@ impl shader::Pipeline for Kept {
         );
         // What is seen through is drawn over the picture and hides nothing
         // that comes after it.
-        let seen_through = |label, topology, compare| {
+        let seen_through = |label, module, buffers, compare| {
             pipeline(
                 label,
                 &solid_layout,
-                &shaded,
-                &vertex,
-                topology,
+                module,
+                buffers,
+                wgpu::PrimitiveTopology::TriangleList,
                 Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 depth(false, compare),
                 None,
                 SAMPLES,
             )
         };
-        let faces = seen_through(
-            "bedev faces",
-            wgpu::PrimitiveTopology::TriangleList,
-            wgpu::CompareFunction::Less,
-        );
+        let faces = seen_through("bedev faces", &shaded, &vertex, wgpu::CompareFunction::Less);
         let faces_through = seen_through(
             "bedev faces through",
-            wgpu::PrimitiveTopology::TriangleList,
+            &shaded,
+            &vertex,
             wgpu::CompareFunction::Always,
         );
         let lines_through = seen_through(
             "bedev lines through",
-            wgpu::PrimitiveTopology::LineList,
+            &strips,
+            &segment,
             wgpu::CompareFunction::Always,
         );
         // The picture holds colour already multiplied by its cover, so it is
@@ -406,7 +484,38 @@ fn mapped(
     buffer
 }
 
+/// The segments of a shape of lines, each with both its ends, so that the
+/// graphics card can draw each as a strip.
+fn segments(device: &wgpu::Device, shape: &Shape) -> Held {
+    let pairs = shape.indices.as_chunks::<2>().0;
+    let vertices = mapped(
+        device,
+        "bedev segments",
+        wgpu::BufferUsages::VERTEX,
+        pairs.len() * SEGMENT * 4,
+        |out| {
+            let ends = pairs.iter().flatten();
+            for (dst, end) in out.as_chunks_mut::<12>().0.iter_mut().zip(ends) {
+                // An index that names no vertex is drawn at the origin.
+                let vertex = shape.vertices.get(*end as usize);
+                let at = vertex.map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
+                for (slot, float) in dst.as_chunks_mut::<4>().0.iter_mut().zip(at) {
+                    *slot = float.to_ne_bytes();
+                }
+            }
+        },
+    );
+    Held {
+        vertices,
+        indices: None,
+        count: pairs.len() as u32,
+    }
+}
+
 fn held(device: &wgpu::Device, shape: &Shape) -> Held {
+    if shape.lines {
+        return segments(device, shape);
+    }
     let vertex_bytes = shape.vertices.len() * FLOATS * 4;
     let vertices = mapped(
         device,
@@ -440,9 +549,8 @@ fn held(device: &wgpu::Device, shape: &Shape) -> Held {
     );
     Held {
         vertices,
-        indices,
+        indices: Some(indices),
         count: shape.indices.len() as u32,
-        lines: shape.lines,
     }
 }
 
@@ -575,11 +683,13 @@ impl shader::Primitive for Frame {
             seen,
         );
         for ((buffer, _), drawn) in kept.uniforms.iter().zip(&self.drawn) {
+            let lines = [drawn.width * scale, width as f32, height as f32, 0.0];
             let floats = multiply(clip, drawn.placed)
                 .into_iter()
                 .chain(multiply(seen, drawn.placed))
                 .flatten()
-                .chain(drawn.colour);
+                .chain(drawn.colour)
+                .chain(lines);
             let bytes: Vec<u8> = floats.flat_map(f32::to_ne_bytes).collect();
             queue.write_buffer(buffer, 0, &bytes);
         }
@@ -626,7 +736,7 @@ impl shader::Primitive for Frame {
                 else {
                     continue;
                 };
-                pass.set_pipeline(match (drawn.through, shape.lines) {
+                pass.set_pipeline(match (drawn.through, shape.indices.is_none()) {
                     (true, true) => &kept.lines_through,
                     (true, false) => &kept.faces_through,
                     (false, true) => &kept.lines,
@@ -635,8 +745,14 @@ impl shader::Primitive for Frame {
                 });
                 pass.set_bind_group(0, group, &[]);
                 pass.set_vertex_buffer(0, shape.vertices.slice(..));
-                pass.set_index_buffer(shape.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..shape.count, 0, 0..1);
+                match &shape.indices {
+                    Some(indices) => {
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..shape.count, 0, 0..1);
+                    }
+                    // A segment is two triangles, drawn once for each.
+                    None => pass.draw(0..6, 0..shape.count),
+                }
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
