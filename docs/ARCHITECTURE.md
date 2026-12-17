@@ -219,7 +219,8 @@ owner's to give.
 | Frame | A plane to draw in: a point, the normal a tool stands along, and one direction across. |
 | Loop | A closed curve with straight sides, drawn in a frame. |
 | Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |
-| Region | The flat surface inside a loop. |
+| Region | The flat surface inside a loop, less its islands. |
+| Island | A loop drawn inside a region's loop and left out of the region. What stands there is kept, and its sides are walls. |
 | Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. |
 | Floor | A region whose edges are walls: what a pocket is cut down to. |
 | Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. An extrude is walls and nothing else. |

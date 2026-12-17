@@ -572,6 +572,78 @@ fn traced(
     Ok(closed(&stretches(&raw, allowed), inside))
 }
 
+/// The closed paths the centre of a round tool of radius `by` may take
+/// inside an outline with islands in it: every path along which the tool
+/// touches the outline or an island and nowhere cuts into either. Each
+/// island lies inside the outline, apart from it and from the others.
+///
+/// The paths bound the places the centre may be, which are `by` or more
+/// inside the outline and `by` or more outside every island. A path that
+/// has those places within it runs counter-clockwise. A path round an
+/// island, or round several the tool cannot pass between, has them
+/// outside it and runs clockwise. Where the tool cannot pass between an
+/// island and the outline the two are bounded by one path, which goes
+/// round the island as a bay of the outline. So the places the centre
+/// may be are always on a path's left.
+///
+/// A corner of an island points at the tool, and a path goes round it
+/// in chords as `offset` describes, so islands need a `chord`. With no
+/// island the paths are those of `offset` inside the outline.
+pub(crate) fn offset_within(
+    outline: &[[f64; 2]],
+    islands: &[Vec<[f64; 2]>],
+    by: f64,
+    chord: Option<f64>,
+) -> Result<Vec<Vec<[f64; 2]>>, OpsError> {
+    if islands.is_empty() {
+        return offset(outline, by, ToolSide::Inside, chord);
+    }
+    // Each wall as points that do not repeat, running with the region on
+    // its left: the outline counter-clockwise and an island clockwise.
+    let wall = |outline: &[[f64; 2]], clockwise: bool| {
+        let mut pts = outline.to_vec();
+        if (twice_area(&pts) < 0.0) != clockwise {
+            pts[1..].reverse();
+        }
+        let pts = tidy(pts);
+        if is_simple(&pts) {
+            Ok(pts)
+        } else {
+            Err(OpsError::Crosses)
+        }
+    };
+    let mut walls = vec![wall(outline, false)?];
+    for island in islands {
+        walls.push(wall(island, true)?);
+    }
+    let (mut raw, mut rounds) = (Vec::new(), Vec::new());
+    for pts in &walls {
+        // Left of the way a wall runs is inside the outline and outside
+        // an island.
+        let (pieces, corners) = beside(pts, by, ToolSide::Inside, chord)?;
+        raw.extend(pieces);
+        rounds.extend(corners);
+    }
+    let allowed = |p: [f64; 2]| {
+        holds(&walls[0], p)
+            && !walls[1..].iter().any(|island| holds(island, p))
+            && walls.iter().all(|wall| off(wall, p) >= by - SAME)
+            && !rounds.iter().any(|r| r.covers(p))
+    };
+    Ok(closed(&stretches(&raw, allowed), true))
+}
+
+/// How far inside a region a point is: its distance to the nearest point
+/// of the outline or of an island, negative outside the outline and
+/// inside an island.
+pub(crate) fn depth_within(outline: &[[f64; 2]], islands: &[Vec<[f64; 2]>], p: [f64; 2]) -> f64 {
+    islands
+        .iter()
+        .fold(depth_inside(outline, p), |depth, island| {
+            depth.min(distance_outside(island, p))
+        })
+}
+
 /// The stretches of the first direction an outline covers within a band
 /// of the second, each low then high, in order and apart from each
 /// other. An outline that turns inward may cover more than one.
@@ -1218,6 +1290,186 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn block(lo: [f64; 2], hi: [f64; 2]) -> Vec<[f64; 2]> {
+        vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
+    }
+
+    /// The paths `by` inside an outline and outside its islands, once
+    /// each has been found to be a loop that does not meet itself, to
+    /// stay between `by` and `by + chord` off every wall all along, and,
+    /// together with the others, to bound exactly the places a tool's
+    /// centre may be, on its left.
+    fn paths_within(
+        outline: &[[f64; 2]],
+        islands: &[Vec<[f64; 2]>],
+        by: f64,
+        chord: f64,
+    ) -> Vec<Vec<[f64; 2]>> {
+        let paths = offset_within(outline, islands, by, Some(chord)).expect("paths");
+        for path in &paths {
+            assert!(is_simple(path), "{path:?} meets itself");
+            let n = path.len();
+            for i in 0..n {
+                let (a, b) = (path[i], path[(i + 1) % n]);
+                for k in 0..=32 {
+                    let t = k as f64 / 32.0;
+                    let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    let off = depth_within(outline, islands, p);
+                    assert!(off >= by - 1e-9 && off <= by + chord + 1e-9, "{p:?}: {off}");
+                }
+            }
+        }
+        // The centre may be where one more counter-clockwise path than
+        // clockwise goes round it.
+        let may = |p: [f64; 2]| {
+            let round = |ccw: bool| {
+                paths
+                    .iter()
+                    .filter(|path| (twice_area(path) > 0.0) == ccw && holds(path, p))
+                    .count()
+            };
+            round(true) == round(false) + 1
+        };
+        let (lo, hi) = bounds(outline);
+        for p in grid(lo, hi, 0.23) {
+            let off = depth_within(outline, islands, p);
+            if off >= by + chord + 1e-6 {
+                assert!(may(p), "{p:?} is {off} off and left out");
+            } else if off <= by - 1e-6 {
+                assert!(!may(p), "{p:?} is {off} off and let in");
+            }
+        }
+        paths
+    }
+
+    #[test]
+    fn paths_inside_an_outline_keep_their_distance_from_it_and_from_every_island() {
+        let big = block([0.0, 0.0], [40.0, 30.0]);
+        let post = block([15.0, 10.0], [25.0, 20.0]);
+        let triangle = vec![[5.0, 4.0], [11.0, 5.0], [6.0, 11.0]];
+        let near = block([30.0, 3.0], [36.0, 27.0]);
+        for (outline, islands) in [
+            (big.clone(), vec![post.clone()]),
+            (big.clone(), vec![post.clone(), triangle.clone()]),
+            (
+                big.clone(),
+                vec![post.clone(), triangle.clone(), near.clone()],
+            ),
+            (l(), vec![block([2.0, 2.0], [5.0, 5.0])]),
+            (
+                u(),
+                vec![
+                    block([3.0, 12.0], [6.0, 16.0]),
+                    block([13.0, 2.0], [17.0, 5.0]),
+                ],
+            ),
+            (keyhole(), vec![block([24.0, 3.0], [27.0, 27.0])]),
+        ] {
+            for (by, chord) in [
+                (0.5, 0.001),
+                (1.0, 0.01),
+                (2.0, 0.05),
+                (3.0, 0.01),
+                (3.5, 0.01),
+                (5.0, 0.01),
+                (7.5, 0.01),
+                (3.0, 100.0),
+            ] {
+                paths_within(&outline, &islands, by, chord);
+            }
+        }
+        // Islands scattered over a field, of whole and half sizes that a
+        // tool of a whole or half radius fits exactly between here and
+        // there.
+        let mut next = scattered(11);
+        let field = block([0.0, 0.0], [48.0, 48.0]);
+        for _ in 0..12 {
+            let mut islands = Vec::new();
+            for i in 0..3 {
+                for j in 0..3 {
+                    let lo = [
+                        2.0 + 16.0 * i as f64 + (next() * 8.0).floor() * 0.5,
+                        2.0 + 16.0 * j as f64 + (next() * 8.0).floor() * 0.5,
+                    ];
+                    let size = [
+                        1.0 + (next() * 14.0).floor() * 0.5,
+                        1.0 + (next() * 14.0).floor() * 0.5,
+                    ];
+                    if next() < 0.8 {
+                        islands.push(block(lo, [lo[0] + size[0], lo[1] + size[1]]));
+                    }
+                }
+            }
+            for by in [0.5, 1.0, 1.5, 2.0, 3.0] {
+                paths_within(&field, &islands, by, 0.02);
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_round_an_island_runs_clockwise_and_joins_the_wall_where_the_tool_cannot_pass() {
+        let big = block([0.0, 0.0], [40.0, 30.0]);
+        let post = block([15.0, 10.0], [25.0, 20.0]);
+        // Round the walls counter-clockwise, round the post clockwise.
+        let found = paths_within(&big, std::slice::from_ref(&post), 3.0, 100.0);
+        assert_eq!(found.len(), 2);
+        assert!(close(
+            &from_nearest(found[0].clone(), [0.0, 0.0]),
+            &[[3.0, 3.0], [37.0, 3.0], [37.0, 27.0], [3.0, 27.0]]
+        ));
+        // One point for each of the post's corners, at this tolerance.
+        assert!(close(
+            &from_nearest(found[1].clone(), [0.0, 0.0]),
+            &[[12.0, 7.0], [12.0, 23.0], [28.0, 23.0], [28.0, 7.0]]
+        ));
+        assert!(twice_area(&found[0]) > 0.0 && twice_area(&found[1]) < 0.0);
+        // A tool that cannot pass above or below the post has a path
+        // either side of it.
+        let apart = paths_within(&big, std::slice::from_ref(&post), 5.5, 0.01);
+        assert_eq!(apart.len(), 2);
+        assert!(apart.iter().all(|path| twice_area(path) > 0.0));
+        let (left, right) = (bounds(&apart[0]), bounds(&apart[1]));
+        assert!(left.1[0] < 15.0 && right.0[0] > 25.0, "{left:?} {right:?}");
+        // A post 4 from one wall: a tool of 6 goes round the other three
+        // sides of it on one path.
+        let near = block([26.0, 10.0], [36.0, 20.0]);
+        let bay = paths_within(&big, std::slice::from_ref(&near), 3.0, 0.01);
+        assert_eq!(bay.len(), 1);
+        assert!(twice_area(&bay[0]) > 0.0);
+        // A tool of 3 passes, and goes round both.
+        assert_eq!(paths_within(&big, &[near], 1.5, 0.01).len(), 2);
+        // Two posts the tool cannot pass between are gone round as one.
+        let pair = [
+            block([10.0, 10.0], [16.0, 20.0]),
+            block([20.0, 10.0], [26.0, 20.0]),
+        ];
+        let round = paths_within(&big, &pair, 3.0, 0.01);
+        assert_eq!(round.len(), 2);
+        assert_eq!(paths_within(&big, &pair, 1.5, 0.01).len(), 3);
+        // With no island, the paths inside the outline.
+        assert_eq!(
+            offset_within(&big, &[], 3.0, None),
+            offset(&big, 3.0, ToolSide::Inside, None)
+        );
+        // An island's corners point at the tool.
+        assert_eq!(
+            offset_within(&big, std::slice::from_ref(&post), 3.0, None),
+            Err(OpsError::Chord)
+        );
+        // An island drawn clockwise is the same island.
+        let mut clockwise = post.clone();
+        clockwise[1..].reverse();
+        assert_eq!(
+            offset_within(&big, &[clockwise], 3.0, Some(0.01)),
+            offset_within(&big, &[post], 3.0, Some(0.01))
+        );
+        let bow = vec![[10.0, 10.0], [20.0, 20.0], [20.0, 10.0], [10.0, 22.0]];
+        assert_eq!(
+            offset_within(&big, &[bow], 3.0, Some(0.01)),
+            Err(OpsError::Crosses)
+        );
     }
 
     #[test]

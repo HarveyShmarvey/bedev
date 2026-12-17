@@ -2,10 +2,12 @@
 
 use bedev_path::{Contact, Path, SetupId, ToolId};
 use bedev_stock::Stock;
-use bedev_surface::{Region, ToolSide};
+use bedev_surface::Region;
 use bedev_tool::Tool;
 
-use crate::outline::{bounds, deepest, depth_inside, from_nearest, grid, inset, offset};
+use crate::outline::{
+    bounds, deepest, depth_inside, depth_within, from_nearest, grid, inset, offset_within,
+};
 use crate::{flat_radius, levels, positive, stands, top, Cutting, Direction, OpsError, Steps, EPS};
 
 /// How far inside the walls each loop of a pocket path runs, innermost
@@ -141,6 +143,15 @@ pub fn pocket(
 /// reach is cut. The tool travels between loops above the highest stock
 /// anywhere in the box round the outline.
 ///
+/// An island of the floor is a wall too, and the floor is planned as one
+/// whose outline turns inward: it needs a `chord`, and the tool's centre
+/// never comes nearer an island than the tool's radius, or the radius
+/// and the stock to leave. A loop that goes round an island runs the
+/// other way round from one that runs along the outline, so that a climb
+/// cut is a climb cut on both. Where the tool cannot pass between an
+/// island and the outline, or between two islands, what stands there is
+/// left and the rest is cut.
+///
 /// Only a flat-ended tool is planned for.
 #[allow(clippy::too_many_arguments)]
 pub fn pocket_round(
@@ -182,7 +193,7 @@ pub fn pocket_round(
         let (step, chord) = (how.stepover.min(r), chord.map(|c| c.min(r)));
         for k in 0.. {
             let by = first + k as f64 * step;
-            let at = offset(outline, by, ToolSide::Inside, chord)?;
+            let at = offset_within(outline, flat.islands(), by, chord)?;
             if at.is_empty() {
                 break;
             }
@@ -195,7 +206,8 @@ pub fn pocket_round(
     }
 
     let (lo, hi) = bounds(outline);
-    let inside = grid(lo, hi, stock.cell()).filter(|&uv| depth_inside(outline, uv) >= leave);
+    let inside =
+        grid(lo, hi, stock.cell()).filter(|&uv| depth_within(outline, flat.islands(), uv) >= leave);
     let stands = stands(flat, leave, stock, inside)?;
     let levels = levels(stands, how.stepdown, tool)?;
     let mut clear = leave + stands;
@@ -251,12 +263,14 @@ pub fn pocket_round(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outline::offset;
     use crate::tests::{
         by_level, deepest_bite, dumbbell, endmill, findings, l_shape, leaning, raised, round_blank,
         u_shape, HOW,
     };
     use bedev_math::{P3, V3};
     use bedev_path::Motion;
+    use bedev_surface::ToolSide;
     use bedev_tool::Silhouette;
 
     fn ids() -> (SetupId, ToolId) {

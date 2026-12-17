@@ -63,7 +63,7 @@ frame's normal is the one that points most along the setup's z.
 |---|---|
 | `the face is not flat (cylinder)` | A face that is not a plane, with the kind it is. |
 | `an edge of its boundary is not straight (circle)` | A flat face with an arc or another curve in its boundary. Loops have straight sides only. |
-| `it has 2 loops inside its boundary` | A flat face with holes in it or things standing on it. A region is the whole inside of one loop. |
+| `it has 2 loops inside its boundary` | A flat face with holes in it or things standing on it. The import does not write a region's islands yet. |
 | `the part stands over it` | A flat face under the part's own material, as a pocket's wall is under the wall opposite. The space over a region there would take some of the part. A face that is in walls that are written is not listed. |
 | `the part stands inside these walls, where the tool would be` | The walls of a pocket with something standing in it. |
 | `the part stands outside these walls between their ends, where the tool would be` | The walls of a boss that has more of the part beside it at its own height. |

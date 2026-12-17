@@ -106,13 +106,16 @@ pub struct Surface {
     pub name: String,
     /// Which of the project's curves it is made from.
     pub curve: usize,
+    /// Which of the project's curves are left out of it as islands, in
+    /// the order they are named. None for walls.
+    pub less: Vec<usize>,
     pub kind: SurfaceKind,
 }
 
 /// What a surface is made of its loop.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SurfaceKind {
-    /// The flat inside the loop.
+    /// The flat inside the loop, less its islands.
     Region(Region),
     /// The walls the loop makes when it is carried along its frame's
     /// normal.
@@ -446,6 +449,8 @@ pub enum Fault {
     Frame,
     /// A loop does not bound a flat region.
     Region(RegionError),
+    /// A curve cannot be left out of a region as an island.
+    Island { name: String, why: Islanded },
     /// A loop and two heights do not make walls.
     Extrude(ExtrudeError),
     /// A run is pointed at a surface of a kind it does not cut.
@@ -458,6 +463,22 @@ pub enum Fault {
     /// A machine's file reads, and what it says is not a machine a
     /// program can be written for.
     Machine(MachineError),
+}
+
+/// Why a curve cannot be left out of a region as an island.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Islanded {
+    /// It is drawn in another frame than the region's loop.
+    OtherFrame,
+    /// It lies outside the region's loop.
+    Outside,
+    /// It crosses or touches the region's loop.
+    Crosses,
+    /// It crosses, touches, holds or lies within this other island of
+    /// the same region.
+    Meets(String),
+    /// It bounds no area of its own.
+    Loop(RegionError),
 }
 
 impl fmt::Display for ProjectError {
@@ -491,6 +512,25 @@ impl fmt::Display for ProjectError {
                 "a frame needs a normal and a direction square to it, both with length"
             ),
             Fault::Region(e) => write!(f, "{e}"),
+            Fault::Island { name, why } => match why {
+                Islanded::OtherFrame => write!(
+                    f,
+                    "`{name}` is left out of a loop drawn in another frame"
+                ),
+                Islanded::Outside => write!(
+                    f,
+                    "`{name}` is left out of a loop it lies outside"
+                ),
+                Islanded::Crosses => write!(
+                    f,
+                    "`{name}` crosses or touches the loop it is left out of"
+                ),
+                Islanded::Meets(other) => write!(
+                    f,
+                    "`{name}` touches or overlaps `{other}`, and both are left out of one region"
+                ),
+                Islanded::Loop(e) => write!(f, "`{name}` is left out of a region: {e}"),
+            },
             Fault::Extrude(e) => write!(f, "{e}"),
             Fault::WrongKind(e) => write!(f, "{e}"),
             Fault::NoCorner => write!(

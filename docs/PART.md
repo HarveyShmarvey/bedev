@@ -62,10 +62,10 @@ and its walls. The second takes that, in one level.
 | `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. One setup is read. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` `)` | A closed curve with straight sides, a row for each corner, measured along the frame's two directions. |
-| `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. |
+| `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
 | `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
-| `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls. It may have `leave=` as well, and where the floor's outline turns inward it has `chord=`. |
+| `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls. It may have `leave=` as well, and where the floor's outline turns inward or the floor has an island it has `chord=`. |
 | `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` as well, and where the tool goes round a corner it has `chord=`. |
 
 `lift` is how far above the stock's top the tool travels between cuts,
@@ -102,13 +102,57 @@ millimetres. Every corner points at a tool outside walls. Where an outline
 turns inward, its corner there points at a tool inside it. So `chord`
 must be given on a `Side` run when the walls' `side` is `outside` or
 their loop turns inward, and on a `Pocket` run when its floor's loop turns
-inward. A tool inside a loop that never turns inward goes round no
-corner, and `chord` is refused there.
+inward or its floor has an island, whose every corner points at the tool.
+A tool inside a loop that never turns inward, with no island in it, goes
+round no corner, and `chord` is refused there.
 
 Whatever its `stepover`, a `Pocket` leaves nothing standing that its tool
-can reach inside a loop that never turns inward. Where two loops a
+can reach inside a loop that never turns inward. Nor does it inside one
+that does, or round an island: there its loops lie no farther apart than
+the tool's radius. Where two loops a
 stepover apart would leave material between their corners, the inner one
 runs a radius from the outer instead.
+
+## Islands
+
+```
+curve Rim Loop(frame=Deep
+    20 20
+    80 20
+    80 80
+    20 80
+)
+curve Post Loop(frame=Deep
+    44 44
+    56 44
+    56 56
+    44 56
+)
+surface Floor Region(loop=Rim, less=Post)
+
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
+           chord=0.001, direction=climb, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on)
+```
+
+A floor round a post. `less` names one or more curves, with spaces
+between them, and each is an island: a loop left out of the region. An
+island is drawn in the frame of the region's loop, lies wholly inside
+that loop, and touches neither it nor another island. One that does not
+is refused by name, with the line that names it.
+
+Nothing over an island is on the tool's side of the region, so what
+stands there is kept. To a `Pocket` an island is a wall like the floor's
+own: the tool's centre stays a radius from it, or a radius and the stock
+to leave, the loops beside it run the other way round from those beside
+the floor's loop so that `direction` means the same on both, and the tool
+travels over it. Where the tool cannot pass between an island and the
+floor's loop, or between two islands, what stands there is left and the
+rest is cut. A `Face` stops each row with the tool's side on an island
+and begins it again beyond, so it leaves a strip along the sides of the
+island that its rows run along, nowhere wider than the tool. The walls
+of an island are cut by a `Side` run, pointed at an `Extrude` of the
+island's curve with `side=outside`.
 
 ## Walls
 
@@ -165,8 +209,9 @@ step of the path it happened on.
 
 The finished part is the blank less everything on the tool's side of each
 surface. Paths are checked against it. The tool's side of a region is all
-that is over it. The tool's side of walls is all that is inside their loop,
-or all that is outside it, between their two heights.
+that is over it, and nothing over an island of it is. The tool's side of
+walls is all that is inside their loop, or all that is outside it, between
+their two heights.
 
 ## Not read yet
 

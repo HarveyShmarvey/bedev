@@ -4,13 +4,13 @@ use bedev_math::{P3, V3};
 use bedev_ops::{Direction, Pass};
 use bedev_path::ToolId;
 use bedev_stock::Blank;
-use bedev_surface::{Extrude, Region, ToolSide};
+use bedev_surface::{Extrude, IslandError, Region, RegionError, ToolSide};
 use bedev_tool::{Kind, Tool};
 
 use crate::text::{numbers, statements, Body, Statement};
 use crate::{
-    wrong_kind, Curve, Cut, Fault, Field, Frame, Line, NamedTool, Placed, Project, ProjectError,
-    Run, Setup, Surface, SurfaceKind, Value,
+    wrong_kind, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed, Project,
+    ProjectError, Run, Setup, Surface, SurfaceKind, Value,
 };
 
 /// How far a frame's direction may be from square to its normal, as the
@@ -297,7 +297,7 @@ impl Reading {
 
     fn surface(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
         const WAY: &str =
-            "surface Name Region(loop=) or surface Name Extrude(loop=, low=, high=, side=)";
+            "surface Name Region(loop=, less=) or surface Name Extrude(loop=, low=, high=, side=)";
         let [name, kind] = words(s, WAY)?;
         fresh(s.line, name, &self.surfaces, |t| &t.name)?;
         if matches!(kind, "Revolve" | "Patch" | "Face") {
@@ -328,13 +328,73 @@ impl Reading {
                 Err(e) => return fail(line, Fault::Extrude(e)),
             }
         } else {
-            body.done(false)?;
-            match Region::new(origin, u, v, drawn.corners.clone()) {
-                Ok(region) => SurfaceKind::Region(region),
-                Err(e) => return fail(line, Fault::Region(e)),
+            // The curves left out of the region, and the line that names
+            // them.
+            let mut less: Vec<usize> = Vec::new();
+            let mut less_at = line;
+            if let Some((at, names)) = body.take("less") {
+                less_at = at;
+                if names.is_empty() {
+                    return fail(at, Fault::Value("less"));
+                }
+                for wanted in names.split_whitespace() {
+                    let Some(found) = self.curves.iter().position(|c| c.name == wanted) else {
+                        return fail(
+                            at,
+                            Fault::NoSuch {
+                                what: "curve",
+                                name: wanted.to_string(),
+                            },
+                        );
+                    };
+                    if less.contains(&found) {
+                        return fail(at, Fault::Twice(wanted.to_string()));
+                    }
+                    if self.curves[found].frame != drawn.frame {
+                        let name = wanted.to_string();
+                        let why = Islanded::OtherFrame;
+                        return fail(at, Fault::Island { name, why });
+                    }
+                    less.push(found);
+                }
             }
+            body.done(false)?;
+            let region = match Region::new(origin, u, v, drawn.corners.clone()) {
+                Ok(region) => region,
+                Err(e) => return fail(line, Fault::Region(e)),
+            };
+            let islands = less.iter().map(|&c| self.curves[c].corners.clone());
+            let region = match region.less(islands.collect()) {
+                Ok(region) => region,
+                Err(RegionError::Island(island, e)) => {
+                    let named = |c: usize| self.curves[less[c]].name.clone();
+                    let why = match e {
+                        IslandError::Outside => Islanded::Outside,
+                        IslandError::Crosses => Islanded::Crosses,
+                        IslandError::Meets(other) => Islanded::Meets(named(other)),
+                        IslandError::TooFewPoints => Islanded::Loop(RegionError::TooFewPoints),
+                        IslandError::Point(i) => Islanded::Loop(RegionError::Point(i)),
+                        IslandError::NoArea => Islanded::Loop(RegionError::NoArea),
+                    };
+                    let name = named(island);
+                    return fail(less_at, Fault::Island { name, why });
+                }
+                Err(e) => return fail(line, Fault::Region(e)),
+            };
+            self.surfaces.push(Surface {
+                name,
+                curve,
+                less,
+                kind: SurfaceKind::Region(region),
+            });
+            return Ok(());
         };
-        self.surfaces.push(Surface { name, curve, kind });
+        self.surfaces.push(Surface {
+            name,
+            curve,
+            less: Vec::new(),
+            kind,
+        });
         Ok(())
     }
 

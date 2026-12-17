@@ -1,4 +1,5 @@
 mod edits;
+mod islands;
 
 use super::*;
 use bedev_machine::{Carried, Joint, Words};
