@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use bedev_project::{PlanError, Project, ProjectError};
 use bedev_stock::StockError;
 use iced::widget::{button, column, container, shader, stack, text};
-use iced::{window, Color, Element, Fill, Subscription, Task};
+use iced::{Color, Element, Fill};
 
 use part::Part;
 use scene::Shapes;
@@ -25,9 +25,7 @@ pub use host::HostError;
 /// Why the window could not be opened or kept open.
 #[derive(Debug)]
 pub enum ViewError {
-    /// Iced's own event loop failed.
-    Iced(iced::Error),
-    /// This crate's event loop failed.
+    /// The event loop failed.
     Host(HostError),
     /// The project's file could not be opened.
     File(PathBuf, std::io::Error),
@@ -42,7 +40,6 @@ pub enum ViewError {
 impl std::fmt::Display for ViewError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ViewError::Iced(e) => write!(f, "the window could not run: {e}"),
             ViewError::Host(e) => write!(f, "the window could not run: {e}"),
             ViewError::File(path, e) => write!(f, "{}: {e}", path.display()),
             ViewError::Project(path, e) => write!(f, "{}: {e}", path.display()),
@@ -114,14 +111,6 @@ impl Window {
             counted: None,
             glass: None,
         }
-    }
-
-    fn open(show: Show) -> (Self, Task<Message>) {
-        let window = Self::new(show);
-        let glass = window::latest()
-            .and_then(|id| window::run(id, glass::behind))
-            .map(Message::Glass);
-        (window, glass)
     }
 
     fn update(&mut self, message: Message) {
@@ -218,10 +207,6 @@ impl Window {
         };
         stack![view, container(pane).padding(18)].into()
     }
-
-    fn subscription(&self) -> Subscription<Message> {
-        window::frames().map(Message::Frame)
-    }
 }
 
 /// What a new frame waits for.
@@ -231,15 +216,6 @@ pub enum Pace {
     Display,
     /// Nothing: frames come as fast as they can be drawn.
     Free,
-}
-
-/// Whose event loop runs the window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Loop {
-    /// Iced's, which makes the window and its surface as Iced chooses.
-    Iced,
-    /// This crate's, which makes both itself and hands Iced the frames.
-    Own,
 }
 
 /// The colours the window is drawn in: what is behind everything, and text.
@@ -253,7 +229,7 @@ const SIZE: (f32, f32) = (1100.0, 720.0);
 /// Opens the window and returns when it is closed. With a project's file
 /// the window shows its stock and paths, the last run's first; with none it
 /// shows two solids turning.
-pub fn run(pace: Pace, by: Loop, project: Option<&Path>) -> Result<(), ViewError> {
+pub fn run(pace: Pace, project: Option<&Path>) -> Result<(), ViewError> {
     let show = match project {
         Some(path) => {
             let part = open(path)?;
@@ -262,23 +238,5 @@ pub fn run(pace: Pace, by: Loop, project: Option<&Path>) -> Result<(), ViewError
         }
         None => Show::Solids(Arc::new(Shapes(vec![solid::shape()]))),
     };
-    if by == Loop::Own {
-        return host::run(pace, show).map_err(ViewError::Host);
-    }
-    iced::application(
-        move || Window::open(show.clone()),
-        Window::update,
-        Window::view,
-    )
-    .title("bedev")
-    .subscription(Window::subscription)
-    .transparent(true)
-    .style(|_, _| STYLE)
-    .window_size(SIZE)
-    .settings(iced::Settings {
-        vsync: pace == Pace::Display,
-        ..iced::Settings::default()
-    })
-    .run()
-    .map_err(ViewError::Iced)
+    host::run(pace, show).map_err(ViewError::Host)
 }

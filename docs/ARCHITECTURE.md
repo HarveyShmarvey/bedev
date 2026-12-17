@@ -58,6 +58,27 @@ to one side: it may depend on any core crate and nothing depends on it.
   Windows and Linux. `cargo xtask programs` prints the program of every
   case in `crates/bedev-oracle/cases/`, and CI compares what the two print.
 
+## The window
+
+`bedev-view` is the window and `cargo bedev ui [file.part]` opens it.
+
+- **The event loop is ours.** `host.rs` makes the window and its graphics
+  surface and hands Iced each frame to lay the widgets out and draw them.
+  Iced's own event loop is not used, because it cannot make a window whose
+  see-through surface a screen capture shows as the screen does.
+- **Widgets are Iced's.** Panes, lists and text are Iced widgets built in
+  `Window::view` from the window's own values, and they answer with
+  messages that `Window::update` takes.
+- **The 3D view is one shader widget.** It draws shapes (`scene.rs`):
+  triangles lit by their normals, or lines. Shapes are handed to the
+  graphics card once and a frame says which of them it shows, where, and
+  from what eye. `part.rs` makes a project's shapes from what
+  `bedev-project` planned.
+- **What flows in.** `Project::read`, `Project::statements`,
+  `Project::plan`, `Project::plan_from`, `Project::check` and
+  `Project::program`. The window calls nothing below `bedev-project` to
+  compute anything; it reads the types they return.
+
 ## Project text
 
 A project is a `.part` file. `docs/PART.md` says what one holds. It names
