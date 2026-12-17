@@ -10,6 +10,9 @@ pub struct Palette {
     /// What is behind everything, over the glass.
     pub behind: Color,
     pub text: Color,
+    /// Text that stands beside what is read: the numbers of lines, and the
+    /// names of a statement's values.
+    pub quiet: Color,
     /// What a pane stands on.
     pub pane: Color,
     /// The line round a pane, and a divider the cursor is over.
@@ -19,6 +22,9 @@ pub struct Palette {
     pub chosen: Color,
     pub hovered: Color,
     pub row: Color,
+    /// What the lines of a text stand on when they are the chosen
+    /// statement's.
+    pub lit: Color,
     /// A fault in the project's file, and what a check found on a run.
     pub fault: Color,
     /// The stock in the 3D view.
@@ -36,11 +42,13 @@ impl Default for Palette {
         Self {
             behind: Color::from_rgba(0.04, 0.05, 0.07, 0.35),
             text: Color::WHITE,
+            quiet: Color::from_rgba(1.0, 1.0, 1.0, 0.50),
             pane: Color::from_rgba(0.10, 0.11, 0.14, 0.55),
             edge: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
             chosen: Color::from_rgba(1.0, 1.0, 1.0, 0.30),
             hovered: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
             row: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            lit: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
             fault: Color::from_rgb(1.0, 0.55, 0.50),
             stock: Color::from_rgb(0.66, 0.69, 0.74),
             cuts: Color::from_rgb(1.0, 0.72, 0.2),

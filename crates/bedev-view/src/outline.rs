@@ -2,6 +2,7 @@
 
 use bedev_project::{Line, Placed, Project};
 use bedev_verify::Finding;
+use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, scrollable, text};
 use iced::{Element, Fill};
@@ -99,6 +100,43 @@ pub fn again(old: &[Entry], chosen: usize, new: &[Entry]) -> Option<usize> {
     }
 }
 
+/// Which statement stands on a line of the project's text, from one.
+/// Nothing for a line between statements.
+pub fn at_line(entries: &[Entry], line: usize) -> Option<usize> {
+    let at = entries.partition_point(|e| e.placed.last < line);
+    entries
+        .get(at)
+        .filter(|e| e.placed.first <= line)
+        .map(|_| at)
+}
+
+/// Which statement is the run at this place among the runs.
+pub fn run(entries: &[Entry], run: usize) -> Option<usize> {
+    entries
+        .iter()
+        .position(|e| e.placed.line == Line::Run && e.placed.index == run)
+}
+
+/// The strip of the list the row of the statement `at` stands on, of
+/// `count` rows that are together `high`: how far down its top and its
+/// bottom are.
+pub fn strip(at: usize, count: usize, high: f32) -> (f32, f32) {
+    // Every row but the last has the gap to the next one under it.
+    let pitch = (high + GAP) / count.max(1) as f32;
+    (at as f32 * pitch, (at + 1) as f32 * pitch - GAP)
+}
+
+/// The gap between two rows of the list.
+const GAP: f32 = 6.0;
+
+/// The bar a pane's contents are scrolled by.
+pub fn bar() -> scrollable::Scrollbar {
+    scrollable::Scrollbar::new()
+        .width(4)
+        .scroller_width(4)
+        .spacing(6)
+}
+
 /// How many findings a run's row says it has.
 fn mark(found: usize) -> String {
     match found {
@@ -107,13 +145,15 @@ fn mark(found: usize) -> String {
     }
 }
 
-/// The list of a project's statements, each a row that chooses it.
+/// The list of a project's statements, each a row that chooses it. The
+/// list goes by `id` when it is scrolled.
 pub fn view<'a>(
+    id: Id,
     entries: &'a [Entry],
     chosen: Option<usize>,
     palette: Palette,
 ) -> Element<'a, Message> {
-    let mut rows = column![].spacing(6);
+    let mut rows = column![].spacing(GAP);
     for (at, entry) in entries.iter().enumerate() {
         // A row keeps to one line, and a pane too narrow for it cuts it off.
         let mut line = row![text(word(entry.placed.line)).wrapping(Wrapping::None)].spacing(8);
@@ -140,12 +180,8 @@ pub fn view<'a>(
         );
     }
     scrollable(rows)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(4)
-                .scroller_width(4)
-                .spacing(6),
-        ))
+        .id(id)
+        .direction(scrollable::Direction::Vertical(bar()))
         .style(move |_, status| palette.scroll(status))
         .height(Fill)
         .into()
@@ -172,6 +208,66 @@ mod tests {
             stage: None,
             found: Vec::new(),
         }
+    }
+
+    fn standing(line: Line, first: usize, last: usize, index: usize) -> Entry {
+        let mut entry = entry(line, None);
+        entry.placed.first = first;
+        entry.placed.last = last;
+        entry.placed.index = index;
+        entry
+    }
+
+    #[test]
+    fn a_line_is_the_statement_standing_on_it() {
+        let entries = [
+            standing(Line::Units, 2, 2, 0),
+            standing(Line::Run, 4, 6, 0),
+            standing(Line::Tool, 7, 7, 0),
+            standing(Line::Run, 10, 11, 1),
+        ];
+        let found: Vec<_> = (0..=12).map(|line| at_line(&entries, line)).collect();
+        assert_eq!(
+            found,
+            [
+                None,
+                None,
+                Some(0),
+                None,
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(2),
+                None,
+                None,
+                Some(3),
+                Some(3),
+                None
+            ]
+        );
+        assert_eq!(at_line(&[], 1), None);
+    }
+
+    #[test]
+    fn rows_stand_one_under_another_with_gaps_between() {
+        // Three rows of 30 with two gaps of 6.
+        let high = 3.0 * 30.0 + 2.0 * GAP;
+        assert_eq!(strip(0, 3, high), (0.0, 30.0));
+        assert_eq!(strip(1, 3, high), (36.0, 66.0));
+        assert_eq!(strip(2, 3, high), (72.0, 102.0));
+    }
+
+    #[test]
+    fn a_run_is_the_statement_at_its_place_among_the_runs() {
+        let entries = [
+            standing(Line::Run, 1, 1, 0),
+            standing(Line::Tool, 2, 2, 0),
+            standing(Line::Tool, 3, 3, 1),
+            standing(Line::Run, 4, 4, 1),
+        ];
+        assert_eq!(run(&entries, 0), Some(0));
+        assert_eq!(run(&entries, 1), Some(3));
+        assert_eq!(run(&entries, 2), None);
     }
 
     #[test]
