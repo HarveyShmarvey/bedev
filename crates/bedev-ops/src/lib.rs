@@ -6,33 +6,49 @@
 //! nothing here knows which way is up.
 //!
 //! Two things are read from the stock and never asked for: how much
-//! material stands over the surface, which says how deep the cut is, and
-//! where its top is, which says how high the tool travels between cuts.
+//! material stands where the tool goes, over a flat region or above the
+//! low end of walls, which says how deep the cut is, and where its top
+//! is, which says how high the tool travels between cuts.
 
 mod face;
 mod outline;
 mod pocket;
+mod side;
 
 use std::fmt;
 
+use bedev_math::{P3, V3};
 use bedev_path::{Contact, Motion, Pose, Step};
 use bedev_stock::Stock;
-use bedev_surface::Region;
+use bedev_surface::{Extrude, Region};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 
 pub use face::face;
 pub use pocket::pocket;
+pub use side::side;
 
 /// Lengths nearer than this are the same length.
 const EPS: f64 = 1e-9;
 
-/// The choices a path is cut with. None has a default.
+/// The choices a path of several passes is cut with. None has a default.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cutting {
     /// The most that neighbouring passes may lie apart, in millimetres.
     /// No more than the tool's diameter.
     pub stepover: f64,
     /// The feed along a pass, in millimetres a minute.
+    pub feed: f64,
+    /// The feed coming down along the tool axis, in millimetres a minute.
+    pub plunge: f64,
+    /// How far above the stock's top, along the tool axis, the tool
+    /// travels between cuts, in millimetres.
+    pub lift: f64,
+}
+
+/// The choices a single pass is cut with. None has a default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pass {
+    /// The feed along the pass, in millimetres a minute.
     pub feed: f64,
     /// The feed coming down along the tool axis, in millimetres a minute.
     pub plunge: f64,
@@ -65,6 +81,9 @@ pub enum OpsError {
     Feed,
     /// The lift is not a positive length.
     Lift,
+    /// The chord tolerance is not a positive length, or the path goes
+    /// round a corner and none was stated.
+    Chord,
     /// The outline turns inward, which these paths do not yet follow.
     NotConvex,
     /// No material stands over the surface, so there is nothing to cut.
@@ -89,6 +108,10 @@ impl fmt::Display for OpsError {
             ),
             OpsError::Feed => write!(f, "a feed must be a positive speed"),
             OpsError::Lift => write!(f, "the lift must be a positive length"),
+            OpsError::Chord => write!(
+                f,
+                "a path that goes round a corner needs a chord tolerance, a positive length"
+            ),
             OpsError::NotConvex => write!(f, "the outline turns inward"),
             OpsError::NothingStands => write!(f, "no material stands over the surface"),
             OpsError::TooDeep { stands, cuts } => write!(
@@ -102,41 +125,83 @@ impl fmt::Display for OpsError {
 
 impl std::error::Error for OpsError {}
 
+/// A surface drawn in a frame: where its points are and which way the
+/// tool that cuts it stands.
+trait Framed {
+    fn axis(&self) -> V3;
+    fn at(&self, uv: [f64; 2], height: f64) -> P3;
+}
+
+impl Framed for Region {
+    fn axis(&self) -> V3 {
+        Region::axis(self)
+    }
+    fn at(&self, uv: [f64; 2], height: f64) -> P3 {
+        Region::at(self, uv, height)
+    }
+}
+
+impl Framed for Extrude {
+    fn axis(&self) -> V3 {
+        Extrude::axis(self)
+    }
+    fn at(&self, uv: [f64; 2], height: f64) -> P3 {
+        Extrude::at(self, uv, height)
+    }
+}
+
+fn positive(v: f64) -> bool {
+    v.is_finite() && v > 0.0
+}
+
 /// The radius of the flat-ended tool these paths are planned for, once
-/// the tool, the choices and the outline have been found sound.
-fn flat_radius(flat: &Region, tool: &Tool, how: &Cutting) -> Result<f64, OpsError> {
+/// the tool has been found sound.
+fn flat_end(tool: &Tool) -> Result<f64, OpsError> {
     tool.check().map_err(OpsError::BadTool)?;
-    let r = match Silhouette::of(tool) {
-        Silhouette::Flat { r, .. } => r,
-        _ => return Err(OpsError::Tool(tool.kind)),
-    };
-    let positive = |v: f64| v.is_finite() && v > 0.0;
+    match Silhouette::of(tool) {
+        Silhouette::Flat { r, .. } => Ok(r),
+        _ => Err(OpsError::Tool(tool.kind)),
+    }
+}
+
+/// Whether the two feeds and the lift are ones a tool can move with.
+fn moves(feed: f64, plunge: f64, lift: f64) -> Result<(), OpsError> {
+    if !(positive(feed) && positive(plunge)) {
+        return Err(OpsError::Feed);
+    }
+    if !positive(lift) {
+        return Err(OpsError::Lift);
+    }
+    Ok(())
+}
+
+/// The radius of the flat-ended tool a flat region is cut with, once the
+/// tool, the choices and the outline have been found sound.
+fn flat_radius(flat: &Region, tool: &Tool, how: &Cutting) -> Result<f64, OpsError> {
+    let r = flat_end(tool)?;
     if !(positive(how.stepover) && how.stepover <= 2.0 * r + EPS) {
         return Err(OpsError::Stepover);
     }
-    if !(positive(how.feed) && positive(how.plunge)) {
-        return Err(OpsError::Feed);
-    }
-    if !positive(how.lift) {
-        return Err(OpsError::Lift);
-    }
+    moves(how.feed, how.plunge, how.lift)?;
     if !flat.is_convex() {
         return Err(OpsError::NotConvex);
     }
     Ok(r)
 }
 
-/// How far the stock's top stands above the plane, at most, over these
-/// points of it. The tool must cut that deep and no deeper.
+/// How far the stock's top stands above a height over the surface's
+/// plane, at most, over these points of it. The tool must cut that deep
+/// and no deeper.
 fn stands(
-    flat: &Region,
+    on: &dyn Framed,
+    height: f64,
     tool: &Tool,
     stock: &Stock,
     over: impl Iterator<Item = [f64; 2]>,
 ) -> Result<f64, OpsError> {
-    let axis = flat.axis();
+    let axis = on.axis();
     let stands = over
-        .map(|uv| stock.top_above(flat.at(uv, 0.0), axis))
+        .map(|uv| stock.top_above(on.at(uv, height), axis))
         .fold(0.0, f64::max);
     if stands <= EPS {
         return Err(OpsError::NothingStands);
@@ -147,17 +212,18 @@ fn stands(
     }
 }
 
-/// The steps of a path being laid over a flat region.
+/// The steps of a path being laid over a surface, at heights above its
+/// plane.
 struct Steps<'a> {
-    flat: &'a Region,
+    on: &'a dyn Framed,
     steps: Vec<Step>,
 }
 
 impl Steps<'_> {
     fn pose(&self, uv: [f64; 2], height: f64) -> Pose {
         Pose {
-            tip: self.flat.at(uv, height),
-            axis: self.flat.axis(),
+            tip: self.on.at(uv, height),
+            axis: self.on.axis(),
         }
     }
 
