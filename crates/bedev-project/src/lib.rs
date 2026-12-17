@@ -16,6 +16,7 @@ mod edit;
 mod kept;
 mod machine;
 mod read;
+mod report;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -36,6 +37,7 @@ use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{move_before, set, EditError, Spot};
 pub use kept::{kept_findings, kept_runs};
 pub use machine::machine;
+pub use report::{Checks, Report, RunReport};
 
 /// A tool a project declares.
 #[derive(Debug, Clone, PartialEq)]

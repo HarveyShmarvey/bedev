@@ -1,0 +1,338 @@
+//! Everything checking says of a planned project: what each run did that
+//! it should not have, how much of the tool each put in the cut, where
+//! the tool above its flutes went into material, and what the last stock
+//! holds that the finished part does not keep.
+
+use bedev_math::P3;
+use bedev_tool::Silhouette;
+use bedev_verify::{
+    check_body, check_cut, engagement, leftover, BodyChecked, Engagement, Finding, Leftover,
+    VerifyError,
+};
+
+use crate::{Planned, Project};
+
+/// The most places of leftover a report lists.
+const LEFTOVER_PLACES: usize = 8;
+
+/// Which parts of a report to make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checks {
+    /// What [`Project::check`] finds for each run.
+    pub findings: bool,
+    /// How much of the tool each run puts in the cut. It costs between a
+    /// fifth of what the findings cost and nearly as much.
+    pub engagement: bool,
+    /// Where each run takes the tool above its flutes into material.
+    pub body: bool,
+    /// What the last stock holds that the finished part does not keep.
+    /// It is measured once for the project, in about a twentieth of a
+    /// second.
+    pub leftover: bool,
+}
+
+impl Checks {
+    /// Every part.
+    pub const ALL: Checks = Checks {
+        findings: true,
+        engagement: true,
+        body: true,
+        leftover: true,
+    };
+
+    /// No part. With one or two fields set, the parts a caller wants
+    /// first.
+    pub const NONE: Checks = Checks {
+        findings: false,
+        engagement: false,
+        body: false,
+        leftover: false,
+    };
+}
+
+/// What checking says of one run. A part that was not asked for is
+/// `None`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RunReport {
+    /// What the run did that it should not have, as [`Project::check`]
+    /// gives it.
+    pub findings: Option<Vec<Finding>>,
+    /// The most of the tool the run put in the cut, along its axis and
+    /// across its travel, each with the step it happened on.
+    pub engagement: Option<Engagement>,
+    /// Where the tool above its flutes went into material, and the parts
+    /// of it the tool does not state, which could not be judged.
+    pub body: Option<BodyChecked>,
+}
+
+/// What checking says of a planned project.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Report {
+    /// One for each run that has a path, in the runs' order.
+    pub runs: Vec<RunReport>,
+    /// What the stock holds after the last path that the finished part
+    /// does not keep. `None` when it was not asked for.
+    pub leftover: Option<Leftover>,
+}
+
+impl Project {
+    /// Checks every run's path and reports the parts `checks` asks for.
+    /// Nothing shallower than `tolerance`, in millimetres, is reported.
+    pub fn report(
+        &self,
+        planned: &[Planned],
+        checks: Checks,
+        tolerance: f64,
+    ) -> Result<Report, VerifyError> {
+        self.report_from(planned, Vec::new(), checks, tolerance)
+    }
+
+    /// Reports as [`Project::report`] does, keeping what is already
+    /// known. `kept` is what a report gave, at the same tolerance, for
+    /// the first runs of a project whose stock, surfaces and first runs
+    /// are still what they were: as many as [`crate::kept_findings`]
+    /// counts, or fewer. A part of a kept run that is there is kept as it
+    /// is, and one that is not there is made if `checks` asks for it. So
+    /// a report made of some parts is completed by giving all of it back
+    /// with the parts still wanted. The leftover is of the whole project
+    /// and is never kept.
+    pub fn report_from(
+        &self,
+        planned: &[Planned],
+        mut kept: Vec<RunReport>,
+        checks: Checks,
+        tolerance: f64,
+    ) -> Result<Report, VerifyError> {
+        if !(tolerance.is_finite() && tolerance > 0.0) {
+            return Err(VerifyError::Tolerance);
+        }
+        let part = |p: P3| self.finished(p);
+        let count = self.runs.len().min(planned.len());
+        kept.truncate(count);
+        kept.resize_with(count, RunReport::default);
+        // The blank is made only if something of the first run is wanted.
+        let mut blank = None;
+        for (i, (run, report)) in self.runs.iter().zip(&mut kept).enumerate() {
+            let wanted = (checks.findings && report.findings.is_none())
+                || (checks.engagement && report.engagement.is_none())
+                || (checks.body && report.body.is_none());
+            if !wanted {
+                continue;
+            }
+            let before = match i.checked_sub(1) {
+                Some(last) => &planned[last].after,
+                None => {
+                    if blank.is_none() {
+                        blank = Some(self.stock().map_err(VerifyError::Stock)?);
+                    }
+                    blank.as_ref().expect("made above")
+                }
+            };
+            let cut = &planned[i];
+            let tool = Silhouette::of(&self.tools[run.tool].tool);
+            if checks.findings && report.findings.is_none() {
+                report.findings = Some(check_cut(
+                    &part, before, &cut.after, &tool, &cut.path, tolerance,
+                )?);
+            }
+            if checks.engagement && report.engagement.is_none() {
+                report.engagement = Some(engagement(before, &tool, &cut.path)?);
+            }
+            if checks.body && report.body.is_none() {
+                report.body = Some(check_body(&part, before, &tool, &cut.path, tolerance)?);
+            }
+        }
+        let left = if checks.leftover {
+            let made;
+            let last = match planned.last() {
+                Some(last) => &last.after,
+                None => {
+                    made = self.stock().map_err(VerifyError::Stock)?;
+                    &made
+                }
+            };
+            Some(leftover(&part, last, tolerance, LEFTOVER_PLACES)?)
+        } else {
+            None
+        };
+        Ok(Report {
+            runs: kept,
+            leftover: left,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bedev_verify::{BodyPart, Touched};
+
+    /// A pocket 6 deep cut in two levels and then a face over the block,
+    /// with a tool whose flutes are 4 long under a shank 2 wider.
+    const DEEP: &str = "\
+units mm
+stock Box(w=36, l=36, h=12, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0, flute_len=4, shank_dia=12)
+tool T2 Endmill(dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+frame Deep(origin=0 0 -6, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    10 10
+    26 10
+    26 26
+    10 26
+)
+surface Floor Region(loop=Rim)
+frame Skim(origin=0 0 -1, normal=0 0 1, u=1 0 0)
+curve Edge Loop(frame=Skim
+    0 0
+    36 0
+    36 36
+    0 36
+)
+surface Deck Region(loop=Edge)
+run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, direction=climb,
+           stepdown=3, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Face(setup=Top, tool=T2, on=Deck, stepover=8.0, stepdown=1,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+";
+
+    fn planned() -> (Project, Vec<Planned>) {
+        let project = Project::read(DEEP).expect("read");
+        let planned = project.plan().expect("planned");
+        (project, planned)
+    }
+
+    #[test]
+    fn a_report_holds_the_parts_asked_for_and_no_other() {
+        let (project, planned) = planned();
+        let none = project
+            .report(&planned, Checks::NONE, 0.01)
+            .expect("reported");
+        assert_eq!(none.runs, vec![RunReport::default(); 2]);
+        assert_eq!(none.leftover, None);
+        let all = project
+            .report(&planned, Checks::ALL, 0.01)
+            .expect("reported");
+        assert_eq!(all.runs.len(), 2);
+        // The findings are the ones checking gives.
+        let found = project.check(&planned, 0.01).expect("checked");
+        for (run, found) in all.runs.iter().zip(found) {
+            assert_eq!(run.findings, Some(found));
+        }
+        for part in [
+            Checks {
+                findings: true,
+                ..Checks::NONE
+            },
+            Checks {
+                engagement: true,
+                ..Checks::NONE
+            },
+            Checks {
+                body: true,
+                ..Checks::NONE
+            },
+            Checks {
+                leftover: true,
+                ..Checks::NONE
+            },
+        ] {
+            let one = project.report(&planned, part, 0.01).expect("reported");
+            assert_eq!(one.leftover.is_some(), part.leftover);
+            for (run, whole) in one.runs.iter().zip(&all.runs) {
+                assert_eq!(
+                    run.findings,
+                    whole.findings.clone().filter(|_| part.findings)
+                );
+                assert_eq!(run.engagement, whole.engagement.filter(|_| part.engagement));
+                assert_eq!(run.body, whole.body.clone().filter(|_| part.body));
+            }
+            assert_eq!(one.leftover, all.leftover.clone().filter(|_| part.leftover));
+        }
+        assert_eq!(
+            project.report(&planned, Checks::ALL, 0.0),
+            Err(VerifyError::Tolerance)
+        );
+    }
+
+    #[test]
+    fn a_report_says_what_the_tool_met_what_its_shank_touched_and_what_is_left() {
+        let (project, planned) = planned();
+        let all = project
+            .report(&planned, Checks::ALL, 0.01)
+            .expect("reported");
+        let (pocket, face) = (&all.runs[0], &all.runs[1]);
+        // Two levels of 3 with flutes 4 long, and the tool's whole width
+        // coming down.
+        let met = pocket.engagement.expect("measured");
+        let (axial, radial) = (met.axial.expect("met"), met.radial.expect("met"));
+        assert!(axial.amount > 2.0 && axial.amount <= 4.0, "{axial:?}");
+        assert!((radial.amount - 10.0).abs() < 1e-9, "{radial:?}");
+        assert_eq!(met.flute_length, Some(4.0));
+        // On the second level the shank, 1 proud of the flutes, goes
+        // into the walls the first level left.
+        let body = pocket.body.as_ref().expect("checked");
+        assert!(!body.touches.is_empty());
+        for touch in &body.touches {
+            assert_eq!(touch.part, BodyPart::Shank);
+            assert!(touch.depth > 0.01 && touch.depth <= 1.0 + 1e-9, "{touch}");
+            assert!(touch.step < planned[0].path.steps.len());
+        }
+        assert!(body.touches.iter().any(|t| t.into == Touched::Stock));
+        assert_eq!(body.unjudged, [BodyPart::Holder]);
+        // The other tool states neither, and touches nothing it states.
+        let body = face.body.as_ref().expect("checked");
+        assert_eq!(body.touches, []);
+        assert_eq!(body.unjudged, [BodyPart::Shank, BodyPart::Holder]);
+        // A round tool leaves the pocket's four corners.
+        let left = all.leftover.expect("measured");
+        assert!(left.cells > 0 && left.volume > 0.0);
+        let deepest = left.deepest.expect("something stands");
+        let corner = 5.0 * (2.0_f64.sqrt() - 1.0);
+        assert!((deepest.thickness - corner).abs() < 0.05, "{deepest}");
+    }
+
+    #[test]
+    fn a_report_from_what_was_kept_is_the_report_from_nothing() {
+        let (project, planned) = planned();
+        let all = project
+            .report(&planned, Checks::ALL, 0.01)
+            .expect("reported");
+        let from = project
+            .report_from(&planned, all.runs[..1].to_vec(), Checks::ALL, 0.01)
+            .expect("reported");
+        assert_eq!(from, all);
+        // The parts made first are kept and the rest are made.
+        let first = Checks {
+            findings: true,
+            body: true,
+            ..Checks::NONE
+        };
+        let cheap = project.report(&planned, first, 0.01).expect("reported");
+        let whole = project
+            .report_from(&planned, cheap.runs.clone(), Checks::ALL, 0.01)
+            .expect("reported");
+        assert_eq!(whole, all);
+        // What is kept is kept as it is given, asked for again or not.
+        let mut marked = cheap.runs.clone();
+        marked[0].findings = Some(vec![Finding::Grew {
+            at: P3::new(1.0, 2.0, 3.0),
+        }]);
+        let asked = Checks {
+            findings: true,
+            ..Checks::NONE
+        };
+        let from = project
+            .report_from(&planned, marked.clone(), asked, 0.01)
+            .expect("reported");
+        assert_eq!(from.runs, marked);
+        // No more is kept than there are paths, and fewer paths than
+        // runs are reported as far as they go.
+        let from = project
+            .report_from(&planned[..1], all.runs.clone(), Checks::ALL, 0.01)
+            .expect("reported");
+        assert_eq!(from.runs, all.runs[..1]);
+        assert_ne!(from.leftover, all.leftover);
+    }
+}

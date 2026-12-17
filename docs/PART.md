@@ -144,9 +144,22 @@ cargo bedev emit path/to/main.part
 reads the project and its machine, plans every run, checks every run and
 prints the program. A gouge or a reposition through material deeper than
 0.01 mm is a warning, with the run's line, and the program is still
-printed. If the project or the machine cannot be read, a run cannot be
-planned or the program does not read back to its poses, nothing is printed
-and the line at fault is named.
+printed. So is the tool above its flutes, its neck, shank or holder,
+going that deep into material. A tool that does not state its shank or
+its holder is warned of once, with the tool's line: what that part might
+touch is not judged. One more warning says how much is left standing that
+the finished part does not keep, and where it is thickest. If the project
+or the machine cannot be read, a run cannot be planned or the program
+does not read back to its poses, nothing is printed and the line at fault
+is named.
+
+```
+cargo bedev emit path/to/main.part --report
+```
+
+says as well, for each run, the most of the tool that was in the cut:
+how deep along its axis and how wide across its travel, each with the
+step of the path it happened on.
 
 ## The finished part
 

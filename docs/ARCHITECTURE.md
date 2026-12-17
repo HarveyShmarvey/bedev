@@ -156,7 +156,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   turns the eye.
 - **What flows in.** `Project::read`, `Project::statements`,
   `Project::plan`, `Project::plan_from`, `Project::check`,
-  `Project::check_from`, `Project::program`, `Project::program_lines` and
+  `Project::check_from`, `Project::report`, `Project::report_from`,
+  `Project::program`, `Project::program_lines` and
   `bedev_project::machine`. The window calls nothing below `bedev-project` to
   compute anything; it reads the types they return. Each of
   `Project::statements` says what its statement says, value by value, with
@@ -168,7 +169,13 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **What is kept.** When the text changes, `kept_runs` counts the leading
   runs that are still what they were, whose paths `Project::plan_from`
   keeps, and `kept_findings` the ones whose findings `Project::check_from`
-  keeps.
+  keeps, and whose reports `Project::report_from` keeps.
+- **A report is asked for in parts.** `Project::report` gives, for each
+  run, its findings, how much of the tool it put in the cut and where the
+  tool above its flutes went into material, and for the project what is
+  left standing. `Checks` says which of those to make, and
+  `Project::report_from` makes the ones a report given back to it lacks,
+  so the parts that cost little can be shown first.
 - **What flows out.** The project's text, to its file. `bedev_project::set`
   writes one value of one statement anew and `bedev_project::move_before`
   moves one statement's lines. Each takes the project's text and gives the new text, the rest of

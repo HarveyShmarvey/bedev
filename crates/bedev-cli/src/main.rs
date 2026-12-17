@@ -1,9 +1,11 @@
 //! The `bedev` binary. Run it as `cargo bedev <command>`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bedev_project::Project;
+use bedev_project::{Checks, Line, Project};
+use bedev_verify::{BodyPart, Engagement, Leftover};
 
 const COMMANDS: &[(&str, &str)] = &[
     (
@@ -15,7 +17,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("verify", "check gouges, leftover, collisions, engagement"),
     (
         "emit",
-        "a project and its machine -> G-code, checked by reading it back",
+        "a project and its machine -> G-code, checked by reading it back. `--report` says how much of the tool each run puts in the cut",
     ),
     (
         "ui",
@@ -27,9 +29,63 @@ const COMMANDS: &[(&str, &str)] = &[
 /// warned of, in millimetres.
 const TOLERANCE: f64 = 0.01;
 
+/// What `emit` gives: the program, what the check warns of, and how much
+/// of the tool each run put in the cut.
+struct Emitted {
+    program: String,
+    warnings: Vec<String>,
+    engagement: Vec<String>,
+}
+
+/// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
+fn listed(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
+/// One line that says how much of the tool a run put in the cut.
+fn engaged(found: &Engagement) -> String {
+    let (Some(axial), Some(radial)) = (found.axial, found.radial) else {
+        return "no cut meets material".to_string();
+    };
+    let flutes = match found.flute_length {
+        Some(length) => format!(", with flutes {length:.3} mm long"),
+        None => String::new(),
+    };
+    format!(
+        "the tool is at most {:.3} mm deep in the cut, at step {}, and {:.3} mm wide, at step {}{flutes}",
+        axial.amount, axial.step, radial.amount, radial.step
+    )
+}
+
+/// One line that says what is left standing, if anything is.
+fn left_standing(left: &Leftover) -> Option<String> {
+    if left.cells == 0 {
+        return None;
+    }
+    let mut line = format!(
+        "{:.1} cubic mm is left standing that the finished part does not keep",
+        left.volume
+    );
+    if let Some(deepest) = left.deepest {
+        line.push_str(&format!(
+            ", the thickest {:.3} mm at ({:.3}, {:.3}, {:.3})",
+            deepest.thickness, deepest.at.x, deepest.at.y, deepest.at.z
+        ));
+    }
+    if left.unprobed > 0 {
+        line.push_str(", and it may be thicker where it was not measured");
+    }
+    Some(line)
+}
+
 /// Reads a project and the machine it names, plans and checks every run,
-/// and gives the program with what the check found.
-fn emit(path: &Path) -> Result<(String, Vec<String>), String> {
+/// and gives the program with what the check found. `engagement` says
+/// whether how much of the tool is in the cut is measured too.
+fn emit(path: &Path, engagement: bool) -> Result<Emitted, String> {
     let at = path.display();
     let read =
         |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
@@ -42,19 +98,59 @@ fn emit(path: &Path) -> Result<(String, Vec<String>), String> {
     let machine = bedev_project::machine(&read(&beside)?)
         .map_err(|e| format!("{}: {e}", beside.display()))?;
     let planned = project.plan().map_err(|e| format!("{at}: {e}"))?;
-    let found = project
-        .check(&planned, TOLERANCE)
+    let checks = Checks {
+        engagement,
+        ..Checks::ALL
+    };
+    let report = project
+        .report(&planned, checks, TOLERANCE)
         .map_err(|e| format!("{at}: {e}"))?;
     let mut warnings = Vec::new();
-    for (run, findings) in project.runs.iter().zip(&found) {
-        for finding in findings {
+    let mut engagement = Vec::new();
+    // The parts of each tool that no run could judge, by the tool's
+    // place among the project's.
+    let mut unjudged: BTreeMap<usize, BTreeSet<BodyPart>> = BTreeMap::new();
+    for (run, found) in project.runs.iter().zip(&report.runs) {
+        for finding in found.findings.iter().flatten() {
             warnings.push(format!("{at}: line {}: {finding}", run.line));
         }
+        if let Some(body) = &found.body {
+            for touch in &body.touches {
+                warnings.push(format!("{at}: line {}: {touch}", run.line));
+            }
+            if !body.unjudged.is_empty() {
+                unjudged
+                    .entry(run.tool)
+                    .or_default()
+                    .extend(body.unjudged.iter().copied());
+            }
+        }
+        if let Some(found) = &found.engagement {
+            engagement.push(format!("{at}: line {}: {}", run.line, engaged(found)));
+        }
+    }
+    for (tool, parts) in unjudged {
+        let line = project
+            .statement(Line::Tool, tool)
+            .map_or(0, |s| project.statements[s].first);
+        let parts: Vec<String> = parts.iter().map(BodyPart::to_string).collect();
+        warnings.push(format!(
+            "{at}: line {line}: `{}` does not state its {}, so whether that touches anything is not judged",
+            project.tools[tool].name,
+            listed(&parts)
+        ));
+    }
+    if let Some(line) = report.leftover.as_ref().and_then(left_standing) {
+        warnings.push(format!("{at}: {line}"));
     }
     let program = project
         .program(&machine, &planned)
         .map_err(|e| format!("{at}: {e}"))?;
-    Ok((program, warnings))
+    Ok(Emitted {
+        program,
+        warnings,
+        engagement,
+    })
 }
 
 /// Where the sidecar is: in the workspace this binary was built from.
@@ -111,16 +207,34 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("emit") => {
-            let Some(path) = std::env::args().nth(2) else {
-                eprintln!("usage: cargo bedev emit <file.part>");
+            const USAGE: &str = "usage: cargo bedev emit <file.part> [--report]";
+            let mut file = None;
+            let mut report = false;
+            for word in std::env::args().skip(2) {
+                match word.as_str() {
+                    "--report" => report = true,
+                    path if !path.starts_with('-') && file.is_none() => {
+                        file = Some(PathBuf::from(path));
+                    }
+                    _ => {
+                        eprintln!("{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            let Some(path) = file else {
+                eprintln!("{USAGE}");
                 return ExitCode::from(2);
             };
-            match emit(Path::new(&path)) {
-                Ok((program, warnings)) => {
-                    for warning in warnings {
+            match emit(&path, report) {
+                Ok(emitted) => {
+                    for warning in emitted.warnings {
                         eprintln!("warning: {warning}");
                     }
-                    print!("{program}");
+                    for line in emitted.engagement {
+                        eprintln!("report: {line}");
+                    }
+                    print!("{}", emitted.program);
                     ExitCode::SUCCESS
                 }
                 Err(why) => {
