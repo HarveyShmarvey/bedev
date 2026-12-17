@@ -1,5 +1,6 @@
 //! The window. Holds no state of its own. Nothing in the core may depend on it.
 
+mod edit;
 mod glass;
 mod host;
 mod lines;
@@ -13,6 +14,7 @@ mod scene;
 mod solid;
 mod viewport;
 mod watch;
+mod write;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +32,7 @@ use palette::Palette;
 use panes::Kind;
 use part::Part;
 use scene::Shapes;
-use watch::{LoadError, Source};
+use watch::{LoadError, Source, Unplanned};
 
 pub use glass::Glass;
 pub use host::HostError;
@@ -106,6 +108,10 @@ struct Window {
     counting: Second,
     counted: Option<Second>,
     glass: Option<Glass>,
+    /// The text the file holds, when it reads and could not be planned.
+    unplanned: Option<Arc<Unplanned>>,
+    /// What is kept while the project is changed from the window.
+    edits: edit::Edits,
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +132,10 @@ enum Message {
     Reloaded(Arc<Part>),
     /// The file changed and could not be read or planned.
     Fault(Arc<LoadError>),
+    /// The file changed to a text that reads and could not be planned.
+    Unplanned(Arc<Unplanned>),
+    /// Change the project, or take in a change that was tried.
+    Edit(edit::Act),
 }
 
 impl Window {
@@ -155,6 +165,8 @@ impl Window {
             counting: Second::default(),
             counted: None,
             glass: None,
+            unplanned: None,
+            edits: edit::Edits::default(),
         }
     }
 
@@ -168,18 +180,19 @@ impl Window {
 
     /// The chosen statement, as the outline lists it.
     fn entry(&self) -> Option<&outline::Entry> {
-        self.part()?.outline.get(self.chosen?)
+        self.entries().get(self.chosen?)
     }
 
     /// Chooses a statement of the outline, and shows its stage if it has
     /// one. A statement the outline does not hold changes nothing.
     fn choose(&mut self, statement: usize) {
-        let Some(entry) = self.part().and_then(|part| part.outline.get(statement)) else {
+        let Some(entry) = self.entries().get(statement) else {
             return;
         };
         if let Some(stage) = entry.stage {
             self.stage = stage;
         }
+        self.edits.chose();
         self.chosen = Some(statement);
         self.unrevealed = true;
     }
@@ -191,6 +204,10 @@ impl Window {
 
     /// The lines of the program the chosen run wrote.
     fn lit_program(&self) -> Option<(usize, usize)> {
+        // The program shown is not that of a text that could not be planned.
+        if self.unplanned.is_some() {
+            return None;
+        }
         let placed = &self.entry()?.placed;
         let program = self.part()?.program.as_ref().ok()?;
         let lines = program.runs.get(placed.index)?;
@@ -201,12 +218,13 @@ impl Window {
     /// each change of what is chosen, it is brought into sight in the
     /// outline, the text and the program.
     fn operations(&mut self) -> Vec<Box<dyn Operation>> {
-        if !std::mem::take(&mut self.unrevealed) {
-            return Vec::new();
-        }
         let mut operations: Vec<Box<dyn Operation>> = Vec::new();
-        if let (Some(part), Some(chosen)) = (self.part(), self.chosen) {
-            let count = part.outline.len();
+        operations.extend(self.keep_typing());
+        if !std::mem::take(&mut self.unrevealed) {
+            return operations;
+        }
+        if let Some(chosen) = self.chosen {
+            let count = self.entries().len();
             operations.push(Box::new(lines::reveal(
                 scrolled(Kind::Outline),
                 move |high| outline::strip(chosen, count, high),
@@ -230,15 +248,13 @@ impl Window {
         match message {
             Message::Choose(statement) => self.choose(statement),
             Message::Line(line) => {
-                let on = self
-                    .part()
-                    .and_then(|part| outline::at_line(&part.outline, line));
-                if let Some(statement) = on {
+                if let Some(statement) = outline::at_line(self.entries(), line) {
                     self.choose(statement);
                 }
             }
             Message::ProgramLine(line) => {
-                let wrote = self.part().and_then(|part| {
+                let planned = self.part().filter(|_| self.unplanned.is_none());
+                let wrote = planned.and_then(|part| {
                     let run = part.program.as_ref().ok()?.run_at(line)?;
                     outline::run(&part.outline, run)
                 });
@@ -258,19 +274,23 @@ impl Window {
             Message::Reloaded(part) => {
                 println!("reloaded: {}", part.name);
                 self.fault = None;
-                if let Show::Part(shown) = &mut self.show {
-                    self.chosen = self
-                        .chosen
-                        .and_then(|chosen| outline::again(&shown.outline, chosen, &part.outline));
+                if matches!(self.show, Show::Part(_)) {
                     self.stage = self.stage.min(part.stages.len().saturating_sub(1));
-                    *shown = part;
+                    self.read_again(part.text.text(), &part.outline);
+                    self.unplanned = None;
+                    self.show = Show::Part(part);
                     self.unrevealed = true;
                 }
             }
             Message::Fault(fault) => {
                 println!("fault: {fault}");
+                if matches!(*fault, LoadError::Project(_)) {
+                    self.unread();
+                }
                 self.fault = Some(fault);
             }
+            Message::Unplanned(unplanned) => self.unplanned(unplanned),
+            Message::Edit(act) => self.edit(act),
             Message::Glass(glass) => {
                 println!("glass: {glass}");
                 self.glass = Some(glass);
@@ -314,7 +334,7 @@ impl Window {
                     .push(text(part.name.as_str()).wrapping(Wrapping::WordOrGlyph))
                     .push(outline::view(
                         scrolled(Kind::Outline),
-                        &part.outline,
+                        self.entries(),
                         self.chosen,
                         self.palette,
                     ));
@@ -328,6 +348,13 @@ impl Window {
                     .wrapping(Wrapping::WordOrGlyph),
             );
         }
+        if let Some(said) = &self.edits.said {
+            lines = lines.push(
+                text(said.as_str())
+                    .color(self.palette.fault)
+                    .wrapping(Wrapping::WordOrGlyph),
+            );
+        }
         lines
             .push(text(frames).size(STATUS))
             .push(text(glass).size(STATUS))
@@ -337,7 +364,7 @@ impl Window {
     /// The properties pane: what the chosen statement says.
     fn properties(&self) -> Element<'_, Message> {
         match self.part() {
-            Some(_) => properties::view(self.entry(), self.palette),
+            Some(_) => properties::view(self.entry(), self.edits.editing.as_ref(), self.palette),
             None => no_project(self.palette),
         }
     }
@@ -348,12 +375,16 @@ impl Window {
         let Some(part) = self.part() else {
             return no_project(self.palette);
         };
+        let text = match &self.unplanned {
+            Some(unplanned) => &unplanned.text,
+            None => &part.text,
+        };
         lines::view(
             scrolled(Kind::Text),
-            &part.text,
+            text,
             self.lit_text(),
             self.palette,
-            |line| outline::at_line(&part.outline, line).is_some(),
+            |line| outline::at_line(self.entries(), line).is_some(),
             Message::Line,
         )
     }

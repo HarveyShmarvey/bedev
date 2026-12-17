@@ -40,6 +40,11 @@ impl Numbered {
         }
     }
 
+    /// The text, whole.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// How many lines the text has.
     pub fn len(&self) -> usize {
         self.starts.len()

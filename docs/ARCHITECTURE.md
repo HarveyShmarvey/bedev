@@ -79,6 +79,25 @@ to one side: it may depend on any core crate and nothing depends on it.
   the properties what it says, the text its lines, and for a run the
   program the lines it wrote and the 3D view its stage. Choosing in any
   pane chooses in all.
+- **A change is written to the file.** A value of the chosen statement is
+  typed over in the properties, and a run is moved among the runs from the
+  outline (`edit.rs`). Off the thread that draws, `write.rs` asks
+  `bedev-project` for the new text and puts it in the file's place whole,
+  only if the file still holds the text the change was made to. The window
+  shows the change when the watcher reads the file again, as it shows a
+  save from anywhere else. A change that is refused says why and writes
+  nothing.
+- **What the window keeps is its own.** The value half typed, and the
+  texts it wrote over, which undo puts back and redo after it. A text that
+  came from outside the window empties both.
+- **A text that reads is shown, planned or not.** When the file's text
+  reads and cannot be planned, the outline, the properties and the text
+  show that text's statements with the fault, so the value that stops it
+  can be changed from the window. The 3D view and the program stay those
+  of the last text that planned.
+- **Keys are the window's after the widgets.** `host.rs` gives each key
+  pressed to the widgets and then to `Window::key`, which answers the keys
+  no widget took.
 - **A text draws the lines in sight.** `lines.rs` shows the project's text
   and the program line by line with numbers, and draws only the lines in
   sight, so a long program costs a frame no more than a short one.
@@ -114,9 +133,9 @@ to one side: it may depend on any core crate and nothing depends on it.
   runs that are still what they were, whose paths `Project::plan_from`
   keeps, and `kept_findings` the ones whose findings `Project::check_from`
   keeps.
-- **What flows out.** `bedev_project::set` writes one value of one
-  statement anew and `bedev_project::move_before` moves one statement's
-  lines. Each takes the project's text and gives the new text, the rest of
+- **What flows out.** The project's text, to its file. `bedev_project::set`
+  writes one value of one statement anew and `bedev_project::move_before`
+  moves one statement's lines. Each takes the project's text and gives the new text, the rest of
   it byte for byte, or refuses a change whose result does not read.
 
 ## Project text
