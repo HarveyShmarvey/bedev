@@ -114,7 +114,14 @@ impl Loaded {
         let found = project
             .check(&planned, TOLERANCE)
             .map_err(LoadError::Check)?;
-        let part = Arc::new(Part::of(name.clone(), &project, &blank, &planned, &found));
+        let part = Arc::new(Part::of(
+            name.clone(),
+            text,
+            &project,
+            &blank,
+            &planned,
+            &found,
+        ));
         Ok(Self {
             name,
             project,
@@ -147,6 +154,7 @@ impl Loaded {
             .map_err(LoadError::Check)?;
         let part = Arc::new(Part::update(
             self.name.clone(),
+            text,
             &project,
             &blank,
             &planned,

@@ -72,7 +72,25 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **Panes are a grid.** `panes.rs` names the kinds of pane and `Window`
   holds them in Iced's `pane_grid`, the 3D view among them, so each can be
   moved and resized. A new kind of pane is one more kind and one function
-  that draws it.
+  that draws it. The kinds are the outline, the properties of the chosen
+  statement, the 3D view, the project's text and its program.
+- **One statement is chosen.** `Window` holds which statement of the
+  project is chosen, and every pane shows that one: the outline its row,
+  the properties what it says, the text its lines, and for a run the
+  program the lines it wrote and the 3D view its stage. Choosing in any
+  pane chooses in all.
+- **A text draws the lines in sight.** `lines.rs` shows the project's text
+  and the program line by line with numbers, and draws only the lines in
+  sight, so a long program costs a frame no more than a short one.
+- **The host runs what the window asks of its widgets.** After a choice
+  `Window::operations` gives Iced operations that scroll the chosen rows
+  and lines into sight, and `host.rs` runs them on the widgets before the
+  next frame.
+- **The program comes with the part.** Where the project is planned and
+  checked, off the thread that draws, the machine's file is read from
+  beside the project's and the program is written (`program.rs`). A
+  project with no program still shows, with the reason in the program's
+  pane.
 - **Colours are one palette.** `palette.rs` holds every colour the window
   draws, widgets and 3D view alike, as one value on `Window`. A shape says
   what it is, not what colour it has.
@@ -83,8 +101,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   `bedev-project` planned.
 - **What flows in.** `Project::read`, `Project::statements`,
   `Project::plan`, `Project::plan_from`, `Project::check`,
-  `Project::check_from`, `Project::program` and `Project::program_lines`.
-  The window calls nothing below `bedev-project` to
+  `Project::check_from`, `Project::program`, `Project::program_lines` and
+  `bedev_project::machine`. The window calls nothing below `bedev-project` to
   compute anything; it reads the types they return. Each of
   `Project::statements` says what its statement says, value by value, with
   the bytes of the text each value stands on, and `Project::statement`

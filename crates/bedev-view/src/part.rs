@@ -12,8 +12,10 @@ use bedev_verify::Finding;
 use iced::widget::shader::{self, Action};
 use iced::{mouse, Event, Point, Rectangle};
 
+use crate::lines::Numbered;
 use crate::outline::{self, Entry};
 use crate::palette::{floats, Palette};
+use crate::program::{NoProgram, Program};
 use crate::scene::{Drawn, Eye, Matrix, Shape, Shapes};
 use crate::viewport::{multiply, translation, turn, Frame};
 
@@ -54,11 +56,15 @@ pub struct Stage {
     pub drawn: Vec<(usize, Paint)>,
 }
 
-/// Everything the view draws of a project.
-#[derive(Debug, PartialEq)]
+/// Everything the window shows of a project.
+#[derive(Debug)]
 pub struct Part {
     /// The project's file, as it was asked for.
     pub name: String,
+    /// The project's text, as it was read.
+    pub text: Numbered,
+    /// The project's program for the machine it names, or why it has none.
+    pub program: Result<Program, NoProgram>,
     pub shapes: Arc<Shapes>,
     /// The blank, then the stock after each run, in the runs' order.
     pub stages: Vec<Stage>,
@@ -127,15 +133,17 @@ pub struct Prior<'a> {
 impl Part {
     /// The view of a project whose runs are planned: `blank` is its stock
     /// before any run, `planned` holds one path for each run and `found`
-    /// what checking found on each.
+    /// what checking found on each. `text` is what the project was read
+    /// from.
     pub fn of(
         name: String,
+        text: &str,
         project: &Project,
         blank: &Stock,
         planned: &[Planned],
         found: &[Vec<Finding>],
     ) -> Part {
-        Self::update(name, project, blank, planned, found, None)
+        Self::update(name, text, project, blank, planned, found, None)
     }
 
     /// Like [`Part::of`], reusing the shapes `prior` says are still what
@@ -143,6 +151,7 @@ impl Part {
     /// graphics card again.
     pub fn update(
         name: String,
+        text: &str,
         project: &Project,
         blank: &Stock,
         planned: &[Planned],
@@ -196,6 +205,8 @@ impl Part {
             .fold(0.0, f32::max)
             .sqrt();
         Part {
+            program: Program::of(std::path::Path::new(&name), project, planned),
+            text: Numbered::of(text.to_string()),
             name,
             shapes: Arc::new(Shapes(shapes)),
             outline: outline::entries(project, &stages, found),
@@ -464,7 +475,16 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0,
         let blank = project.stock().unwrap();
         let planned = project.plan().unwrap();
         let found = project.check(&planned, 0.01).unwrap();
-        let part = Part::of("a.part".to_string(), &project, &blank, &planned, &found);
+        let part = Part::of(
+            "a.part".to_string(),
+            TEXT,
+            &project,
+            &blank,
+            &planned,
+            &found,
+        );
+        assert_eq!(part.text.len(), TEXT.lines().count());
+        assert!(matches!(part.program, Err(NoProgram::Machine)));
 
         let labels: Vec<&str> = part.stages.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(labels, ["blank", "Face Top"]);

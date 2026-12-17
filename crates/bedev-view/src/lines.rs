@@ -1,0 +1,431 @@
+//! A text shown line by line, each line with its number. Only the lines in
+//! sight are drawn, so a long text costs a frame no more than a short one.
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{self, Quad};
+use iced::advanced::text::{self, Paragraph as _};
+use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, Scrollable};
+use iced::advanced::widget::{tree, Id, Operation, Tree, Widget};
+use iced::advanced::{mouse, Clipboard, Shell};
+use iced::widget::scrollable;
+use iced::{alignment, Element, Event, Fill, Font, Length, Pixels, Point, Rectangle, Size, Vector};
+
+use crate::outline;
+use crate::palette::Palette;
+
+/// A text and where each of its lines begins.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Numbered {
+    text: String,
+    /// The byte each line begins at.
+    starts: Vec<usize>,
+    /// How many characters the longest line has.
+    widest: usize,
+}
+
+impl Numbered {
+    pub fn of(text: String) -> Self {
+        let mut starts = Vec::new();
+        let mut widest = 0;
+        let mut at = 0;
+        for line in text.split_inclusive('\n') {
+            starts.push(at);
+            widest = widest.max(line.trim_end_matches(['\n', '\r']).chars().count());
+            at += line.len();
+        }
+        Self {
+            text,
+            starts,
+            widest,
+        }
+    }
+
+    /// How many lines the text has.
+    pub fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// The line with this number, from one, without its end.
+    pub fn line(&self, number: usize) -> Option<&str> {
+        let from = *self.starts.get(number.checked_sub(1)?)?;
+        let to = self.starts.get(number).copied().unwrap_or(self.text.len());
+        Some(self.text[from..to].trim_end_matches(['\n', '\r']))
+    }
+}
+
+/// The size of the text's letters and the height of one of its lines.
+const LETTERS: f32 = 13.0;
+const LINE: f32 = 18.0;
+
+/// The room between a line's number and its text.
+const AFTER_NUMBER: f32 = 12.0;
+
+/// How many lines stay in sight above lines that are scrolled to.
+const ABOVE: f32 = 2.0;
+
+/// The room left past the end of the longest line and under the last one,
+/// where the bars the text is scrolled by lie over it.
+const UNDER_BARS: f32 = 12.0;
+
+/// What the widget keeps between frames.
+#[derive(Debug, Default)]
+struct Measured {
+    /// How wide one letter is. Nothing until the first layout measures it.
+    letter: Option<f32>,
+}
+
+/// The lines themselves, as high as all of them together: what the
+/// scrolling moves.
+struct Rows<'a, Message> {
+    text: &'a Numbered,
+    /// The first and last of the lines that are lit, from one.
+    lit: Option<(usize, usize)>,
+    palette: Palette,
+    /// Whether pressing a line, from one, chooses anything.
+    chooses: Box<dyn Fn(usize) -> bool + 'a>,
+    /// What pressing such a line says.
+    press: fn(usize) -> Message,
+}
+
+fn written<C>(content: C, wide: f32, align_x: text::Alignment) -> text::Text<C, Font> {
+    text::Text {
+        content,
+        bounds: Size::new(wide, LINE),
+        size: Pixels(LETTERS),
+        line_height: text::LineHeight::Absolute(Pixels(LINE)),
+        font: Font::MONOSPACE,
+        align_x,
+        align_y: alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: text::Wrapping::None,
+    }
+}
+
+impl<Message> Rows<'_, Message> {
+    /// How wide the numbers' column is.
+    fn numbers(&self, letter: f32) -> f32 {
+        let digits = self.text.len().max(1).ilog10() + 1;
+        digits as f32 * letter
+    }
+
+    /// The line the cursor is over, from one.
+    fn under(&self, bounds: Rectangle, cursor: mouse::Cursor, seen: &Rectangle) -> Option<usize> {
+        let at = cursor.position().filter(|at| seen.contains(*at))?;
+        let down = at.y - bounds.y;
+        let line = (down / LINE).floor() as usize + 1;
+        (down >= 0.0 && line <= self.text.len()).then_some(line)
+    }
+}
+
+impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer> for Rows<'_, Message>
+where
+    Renderer: text::Renderer<Font = Font>,
+{
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Shrink, Length::Shrink)
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Measured>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Measured::default())
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        _renderer: &Renderer,
+        _limits: &layout::Limits,
+    ) -> layout::Node {
+        let measured = tree.state.downcast_mut::<Measured>();
+        let letter = *measured.letter.get_or_insert_with(|| {
+            let one = written("0", f32::INFINITY, text::Alignment::Left);
+            Renderer::Paragraph::with_text(one).min_width()
+        });
+        let wide = self.numbers(letter) + AFTER_NUMBER + self.text.widest as f32 * letter;
+        layout::Node::new(Size::new(
+            wide + UNDER_BARS,
+            self.text.len() as f32 * LINE + UNDER_BARS,
+        ))
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(letter) = tree.state.downcast_ref::<Measured>().letter else {
+            return;
+        };
+        let top = viewport.y.max(bounds.y);
+        let bottom = (viewport.y + viewport.height).min(bounds.y + bounds.height);
+        if bottom <= top {
+            return;
+        }
+        let seen = Rectangle {
+            y: top,
+            height: bottom - top,
+            ..*viewport
+        };
+        if let Some((first, last)) = self.lit {
+            // The lit lines stand on one strip, as wide as what is in sight.
+            let from = (bounds.y + (first as f32 - 1.0) * LINE).max(top);
+            let to = (bounds.y + last as f32 * LINE).min(bottom);
+            if to > from {
+                renderer.fill_quad(
+                    Quad {
+                        bounds: Rectangle {
+                            x: viewport.x,
+                            y: from,
+                            width: viewport.width,
+                            height: to - from,
+                        },
+                        ..Quad::default()
+                    },
+                    self.palette.lit,
+                );
+            }
+        }
+        let numbers = self.numbers(letter);
+        let first = ((top - bounds.y) / LINE).floor() as usize;
+        let last = (((bottom - bounds.y) / LINE).ceil() as usize).min(self.text.len());
+        for at in first..last {
+            let Some(line) = self.text.line(at + 1) else {
+                break;
+            };
+            let y = bounds.y + at as f32 * LINE;
+            renderer.fill_text(
+                written((at + 1).to_string(), numbers, text::Alignment::Right),
+                Point::new(bounds.x + numbers, y),
+                self.palette.quiet,
+                seen,
+            );
+            if !line.is_empty() {
+                renderer.fill_text(
+                    written(line.to_string(), bounds.width, text::Alignment::Left),
+                    Point::new(bounds.x + numbers + AFTER_NUMBER, y),
+                    self.palette.text,
+                    seen,
+                );
+            }
+        }
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if shell.is_event_captured() {
+            return;
+        }
+        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
+            let line = self.under(layout.bounds(), cursor, viewport);
+            if let Some(line) = line.filter(|line| (self.chooses)(*line)) {
+                shell.publish((self.press)(line));
+                shell.capture_event();
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        match self.under(layout.bounds(), cursor, viewport) {
+            Some(line) if (self.chooses)(line) => mouse::Interaction::Pointer,
+            _ => mouse::Interaction::None,
+        }
+    }
+}
+
+/// A text with its lines numbered, in a pane it scrolls in both ways. The
+/// lines `lit` names, first and last from one, are lit. Pressing a line
+/// that `chooses` says `press` of its number.
+pub fn view<'a, Message: Clone + 'a>(
+    id: Id,
+    text: &'a Numbered,
+    lit: Option<(usize, usize)>,
+    palette: Palette,
+    chooses: impl Fn(usize) -> bool + 'a,
+    press: fn(usize) -> Message,
+) -> Element<'a, Message> {
+    let rows = Rows {
+        text,
+        lit,
+        palette,
+        chooses: Box::new(chooses),
+        press,
+    };
+    scrollable(Element::new(rows))
+        .id(id)
+        .direction(scrollable::Direction::Both {
+            vertical: outline::bar(),
+            horizontal: outline::bar(),
+        })
+        .style(move |_, status| palette.scroll(status))
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+/// The strip of a text its lines `first` to `last`, from one, stand on:
+/// how far down the text its top and its bottom are.
+pub fn strip(first: usize, last: usize) -> (f32, f32) {
+    (first.saturating_sub(1) as f32 * LINE, last as f32 * LINE)
+}
+
+/// Where something `high` of which is in sight, scrolled down by `at`, goes
+/// to bring the strip from `top` to `bottom` into sight. Nothing when the
+/// strip is in sight already: all of it, or as much as there is room for.
+fn brought(top: f32, bottom: f32, at: f32, high: f32) -> Option<f32> {
+    let spare = high - (bottom - top);
+    let in_sight = if spare >= 0.0 {
+        top >= at && bottom <= at + high
+    } else {
+        // A strip higher than what is in sight fills it, or begins in its
+        // upper half.
+        top <= at + high / 2.0 && bottom >= at + high
+    };
+    if in_sight {
+        return None;
+    }
+    // A strip with room to spare has a few lines in sight above it, and a
+    // strip higher than what is in sight shows its top under one line.
+    let above = if spare >= 0.0 {
+        spare.min(ABOVE * LINE)
+    } else {
+        LINE
+    };
+    Some((top - above).max(0.0))
+}
+
+/// Scrolls what goes by this id until a strip of it is in sight, if it is
+/// not. `strip` is given how high all of it is and says how far down it
+/// the strip's top and bottom are.
+pub fn reveal(target: Id, strip: impl Fn(f32) -> (f32, f32) + Send) -> impl Operation {
+    struct Reveal<S> {
+        target: Id,
+        strip: S,
+    }
+
+    impl<S: Fn(f32) -> (f32, f32) + Send> Operation for Reveal<S> {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            content_bounds: Rectangle,
+            translation: Vector,
+            state: &mut dyn Scrollable,
+        ) {
+            if id != Some(&self.target) {
+                return;
+            }
+            let (top, bottom) = (self.strip)(content_bounds.height);
+            // The bar along the bottom lies over what is in sight.
+            let high = bounds.height - UNDER_BARS;
+            if let Some(y) = brought(top, bottom, translation.y, high) {
+                state.scroll_to(AbsoluteOffset {
+                    x: None,
+                    y: Some(y),
+                });
+            }
+        }
+    }
+
+    Reveal { target, strip }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_are_numbered_from_one_and_come_without_their_ends() {
+        let text = Numbered::of("units mm\r\n\n# note\nlast".to_string());
+        assert_eq!(text.len(), 4);
+        assert_eq!(text.line(0), None);
+        assert_eq!(text.line(1), Some("units mm"));
+        assert_eq!(text.line(2), Some(""));
+        assert_eq!(text.line(3), Some("# note"));
+        assert_eq!(text.line(4), Some("last"));
+        assert_eq!(text.line(5), None);
+        assert_eq!(text.widest, 8);
+
+        // A text that ends its last line has no line after it.
+        assert_eq!(Numbered::of("a\nb\n".to_string()).len(), 2);
+        assert_eq!(Numbered::of(String::new()).len(), 0);
+    }
+
+    #[test]
+    fn lines_in_sight_stay_where_they_are() {
+        // Lines 3 to 5 of a text showing ten lines from its top.
+        let (top, bottom) = (2.0 * LINE, 5.0 * LINE);
+        assert_eq!(brought(top, bottom, 0.0, 10.0 * LINE), None);
+        assert_eq!(brought(top, bottom, 2.0 * LINE, 3.0 * LINE), None);
+    }
+
+    #[test]
+    fn lines_out_of_sight_are_brought_in_with_lines_above_them() {
+        let (top, bottom) = (40.0 * LINE, 42.0 * LINE);
+        let high = 10.0 * LINE;
+        // From above and from below, the strip lands the same way.
+        for at in [0.0, 100.0 * LINE, 40.5 * LINE] {
+            assert_eq!(brought(top, bottom, at, high), Some(38.0 * LINE));
+        }
+        // Near the top of the text there is nothing above to show.
+        assert_eq!(brought(0.0, LINE, 50.0 * LINE, high), Some(0.0));
+        // One that only just fits has what room there is above it.
+        assert_eq!(brought(top, 49.0 * LINE, 0.0, high), Some(39.0 * LINE));
+    }
+
+    #[test]
+    fn a_strip_higher_than_what_is_in_sight_shows_its_top_or_fills_it() {
+        let (top, bottom) = (40.0 * LINE, 80.0 * LINE);
+        let high = 10.0 * LINE;
+        // Out of sight, or with only its end in sight, it is brought in
+        // with one line above its top.
+        for at in [0.0, 34.0 * LINE, 75.0 * LINE, 100.0 * LINE] {
+            assert_eq!(brought(top, bottom, at, high), Some(39.0 * LINE));
+        }
+        // Beginning in the upper half of what is in sight, or filling it,
+        // it stays.
+        for at in [
+            35.0 * LINE,
+            39.0 * LINE,
+            40.0 * LINE,
+            55.0 * LINE,
+            70.0 * LINE,
+        ] {
+            assert_eq!(brought(top, bottom, at, high), None);
+        }
+    }
+
+    #[test]
+    fn a_line_stands_on_a_strip_as_high_as_itself() {
+        assert_eq!(strip(1, 1), (0.0, LINE));
+        assert_eq!(strip(4, 6), (3.0 * LINE, 6.0 * LINE));
+    }
+}

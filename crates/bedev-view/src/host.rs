@@ -173,7 +173,7 @@ fn stand(event_loop: &ActiveEventLoop, pace: Pace, show: Show) -> Result<Standin
     );
     let mut window = Window::new(show);
     window.update(Message::Glass(glass::behind(&*shown)));
-    Ok(Standing {
+    let mut standing = Standing {
         clipboard: Clipboard::connect(shown.clone()),
         shown,
         surface,
@@ -186,12 +186,28 @@ fn stand(event_loop: &ActiveEventLoop, pace: Pace, show: Show) -> Result<Standin
         pointer: iced::mouse::Interaction::default(),
         modifiers: ModifiersState::empty(),
         window,
-    })
+    };
+    // A grid of panes keeps what its panes hold only from the second time
+    // it is built. The widgets are built once here, so that what the first
+    // frame does to them, such as scrolling a text, stays done.
+    let built = UserInterface::build(
+        standing.window.view(),
+        standing.viewport().logical_size(),
+        user_interface::Cache::new(),
+        &mut standing.renderer,
+    );
+    standing.cache = built.into_cache();
+    Ok(standing)
 }
 
 impl Standing {
     fn scale(&self) -> f32 {
         self.shown.scale_factor() as f32
+    }
+
+    /// The part of the surface the widgets are laid out on: all of it.
+    fn viewport(&self) -> Viewport {
+        Viewport::with_physical_size(Size::new(self.drawn.width, self.drawn.height), self.scale())
     }
 
     /// Lays the widgets out, tells them what happened, draws them and
@@ -202,17 +218,18 @@ impl Standing {
         self.events
             .push(Event::Window(iced::window::Event::RedrawRequested(now)));
 
-        let viewport = Viewport::with_physical_size(
-            Size::new(self.drawn.width, self.drawn.height),
-            self.scale(),
-        );
+        let viewport = self.viewport();
         let mut messages = Vec::new();
+        let operations = self.window.operations();
         let mut interface = UserInterface::build(
             self.window.view(),
             viewport.logical_size(),
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
+        for mut operation in operations {
+            interface.operate(&self.renderer, operation.as_mut());
+        }
         let (state, _) = interface.update(
             &self.events,
             self.cursor,

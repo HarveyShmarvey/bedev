@@ -2,10 +2,13 @@
 
 mod glass;
 mod host;
+mod lines;
 mod outline;
 mod palette;
 mod panes;
 mod part;
+mod program;
+mod properties;
 mod scene;
 mod solid;
 mod viewport;
@@ -18,6 +21,7 @@ use std::time::{Duration, Instant};
 use bedev_project::{Line, PlanError, ProjectError};
 use bedev_stock::StockError;
 use bedev_verify::VerifyError;
+use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
 use iced::widget::{column, container, pane_grid, row, shader, space, text};
 use iced::{Element, Fill};
@@ -86,6 +90,9 @@ struct Window {
     stage: usize,
     /// Which statement of the part's outline is chosen, if one is.
     chosen: Option<usize>,
+    /// True when the chosen statement's lines have yet to be brought into
+    /// sight in the text and the program.
+    unrevealed: bool,
     /// Where each pane stands.
     panes: pane_grid::State<Kind>,
     palette: Palette,
@@ -107,6 +114,10 @@ enum Message {
     Glass(Glass),
     /// Choose this statement of the outline.
     Choose(usize),
+    /// Choose the statement standing on this line of the text, from one.
+    Line(usize),
+    /// Choose the run that wrote this line of the program, from one.
+    ProgramLine(usize),
     /// A pane was picked up, or put down somewhere.
     Dragged(pane_grid::DragEvent),
     /// A divider between panes was moved.
@@ -131,10 +142,11 @@ impl Window {
             }
         };
         Self {
-            show,
             stage,
             chosen,
-            panes: panes::first(),
+            unrevealed: true,
+            panes: panes::first(matches!(show, Show::Part(_))),
+            show,
             palette: Palette::default(),
             fault: None,
             opened: now,
@@ -146,22 +158,98 @@ impl Window {
         }
     }
 
+    /// The part shown, if a project is.
+    fn part(&self) -> Option<&Part> {
+        match &self.show {
+            Show::Part(part) => Some(part),
+            Show::Solids(_) => None,
+        }
+    }
+
+    /// The chosen statement, as the outline lists it.
+    fn entry(&self) -> Option<&outline::Entry> {
+        self.part()?.outline.get(self.chosen?)
+    }
+
+    /// Chooses a statement of the outline, and shows its stage if it has
+    /// one. A statement the outline does not hold changes nothing.
+    fn choose(&mut self, statement: usize) {
+        let Some(entry) = self.part().and_then(|part| part.outline.get(statement)) else {
+            return;
+        };
+        if let Some(stage) = entry.stage {
+            self.stage = stage;
+        }
+        self.chosen = Some(statement);
+        self.unrevealed = true;
+    }
+
+    /// The lines of the project's text the chosen statement stands on.
+    fn lit_text(&self) -> Option<(usize, usize)> {
+        self.entry().map(|e| (e.placed.first, e.placed.last))
+    }
+
+    /// The lines of the program the chosen run wrote.
+    fn lit_program(&self) -> Option<(usize, usize)> {
+        let placed = &self.entry()?.placed;
+        let program = self.part()?.program.as_ref().ok()?;
+        let lines = program.runs.get(placed.index)?;
+        (placed.line == Line::Run).then_some((lines.first, lines.last))
+    }
+
+    /// What is to be done to the widgets before the next frame: once after
+    /// each change of what is chosen, it is brought into sight in the
+    /// outline, the text and the program.
+    fn operations(&mut self) -> Vec<Box<dyn Operation>> {
+        if !std::mem::take(&mut self.unrevealed) {
+            return Vec::new();
+        }
+        let mut operations: Vec<Box<dyn Operation>> = Vec::new();
+        if let (Some(part), Some(chosen)) = (self.part(), self.chosen) {
+            let count = part.outline.len();
+            operations.push(Box::new(lines::reveal(
+                scrolled(Kind::Outline),
+                move |high| outline::strip(chosen, count, high),
+            )));
+        }
+        let lit = [
+            (Kind::Text, self.lit_text()),
+            (Kind::Program, self.lit_program()),
+        ];
+        for (kind, lit) in lit {
+            if let Some((first, last)) = lit {
+                operations.push(Box::new(lines::reveal(scrolled(kind), move |_| {
+                    lines::strip(first, last)
+                })));
+            }
+        }
+        operations
+    }
+
     fn update(&mut self, message: Message) {
         match message {
-            Message::Choose(statement) => {
-                let Show::Part(part) = &self.show else {
-                    return;
-                };
-                let Some(entry) = part.outline.get(statement) else {
-                    return;
-                };
-                self.chosen = Some(statement);
-                if let Some(stage) = entry.stage {
-                    self.stage = stage;
+            Message::Choose(statement) => self.choose(statement),
+            Message::Line(line) => {
+                let on = self
+                    .part()
+                    .and_then(|part| outline::at_line(&part.outline, line));
+                if let Some(statement) = on {
+                    self.choose(statement);
+                }
+            }
+            Message::ProgramLine(line) => {
+                let wrote = self.part().and_then(|part| {
+                    let run = part.program.as_ref().ok()?.run_at(line)?;
+                    outline::run(&part.outline, run)
+                });
+                if let Some(statement) = wrote {
+                    self.choose(statement);
                 }
             }
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
                 self.panes.drop(pane, target);
+                // A pane put down elsewhere is scrolled to its top again.
+                self.unrevealed = true;
             }
             Message::Dragged(_) => {}
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
@@ -176,6 +264,7 @@ impl Window {
                         .and_then(|chosen| outline::again(&shown.outline, chosen, &part.outline));
                     self.stage = self.stage.min(part.stages.len().saturating_sub(1));
                     *shown = part;
+                    self.unrevealed = true;
                 }
             }
             Message::Fault(fault) => {
@@ -223,7 +312,12 @@ impl Window {
             Show::Part(part) => {
                 lines = lines
                     .push(text(part.name.as_str()).wrapping(Wrapping::WordOrGlyph))
-                    .push(outline::view(&part.outline, self.chosen, self.palette));
+                    .push(outline::view(
+                        scrolled(Kind::Outline),
+                        &part.outline,
+                        self.chosen,
+                        self.palette,
+                    ));
             }
             Show::Solids(_) => lines = lines.push(space::vertical()),
         }
@@ -238,6 +332,55 @@ impl Window {
             .push(text(frames).size(STATUS))
             .push(text(glass).size(STATUS))
             .into()
+    }
+
+    /// The properties pane: what the chosen statement says.
+    fn properties(&self) -> Element<'_, Message> {
+        match self.part() {
+            Some(_) => properties::view(self.entry(), self.palette),
+            None => no_project(self.palette),
+        }
+    }
+
+    /// The text pane: the project's text as it was read, the chosen
+    /// statement's lines lit.
+    fn text(&self) -> Element<'_, Message> {
+        let Some(part) = self.part() else {
+            return no_project(self.palette);
+        };
+        lines::view(
+            scrolled(Kind::Text),
+            &part.text,
+            self.lit_text(),
+            self.palette,
+            |line| outline::at_line(&part.outline, line).is_some(),
+            Message::Line,
+        )
+    }
+
+    /// The program pane: the project's program, the chosen run's lines
+    /// lit, or why there is no program.
+    fn program(&self) -> Element<'_, Message> {
+        let Some(part) = self.part() else {
+            return no_project(self.palette);
+        };
+        match &part.program {
+            Ok(program) => lines::view(
+                scrolled(Kind::Program),
+                &program.text,
+                self.lit_program(),
+                self.palette,
+                |line| program.run_at(line).is_some(),
+                Message::ProgramLine,
+            ),
+            Err(why) => column![
+                text(why.to_string())
+                    .color(self.palette.fault)
+                    .wrapping(Wrapping::WordOrGlyph),
+                space::vertical()
+            ]
+            .into(),
+        }
     }
 
     /// The 3D view pane.
@@ -269,6 +412,9 @@ impl Window {
         let mut title = row![text(kind.word()).wrapping(Wrapping::None)].spacing(12);
         let (body, on_glass) = match kind {
             Kind::Outline => (self.outline(), true),
+            Kind::Properties => (self.properties(), true),
+            Kind::Text => (self.text(), true),
+            Kind::Program => (self.program(), true),
             Kind::View => {
                 // The view says which stage it shows, since the statement
                 // chosen in the outline need not be the one that set it.
@@ -307,6 +453,17 @@ impl Window {
             .style(move |_| palette.grid());
         container(grid).padding(GAP).into()
     }
+}
+
+/// What a pane that shows something of a project says when there is none.
+fn no_project<'a>(palette: Palette) -> Element<'a, Message> {
+    column![text("no project").color(palette.quiet), space::vertical()].into()
+}
+
+/// The name the scrolling contents of a pane go by, for a pane of a kind
+/// whose contents are scrolled to.
+fn scrolled(kind: Kind) -> Id {
+    Id::new(kind.word())
 }
 
 /// The size of the lines that say how the window itself is doing.
@@ -352,8 +509,10 @@ mod tests {
     use bedev_math::P3;
     use bedev_project::{Fault, Placed, ProjectError};
     use bedev_verify::Finding;
+    use lines::Numbered;
     use outline::Entry;
     use part::Stage;
+    use program::{NoProgram, Program};
 
     fn entry(line: Line, name: Option<&str>, stage: Option<usize>) -> Entry {
         Entry {
@@ -375,15 +534,27 @@ mod tests {
     }
 
     /// A part with a stock, a tool, then `runs` runs, and a stage for the
-    /// blank and for each run.
+    /// blank and for each run. The stock stands on line 1 of its text and
+    /// the tool on line 2; each run stands on two lines with a line that is
+    /// no statement's before it, the first run on lines 4 and 5.
     fn fake_part(name: &str, runs: usize) -> Arc<Part> {
         let mut outline = vec![
             entry(Line::Stock, None, Some(0)),
             entry(Line::Tool, Some("T1"), None),
         ];
-        outline.extend((0..runs).map(|run| entry(Line::Run, None, Some(run + 1))));
+        outline[1].placed.first = 2;
+        outline[1].placed.last = 2;
+        outline.extend((0..runs).map(|run| {
+            let mut entry = entry(Line::Run, None, Some(run + 1));
+            entry.placed.index = run;
+            entry.placed.first = 4 + 3 * run;
+            entry.placed.last = 5 + 3 * run;
+            entry
+        }));
         Arc::new(Part {
             name: name.to_string(),
+            text: Numbered::default(),
+            program: Err(NoProgram::Machine),
             shapes: Arc::new(Shapes(Vec::new())),
             stages: (0..=runs)
                 .map(|i| Stage {
@@ -507,6 +678,176 @@ mod tests {
 
     fn unshared(part: Arc<Part>) -> Part {
         Arc::try_unwrap(part).expect("the part is held once")
+    }
+
+    /// A part like [`fake_part`]'s with a program: two lines of the
+    /// machine's own, then ten lines for each run, then two more of the
+    /// machine's.
+    fn programmed(name: &str, runs: usize) -> Arc<Part> {
+        let wrote = (0..runs).map(|run| bedev_project::Lines {
+            first: 3 + 10 * run,
+            last: 12 + 10 * run,
+        });
+        Arc::new(Part {
+            program: Ok(Program {
+                text: Numbered::default(),
+                runs: wrote.collect(),
+            }),
+            ..unshared(fake_part(name, runs))
+        })
+    }
+
+    #[test]
+    fn pressing_a_line_of_the_text_chooses_the_statement_standing_on_it() {
+        let mut window = Window::new(Show::Part(fake_part("a.part", 2)));
+        assert_eq!(window.lit_text(), Some((7, 8)));
+
+        // Either line of the first run chooses it and shows its stage.
+        for line in [4, 5] {
+            window.update(Message::Choose(0));
+            window.update(Message::Line(line));
+            assert_eq!((window.stage, window.chosen), (1, Some(2)));
+            assert_eq!(window.lit_text(), Some((4, 5)));
+        }
+
+        // The tool's line chooses the tool and leaves the stage.
+        window.update(Message::Line(2));
+        assert_eq!((window.stage, window.chosen), (1, Some(1)));
+        assert_eq!(window.lit_text(), Some((2, 2)));
+
+        // A line that is no statement's, between statements or past the
+        // end of the text, chooses nothing and changes nothing.
+        for line in [0, 3, 6, 9, 100] {
+            window.update(Message::Line(line));
+            assert_eq!((window.stage, window.chosen), (1, Some(1)));
+        }
+
+        window.update(Message::Line(1));
+        assert_eq!((window.stage, window.chosen), (0, Some(0)));
+    }
+
+    #[test]
+    fn pressing_a_line_of_the_program_chooses_the_run_that_wrote_it() {
+        let mut window = Window::new(Show::Part(programmed("a.part", 2)));
+        assert_eq!(window.lit_program(), Some((13, 22)));
+
+        // The first and last lines a run wrote choose it.
+        for (line, stage, chosen) in [(3, 1, 2), (12, 1, 2), (13, 2, 3), (22, 2, 3)] {
+            window.update(Message::Choose(1));
+            window.update(Message::ProgramLine(line));
+            assert_eq!((window.stage, window.chosen), (stage, Some(chosen)));
+        }
+        assert_eq!(window.lit_text(), Some((7, 8)));
+        assert_eq!(window.lit_program(), Some((13, 22)));
+
+        // The machine's own lines, and lines the program does not have,
+        // choose nothing and change nothing.
+        window.update(Message::ProgramLine(4));
+        for line in [0, 1, 2, 23, 24, 100] {
+            window.update(Message::ProgramLine(line));
+            assert_eq!((window.stage, window.chosen), (1, Some(2)));
+        }
+
+        // Only a run lights lines of the program.
+        window.update(Message::Choose(1));
+        assert_eq!(window.lit_program(), None);
+        window.update(Message::Choose(0));
+        assert_eq!(window.lit_program(), None);
+    }
+
+    #[test]
+    fn a_part_with_no_program_lights_and_chooses_nothing_by_it() {
+        let mut window = Window::new(Show::Part(fake_part("a.part", 2)));
+        assert_eq!(window.lit_program(), None);
+        window.update(Message::ProgramLine(5));
+        assert_eq!((window.stage, window.chosen), (2, Some(3)));
+
+        let mut none = Window::new(Show::Solids(Arc::new(Shapes(Vec::new()))));
+        none.update(Message::Line(1));
+        none.update(Message::ProgramLine(1));
+        assert_eq!((none.stage, none.chosen), (0, None));
+        assert_eq!((none.lit_text(), none.lit_program()), (None, None));
+    }
+
+    #[test]
+    fn the_chosen_lines_are_brought_into_sight_once_after_each_choice() {
+        let mut window = Window::new(Show::Part(programmed("a.part", 2)));
+        // A window opens with its last run to show in the outline and in
+        // both texts.
+        assert_eq!(window.operations().len(), 3);
+        assert!(window.operations().is_empty());
+
+        // The tool stands in the text and wrote nothing of the program.
+        window.update(Message::Line(2));
+        assert_eq!(window.operations().len(), 2);
+        assert!(window.operations().is_empty());
+
+        // A press that chooses nothing brings nothing into sight.
+        window.update(Message::Line(3));
+        assert!(window.operations().is_empty());
+
+        window.update(Message::ProgramLine(3));
+        assert_eq!(window.operations().len(), 3);
+
+        // A pane that is put down elsewhere has lost where it was scrolled.
+        let panes: Vec<_> = window.panes.iter().map(|(pane, _)| *pane).collect();
+        window.update(Message::Dragged(pane_grid::DragEvent::Dropped {
+            pane: panes[0],
+            target: pane_grid::Target::Pane(panes[1], pane_grid::Region::Center),
+        }));
+        assert_eq!(window.operations().len(), 3);
+
+        // The lines may stand elsewhere once the file is read again.
+        window.update(Message::Reloaded(programmed("a.part", 2)));
+        assert_eq!(window.operations().len(), 3);
+        assert!(window.operations().is_empty());
+    }
+
+    #[test]
+    fn reload_keeps_the_chosen_run_and_lights_where_it_now_stands() {
+        let mut window = Window::new(Show::Part(programmed("a.part", 2)));
+        window.update(Message::ProgramLine(5));
+        assert_eq!((window.stage, window.chosen), (1, Some(2)));
+
+        // A line written at the top of the text moves every statement down
+        // it, and a longer first line of the program every run down that.
+        let mut part = unshared(programmed("a.part", 2));
+        for entry in &mut part.outline {
+            entry.placed.first += 1;
+            entry.placed.last += 1;
+        }
+        if let Ok(program) = &mut part.program {
+            for run in &mut program.runs {
+                run.first += 4;
+                run.last += 4;
+            }
+        }
+        window.update(Message::Reloaded(Arc::new(part)));
+        assert_eq!((window.stage, window.chosen), (1, Some(2)));
+        assert_eq!(window.lit_text(), Some((5, 6)));
+        assert_eq!(window.lit_program(), Some((7, 16)));
+    }
+
+    #[test]
+    fn a_window_opens_the_panes_that_have_something_to_show() {
+        let kinds = |window: &Window| {
+            let mut kinds: Vec<Kind> = window.panes.iter().map(|(_, kind)| *kind).collect();
+            kinds.sort_by_key(|kind| kind.word());
+            kinds
+        };
+        let project = Window::new(Show::Part(fake_part("a.part", 1)));
+        assert_eq!(
+            kinds(&project),
+            [
+                Kind::View,
+                Kind::Outline,
+                Kind::Program,
+                Kind::Properties,
+                Kind::Text
+            ]
+        );
+        let none = Window::new(Show::Solids(Arc::new(Shapes(Vec::new()))));
+        assert_eq!(kinds(&none), [Kind::View, Kind::Outline]);
     }
 
     const TEXT: &str = "units mm
