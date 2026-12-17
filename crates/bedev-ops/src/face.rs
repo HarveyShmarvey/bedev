@@ -5,8 +5,8 @@ use bedev_stock::Stock;
 use bedev_surface::Region;
 use bedev_tool::Tool;
 
-use crate::outline::{bounds, grid, reach_in_band};
-use crate::{flat_radius, stands, Cutting, OpsError, Steps, EPS};
+use crate::outline::{bounds, grid, off_edge, reach_in_band, spans_in_band};
+use crate::{flat_radius, stands, top, Cutting, OpsError, Steps, EPS};
 
 /// Where the rows of a facing path lie across a region that reaches from
 /// `lo` to `hi`, for a tool of radius `r`.
@@ -32,6 +32,14 @@ fn rows(lo: f64, hi: f64, r: f64, stepover: f64) -> Vec<f64> {
         .collect()
 }
 
+/// One straight cut along a row, and whether the tool lifts and comes
+/// down onto its start or reaches it at the feed from the cut before.
+struct Stroke {
+    from: [f64; 2],
+    to: [f64; 2],
+    lifted: bool,
+}
+
 /// A path that cuts a flat region down to its plane.
 ///
 /// The outline is an open edge: the tool runs past it by its own radius at
@@ -40,8 +48,14 @@ fn rows(lo: f64, hi: f64, r: f64, stepover: f64) -> Vec<f64> {
 /// from the low side of its second. The whole of what stands over the
 /// region is taken in one pass at the plane.
 ///
-/// Only a flat-ended tool is planned for, and only an outline that never
-/// turns inward.
+/// Where the outline turns inward a row may meet the region in more than
+/// one stretch. Stretches the tool would run together are cut as one.
+/// Those that stay apart are each cut on their own, and the tool lifts
+/// from one and comes down onto the next, as it does going to and from
+/// such a row, so it cuts nothing between them. Between two rows of one
+/// stretch each the tool goes at the feed, at the plane.
+///
+/// Only a flat-ended tool is planned for.
 pub fn face(
     flat: &Region,
     tool: &Tool,
@@ -50,37 +64,88 @@ pub fn face(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let r = flat_radius(flat, tool, how)?;
+    let r = flat_radius(tool, how)?;
     let outline = flat.outline();
     let (lo, hi) = bounds(outline);
 
-    // Everywhere the tool's end goes: the region and a radius round it.
-    let swept = grid([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r], stock.cell());
-    let travel = stands(flat, 0.0, tool, stock, swept)? + how.lift;
+    let mut strokes: Vec<Stroke> = Vec::new();
+    // Whether the row before was cut in one stroke.
+    let mut whole = false;
+    for (i, &row) in rows(lo[1], hi[1], r, how.stepover).iter().enumerate() {
+        let mut spans = if flat.is_convex() {
+            // An outline that never turns inward is crossed by every
+            // band between its low and high sides, and its whole width
+            // holds any band.
+            vec![reach_in_band(outline, row - r, row + r).unwrap_or((lo[0], hi[0]))]
+        } else {
+            let mut apart: Vec<(f64, f64)> = Vec::new();
+            for (from, to) in spans_in_band(outline, row - r, row + r) {
+                match apart.last_mut() {
+                    // The tool runs a radius past each, and so over
+                    // both.
+                    Some(last) if from - r <= last.1 + r => last.1 = to,
+                    _ => apart.push((from, to)),
+                }
+            }
+            if apart.is_empty() {
+                apart.push((lo[0], hi[0]));
+            }
+            apart
+        };
+        if i % 2 == 1 {
+            spans.reverse();
+        }
+        let lifted = !(whole && spans.len() == 1);
+        whole = spans.len() == 1;
+        for (from, to) in spans {
+            let (mut start, mut end) = ([from - r, row], [to + r, row]);
+            if i % 2 == 1 {
+                std::mem::swap(&mut start, &mut end);
+            }
+            strokes.push(Stroke {
+                from: start,
+                to: end,
+                lifted,
+            });
+        }
+    }
+
+    // Everywhere the tool might travel: the region and a radius round it.
+    let boxed = || grid([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r], stock.cell());
+    let travel = if flat.is_convex() {
+        stands(flat, 0.0, tool, stock, boxed())? + how.lift
+    } else {
+        // Everywhere the tool's end goes: within a radius of a cut.
+        let mut cuts: Vec<[[f64; 2]; 2]> = Vec::new();
+        for (k, stroke) in strokes.iter().enumerate() {
+            if !stroke.lifted {
+                cuts.push([strokes[k - 1].to, stroke.from]);
+            }
+            cuts.push([stroke.from, stroke.to]);
+        }
+        let swept = boxed().filter(|&uv| cuts.iter().any(|c| off_edge(uv, c[0], c[1]) <= r));
+        stands(flat, 0.0, tool, stock, swept)?;
+        top(flat, 0.0, stock, boxed()) + how.lift
+    };
 
     let mut path = Steps {
         on: flat,
         steps: Vec::new(),
     };
-    let rows = rows(lo[1], hi[1], r, how.stepover);
-    for (i, &row) in rows.iter().enumerate() {
-        // A convex outline is crossed by every band between its low and
-        // high sides, and its whole width holds any band.
-        let (from, to) = reach_in_band(outline, row - r, row + r).unwrap_or((lo[0], hi[0]));
-        let (mut start, mut end) = ([from - r, row], [to + r, row]);
-        if i % 2 == 1 {
-            std::mem::swap(&mut start, &mut end);
-        }
-        if i == 0 {
-            path.go(start, travel);
-            path.cut(start, 0.0, Contact::Face, how.plunge);
+    for (k, stroke) in strokes.iter().enumerate() {
+        if stroke.lifted {
+            if k > 0 {
+                path.go(strokes[k - 1].to, travel);
+            }
+            path.go(stroke.from, travel);
+            path.cut(stroke.from, 0.0, Contact::Face, how.plunge);
         } else {
-            path.cut(start, 0.0, Contact::Face, how.feed);
+            path.cut(stroke.from, 0.0, Contact::Face, how.feed);
         }
-        path.cut(end, 0.0, Contact::Face, how.feed);
-        if i + 1 == rows.len() {
-            path.go(end, travel);
-        }
+        path.cut(stroke.to, 0.0, Contact::Face, how.feed);
+    }
+    if let Some(last) = strokes.last() {
+        path.go(last.to, travel);
     }
     Ok(Path {
         setup,
@@ -92,7 +157,7 @@ pub fn face(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{endmill, findings, leaning, round_blank, HOW};
+    use crate::tests::{endmill, findings, l_shape, leaning, round_blank, HOW};
     use bedev_math::{P3, V3};
     use bedev_path::Motion;
     use bedev_stock::Blank;
@@ -294,22 +359,171 @@ mod tests {
         );
     }
 
+    /// The steps of a path that move without cutting.
+    fn repositions(path: &Path) -> usize {
+        path.steps
+            .iter()
+            .filter(|s| s.motion == Motion::Reposition)
+            .count()
+    }
+
     #[test]
-    fn an_outline_that_turns_inward_is_refused() {
-        let l = vec![
-            [0.0, 0.0],
-            [20.0, 0.0],
-            [20.0, 8.0],
-            [8.0, 8.0],
-            [8.0, 20.0],
-            [0.0, 20.0],
-        ];
-        let flat = Region::new(P3::ORIGIN, V3::X, V3::Y, l).expect("flat");
-        let stock = round_blank(&flat, 40.0, 10.0, 1.0);
+    fn a_region_that_turns_inward_is_cut_to_its_plane_all_over() {
+        let (origin, u, v) = leaning();
+        let flat = Region::new(origin, u, v, l_shape()).expect("flat");
+        let stock = round_blank(&flat, 30.0, 10.0, 1.5);
+        let tool = endmill(6.0);
         let (setup, id) = ids();
-        assert_eq!(
-            face(&flat, &endmill(6.0), &stock, &HOW, setup, id),
-            Err(OpsError::NotConvex)
-        );
+        let path = face(&flat, &tool, &stock, &HOW, setup, id).expect("path");
+        assert!(path.steps.iter().all(|s| s.pose.axis == flat.axis()));
+        // No row of an L meets it twice, so the tool never lifts.
+        assert_eq!(repositions(&path), 2);
+        let after = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+        let mut inside = 0;
+        for uv in grid([-8.0, -8.0], [12.0, 12.0], 0.5) {
+            if flat.distance_above(flat.at(uv, 1.0)) <= -0.05 {
+                let top = after.top_above(flat.at(uv, -5.0), flat.axis());
+                assert!((top - 5.0).abs() < 1e-6, "{uv:?}: {top}");
+                inside += 1;
+            }
+        }
+        assert!(inside > 800, "{inside}");
+        // The part is the blank with everything above the plane gone.
+        let blank = stock.blank().clone();
+        let level = flat.clone();
+        let part = move |p: P3| blank.distance(p).max(level.locate(p).1);
+        assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+    }
+
+    /// A U whose arms stand 30 apart, on a leaning frame, and the low
+    /// and high corners of a boss that stands between them: 7 clear of
+    /// each arm and of the foot.
+    fn wide_u() -> (Region, [f64; 2], [f64; 2]) {
+        let (origin, u, v) = leaning();
+        let outline = vec![
+            [-25.0, -10.0],
+            [25.0, -10.0],
+            [25.0, 14.0],
+            [15.0, 14.0],
+            [15.0, -2.0],
+            [-15.0, -2.0],
+            [-15.0, 14.0],
+            [-25.0, 14.0],
+        ];
+        let flat = Region::new(origin, u, v, outline).expect("flat");
+        (flat, [-8.0, 5.0], [8.0, 30.0])
+    }
+
+    #[test]
+    fn a_row_that_meets_the_region_twice_is_cut_in_two_and_nothing_between_is_touched() {
+        let (flat, low, high) = wide_u();
+        let stock = round_blank(&flat, 40.0, 10.0, 1.5);
+        let tool = endmill(6.0);
+        let (setup, id) = ids();
+        let path = face(&flat, &tool, &stock, &HOW, setup, id).expect("path");
+
+        // Every cut is along a row or from one row to the next, and no
+        // cut crosses the space between the arms above the foot.
+        let at: Vec<([f64; 2], f64)> = path.steps.iter().map(|s| flat.locate(s.pose.tip)).collect();
+        let mut lifts = 0;
+        for i in 1..at.len() {
+            let ((a, _), (b, h)) = (at[i - 1], at[i]);
+            match path.steps[i].motion {
+                Motion::Reposition => lifts += 1,
+                Motion::Cut { .. } => {
+                    assert!(h.abs() < 1e-9, "cut at the plane");
+                    let between = |uv: [f64; 2]| uv[0].abs() < 12.0 - 1e-9 && uv[1] > 1.0 + 1e-9;
+                    for k in 0..=16 {
+                        let t = k as f64 / 16.0;
+                        let uv = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                        assert!(!between(uv), "{uv:?}");
+                    }
+                }
+            }
+        }
+        assert!(lifts > 2, "the tool lifts between the arms");
+        // A lift is straight up, a way across, and straight down.
+        for i in 1..at.len() - 1 {
+            if path.steps[i].motion == Motion::Reposition {
+                assert!((at[i].1 - 6.5).abs() < 1e-6, "a lift above the stock");
+                let near = if path.steps[i + 1].motion == Motion::Reposition {
+                    at[i - 1].0
+                } else {
+                    at[i + 1].0
+                };
+                let apart = (at[i].0[0] - near[0])
+                    .abs()
+                    .max((at[i].0[1] - near[1]).abs());
+                assert!(apart < 1e-9, "straight up or down");
+            }
+        }
+
+        // The part keeps a boss between the arms, as high as the blank.
+        let blank = stock.blank().clone();
+        let level = flat.clone();
+        let part = move |p: P3| {
+            let (uv, height) = level.locate(p);
+            let boss = (low[0] - uv[0])
+                .max(uv[0] - high[0])
+                .max(low[1] - uv[1])
+                .max(uv[1] - high[1]);
+            blank.distance(p).max(height.min(boss))
+        };
+        assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+
+        let after = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+        for uv in grid([-25.0, -10.0], [25.0, 14.0], 0.5) {
+            let top = after.top_above(flat.at(uv, -5.0), flat.axis());
+            if flat.distance_above(flat.at(uv, 1.0)) <= -0.05 {
+                assert!((top - 5.0).abs() < 1e-6, "{uv:?}: {top}");
+            } else if uv[0].abs() <= 8.0 && uv[1] >= 5.0 {
+                assert!((top - 6.5).abs() < 1e-6, "the boss at {uv:?}: {top}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_stands_where_no_cut_goes_is_travelled_over_and_not_counted_as_depth() {
+        // A blank 4 over the plane, faced down to 1 over it and a little
+        // way round: between the arms, where no cut went, 4 still stands.
+        let (flat, _, _) = wide_u();
+        let (_, u, v) = leaning();
+        let wider = vec![
+            [-26.0, -11.0],
+            [26.0, -11.0],
+            [26.0, 15.0],
+            [14.0, 15.0],
+            [14.0, -1.0],
+            [-14.0, -1.0],
+            [-14.0, 15.0],
+            [-26.0, 15.0],
+        ];
+        let raised = Region::new(flat.at([0.0, 0.0], 1.0), u, v, wider).expect("raised");
+        let blank = round_blank(&flat, 40.0, 10.0, 4.0);
+        let tool = endmill(6.0);
+        let (setup, id) = ids();
+        let first = face(&raised, &tool, &blank, &HOW, setup, id).expect("first");
+        let stock = blank.cut(&Silhouette::of(&tool), &first).expect("cut");
+        assert!((stock.top_above(flat.at([0.0, 8.0], 0.0), flat.axis()) - 4.0).abs() < 1e-6);
+
+        // Flutes 3 long cut the 1 that is left, and the tool travels a
+        // lift above the 4.
+        let mut short = endmill(6.0);
+        short.flute_len = Some(3.0);
+        short.shank_dia = Some(6.0);
+        let path = face(&flat, &short, &stock, &HOW, setup, id).expect("path");
+        for s in &path.steps {
+            if s.motion == Motion::Reposition {
+                assert!((flat.locate(s.pose.tip).1 - 9.0).abs() < 1e-6);
+            }
+        }
+        let whole = stock.blank().clone();
+        let level = flat.clone();
+        let part = move |p: P3| {
+            let (uv, height) = level.locate(p);
+            let between = (uv[0].abs() - 8.0).max(5.0 - uv[1]);
+            whole.distance(p).max(height.min(between))
+        };
+        assert_eq!(findings(&part, &short, &stock, &path), vec![]);
     }
 }

@@ -5,9 +5,7 @@ use bedev_stock::Stock;
 use bedev_surface::{Extrude, ToolSide};
 use bedev_tool::Tool;
 
-use crate::outline::{
-    bounds, deepest, depth_inside, distance_outside, from_nearest, grid, inset, outset,
-};
+use crate::outline::{bounds, deepest, depth_inside, distance_outside, from_nearest, grid, offset};
 use crate::{flat_end, moves, positive, stands, Direction, OpsError, Pass, Steps, EPS};
 
 /// A path that cuts a loop's walls with the tool's flank.
@@ -17,19 +15,26 @@ use crate::{flat_end, moves, positive, stands, Direction, OpsError, Pass, Steps,
 /// tool's side. Whatever stands above the low end where the tool goes is
 /// taken at once.
 ///
-/// For a tool inside the loop the pass has a corner a radius in from each
-/// corner of the outline, and starts at the one nearest the outline's
-/// first point. For a tool outside it starts a radius off the outline's
-/// first point, square to the edge that leaves it, and goes round each
-/// corner on an arc of the tool's radius about it. The arc is written as
-/// chords that lie outside it and no farther from it than `chord`, in
-/// millimetres. A tool inside goes round no corner and needs no `chord`.
+/// The pass runs a radius off each edge of the outline. At a corner that
+/// points away from the tool it has a corner of its own. Round a corner
+/// that points at the tool it goes on an arc of the tool's radius about
+/// the corner, written as chords that lie beyond the arc and no farther
+/// from it than `chord`, in millimetres. Every corner points at a tool
+/// outside the loop, and the corners where the outline turns inward point
+/// at a tool inside it. A pass that goes round no corner needs no
+/// `chord`.
+///
+/// Outside an outline that never turns inward the pass starts a radius
+/// off the outline's first point, square to the edge that leaves it.
+/// Otherwise it starts at its corner nearest the outline's first point.
 ///
 /// The tool comes straight down the tool axis onto the start, at the
 /// plunge feed, and lifts clear from it once the pass has closed.
 ///
-/// Only a flat-ended tool is planned for, and only an outline that never
-/// turns inward.
+/// Where the walls stand too near each other for the tool to pass, no
+/// one pass follows the whole of them, and none is planned.
+///
+/// Only a flat-ended tool is planned for.
 #[allow(clippy::too_many_arguments)]
 pub fn side(
     walls: &Extrude,
@@ -47,26 +52,28 @@ pub fn side(
     if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
         return Err(OpsError::Chord);
     }
-    if !walls.is_convex() {
-        return Err(OpsError::NotConvex);
-    }
     let outline = walls.outline();
     let (lo, hi) = bounds(outline);
+    // Whether the pass goes round no corner.
+    let sharp = walls.is_convex() && walls.tool_side() == ToolSide::Inside;
+    if sharp && deepest(outline) <= r + EPS {
+        return Err(OpsError::NoRoom);
+    }
 
     // The pass, counter-clockwise, and how far from the walls the tool's
     // far side reaches along it.
-    let (mut pass, reach) = match walls.tool_side() {
-        ToolSide::Inside => {
-            if deepest(outline) <= r + EPS {
-                return Err(OpsError::NoRoom);
-            }
-            (from_nearest(inset(outline, r), outline[0]), 2.0 * r)
-        }
-        ToolSide::Outside => {
-            let chord = chord.ok_or(OpsError::Chord)?;
-            (outset(outline, r, chord), 2.0 * r + chord)
-        }
+    let mut passes = offset(outline, r, walls.tool_side(), chord)?;
+    let mut pass = match (passes.pop(), passes.is_empty()) {
+        (None, _) => return Err(OpsError::NoRoom),
+        (Some(pass), true) => pass,
+        (Some(_), false) => return Err(OpsError::Parted),
     };
+    // Set out from an outline that never turns inward, the pass already
+    // starts square off the first point.
+    if !(walls.is_convex() && walls.tool_side() == ToolSide::Outside) {
+        pass = from_nearest(pass, outline[0]);
+    }
+    let reach = 2.0 * r + if sharp { 0.0 } else { chord.unwrap_or(0.0) };
 
     // Everywhere the tool's end goes: the band from the walls to its far
     // side.
@@ -115,9 +122,9 @@ pub fn side(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{endmill, findings, leaning, round_blank, HOW};
+    use crate::tests::{dumbbell, endmill, findings, l_shape, leaning, round_blank, HOW};
     use crate::{pocket, Cutting};
-    use bedev_math::{P3, V3};
+    use bedev_math::{Portable, P3, V3};
     use bedev_path::Motion;
     use bedev_surface::Region;
     use bedev_tool::{Kind, Silhouette};
@@ -538,24 +545,182 @@ mod tests {
         assert_eq!(plan(None), plan(Some(CHORD)), "it changes nothing inside");
     }
 
+    /// The walls of a loop on a leaning frame, from 2 to 6 above its
+    /// plane, in a round blank whose top is theirs.
+    fn walls_of(outline: Vec<[f64; 2]>, tool_side: ToolSide, reach: f64) -> (Extrude, Stock) {
+        let (origin, u, v) = leaning();
+        let walls =
+            Extrude::new(origin, u, v, outline.clone(), 2.0, 6.0, tool_side).expect("walls");
+        let floor = Region::new(walls.at([0.0, 0.0], 2.0), u, v, outline).expect("floor");
+        (walls, round_blank(&floor, reach, 8.0, 4.0))
+    }
+
+    /// An L as a pocket in a wide blank and as a boss in a narrow one.
+    fn l_cases() -> [(Extrude, Stock); 2] {
+        [
+            walls_of(l_shape(), ToolSide::Inside, 24.0),
+            walls_of(l_shape(), ToolSide::Outside, 18.0),
+        ]
+    }
+
     #[test]
-    fn an_outline_that_turns_inward_is_refused() {
-        let l = vec![
-            [0.0, 0.0],
-            [20.0, 0.0],
-            [20.0, 8.0],
-            [8.0, 8.0],
-            [8.0, 20.0],
-            [0.0, 20.0],
-        ];
-        for tool_side in [ToolSide::Inside, ToolSide::Outside] {
-            let walls = Extrude::new(P3::ORIGIN, V3::X, V3::Y, l.clone(), 0.0, 4.0, tool_side)
-                .expect("walls");
-            let floor = Region::new(P3::ORIGIN, V3::X, V3::Y, l.clone()).expect("floor");
-            let stock = round_blank(&floor, 40.0, 8.0, 4.0);
+    fn round_walls_that_turn_inward_the_tools_centre_is_a_radius_from_them_and_never_nearer() {
+        for (walls, stock) in l_cases() {
+            for direction in [Direction::Climb, Direction::Conventional] {
+                let path = cut(&walls, &stock, direction);
+                assert!(path.steps.iter().all(|s| s.pose.axis == walls.axis()));
+                let at = round(&walls, &path);
+                assert_eq!(at[0], at[at.len() - 1], "the pass closes");
+                for w in at.windows(2) {
+                    for i in 0..=8 {
+                        let t = i as f64 / 8.0;
+                        let uv = [
+                            w[0][0] + (w[1][0] - w[0][0]) * t,
+                            w[0][1] + (w[1][1] - w[0][1]) * t,
+                        ];
+                        let off = off_the_walls(&walls, uv);
+                        assert!(off >= 3.0 - 1e-9, "{uv:?} is {off} off");
+                        assert!(off <= 3.0 + CHORD + 1e-9, "{uv:?} is {off} off");
+                    }
+                }
+                // The part is the blank less everything on the tool's
+                // side of the walls.
+                let blank = stock.blank().clone();
+                let part = |p: P3| blank.distance(p).max(-walls.distance_tool_side(p));
+                assert_eq!(findings(&part, &endmill(6.0), &stock, &path), vec![]);
+            }
+        }
+    }
+
+    #[test]
+    fn round_walls_that_turn_inward_the_pass_starts_nearest_the_outlines_first_point() {
+        // Inside, at the corner a radius in from it.
+        let [(inside, within), (outside, about)] = l_cases();
+        let start = round(&inside, &cut(&inside, &within, Direction::Climb))[0];
+        assert!((start[0] + 5.0).abs() < 1e-9 && (start[1] + 5.0).abs() < 1e-9);
+        // Outside, on the way round it.
+        let start = round(&outside, &cut(&outside, &about, Direction::Climb))[0];
+        let from = (start[0] + 8.0).phypot(start[1] + 8.0);
+        assert!((3.0..=3.0 + CHORD + 1e-9).contains(&from), "{from}");
+    }
+
+    #[test]
+    fn round_walls_that_turn_inward_a_climb_cut_keeps_them_on_the_tools_right() {
+        let [(inside, within), (outside, about)] = l_cases();
+        let climb = cut(&inside, &within, Direction::Climb);
+        let conventional = cut(&inside, &within, Direction::Conventional);
+        assert!(turn(&inside, &climb) > 0.0);
+        assert!(turn(&inside, &conventional) < 0.0);
+        assert_eq!(climb.steps[0], conventional.steps[0], "from the same start");
+        let climb = cut(&outside, &about, Direction::Climb);
+        let conventional = cut(&outside, &about, Direction::Conventional);
+        assert!(turn(&outside, &climb) < 0.0);
+        assert!(turn(&outside, &conventional) > 0.0);
+        assert_eq!(climb.steps[0], conventional.steps[0], "from the same start");
+    }
+
+    #[test]
+    fn the_cut_round_walls_that_turn_inward_clears_a_tools_width_along_them_and_leaves_them() {
+        for (walls, stock) in l_cases() {
+            let tool = endmill(6.0);
+            let path = cut(&walls, &stock, Direction::Climb);
+            let after = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+            let axis = walls.axis();
+            let mut taken = 0;
+            for uv in grid([-15.0, -15.0], [19.0, 19.0], 0.25) {
+                let off = off_the_walls(&walls, uv);
+                let base = walls.at(uv, 0.0);
+                let (was, top) = (stock.top_above(base, axis), after.top_above(base, axis));
+                // A corner that points away from the tool keeps what a
+                // round tool cannot reach: all but the one where the L
+                // turns inward for a tool inside, and that one for a
+                // tool outside.
+                let in_a_corner = match walls.tool_side() {
+                    ToolSide::Inside => {
+                        off < 3.0
+                            && depth_inside(
+                                &[[-5.0, -5.0], [9.0, -5.0], [9.0, 9.0], [-5.0, 9.0]],
+                                uv,
+                            ) < 0.0
+                    }
+                    ToolSide::Outside => uv[0] < 3.0 && uv[1] < 3.0 && off < 3.0,
+                };
+                if (0.05..=5.95).contains(&off) && was > 0.0 && !in_a_corner {
+                    assert!((top - 2.0).abs() < 1e-6, "{uv:?} stands {top}");
+                    taken += 1;
+                } else if off <= -0.01 && was > 0.0 {
+                    assert!((top - 6.0).abs() < 1e-6, "the wall at {uv:?} stands {top}");
+                }
+            }
+            assert!(taken > 100, "{taken} places were cut down");
+        }
+    }
+
+    #[test]
+    fn a_tool_inside_walls_that_turn_inward_needs_a_chord_tolerance() {
+        let (walls, stock) = walls_of(l_shape(), ToolSide::Inside, 24.0);
+        let tool = endmill(6.0);
+        for chord in [None, Some(0.0), Some(f64::NAN), Some(1e-300)] {
             assert_eq!(
-                refused(&walls, &endmill(6.0), &stock, &PASS, Some(CHORD)),
-                Some(OpsError::NotConvex)
+                refused(&walls, &tool, &stock, &PASS, chord),
+                Some(OpsError::Chord),
+                "{chord:?}"
+            );
+        }
+        assert_eq!(refused(&walls, &tool, &stock, &PASS, Some(CHORD)), None);
+    }
+
+    #[test]
+    fn walls_the_tool_cannot_pass_between_are_refused_and_not_cut_in_part() {
+        // Two squares joined by a neck 4 wide.
+        let (walls, stock) = walls_of(dumbbell(2.0), ToolSide::Inside, 30.0);
+        assert_eq!(
+            refused(&walls, &endmill(6.0), &stock, &PASS, Some(CHORD)),
+            Some(OpsError::Parted)
+        );
+        assert_eq!(
+            refused(&walls, &endmill(3.0), &stock, &PASS, Some(CHORD)),
+            None
+        );
+        // A tool that fits neither square has no room at all.
+        assert_eq!(
+            refused(&walls, &endmill(16.5), &stock, &PASS, Some(CHORD)),
+            Some(OpsError::NoRoom)
+        );
+        // A boss with a hollow that opens through a mouth 4 wide.
+        let keyhole = vec![
+            [-15.0, -15.0],
+            [15.0, -15.0],
+            [15.0, 15.0],
+            [-15.0, 15.0],
+            [-15.0, 2.0],
+            [-7.0, 2.0],
+            [-7.0, 6.0],
+            [7.0, 6.0],
+            [7.0, -6.0],
+            [-7.0, -6.0],
+            [-7.0, -2.0],
+            [-15.0, -2.0],
+        ];
+        let (walls, stock) = walls_of(keyhole, ToolSide::Outside, 24.0);
+        assert_eq!(
+            refused(&walls, &endmill(6.0), &stock, &PASS, Some(CHORD)),
+            Some(OpsError::Parted)
+        );
+        assert_eq!(
+            refused(&walls, &endmill(3.0), &stock, &PASS, Some(CHORD)),
+            None
+        );
+    }
+
+    #[test]
+    fn walls_that_cross_themselves_are_refused() {
+        let bow = vec![[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 12.0]];
+        for tool_side in [ToolSide::Inside, ToolSide::Outside] {
+            let (walls, stock) = walls_of(bow.clone(), tool_side, 24.0);
+            assert_eq!(
+                refused(&walls, &endmill(2.0), &stock, &PASS, Some(CHORD)),
+                Some(OpsError::Crosses)
             );
         }
     }
