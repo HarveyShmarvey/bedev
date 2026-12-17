@@ -1,18 +1,20 @@
 //! The 3D view inside the window: drawn into a multisampled, depth-tested
 //! picture of its own, which is then laid over what the window has drawn.
 
+use std::sync::Arc;
+
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::{mouse, Rectangle};
 
-use crate::solid;
+use crate::scene::{Drawn, Eye, Matrix, Shape, Shapes, FLOATS};
 
 /// Samples to a pixel of the 3D view.
 const SAMPLES: u32 = 4;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Bytes of one solid's uniforms: two matrices and a colour.
+/// Bytes of one drawn shape's uniforms: two matrices and a colour.
 const UNIFORMS: usize = (16 + 16 + 4) * 4;
 
 const SOLID: &str = "
@@ -33,13 +35,21 @@ fn vertex(@location(0) at: vec3<f32>, @location(1) normal: vec3<f32>) -> Lit {
     var lit: Lit;
     lit.at = scene.clip * vec4<f32>(at, 1.0);
     lit.normal = (scene.turn * vec4<f32>(normal, 0.0)).xyz;
+    // A line has no normal. It is drawn a little nearer than it is, so a
+    // surface it lies on does not hide it.
+    if dot(normal, normal) < 0.25 {
+        lit.at.z -= 0.004 * lit.at.w;
+    }
     return lit;
 }
 
 @fragment
 fn fragment(lit: Lit) -> @location(0) vec4<f32> {
+    if dot(lit.normal, lit.normal) < 0.0625 {
+        return vec4<f32>(scene.colour.rgb, 1.0);
+    }
     let light = normalize(vec3<f32>(0.4, 0.7, 0.6));
-    let shade = 0.2 + 0.8 * max(dot(normalize(lit.normal), light), 0.0);
+    let shade = 0.25 + 0.75 * max(dot(normalize(lit.normal), light), 0.0);
     return vec4<f32>(scene.colour.rgb * shade, 1.0);
 }
 ";
@@ -67,8 +77,11 @@ fn fragment(across: Across) -> @location(0) vec4<f32> {
 }
 ";
 
-/// The shader program of the view: two solids turning through each other.
+/// The shader program of a view with nothing to show: two solids turning
+/// through each other.
 pub struct Turning {
+    /// One shape, the solid.
+    pub shapes: Arc<Shapes>,
     /// Seconds the solids have turned for.
     pub seconds: f32,
 }
@@ -78,8 +91,28 @@ impl<Message> shader::Program<Message> for Turning {
     type Primitive = Frame;
 
     fn draw(&self, _state: &(), _cursor: mouse::Cursor, _bounds: Rectangle) -> Frame {
+        let large = turn([0.3, 1.0, 0.2], self.seconds * 0.6);
+        let small = multiply(
+            translation([1.1, 0.6, 0.4]),
+            multiply(turn([1.0, 0.2, -0.5], self.seconds * 1.1), scaling(0.75)),
+        );
+        let drawn = |placed, colour| Drawn {
+            shape: 0,
+            placed,
+            colour,
+        };
         Frame {
-            seconds: self.seconds,
+            shapes: self.shapes.clone(),
+            drawn: vec![
+                drawn(large, [0.90, 0.55, 0.20, 1.0]),
+                drawn(small, [0.25, 0.60, 0.90, 1.0]),
+            ],
+            eye: Eye {
+                seen: translation([0.0, 0.0, -7.0]),
+                fov: 0.7,
+                near: 0.1,
+                far: 50.0,
+            },
         }
     }
 }
@@ -87,7 +120,10 @@ impl<Message> shader::Program<Message> for Turning {
 /// One frame of the view.
 #[derive(Debug)]
 pub struct Frame {
-    seconds: f32,
+    pub shapes: Arc<Shapes>,
+    /// What of them is shown, and where.
+    pub drawn: Vec<Drawn>,
+    pub eye: Eye,
 }
 
 /// The pictures one frame is drawn through, all of one size.
@@ -101,16 +137,28 @@ struct Pictures {
     resolved_view: wgpu::TextureView,
 }
 
+/// A shape on the graphics card.
+struct Held {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+    lines: bool,
+}
+
 /// What the view keeps on the graphics card between frames.
 pub struct Kept {
     format: wgpu::TextureFormat,
     solid: wgpu::RenderPipeline,
+    lines: wgpu::RenderPipeline,
+    solid_layout: wgpu::BindGroupLayout,
     over: wgpu::RenderPipeline,
     over_layout: wgpu::BindGroupLayout,
     nearest: wgpu::Sampler,
-    vertices: wgpu::Buffer,
-    /// The uniforms of each solid, with the group that binds them.
-    solids: [(wgpu::Buffer, wgpu::BindGroup); 2],
+    /// The shapes last handed over, as the card holds them.
+    held: Option<(Arc<Shapes>, Vec<Held>)>,
+    /// The uniforms of each shape a frame draws, with the group that binds
+    /// them. As many as the fullest frame so far drew.
+    uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     pictures: Option<Pictures>,
     /// Where in the window the view stands, in physical pixels.
     place: [f32; 4],
@@ -173,6 +221,7 @@ impl shader::Pipeline for Kept {
                         layout: &wgpu::BindGroupLayout,
                         module: &wgpu::ShaderModule,
                         buffers: &[wgpu::VertexBufferLayout],
+                        topology,
                         blend,
                         depth_stencil,
                         cull_mode,
@@ -192,6 +241,7 @@ impl shader::Pipeline for Kept {
                     buffers,
                 },
                 primitive: wgpu::PrimitiveState {
+                    topology,
                     cull_mode,
                     ..wgpu::PrimitiveState::default()
                 },
@@ -215,24 +265,41 @@ impl shader::Pipeline for Kept {
             })
         };
 
-        let solid = pipeline(
-            "bedev solid",
-            &solid_layout,
-            &module("bedev solid", SOLID),
-            &[wgpu::VertexBufferLayout {
-                array_stride: (solid::FLOATS * 4) as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-            }],
-            None,
+        let shaded = module("bedev solid", SOLID);
+        let vertex = [wgpu::VertexBufferLayout {
+            array_stride: (FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        }];
+        let depth = || {
             Some(wgpu::DepthStencilState {
                 format: DEPTH,
                 depth_write_enabled: true,
                 depth_compare: wgpu::CompareFunction::Less,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
-            }),
+            })
+        };
+        let solid = pipeline(
+            "bedev solid",
+            &solid_layout,
+            &shaded,
+            &vertex,
+            wgpu::PrimitiveTopology::TriangleList,
+            None,
+            depth(),
             Some(wgpu::Face::Back),
+            SAMPLES,
+        );
+        let lines = pipeline(
+            "bedev lines",
+            &solid_layout,
+            &shaded,
+            &vertex,
+            wgpu::PrimitiveTopology::LineList,
+            None,
+            depth(),
+            None,
             SAMPLES,
         );
         // The picture holds colour already multiplied by its cover, so it is
@@ -242,58 +309,88 @@ impl shader::Pipeline for Kept {
             &over_layout,
             &module("bedev over", OVER),
             &[],
+            wgpu::PrimitiveTopology::TriangleList,
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             None,
             None,
             1,
         );
 
-        let bytes = solid::vertices();
-        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("bedev solid vertices"),
-            size: bytes.len() as u64,
-            usage: wgpu::BufferUsages::VERTEX,
-            mapped_at_creation: true,
-        });
-        vertices
-            .slice(..)
-            .get_mapped_range_mut()
-            .copy_from_slice(&bytes);
-        vertices.unmap();
-
-        let solids = std::array::from_fn(|_| {
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("bedev solid uniforms"),
-                size: UNIFORMS as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("bedev solid"),
-                layout: &solid_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
-            });
-            (buffer, group)
-        });
-
         Self {
             format,
             solid,
+            lines,
+            solid_layout,
             over,
             over_layout,
             nearest: device.create_sampler(&wgpu::SamplerDescriptor::default()),
-            vertices,
-            solids,
+            held: None,
+            uniforms: Vec::new(),
             pictures: None,
             place: [0.0; 4],
         }
     }
 }
 
+/// A buffer holding `bytes`, whose length is a whole number of floats.
+fn filled(
+    device: &wgpu::Device,
+    label: &str,
+    usage: wgpu::BufferUsages,
+    bytes: &[u8],
+) -> wgpu::Buffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        // A buffer of no size cannot be bound.
+        size: bytes.len().max(4) as u64,
+        usage,
+        mapped_at_creation: true,
+    });
+    buffer.slice(..).get_mapped_range_mut()[..bytes.len()].copy_from_slice(bytes);
+    buffer.unmap();
+    buffer
+}
+
+fn held(device: &wgpu::Device, shape: &Shape) -> Held {
+    let vertices: Vec<u8> = shape
+        .vertices
+        .iter()
+        .flatten()
+        .flat_map(|f| f.to_ne_bytes())
+        .collect();
+    let indices: Vec<u8> = shape.indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
+    Held {
+        vertices: filled(
+            device,
+            "bedev vertices",
+            wgpu::BufferUsages::VERTEX,
+            &vertices,
+        ),
+        indices: filled(device, "bedev indices", wgpu::BufferUsages::INDEX, &indices),
+        count: shape.indices.len() as u32,
+        lines: shape.lines,
+    }
+}
+
 impl Kept {
+    fn uniforms(&self, device: &wgpu::Device) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bedev uniforms"),
+            size: UNIFORMS as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bedev solid"),
+            layout: &self.solid_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        (buffer, group)
+    }
+
     fn pictures(&self, device: &wgpu::Device, width: u32, height: u32) -> Pictures {
         let picture = |label, format, sample_count, usage| {
             device
@@ -372,25 +469,32 @@ impl shader::Primitive for Frame {
             kept.pictures = Some(kept.pictures(device, width, height));
         }
 
-        let seen = multiply(
-            perspective(0.7, width as f32 / height as f32, 0.1, 50.0),
-            translation([0.0, 0.0, -7.0]),
+        let same = |(shapes, _): &(Arc<Shapes>, Vec<Held>)| Arc::ptr_eq(shapes, &self.shapes);
+        if !kept.held.as_ref().is_some_and(same) {
+            let on_card = self.shapes.0.iter().map(|s| held(device, s)).collect();
+            kept.held = Some((self.shapes.clone(), on_card));
+        }
+        while kept.uniforms.len() < self.drawn.len() {
+            let more = kept.uniforms(device);
+            kept.uniforms.push(more);
+        }
+
+        let Eye {
+            seen,
+            fov,
+            near,
+            far,
+        } = self.eye;
+        let clip = multiply(
+            perspective(fov, width as f32 / height as f32, near, far),
+            seen,
         );
-        let large = turn([0.3, 1.0, 0.2], self.seconds * 0.6);
-        let small = multiply(
-            translation([1.1, 0.6, 0.4]),
-            multiply(turn([1.0, 0.2, -0.5], self.seconds * 1.1), scaling(0.75)),
-        );
-        let solids = [
-            (large, [0.90, 0.55, 0.20, 1.0]),
-            (small, [0.25, 0.60, 0.90, 1.0]),
-        ];
-        for ((buffer, _), (placed, colour)) in kept.solids.iter().zip(solids) {
-            let floats = multiply(seen, placed)
+        for ((buffer, _), drawn) in kept.uniforms.iter().zip(&self.drawn) {
+            let floats = multiply(clip, drawn.placed)
                 .into_iter()
-                .chain(placed)
+                .chain(multiply(seen, drawn.placed))
                 .flatten()
-                .chain(colour);
+                .chain(drawn.colour);
             let bytes: Vec<u8> = floats.flat_map(f32::to_ne_bytes).collect();
             queue.write_buffer(buffer, 0, &bytes);
         }
@@ -403,7 +507,7 @@ impl shader::Primitive for Frame {
         target: &wgpu::TextureView,
         clip: &Rectangle<u32>,
     ) {
-        let Some(pictures) = &kept.pictures else {
+        let (Some(pictures), Some((_, held))) = (&kept.pictures, &kept.held) else {
             return;
         };
         {
@@ -429,11 +533,19 @@ impl shader::Primitive for Frame {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&kept.solid);
-            pass.set_vertex_buffer(0, kept.vertices.slice(..));
-            for (_, group) in &kept.solids {
+            for (drawn, (_, group)) in self.drawn.iter().zip(&kept.uniforms) {
+                let Some(shape) = held.get(drawn.shape).filter(|s| s.count > 0) else {
+                    continue;
+                };
+                pass.set_pipeline(if shape.lines {
+                    &kept.lines
+                } else {
+                    &kept.solid
+                });
                 pass.set_bind_group(0, group, &[]);
-                pass.draw(0..solid::COUNT, 0..1);
+                pass.set_vertex_buffer(0, shape.vertices.slice(..));
+                pass.set_index_buffer(shape.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..shape.count, 0, 0..1);
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -460,17 +572,14 @@ impl shader::Primitive for Frame {
     }
 }
 
-/// A matrix as the graphics card reads it: four columns of four.
-type Matrix = [[f32; 4]; 4];
-
 /// `a` after `b`: the matrix that does `b` to a point, then `a`.
-fn multiply(a: Matrix, b: Matrix) -> Matrix {
+pub fn multiply(a: Matrix, b: Matrix) -> Matrix {
     std::array::from_fn(|column| {
         std::array::from_fn(|row| (0..4).map(|k| a[k][row] * b[column][k]).sum())
     })
 }
 
-fn translation(by: [f32; 3]) -> Matrix {
+pub fn translation(by: [f32; 3]) -> Matrix {
     let mut matrix = scaling(1.0);
     matrix[3] = [by[0], by[1], by[2], 1.0];
     matrix
@@ -487,7 +596,7 @@ fn scaling(by: f32) -> Matrix {
 }
 
 /// A turn of `angle` radians about `axis`, which need not be of length one.
-fn turn(axis: [f32; 3], angle: f32) -> Matrix {
+pub fn turn(axis: [f32; 3], angle: f32) -> Matrix {
     let length = axis.iter().map(|a| a * a).sum::<f32>().sqrt();
     let n = axis.map(|a| a / length);
     let (sin, cos) = angle.sin_cos();
