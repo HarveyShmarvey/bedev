@@ -69,6 +69,13 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **Widgets are Iced's.** Panes, lists and text are Iced widgets built in
   `Window::view` from the window's own values, and they answer with
   messages that `Window::update` takes.
+- **Panes are a grid.** `panes.rs` names the kinds of pane and `Window`
+  holds them in Iced's `pane_grid`, the 3D view among them, so each can be
+  moved and resized. A new kind of pane is one more kind and one function
+  that draws it.
+- **Colours are one palette.** `palette.rs` holds every colour the window
+  draws, widgets and 3D view alike, as one value on `Window`. A shape says
+  what it is, not what colour it has.
 - **The 3D view is one shader widget.** It draws shapes (`scene.rs`):
   triangles lit by their normals, or lines. Shapes are handed to the
   graphics card once and a frame says which of them it shows, where, and

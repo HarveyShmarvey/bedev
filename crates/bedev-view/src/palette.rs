@@ -1,0 +1,135 @@
+//! Every colour the window draws, in one value handed down from the window.
+
+use iced::widget::{button, container, pane_grid, scrollable};
+use iced::{Border, Color, Shadow};
+
+/// The colours of the window. Nothing that draws holds a colour of its own:
+/// each is handed this and reads what it needs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    /// What is behind everything, over the glass.
+    pub behind: Color,
+    pub text: Color,
+    /// What a pane stands on.
+    pub pane: Color,
+    /// The line round a pane, and a divider the cursor is over.
+    pub edge: Color,
+    /// What a row of a list stands on: when it is the one chosen, when the
+    /// cursor is over it, and otherwise.
+    pub chosen: Color,
+    pub hovered: Color,
+    pub row: Color,
+    /// A fault in the project's file, and what a check found on a run.
+    pub fault: Color,
+    /// The stock in the 3D view.
+    pub stock: Color,
+    /// The moves of a path that cut.
+    pub cuts: Color,
+    /// The moves of a path that reposition.
+    pub repositions: Color,
+    /// The two solids that turn when there is no project.
+    pub solids: [Color; 2],
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            behind: Color::from_rgba(0.04, 0.05, 0.07, 0.35),
+            text: Color::WHITE,
+            pane: Color::from_rgba(0.10, 0.11, 0.14, 0.55),
+            edge: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+            chosen: Color::from_rgba(1.0, 1.0, 1.0, 0.30),
+            hovered: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+            row: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            fault: Color::from_rgb(1.0, 0.55, 0.50),
+            stock: Color::from_rgb(0.66, 0.69, 0.74),
+            cuts: Color::from_rgb(1.0, 0.72, 0.2),
+            repositions: Color::from_rgb(0.35, 0.75, 1.0),
+            solids: [
+                Color::from_rgb(0.90, 0.55, 0.20),
+                Color::from_rgb(0.25, 0.60, 0.90),
+            ],
+        }
+    }
+}
+
+/// A colour as the 3D view's shader reads it: its numbers as they stand.
+pub fn floats(colour: Color) -> [f32; 4] {
+    [colour.r, colour.g, colour.b, colour.a]
+}
+
+impl Palette {
+    /// A pane, or a strip of one, that stands on the glass.
+    pub fn glass(&self) -> container::Style {
+        container::Style {
+            background: Some(self.pane.into()),
+            border: iced::border::rounded(10).color(self.edge).width(1),
+            ..container::Style::default()
+        }
+    }
+
+    /// A row of a list that can be chosen.
+    pub fn row(&self, chosen: bool, status: button::Status) -> button::Style {
+        let lit = match (chosen, status) {
+            (true, _) => self.chosen,
+            (false, button::Status::Hovered) => self.hovered,
+            (false, _) => self.row,
+        };
+        button::Style {
+            background: Some(lit.into()),
+            text_color: self.text,
+            border: iced::border::rounded(6),
+            ..button::Style::default()
+        }
+    }
+
+    /// The dividers between panes, and where a dragged pane would land.
+    pub fn grid(&self) -> pane_grid::Style {
+        pane_grid::Style {
+            hovered_region: pane_grid::Highlight {
+                background: self.hovered.into(),
+                border: iced::border::rounded(10).color(self.edge).width(1),
+            },
+            picked_split: pane_grid::Line {
+                color: self.chosen,
+                width: 2.0,
+            },
+            hovered_split: pane_grid::Line {
+                color: self.edge,
+                width: 2.0,
+            },
+        }
+    }
+
+    /// A list that scrolls when it is longer than its pane.
+    pub fn scroll(&self, status: scrollable::Status) -> scrollable::Style {
+        let held = match status {
+            scrollable::Status::Active { .. } => false,
+            scrollable::Status::Hovered {
+                is_vertical_scrollbar_hovered,
+                ..
+            } => is_vertical_scrollbar_hovered,
+            scrollable::Status::Dragged { .. } => true,
+        };
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                background: if held { self.chosen } else { self.edge }.into(),
+                border: iced::border::rounded(2),
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+            auto_scroll: scrollable::AutoScroll {
+                background: self.pane.into(),
+                border: iced::border::rounded(u32::MAX).color(self.edge).width(1),
+                shadow: Shadow::default(),
+                icon: self.text,
+            },
+        }
+    }
+}
