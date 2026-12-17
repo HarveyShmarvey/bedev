@@ -24,14 +24,16 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
             Cut::Pocket {
                 stepover: sa,
                 direction: da,
+                chord: ca,
                 ..
             },
             Cut::Pocket {
                 stepover: sb,
                 direction: db,
+                chord: cb,
                 ..
             },
-        ) => sa == sb && da == db,
+        ) => sa == sb && da == db && ca == cb,
         (
             Cut::Side {
                 direction: da,
@@ -106,11 +108,11 @@ curve Edge Loop(frame=Floor
     14 46
 )
 surface Wall Extrude(loop=Edge, low=0, high=3, side=inside)
-run Face(setup=Top, tool=T1, on=Deck, stepover=6.0,
+run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=2,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb,
-           feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
-run Side(setup=Top, tool=T1, walls=Wall, direction=climb,
+           stepdown=3, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T1, walls=Wall, stepdown=3, direction=climb,
          feed=700, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
 
@@ -140,6 +142,21 @@ run Side(setup=Top, tool=T1, walls=Wall, direction=climb,
         assert_eq!(kept("dia=10.0", "dia=8.0"), (0, 0));
         // A comment moves every line and changes no run.
         assert_eq!(kept("units mm", "# note\nunits mm"), (3, 3));
+        // A run's stepdown or its stock to leave is the run's own.
+        assert_eq!(kept("stepdown=2,", "stepdown=1,"), (0, 0));
+        assert_eq!(kept("stepdown=2,", "stepdown=2, leave=0.5,"), (0, 0));
+        assert_eq!(
+            kept("stepdown=3, feed=800", "stepdown=1.5, feed=800"),
+            (1, 1)
+        );
+        assert_eq!(
+            kept("stepdown=3, feed=800", "stepdown=3, leave=0.2, feed=800"),
+            (1, 1)
+        );
+        assert_eq!(
+            kept("stepdown=3, direction", "stepdown=3, leave=0.2, direction"),
+            (2, 2)
+        );
     }
 
     #[test]

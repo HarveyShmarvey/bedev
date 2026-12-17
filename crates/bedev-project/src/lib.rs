@@ -27,7 +27,7 @@ use bedev_machine::{emit_lines, EmitError, Machine, MachineError};
 
 pub use bedev_machine::Lines;
 use bedev_math::{P3, V3};
-use bedev_ops::{face, pocket, side, Cutting, Direction, OpsError, Pass};
+use bedev_ops::{face, pocket_round, side, Cutting, Direction, OpsError, Pass};
 use bedev_path::{Path, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{Extrude, ExtrudeError, Region, RegionError};
@@ -179,15 +179,21 @@ pub enum Cut {
         /// millimetres.
         stepover: f64,
         direction: Direction,
+        /// How far the chords a corner's arc is written as may lie from
+        /// it, in millimetres. Stated when the floor's outline turns
+        /// inward, and only then.
+        chord: Option<f64>,
     },
-    /// Walls cut with the tool's flank, in one pass round them.
+    /// Walls cut with the tool's flank, in a pass round them at each
+    /// level.
     Side {
         /// Which of the project's surfaces.
         walls: usize,
         direction: Direction,
         /// How far the chords a corner's arc is written as may lie from
-        /// it, in millimetres. Stated when the tool is outside the walls,
-        /// and only then.
+        /// it, in millimetres. Stated when the tool goes round a corner:
+        /// when it is outside the walls, or inside walls whose outline
+        /// turns inward. Only then.
         chord: Option<f64>,
     },
 }
@@ -263,7 +269,8 @@ pub struct Run {
     /// Which of the project's tools.
     pub tool: usize,
     pub cut: Cut,
-    /// The feeds and the lift the path is cut with.
+    /// The feeds, the lift, the stepdown and the stock to leave the path
+    /// is cut with.
     pub how: Pass,
     /// The spindle's speed, in turns a minute.
     pub spindle: f64,
@@ -438,9 +445,9 @@ pub enum Fault {
     Extrude(ExtrudeError),
     /// A run is pointed at a surface of a kind it does not cut.
     WrongKind(WrongKind),
-    /// A `Side` run states a chord tolerance and its tool is inside the
-    /// walls, where it goes round no corner.
-    ChordInside,
+    /// A run states a chord tolerance and its tool goes round no corner:
+    /// it is inside an outline that never turns inward.
+    NoCorner,
     /// The stock's numbers do not describe a blank.
     Stock(StockError),
     /// A machine's file reads, and what it says is not a machine a
@@ -481,9 +488,9 @@ impl fmt::Display for ProjectError {
             Fault::Region(e) => write!(f, "{e}"),
             Fault::Extrude(e) => write!(f, "{e}"),
             Fault::WrongKind(e) => write!(f, "{e}"),
-            Fault::ChordInside => write!(
+            Fault::NoCorner => write!(
                 f,
-                "`chord` is given, and a tool inside the walls goes round no corner"
+                "`chord` is given, and a tool inside an outline that never turns inward goes round no corner"
             ),
             Fault::Stock(e) => write!(f, "{e}"),
             Fault::Machine(e) => write!(f, "{e}"),
@@ -605,6 +612,8 @@ impl Project {
                 feed: run.how.feed,
                 plunge: run.how.plunge,
                 lift: run.how.lift,
+                stepdown: run.how.stepdown,
+                leave: run.how.leave,
             };
             let made = match run.cut {
                 Cut::Face { stepover, .. } => face(
@@ -618,13 +627,15 @@ impl Project {
                 Cut::Pocket {
                     stepover,
                     direction,
+                    chord,
                     ..
-                } => pocket(
+                } => pocket_round(
                     self.region(&run.cut).map_err(wrong)?,
                     &named.tool,
                     &stock,
                     &several(stepover),
                     direction,
+                    chord,
                     setup,
                     named.id,
                 ),

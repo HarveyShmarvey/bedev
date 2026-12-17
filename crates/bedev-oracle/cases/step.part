@@ -1,0 +1,25 @@
+# step: a 10 mm end mill cuts a shoulder 5 deep along one side of a 100 by
+# 80 block. The shoulder is drawn as the old project draws it, as a pocket
+# whose outline runs 12 past the block on three sides, and every edge of
+# it is a wall to the path: the loops run a radius inside the outline, in
+# the block and out of it.
+units mm
+machine "mill.machine"
+
+stock Box(w=100, l=80, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deep(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    60 -12
+    112 -12
+    112 92
+    60 92
+)
+surface Shoulder Region(loop=Rim)
+
+run Pocket(setup=Top, tool=T5, floor=Shoulder, stepover=4.0, stepdown=5,
+           direction=climb, feed=800, plunge=300, lift=5, spindle=3000,
+           coolant=on)

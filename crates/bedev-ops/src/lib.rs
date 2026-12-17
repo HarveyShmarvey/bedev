@@ -9,6 +9,15 @@
 //! material stands where the tool goes, over a flat region or above the
 //! low end of walls, which says how deep the cut is, and where its top
 //! is, which says how high the tool travels between cuts.
+//!
+//! What stands is cut in levels from the top down. The levels are evenly
+//! deep, none deeper than the stepdown, and the last is at the surface,
+//! or the stock to leave short of it. A path is refused only when one
+//! level is deeper than the tool's flutes are long. A cut deeper in all
+//! than the flutes is planned: whether the shank or the holder then
+//! touches anything is for checking to find, not for planning to guess.
+//! Every level is the whole pattern again, and between levels the tool
+//! lifts to its travel height and comes down, as it does between passes.
 
 mod face;
 mod outline;
@@ -43,9 +52,15 @@ pub struct Cutting {
     /// How far above the stock's top, along the tool axis, the tool
     /// travels between cuts, in millimetres.
     pub lift: f64,
+    /// The most the tool takes along its axis in one level, in
+    /// millimetres.
+    pub stepdown: f64,
+    /// The stock to leave: how far short of the surface the path stops,
+    /// in millimetres. With none the surface is cut to itself.
+    pub leave: Option<f64>,
 }
 
-/// The choices a single pass is cut with. None has a default.
+/// The choices a pass round walls is cut with. None has a default.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pass {
     /// The feed along the pass, in millimetres a minute.
@@ -55,6 +70,12 @@ pub struct Pass {
     /// How far above the stock's top, along the tool axis, the tool
     /// travels between cuts, in millimetres.
     pub lift: f64,
+    /// The most the tool takes along its axis in one level, in
+    /// millimetres.
+    pub stepdown: f64,
+    /// The stock to leave: how far off the walls the pass stays, in
+    /// millimetres. With none the walls are cut to themselves.
+    pub leave: Option<f64>,
 }
 
 /// Which way the cutting edge meets the material, for a cutter that turns
@@ -81,6 +102,10 @@ pub enum OpsError {
     Feed,
     /// The lift is not a positive length.
     Lift,
+    /// The stepdown is not a positive length.
+    Stepdown,
+    /// The stock to leave is not a length, or is less than nothing.
+    Leave,
     /// The chord tolerance is not a positive length, or the path goes
     /// round a corner and none was stated.
     Chord,
@@ -91,9 +116,8 @@ pub enum OpsError {
     Parted,
     /// No material stands over the surface, so there is nothing to cut.
     NothingStands,
-    /// More material stands over the surface than the tool's flutes are
-    /// long.
-    TooDeep { stands: f64, cuts: f64 },
+    /// One level of the path is deeper than the tool's flutes are long.
+    TooDeep { level: f64, cuts: f64 },
     /// The tool does not fit inside the outline.
     NoRoom,
 }
@@ -111,6 +135,11 @@ impl fmt::Display for OpsError {
             ),
             OpsError::Feed => write!(f, "a feed must be a positive speed"),
             OpsError::Lift => write!(f, "the lift must be a positive length"),
+            OpsError::Stepdown => write!(f, "the stepdown must be a positive length"),
+            OpsError::Leave => write!(
+                f,
+                "the stock to leave must be a length, and no less than nothing"
+            ),
             OpsError::Chord => write!(
                 f,
                 "a path that goes round a corner needs a chord tolerance, a positive length"
@@ -121,9 +150,9 @@ impl fmt::Display for OpsError {
                 "the walls stand too near each other somewhere for the tool to pass, so it cannot follow the whole of them"
             ),
             OpsError::NothingStands => write!(f, "no material stands over the surface"),
-            OpsError::TooDeep { stands, cuts } => write!(
+            OpsError::TooDeep { level, cuts } => write!(
                 f,
-                "{stands:.3} mm of material stands over the surface and the tool cuts {cuts:.3} mm deep"
+                "one level of the path is {level:.3} mm deep and the tool cuts {cuts:.3} mm deep"
             ),
             OpsError::NoRoom => write!(f, "the tool does not fit inside the outline"),
         }
@@ -171,26 +200,42 @@ fn flat_end(tool: &Tool) -> Result<f64, OpsError> {
     }
 }
 
-/// Whether the two feeds and the lift are ones a tool can move with.
-fn moves(feed: f64, plunge: f64, lift: f64) -> Result<(), OpsError> {
+/// Whether the two feeds, the lift, the stepdown and the stock to leave
+/// are ones a tool can move with. Gives the stock to leave as a length,
+/// which is nothing when none is stated.
+fn moves(
+    feed: f64,
+    plunge: f64,
+    lift: f64,
+    stepdown: f64,
+    leave: Option<f64>,
+) -> Result<f64, OpsError> {
     if !(positive(feed) && positive(plunge)) {
         return Err(OpsError::Feed);
     }
     if !positive(lift) {
         return Err(OpsError::Lift);
     }
-    Ok(())
+    if !positive(stepdown) {
+        return Err(OpsError::Stepdown);
+    }
+    match leave {
+        None => Ok(0.0),
+        Some(leave) if leave.is_finite() && leave >= 0.0 => Ok(leave),
+        Some(_) => Err(OpsError::Leave),
+    }
 }
 
-/// The radius of the flat-ended tool a flat region is cut with, once the
-/// tool and the choices have been found sound.
-fn flat_radius(tool: &Tool, how: &Cutting) -> Result<f64, OpsError> {
+/// The radius of the flat-ended tool a flat region is cut with and the
+/// stock to leave as a length, once the tool and the choices have been
+/// found sound.
+fn flat_radius(tool: &Tool, how: &Cutting) -> Result<(f64, f64), OpsError> {
     let r = flat_end(tool)?;
     if !(positive(how.stepover) && how.stepover <= 2.0 * r + EPS) {
         return Err(OpsError::Stepover);
     }
-    moves(how.feed, how.plunge, how.lift)?;
-    Ok(r)
+    let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
+    Ok((r, leave))
 }
 
 /// How far the stock's top stands above a height over the surface's
@@ -202,12 +247,11 @@ fn top(on: &dyn Framed, height: f64, stock: &Stock, over: impl Iterator<Item = [
 }
 
 /// How far the stock's top stands above a height over the surface's
-/// plane, at most, over these points of it. The tool must cut that deep
-/// and no deeper.
+/// plane, at most, over these points of it: what the path must cut down
+/// through. Refused when nothing stands there.
 fn stands(
     on: &dyn Framed,
     height: f64,
-    tool: &Tool,
     stock: &Stock,
     over: impl Iterator<Item = [f64; 2]>,
 ) -> Result<f64, OpsError> {
@@ -215,10 +259,35 @@ fn stands(
     if stands <= EPS {
         return Err(OpsError::NothingStands);
     }
-    match Silhouette::of(tool).cutting_top() {
-        Some(cuts) if stands > cuts + EPS => Err(OpsError::TooDeep { stands, cuts }),
-        _ => Ok(stands),
+    Ok(stands)
+}
+
+/// How far above the height a path is cut down to each of its levels is,
+/// the highest first, when `stands` is what stands above that height.
+///
+/// The levels are evenly deep and as few as leaves none deeper than the
+/// stepdown. The last is at nothing: the height itself. A stepdown of
+/// all that stands or more gives that one level. Refused when a level
+/// is deeper than the tool's flutes are long, and for nothing else: what
+/// stands in all may be more than the flutes.
+fn levels(stands: f64, stepdown: f64, tool: &Tool) -> Result<Vec<f64>, OpsError> {
+    let n = (stands / stepdown - EPS).ceil().max(1.0);
+    let level = stands / n;
+    if let Some(cuts) = Silhouette::of(tool).cutting_top() {
+        if level > cuts + EPS {
+            return Err(OpsError::TooDeep { level, cuts });
+        }
     }
+    let n = n as usize;
+    Ok((1..=n)
+        .map(|k| {
+            if k == n {
+                0.0
+            } else {
+                stands * (n - k) as f64 / n as f64
+            }
+        })
+        .collect())
 }
 
 /// The steps of a path being laid over a surface, at heights above its
@@ -259,6 +328,7 @@ impl Steps<'_> {
 pub(crate) mod tests {
     use super::*;
     use bedev_math::{P3, V3};
+    use bedev_path::Motion;
     use bedev_stock::Blank;
 
     pub(crate) fn endmill(dia: f64) -> Tool {
@@ -270,6 +340,8 @@ pub(crate) mod tests {
         feed: 800.0,
         plunge: 300.0,
         lift: 5.0,
+        stepdown: 10.0,
+        leave: None,
     };
 
     /// A frame that stands along nothing in particular.
@@ -352,6 +424,138 @@ pub(crate) mod tests {
             .findings
     }
 
+    /// A path's levels, each as a path of its own with the height it
+    /// cuts at: the steps that cut at one height, from the move that
+    /// brings the tool over the first of them. `height` says how high a
+    /// point is.
+    pub(crate) fn by_level(
+        path: &bedev_path::Path,
+        height: impl Fn(P3) -> f64,
+    ) -> Vec<(f64, bedev_path::Path)> {
+        let mut starts: Vec<(usize, f64)> = Vec::new();
+        for (i, step) in path.steps.iter().enumerate() {
+            if step.motion == Motion::Reposition {
+                continue;
+            }
+            let h = height(step.pose.tip);
+            if starts.last().is_none_or(|&(_, at)| (at - h).abs() > 1e-9) {
+                starts.push((i - 1, h));
+            }
+        }
+        let ends = starts[1..]
+            .iter()
+            .map(|&(i, _)| i)
+            .chain([path.steps.len()]);
+        starts
+            .iter()
+            .zip(ends)
+            .map(|(&(from, h), to)| {
+                let level = bedev_path::Path {
+                    setup: path.setup,
+                    tool: path.tool,
+                    steps: path.steps[from..to].to_vec(),
+                };
+                (h, level)
+            })
+            .collect()
+    }
+
+    /// Whether one level of a path is another path's steps, each cut of
+    /// them `higher` up. `locate` says where a point is across a surface
+    /// and how high.
+    pub(crate) fn raised(
+        level: &bedev_path::Path,
+        one: &bedev_path::Path,
+        higher: f64,
+        locate: impl Fn(P3) -> ([f64; 2], f64),
+    ) -> bool {
+        level.steps.len() == one.steps.len()
+            && level.steps.iter().zip(&one.steps).all(|(a, b)| {
+                let ((at, h), (was, low)) = (locate(a.pose.tip), locate(b.pose.tip));
+                let up = match a.motion {
+                    Motion::Reposition => 0.0,
+                    Motion::Cut { .. } => higher,
+                };
+                a.motion == b.motion
+                    && a.pose.axis == b.pose.axis
+                    && (at[0] - was[0]).abs() < 1e-9
+                    && (at[1] - was[1]).abs() < 1e-9
+                    && (h - low - up).abs() < 1e-6
+            })
+    }
+
+    /// Cuts a path through the stock a level at a time and gives the
+    /// most any level took, along `axis`, from under the stock's top as
+    /// it was when that level began, over these points. With it, the
+    /// stock once every level is cut.
+    pub(crate) fn deepest_bite(
+        stock: &Stock,
+        tool: &Tool,
+        levels: &[(f64, bedev_path::Path)],
+        axis: V3,
+        over: &[P3],
+    ) -> (f64, Stock) {
+        let mut stock = stock.clone();
+        let mut most: f64 = 0.0;
+        for (_, level) in levels {
+            let after = stock.cut(&Silhouette::of(tool), level).expect("cut");
+            for &p in over {
+                most = most.max(stock.top_above(p, axis) - after.top_above(p, axis));
+            }
+            stock = after;
+        }
+        (most, stock)
+    }
+
+    #[test]
+    fn levels_are_even_no_deeper_than_the_stepdown_and_end_at_the_height_cut_to() {
+        let tool = endmill(6.0);
+        assert_eq!(levels(4.0, 10.0, &tool), Ok(vec![0.0]));
+        assert_eq!(levels(4.0, 4.0, &tool), Ok(vec![0.0]));
+        assert_eq!(levels(12.0, 5.0, &tool), Ok(vec![8.0, 4.0, 0.0]));
+        assert_eq!(levels(12.0, 4.0, &tool), Ok(vec![8.0, 4.0, 0.0]));
+        assert_eq!(levels(12.0, 3.9, &tool), Ok(vec![9.0, 6.0, 3.0, 0.0]));
+        for (stands, stepdown) in [(7.3, 2.0), (0.4, 0.15), (31.0, 30.9), (5.0, 0.01)] {
+            let found = levels(stands, stepdown, &tool).expect("levels");
+            let n = found.len() as f64;
+            assert!(stands / n <= stepdown + 1e-9, "none deeper");
+            assert!(
+                n == 1.0 || stands / (n - 1.0) > stepdown,
+                "no more than needed"
+            );
+            assert_eq!(found[found.len() - 1], 0.0);
+            let mut above = stands;
+            for at in found {
+                assert!((above - at - stands / n).abs() < 1e-9, "even");
+                above = at;
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_deeper_than_the_flutes_is_refused_and_a_cut_deeper_in_all_is_not() {
+        let mut short = endmill(6.0);
+        short.flute_len = Some(3.0);
+        short.shank_dia = Some(6.0);
+        assert_eq!(levels(9.0, 3.0, &short), Ok(vec![6.0, 3.0, 0.0]));
+        assert_eq!(levels(9.0, 4.0, &short), Ok(vec![6.0, 3.0, 0.0]));
+        assert_eq!(levels(3.0, 50.0, &short), Ok(vec![0.0]));
+        assert_eq!(
+            levels(9.0, 5.0, &short),
+            Err(OpsError::TooDeep {
+                level: 4.5,
+                cuts: 3.0
+            })
+        );
+        assert_eq!(
+            levels(4.0, 50.0, &short),
+            Err(OpsError::TooDeep {
+                level: 4.0,
+                cuts: 3.0
+            })
+        );
+    }
+
     #[test]
     fn choices_that_make_no_sense_are_refused() {
         let with = |change: fn(&mut Cutting)| {
@@ -359,7 +563,22 @@ pub(crate) mod tests {
             change(&mut how);
             flat_radius(&endmill(6.0), &how)
         };
-        assert_eq!(with(|_| {}), Ok(3.0));
+        assert_eq!(with(|_| {}), Ok((3.0, 0.0)));
+        assert_eq!(with(|h| h.leave = Some(0.0)), Ok((3.0, 0.0)));
+        assert_eq!(with(|h| h.leave = Some(0.25)), Ok((3.0, 0.25)));
+        assert_eq!(with(|h| h.stepdown = 0.0), Err(OpsError::Stepdown));
+        assert_eq!(with(|h| h.stepdown = -2.0), Err(OpsError::Stepdown));
+        assert_eq!(with(|h| h.stepdown = f64::NAN), Err(OpsError::Stepdown));
+        assert_eq!(
+            with(|h| h.stepdown = f64::INFINITY),
+            Err(OpsError::Stepdown)
+        );
+        assert_eq!(with(|h| h.leave = Some(-0.1)), Err(OpsError::Leave));
+        assert_eq!(with(|h| h.leave = Some(f64::NAN)), Err(OpsError::Leave));
+        assert_eq!(
+            with(|h| h.leave = Some(f64::INFINITY)),
+            Err(OpsError::Leave)
+        );
         assert_eq!(with(|h| h.stepover = 0.0), Err(OpsError::Stepover));
         assert_eq!(with(|h| h.stepover = 6.5), Err(OpsError::Stepover));
         assert_eq!(with(|h| h.feed = -1.0), Err(OpsError::Feed));

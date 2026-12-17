@@ -20,5 +20,5 @@ curve Edge Loop(frame=Deck
 )
 surface Outline Extrude(loop=Edge, low=-2, high=0, side=outside)
 
-run Side(setup=Top, tool=T5, walls=Outline, direction=climb, chord=0.001,
-         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T5, walls=Outline, direction=climb, stepdown=2,
+         chord=0.001, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

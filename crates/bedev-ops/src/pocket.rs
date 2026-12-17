@@ -6,28 +6,81 @@ use bedev_surface::{Region, ToolSide};
 use bedev_tool::Tool;
 
 use crate::outline::{bounds, deepest, depth_inside, from_nearest, grid, inset, offset};
-use crate::{flat_radius, positive, stands, top, Cutting, Direction, OpsError, Steps, EPS};
+use crate::{flat_radius, levels, positive, stands, top, Cutting, Direction, OpsError, Steps, EPS};
 
 /// How far inside the walls each loop of a pocket path runs, innermost
 /// first, for a tool of radius `r` in an outline that never turns inward
 /// and whose deepest point is `deepest` inside.
 ///
-/// The outermost loop runs a radius inside the walls, so the tool's side
-/// is on them. The others step in from it by the stepover. If the last of
-/// those would leave the middle out of the tool's reach, one more loop is
-/// added a radius short of the deepest point.
-fn loops(r: f64, stepover: f64, deepest: f64) -> Vec<f64> {
-    let mut out = Vec::new();
-    let mut k = 0.0;
-    while r + k * stepover < deepest - EPS {
-        out.push(r + k * stepover);
-        k += 1.0;
+/// The outermost loop runs `first` inside the walls: a radius, so the
+/// tool's side is on them, or farther by the stock to leave. The others
+/// step in from it by the stepover.
+///
+/// A loop cuts everything from itself to a radius farther in, and the
+/// next loop in cuts everything within a radius of itself. Along the
+/// straight sides those meet whatever the stepover. At a corner they may
+/// not: the next loop's corner lies farther from this one's than the
+/// stepover, the more so the sharper the corner. `clears` says whether
+/// two loops, the outer then the inner, leave nothing standing between
+/// them. Where a loop a stepover in would not, it is put a radius in
+/// instead, which always does, and the stepover is counted on from
+/// there.
+///
+/// The tool must go over the deepest point and not only up to it. If the
+/// last of those loops is a radius or more short of it, one more is
+/// added half a radius short of it.
+fn loops(
+    first: f64,
+    r: f64,
+    stepover: f64,
+    deepest: f64,
+    clears: impl Fn(f64, f64) -> bool,
+) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    // Whether two loops leave something standing between them. Loops no
+    // more than a radius apart never do.
+    let parted = |outer: f64, inner: f64| inner - outer > r + EPS && !clears(outer, inner);
+    // The loops step in from `from`, and `k` of them have.
+    let (mut from, mut k) = (first, 0.0);
+    while from + k * stepover < deepest - EPS {
+        let at = from + k * stepover;
+        match out.last() {
+            Some(&outer) if parted(outer, at) => {
+                out.push(outer + r);
+                (from, k) = (outer + r, 1.0);
+            }
+            _ => {
+                out.push(at);
+                k += 1.0;
+            }
+        }
     }
-    if out.last().is_some_and(|&last| last < deepest - r - EPS) {
-        out.push(deepest - r);
+    if let Some(&last) = out.last() {
+        if last <= deepest - r + EPS {
+            let middle = deepest - 0.5 * r;
+            if parted(last, middle) {
+                out.push(last + r);
+            }
+            out.push(middle);
+        }
     }
     out.reverse();
     out
+}
+
+/// Whether a tool of radius `r` that goes round the loops `outer` and
+/// `inner` inside an outline that never turns inward leaves nothing
+/// standing between them.
+///
+/// From the outer loop the tool cuts everything less than a radius
+/// farther in. What is left is the outline set in by `outer + r`, and the
+/// farthest of it from the inner loop is one of its corners. From the
+/// inner loop the tool cuts everything less than a radius from it.
+fn clears(outline: &[[f64; 2]], r: f64, outer: f64, inner: f64) -> bool {
+    let within = inset(outline, inner);
+    inset(outline, outer + r)
+        .iter()
+        .all(|&corner| -depth_inside(&within, corner) <= r - EPS)
 }
 
 /// A path that clears a pocket: everything standing over a flat floor
@@ -51,11 +104,28 @@ pub fn pocket(
 /// inside its outline, however the outline turns.
 ///
 /// The outline is a wall. The tool's centre never comes nearer to it than
-/// the tool's radius. The pocket is cut at the floor in closed loops, the
-/// innermost first and the ones along the walls last. Each loop starts at
-/// its corner nearest the outline's first point, and the tool comes
-/// straight down the tool axis onto it and lifts clear after it. The
-/// whole of what stands over the floor is taken at once.
+/// the tool's radius. The pocket is cut in closed loops, the innermost
+/// first and the ones along the walls last. Each loop starts at its
+/// corner nearest the outline's first point, and the tool comes straight
+/// down the tool axis onto it and lifts clear after it.
+///
+/// What stands over the floor is cut in levels from the top down, evenly
+/// deep and none deeper than the stepdown, the last at the floor. Every
+/// level is all the loops, and the tool lifts to its travel height
+/// between loops and between levels alike. The path is refused when one
+/// level is deeper than the flutes are long, and not because the pocket
+/// is: in a pocket deeper than the flutes a shank as wide as the cutter
+/// rubs the walls, and that is for checking to find.
+///
+/// With stock to leave the path stops that far above the floor and that
+/// far off the walls: the last level is that high, and the loops along
+/// the walls run a radius and the stock to leave inside them.
+///
+/// In an outline that never turns inward nothing the tool can reach is
+/// left standing, whatever the stepover: where two loops a stepover
+/// apart would leave material between their corners, the inner one runs
+/// a radius from the outer instead, and the innermost loop takes the
+/// tool over the middle.
 ///
 /// Where the outline turns inward its corner points at the tool, and a
 /// loop goes round it on an arc about the corner. The arc is written as
@@ -83,22 +153,25 @@ pub fn pocket_round(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let r = flat_radius(tool, how)?;
+    let (r, leave) = flat_radius(tool, how)?;
     // A tolerance too small to change the radius it is added to is none.
     if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
         return Err(OpsError::Chord);
     }
     let outline = flat.outline();
+    // How far inside the walls the loops along them run.
+    let first = r + leave;
 
     // How far inside the walls each loop runs, innermost first, and the
     // loops that run there.
     let mut rings: Vec<(f64, Vec<Vec<[f64; 2]>>)> = Vec::new();
     if flat.is_convex() {
         let deepest = deepest(outline);
-        if deepest <= r + EPS {
+        if deepest <= first + EPS {
             return Err(OpsError::NoRoom);
         }
-        for by in loops(r, how.stepover, deepest) {
+        let clears = |outer, inner| clears(outline, r, outer, inner);
+        for by in loops(first, r, how.stepover, deepest, clears) {
             rings.push((by, vec![inset(outline, by)]));
         }
     } else {
@@ -108,7 +181,7 @@ pub fn pocket_round(
         // and its arc.
         let (step, chord) = (how.stepover.min(r), chord.map(|c| c.min(r)));
         for k in 0.. {
-            let by = r + k as f64 * step;
+            let by = first + k as f64 * step;
             let at = offset(outline, by, ToolSide::Inside, chord)?;
             if at.is_empty() {
                 break;
@@ -122,8 +195,10 @@ pub fn pocket_round(
     }
 
     let (lo, hi) = bounds(outline);
-    let inside = grid(lo, hi, stock.cell()).filter(|&uv| depth_inside(outline, uv) >= 0.0);
-    let mut clear = stands(flat, 0.0, tool, stock, inside)?;
+    let inside = grid(lo, hi, stock.cell()).filter(|&uv| depth_inside(outline, uv) >= leave);
+    let stands = stands(flat, leave, stock, inside)?;
+    let levels = levels(stands, how.stepdown, tool)?;
+    let mut clear = leave + stands;
     if !flat.is_convex() {
         // The straight way from one loop to the next may leave the
         // outline, but not the box round it.
@@ -135,6 +210,9 @@ pub fn pocket_round(
         on: flat,
         steps: Vec::new(),
     };
+    // Each loop from where it starts, the way it is cut, and whether it
+    // runs along the walls.
+    let mut cuts: Vec<(Vec<[f64; 2]>, Contact)> = Vec::new();
     for (by, at) in rings {
         for ring in at {
             let mut ring = from_nearest(ring, outline[0]);
@@ -144,15 +222,21 @@ pub fn pocket_round(
             if direction == Direction::Conventional {
                 ring[1..].reverse();
             }
-            let contact = if by <= r + EPS {
+            let contact = if by <= first + EPS {
                 Contact::Flank
             } else {
                 Contact::Face
             };
+            cuts.push((ring, contact));
+        }
+    }
+    for above in levels {
+        let height = leave + above;
+        for (ring, contact) in &cuts {
             path.go(ring[0], travel);
-            path.cut(ring[0], 0.0, Contact::Face, how.plunge);
+            path.cut(ring[0], height, Contact::Face, how.plunge);
             for &corner in ring[1..].iter().chain(&ring[..1]) {
-                path.cut(corner, 0.0, contact, how.feed);
+                path.cut(corner, height, *contact, how.feed);
             }
             path.go(ring[0], travel);
         }
@@ -167,7 +251,10 @@ pub fn pocket_round(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{dumbbell, endmill, findings, l_shape, leaning, round_blank, u_shape, HOW};
+    use crate::tests::{
+        by_level, deepest_bite, dumbbell, endmill, findings, l_shape, leaning, raised, round_blank,
+        u_shape, HOW,
+    };
     use bedev_math::{P3, V3};
     use bedev_path::Motion;
     use bedev_tool::Silhouette;
@@ -192,13 +279,16 @@ mod tests {
 
     #[test]
     fn loops_step_in_from_the_wall_and_reach_the_middle() {
+        let loops = |r: f64, s: f64, d: f64| loops(r, r, s, d, |_, _| true);
         assert_eq!(
             loops(5.0, 4.0, 30.0),
             [29.0, 25.0, 21.0, 17.0, 13.0, 9.0, 5.0]
         );
         // A stepover wider than the radius would leave the middle
-        // standing, so one more loop goes a radius short of it.
-        assert_eq!(loops(3.0, 5.0, 12.5), [9.5, 8.0, 3.0]);
+        // standing, so one more loop goes half a radius short of it.
+        assert_eq!(loops(3.0, 5.0, 12.5), [11.0, 8.0, 3.0]);
+        // So does a loop that only comes up to the middle.
+        assert_eq!(loops(3.0, 3.0, 9.0), [7.5, 6.0, 3.0]);
         for (r, s, d) in [
             (5.0, 4.0, 30.0),
             (3.0, 5.0, 12.5),
@@ -255,7 +345,7 @@ mod tests {
             rings += 1;
             i = j + 1;
         }
-        assert_eq!(rings, loops(3.0, HOW.stepover, 8.0).len());
+        assert_eq!(rings, loops(3.0, 3.0, HOW.stepover, 8.0, |_, _| true).len());
     }
 
     #[test]
@@ -382,8 +472,8 @@ mod tests {
         short.shank_dia = Some(6.0);
         let (setup, id) = ids();
         match pocket(&flat, &short, &stock, &HOW, Direction::Climb, setup, id) {
-            Err(OpsError::TooDeep { stands, cuts }) => {
-                assert!((stands - 4.0).abs() < 1e-6 && cuts == 3.0)
+            Err(OpsError::TooDeep { level, cuts }) => {
+                assert!((level - 4.0).abs() < 1e-6 && cuts == 3.0)
             }
             other => panic!("{other:?}"),
         }
@@ -701,5 +791,338 @@ mod tests {
         let bow = vec![[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 12.0]];
         let crossed = Region::new(origin, u, v, bow).expect("flat");
         assert_eq!(plan(&crossed, 4.0), Err(OpsError::Crosses));
+    }
+
+    /// A 24 by 16 pocket, 9 deep, on a leaning frame.
+    fn deep_case() -> (Region, Stock) {
+        let (flat, _) = leaning_case();
+        let stock = round_blank(&flat, 30.0, 8.0, 9.0);
+        (flat, stock)
+    }
+
+    fn plan(
+        flat: &Region,
+        tool: &Tool,
+        stock: &Stock,
+        how: &Cutting,
+        chord: Option<f64>,
+    ) -> Result<Path, OpsError> {
+        let (setup, id) = ids();
+        pocket_round(flat, tool, stock, how, Direction::Climb, chord, setup, id)
+    }
+
+    #[test]
+    fn what_stands_in_a_pocket_is_cut_in_even_levels_from_the_top_down_each_all_the_loops() {
+        let tool = endmill(6.0);
+        let (l, _) = leaning_floor(l_shape());
+        let l_stock = round_blank(&l, 30.0, 8.0, 9.0);
+        let (flat, stock) = deep_case();
+        for (flat, stock, chord) in [(flat, stock, None), (l, l_stock, Some(CHORD))] {
+            let one = plan(&flat, &tool, &stock, &HOW, chord).expect("one level");
+            assert_eq!(by_level(&one, |p| flat.locate(p).1).len(), 1);
+            // A stepdown of all that stands, or anything more, is one
+            // level.
+            for stepdown in [9.0, 9.5, 1000.0] {
+                let how = Cutting { stepdown, ..HOW };
+                assert_eq!(plan(&flat, &tool, &stock, &how, chord).as_ref(), Ok(&one));
+            }
+            for (stepdown, heights) in [
+                (8.9, vec![4.5, 0.0]),
+                (4.0, vec![6.0, 3.0, 0.0]),
+                (3.0, vec![6.0, 3.0, 0.0]),
+                (2.0, vec![7.2, 5.4, 3.6, 1.8, 0.0]),
+            ] {
+                let how = Cutting { stepdown, ..HOW };
+                let path = plan(&flat, &tool, &stock, &how, chord).expect("path");
+                let levels = by_level(&path, |p| flat.locate(p).1);
+                assert_eq!(levels.len(), heights.len(), "{stepdown}");
+                for ((at, level), want) in levels.iter().zip(&heights) {
+                    assert!((at - want).abs() < 1e-6, "{at} for {want}");
+                    assert!(raised(level, &one, *at, |p| flat.locate(p)));
+                }
+                // The part is the blank less everything over the floor.
+                let blank = stock.blank().clone();
+                let part = |p: P3| blank.distance(p).max(-flat.distance_above(p));
+                assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+            }
+        }
+    }
+
+    #[test]
+    fn no_level_of_a_pocket_takes_more_than_the_stepdown_from_under_the_stocks_top() {
+        let (flat, stock) = deep_case();
+        let tool = endmill(6.0);
+        let axis = flat.axis();
+        let over: Vec<P3> = grid([-13.0, -9.0], [13.0, 9.0], 0.5)
+            .map(|uv| flat.at(uv, -3.0))
+            .collect();
+        for stepdown in [4.0, 2.5, 9.0] {
+            let how = Cutting { stepdown, ..HOW };
+            let path = plan(&flat, &tool, &stock, &how, None).expect("path");
+            let levels = by_level(&path, |p| flat.locate(p).1);
+            let (most, after) = deepest_bite(&stock, &tool, &levels, axis, &over);
+            assert!(
+                most <= stepdown + 1e-6,
+                "{most} at a stepdown of {stepdown}"
+            );
+            assert!(most > 0.5 * stepdown, "{most}");
+            let whole = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+            for &p in &over {
+                let (top, same) = (after.top_above(p, axis), whole.top_above(p, axis));
+                assert!((top - same).abs() < 1e-6);
+                let uv = flat.locate(p).0;
+                let in_a_corner = uv[0].abs() > 9.0 && uv[1].abs() > 5.0;
+                if depth_inside(flat.outline(), uv) >= 0.05 && !in_a_corner {
+                    assert!((top - 3.0).abs() < 1e-6, "{uv:?} stands {top}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pocket_is_refused_for_a_level_deeper_than_the_flutes_and_not_for_its_whole_depth() {
+        let (flat, stock) = deep_case();
+        let mut short = endmill(6.0);
+        short.flute_len = Some(3.0);
+        short.shank_dia = Some(6.0);
+        let with = |stepdown: f64| plan(&flat, &short, &stock, &Cutting { stepdown, ..HOW }, None);
+        // Nine deep in three levels of three, with flutes three long.
+        assert!(with(3.0).is_ok());
+        assert!(with(4.0).is_ok());
+        assert!(with(1.0).is_ok());
+        match with(5.0) {
+            Err(OpsError::TooDeep { level, cuts }) => {
+                assert!((level - 4.5).abs() < 1e-6 && cuts == 3.0)
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(with(0.0).err(), Some(OpsError::Stepdown));
+        assert_eq!(with(f64::NAN).err(), Some(OpsError::Stepdown));
+    }
+
+    /// How far a point is from the nearest place a tool's centre may be,
+    /// when that is anywhere within these loops.
+    fn away(may: &[Vec<[f64; 2]>], uv: [f64; 2]) -> f64 {
+        may.iter()
+            .map(|ring| (-depth_inside(ring, uv)).max(0.0))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn with_stock_to_leave_a_pocket_stops_that_far_above_its_floor_and_off_its_walls() {
+        let tool = endmill(6.0);
+        let (flat, stock) = leaning_case();
+        let (l, l_stock) = leaning_floor(l_shape());
+        let (u, u_stock) = leaning_floor(u_shape());
+        for (flat, stock, chord) in [
+            (flat, stock, None),
+            (l, l_stock, Some(CHORD)),
+            (u, u_stock, Some(CHORD)),
+        ] {
+            let axis = flat.axis();
+            let outline = flat.outline();
+            let rough = Cutting {
+                stepdown: 1.5,
+                leave: Some(0.5),
+                ..HOW
+            };
+            let path = plan(&flat, &tool, &stock, &rough, chord).expect("rough");
+            // Three levels through the 3.5 above the stock to leave.
+            let levels = by_level(&path, |p| flat.locate(p).1);
+            assert_eq!(levels.len(), 3);
+            assert!((levels[2].0 - 0.5).abs() < 1e-9, "{}", levels[2].0);
+            assert!((levels[0].0 - levels[1].0 - 3.5 / 3.0).abs() < 1e-6);
+            let at: Vec<([f64; 2], f64)> =
+                path.steps.iter().map(|s| flat.locate(s.pose.tip)).collect();
+            for (i, w) in at.windows(2).enumerate() {
+                assert!(w[1].1 >= 0.5 - 1e-9, "never into the stock to leave");
+                if path.steps[i + 1].motion == Motion::Reposition {
+                    continue;
+                }
+                // Along each cut, not only at its ends.
+                for k in 0..=8 {
+                    let t = k as f64 / 8.0;
+                    let uv = [
+                        w[0].0[0] + (w[1].0[0] - w[0].0[0]) * t,
+                        w[0].0[1] + (w[1].0[1] - w[0].0[1]) * t,
+                    ];
+                    let off = depth_inside(outline, uv);
+                    assert!(off >= 3.5 - 1e-9, "{uv:?} is {off} off");
+                }
+            }
+            // The part is the blank less everything over the floor.
+            let blank = stock.blank().clone();
+            let part = |p: P3| blank.distance(p).max(-flat.distance_above(p));
+            assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+
+            // What the tool could reach carries the stock to leave, and
+            // the walls carry it too, as high as they stood.
+            let left = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+            let may = offset(outline, 3.5, ToolSide::Inside, chord).expect("loops");
+            let (mut carries, mut skin) = (0, 0);
+            for uv in grid([-26.0, -14.0], [26.0, 16.0], 0.25) {
+                let base = flat.at(uv, -3.0);
+                if stock.top_above(base, axis) < 7.0 - 1e-6 {
+                    continue;
+                }
+                let top = left.top_above(base, axis);
+                let inside = depth_inside(outline, uv);
+                if away(&may, uv) <= 3.0 - 0.05 {
+                    assert!((top - 3.5).abs() < 1e-6, "{uv:?} stands {top}");
+                    carries += 1;
+                } else if inside <= 0.5 - 0.05 {
+                    assert!((top - 7.0).abs() < 1e-6, "the wall at {uv:?} stands {top}");
+                    skin += usize::from(inside >= 0.05);
+                }
+            }
+            assert!(carries > 800 && skin > 100, "{carries} {skin}");
+
+            // The same floor with none takes what was left on the floor
+            // and the walls, and leaves nothing the tool can reach.
+            let finish = plan(&flat, &tool, &left, &HOW, chord).expect("finish");
+            assert_eq!(findings(&part, &tool, &left, &finish), vec![]);
+            let done = left.cut(&Silhouette::of(&tool), &finish).expect("cut");
+            let may = offset(outline, 3.0, ToolSide::Inside, chord).expect("loops");
+            let mut cleared = 0;
+            for uv in grid([-26.0, -14.0], [26.0, 16.0], 0.25) {
+                let base = flat.at(uv, -3.0);
+                if stock.top_above(base, axis) < 7.0 - 1e-6 {
+                    continue;
+                }
+                let top = done.top_above(base, axis);
+                if away(&may, uv) <= 3.0 - 0.05 {
+                    assert!((top - 3.0).abs() < 1e-6, "{uv:?} stands {top}");
+                    cleared += 1;
+                } else if depth_inside(outline, uv) <= -0.01 {
+                    assert!((top - 7.0).abs() < 1e-6, "the wall at {uv:?} stands {top}");
+                }
+            }
+            assert!(cleared > carries, "{cleared}");
+        }
+    }
+
+    #[test]
+    fn stock_to_leave_that_fills_a_pocket_or_is_no_length_is_refused() {
+        let (flat, stock) = leaning_case();
+        let tool = endmill(6.0);
+        let with = |leave: f64| {
+            let how = Cutting {
+                leave: Some(leave),
+                ..HOW
+            };
+            plan(&flat, &tool, &stock, &how, None)
+        };
+        assert_eq!(with(-0.5).err(), Some(OpsError::Leave));
+        assert_eq!(with(f64::INFINITY).err(), Some(OpsError::Leave));
+        // The pocket is 16 across: a tool of 6 and 5 left on each wall
+        // has no room, and 4 is all that stands over the floor.
+        assert_eq!(with(5.0).err(), Some(OpsError::NoRoom));
+        assert_eq!(with(4.0).err(), Some(OpsError::NothingStands));
+        assert!(with(3.9).is_ok());
+        assert_eq!(with(0.0), plan(&flat, &tool, &stock, &HOW, None));
+    }
+
+    /// Outlines that never turn inward: a square of 30, an oblong, a
+    /// triangle, a five-sided one and a kite with two sharp corners.
+    fn shapes() -> Vec<Vec<[f64; 2]>> {
+        vec![
+            vec![[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]],
+            vec![[-12.0, -8.0], [12.0, -8.0], [12.0, 8.0], [-12.0, 8.0]],
+            vec![[-14.0, -14.0], [26.0, -14.0], [-14.0, 26.0]],
+            vec![
+                [-15.0, -10.0],
+                [20.0, -10.0],
+                [24.0, 0.0],
+                [0.0, 14.0],
+                [-15.0, 6.0],
+            ],
+            vec![[-40.0, 0.0], [20.0, -12.0], [40.0, 0.0], [20.0, 12.0]],
+        ]
+    }
+
+    #[test]
+    fn loops_a_stepover_apart_that_would_leave_a_corner_standing_are_put_a_radius_apart() {
+        let square = &shapes()[0];
+        let fits = |outer: f64, inner: f64| clears(square, 3.0, outer, inner);
+        // Square corners part by root two for every step in: a tool of
+        // radius 3 covers the way between them up to a step of 5.12.
+        let widest = 3.0 * (1.0 + 0.5_f64.sqrt());
+        assert!(fits(3.0, 8.0) && fits(3.0, 3.0 + widest - 1e-6));
+        assert!(!fits(3.0, 3.0 + widest + 1e-6) && !fits(3.0, 8.8));
+        // A stepover that leaves nothing gives the loops it always gave.
+        assert_eq!(
+            loops(3.0, 3.0, 5.0, 15.0, fits),
+            loops(3.0, 3.0, 5.0, 15.0, |_, _| true)
+        );
+        assert_eq!(loops(3.0, 3.0, 5.0, 15.0, fits), [13.0, 8.0, 3.0]);
+        // One that would not gives loops a radius apart, and one over
+        // the middle.
+        assert_eq!(
+            loops(3.0, 3.0, 5.8, 15.0, fits),
+            [13.5, 12.0, 9.0, 6.0, 3.0]
+        );
+
+        for outline in shapes() {
+            let deepest = deepest(&outline);
+            for leave in [0.0, 0.3] {
+                for k in 0..=12 {
+                    let stepover = 3.0 + 0.25 * k as f64;
+                    let fits = |outer: f64, inner: f64| clears(&outline, 3.0, outer, inner);
+                    let found = loops(3.0 + leave, 3.0, stepover, deepest, fits);
+                    assert!((found[found.len() - 1] - 3.0 - leave).abs() < 1e-12);
+                    // The tool goes over the middle.
+                    assert!(found[0] > deepest - 3.0 + 1e-9 && found[0] < deepest);
+                    for w in found.windows(2) {
+                        assert!(w[0] > w[1] && w[0] - w[1] <= stepover + 1e-9);
+                        assert!(w[0] - w[1] <= 3.0 + 1e-9 || fits(w[1], w[0]), "{found:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pocket_leaves_nothing_the_tool_can_reach_standing_whatever_the_stepover() {
+        let tool = endmill(6.0);
+        let (origin, u, v) = leaning();
+        for (shape, outline) in shapes().into_iter().enumerate() {
+            let flat = Region::new(origin, u, v, outline).expect("flat");
+            let stock = round_blank(&flat, 45.0, 8.0, 2.0);
+            let axis = flat.axis();
+            let (lo, hi) = bounds(flat.outline());
+            for (stepover, leave) in [
+                (3.0, None),
+                (4.5, None),
+                (5.2, None),
+                (5.5, None),
+                (5.8, None),
+                (6.0, None),
+                (5.8, Some(0.3)),
+                (6.0, Some(0.3)),
+            ] {
+                let how = Cutting {
+                    stepover,
+                    leave,
+                    ..HOW
+                };
+                let path = plan(&flat, &tool, &stock, &how, None).expect("path");
+                let after = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+                let left = leave.unwrap_or(0.0);
+                // Where the tool's centre may be.
+                let may = [inset(flat.outline(), 3.0 + left)];
+                let mut reached = 0;
+                for uv in grid(lo, hi, 0.25) {
+                    if away(&may, uv) <= 3.0 - 0.05 {
+                        let top = after.top_above(flat.at(uv, -3.0), axis);
+                        assert!(
+                            (top - 3.0 - left).abs() < 1e-6,
+                            "shape {shape}, stepover {stepover}: {uv:?} stands {top}"
+                        );
+                        reached += 1;
+                    }
+                }
+                assert!(reached > 3000, "{reached}");
+            }
+        }
     }
 }

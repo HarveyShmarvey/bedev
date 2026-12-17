@@ -18,5 +18,5 @@ curve Rim Loop(frame=Deck
 )
 surface Window Extrude(loop=Rim, low=-2, high=0, side=inside)
 
-run Side(setup=Top, tool=T5, walls=Window, direction=climb,
+run Side(setup=Top, tool=T5, walls=Window, direction=climb, stepdown=2,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

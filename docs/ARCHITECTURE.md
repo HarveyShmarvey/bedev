@@ -200,13 +200,15 @@ owner's to give.
 | Reposition | A move that does not cut. |
 | Contact | Which part of the tool meets the surface: tip, face or flank. |
 | Pass | One stretch of a path that cuts without lifting. |
-| Face, Pocket, Side | The kinds of run: a region cut down to past its open edges, a region cleared between its walls, and walls cut with the tool's flank in one pass round them. |
+| Face, Pocket, Side | The kinds of run: a region cut down to past its open edges, a region cleared between its walls, and walls cut with the tool's flank in a pass round them at each level. |
 | Stepover | The most that neighbouring passes may lie apart. |
+| Stepdown | The most a run takes along the tool axis in one level. |
+| Level | One height a run cuts at, and all it cuts there. What stands is cut in levels from the top down, evenly deep, the last at the surface or the stock to leave short of it. |
 | Chord | A straight move that stands for part of an arc. A run that goes round corners states how far its chords may lie from the arc. |
 | Plunge | The feed coming down along the tool axis. |
 | Lift | How far above the stock's top, along the tool axis, the tool travels between cuts. |
 | Climb, conventional | Which way the cutting edge meets the material: entering at full chip and leaving at none, or the reverse. |
-| Stock to leave | Material deliberately left on a surface for a later path. |
+| Stock to leave | Material deliberately left on a surface for a later path: how far short of the surface a run stops. |
 
 ### Checking
 

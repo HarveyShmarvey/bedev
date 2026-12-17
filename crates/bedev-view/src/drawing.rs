@@ -481,7 +481,7 @@ curve Ell Loop(frame=Bevel
 )
 surface Chamfer Region(loop=Ell)
 surface Sides Extrude(loop=Ell, low=-4, high=1.5, side=outside)
-run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0,
+run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=5,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
 

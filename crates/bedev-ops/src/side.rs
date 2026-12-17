@@ -1,4 +1,5 @@
-//! Cutting a loop's walls with the tool's flank, in one pass round them.
+//! Cutting a loop's walls with the tool's flank, in a pass round them at
+//! each level.
 
 use bedev_path::{Contact, Path, SetupId, ToolId};
 use bedev_stock::Stock;
@@ -6,14 +7,22 @@ use bedev_surface::{Extrude, ToolSide};
 use bedev_tool::Tool;
 
 use crate::outline::{bounds, deepest, depth_inside, distance_outside, from_nearest, grid, offset};
-use crate::{flat_end, moves, positive, stands, Direction, OpsError, Pass, Steps, EPS};
+use crate::{flat_end, levels, moves, positive, stands, Direction, OpsError, Pass, Steps, EPS};
 
 /// A path that cuts a loop's walls with the tool's flank.
 ///
-/// One pass goes round the loop with the tool's tip at the walls' low end
-/// and its side on them: its centre a radius from the walls, on the
-/// tool's side. Whatever stands above the low end where the tool goes is
-/// taken at once.
+/// A pass goes round the loop with the tool's side on the walls: its
+/// centre a radius from them, on the tool's side. What stands above the
+/// walls' low end where the tool goes is cut in levels from the top
+/// down, evenly deep and none deeper than the stepdown, with one pass at
+/// each and the tool's tip at the low end for the last. The path is
+/// refused when one level is deeper than the flutes are long, and not
+/// because the walls are higher than that: a shank or a holder that then
+/// touches something is for checking to find.
+///
+/// With stock to leave the pass stays that far off the walls, its centre
+/// a radius and the stock to leave from them. The tip still goes to the
+/// walls' low end.
 ///
 /// The pass runs a radius off each edge of the outline. At a corner that
 /// points away from the tool it has a corner of its own. Round a corner
@@ -28,8 +37,9 @@ use crate::{flat_end, moves, positive, stands, Direction, OpsError, Pass, Steps,
 /// off the outline's first point, square to the edge that leaves it.
 /// Otherwise it starts at its corner nearest the outline's first point.
 ///
-/// The tool comes straight down the tool axis onto the start, at the
-/// plunge feed, and lifts clear from it once the pass has closed.
+/// At each level the tool comes straight down the tool axis onto the
+/// start, at the plunge feed, and lifts to its travel height from it
+/// once the pass has closed.
 ///
 /// Where the walls stand too near each other for the tool to pass, no
 /// one pass follows the whole of them, and none is planned.
@@ -47,7 +57,9 @@ pub fn side(
     id: ToolId,
 ) -> Result<Path, OpsError> {
     let r = flat_end(tool)?;
-    moves(how.feed, how.plunge, how.lift)?;
+    let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
+    // How far from the walls the tool's centre goes.
+    let off = r + leave;
     // A tolerance too small to change the radius it is added to is none.
     if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
         return Err(OpsError::Chord);
@@ -56,13 +68,13 @@ pub fn side(
     let (lo, hi) = bounds(outline);
     // Whether the pass goes round no corner.
     let sharp = walls.is_convex() && walls.tool_side() == ToolSide::Inside;
-    if sharp && deepest(outline) <= r + EPS {
+    if sharp && deepest(outline) <= off + EPS {
         return Err(OpsError::NoRoom);
     }
 
     // The pass, counter-clockwise, and how far from the walls the tool's
     // far side reaches along it.
-    let mut passes = offset(outline, r, walls.tool_side(), chord)?;
+    let mut passes = offset(outline, off, walls.tool_side(), chord)?;
     let mut pass = match (passes.pop(), passes.is_empty()) {
         (None, _) => return Err(OpsError::NoRoom),
         (Some(pass), true) => pass,
@@ -73,14 +85,14 @@ pub fn side(
     if !(walls.is_convex() && walls.tool_side() == ToolSide::Outside) {
         pass = from_nearest(pass, outline[0]);
     }
-    let reach = 2.0 * r + if sharp { 0.0 } else { chord.unwrap_or(0.0) };
+    let reach = leave + 2.0 * r + if sharp { 0.0 } else { chord.unwrap_or(0.0) };
 
-    // Everywhere the tool's end goes: the band from the walls to its far
-    // side.
+    // Everywhere the tool's end goes: the band from its near side, on
+    // the walls or the stock to leave off them, to its far side.
     let swept: Box<dyn Iterator<Item = [f64; 2]>> = match walls.tool_side() {
         ToolSide::Inside => Box::new(
             grid(lo, hi, stock.cell())
-                .filter(move |&uv| (0.0..=reach).contains(&depth_inside(outline, uv))),
+                .filter(move |&uv| (leave..=reach).contains(&depth_inside(outline, uv))),
         ),
         ToolSide::Outside => Box::new(
             grid(
@@ -88,11 +100,13 @@ pub fn side(
                 [hi[0] + reach, hi[1] + reach],
                 stock.cell(),
             )
-            .filter(move |&uv| (0.0..=reach).contains(&distance_outside(outline, uv))),
+            .filter(move |&uv| (leave..=reach).contains(&distance_outside(outline, uv))),
         ),
     };
     let low = walls.low();
-    let travel = low + stands(walls, low, tool, stock, swept)? + how.lift;
+    let stands = stands(walls, low, stock, swept)?;
+    let levels = levels(stands, how.stepdown, tool)?;
+    let travel = low + stands + how.lift;
 
     // A cutter turning clockwise climbs with the material on its right:
     // counter-clockwise inside walls, clockwise outside them.
@@ -106,12 +120,15 @@ pub fn side(
         on: walls,
         steps: Vec::new(),
     };
-    path.go(pass[0], travel);
-    path.cut(pass[0], low, Contact::Face, how.plunge);
-    for &corner in pass[1..].iter().chain(&pass[..1]) {
-        path.cut(corner, low, Contact::Flank, how.feed);
+    for above in levels {
+        let height = low + above;
+        path.go(pass[0], travel);
+        path.cut(pass[0], height, Contact::Face, how.plunge);
+        for &corner in pass[1..].iter().chain(&pass[..1]) {
+            path.cut(corner, height, Contact::Flank, how.feed);
+        }
+        path.go(pass[0], travel);
     }
-    path.go(pass[0], travel);
     Ok(Path {
         setup,
         tool: id,
@@ -122,7 +139,10 @@ pub fn side(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{dumbbell, endmill, findings, l_shape, leaning, round_blank, HOW};
+    use crate::tests::{
+        by_level, deepest_bite, dumbbell, endmill, findings, l_shape, leaning, raised, round_blank,
+        HOW,
+    };
     use crate::{pocket, Cutting};
     use bedev_math::{Portable, P3, V3};
     use bedev_path::Motion;
@@ -133,6 +153,8 @@ mod tests {
         feed: 800.0,
         plunge: 300.0,
         lift: 5.0,
+        stepdown: 10.0,
+        leave: None,
     };
 
     /// The chord tolerance the outside cases are cut with.
@@ -171,6 +193,8 @@ mod tests {
             feed: PASS.feed,
             plunge: PASS.plunge,
             lift: PASS.lift,
+            stepdown: PASS.stepdown,
+            leave: None,
         };
         let path = pocket(&rough, &tool, &blank, &how, Direction::Climb, setup, id).expect("rough");
         let stock = blank.cut(&Silhouette::of(&tool), &path).expect("cut");
@@ -760,8 +784,8 @@ mod tests {
         short.shank_dia = Some(6.0);
         for (walls, stock) in cases() {
             match refused(&walls, &short, &stock, &PASS, Some(CHORD)) {
-                Some(OpsError::TooDeep { stands, cuts }) => {
-                    assert!((stands - 4.0).abs() < 1e-6 && cuts == 3.0)
+                Some(OpsError::TooDeep { level, cuts }) => {
+                    assert!((level - 4.0).abs() < 1e-6 && cuts == 3.0)
                 }
                 other => panic!("{other:?}"),
             }
@@ -799,5 +823,231 @@ mod tests {
             refused(&far, &endmill(6.0), &stock, &PASS, Some(CHORD)),
             Some(OpsError::NothingStands)
         );
+    }
+
+    /// The walls of the 24 by 16 loop from 2 to 11 above its plane, in a
+    /// round blank nothing has been cut from whose top is theirs: a boss
+    /// in a narrow blank, or a window in a wide one.
+    fn tall(tool_side: ToolSide) -> (Extrude, Stock) {
+        let (origin, u, v) = leaning();
+        let walls = Extrude::new(origin, u, v, outline(), 2.0, 11.0, tool_side).expect("walls");
+        let floor = Region::new(walls.at([0.0, 0.0], 2.0), u, v, outline()).expect("floor");
+        let reach = match tool_side {
+            ToolSide::Inside => 30.0,
+            ToolSide::Outside => 16.0,
+        };
+        (walls, round_blank(&floor, reach, 8.0, 9.0))
+    }
+
+    fn talls() -> [(Extrude, Stock); 2] {
+        [tall(ToolSide::Inside), tall(ToolSide::Outside)]
+    }
+
+    fn plan(walls: &Extrude, tool: &Tool, stock: &Stock, how: &Pass) -> Result<Path, OpsError> {
+        let (setup, id) = ids();
+        side(
+            walls,
+            tool,
+            stock,
+            how,
+            Some(CHORD),
+            Direction::Climb,
+            setup,
+            id,
+        )
+    }
+
+    #[test]
+    fn what_stands_along_walls_is_cut_in_even_levels_from_the_top_down_with_a_pass_at_each() {
+        let tool = endmill(6.0);
+        for (walls, stock) in talls() {
+            let one = plan(&walls, &tool, &stock, &PASS).expect("one level");
+            assert_eq!(by_level(&one, |p| walls.locate(p).1).len(), 1);
+            // A stepdown of all that stands, or anything more, is one
+            // level.
+            for stepdown in [9.0, 9.5, 1000.0] {
+                let how = Pass { stepdown, ..PASS };
+                assert_eq!(plan(&walls, &tool, &stock, &how).as_ref(), Ok(&one));
+            }
+            for (stepdown, heights) in [
+                (8.9, vec![6.5, 2.0]),
+                (4.0, vec![8.0, 5.0, 2.0]),
+                (3.0, vec![8.0, 5.0, 2.0]),
+                (2.0, vec![9.2, 7.4, 5.6, 3.8, 2.0]),
+            ] {
+                let how = Pass { stepdown, ..PASS };
+                let path = plan(&walls, &tool, &stock, &how).expect("path");
+                assert!(path.steps.iter().all(|s| s.pose.axis == walls.axis()));
+                let levels = by_level(&path, |p| walls.locate(p).1);
+                assert_eq!(levels.len(), heights.len(), "{stepdown}");
+                for ((at, level), want) in levels.iter().zip(&heights) {
+                    assert!((at - want).abs() < 1e-6, "{at} for {want}");
+                    assert!(raised(level, &one, at - 2.0, |p| walls.locate(p)));
+                }
+                // The part is the blank less everything on the tool's
+                // side of the walls.
+                let blank = stock.blank().clone();
+                let part = |p: P3| blank.distance(p).max(-walls.distance_tool_side(p));
+                assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+            }
+        }
+    }
+
+    #[test]
+    fn no_level_of_a_pass_takes_more_than_the_stepdown_from_under_the_stocks_top() {
+        let tool = endmill(6.0);
+        for (walls, stock) in talls() {
+            let axis = walls.axis();
+            let over: Vec<P3> = grid([-19.0, -15.0], [19.0, 15.0], 0.5)
+                .map(|uv| walls.at(uv, 0.0))
+                .collect();
+            for stepdown in [4.0, 2.5, 9.0] {
+                let how = Pass { stepdown, ..PASS };
+                let path = plan(&walls, &tool, &stock, &how).expect("path");
+                let levels = by_level(&path, |p| walls.locate(p).1);
+                let (most, after) = deepest_bite(&stock, &tool, &levels, axis, &over);
+                assert!(
+                    most <= stepdown + 1e-6,
+                    "{most} at a stepdown of {stepdown}"
+                );
+                assert!(most > 0.5 * stepdown, "{most}");
+                let whole = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+                for &p in &over {
+                    assert!((after.top_above(p, axis) - whole.top_above(p, axis)).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pass_is_refused_for_a_level_deeper_than_the_flutes_and_not_for_the_walls_height() {
+        let mut short = endmill(6.0);
+        short.flute_len = Some(3.0);
+        short.shank_dia = Some(6.0);
+        for (walls, stock) in talls() {
+            let with = |stepdown: f64| plan(&walls, &short, &stock, &Pass { stepdown, ..PASS });
+            // Nine high in three levels of three, with flutes three long.
+            assert!(with(3.0).is_ok());
+            assert!(with(4.0).is_ok());
+            match with(5.0) {
+                Err(OpsError::TooDeep { level, cuts }) => {
+                    assert!((level - 4.5).abs() < 1e-6 && cuts == 3.0)
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(with(0.0).err(), Some(OpsError::Stepdown));
+            assert_eq!(with(f64::NAN).err(), Some(OpsError::Stepdown));
+        }
+    }
+
+    #[test]
+    fn with_stock_to_leave_a_pass_stays_that_far_off_the_walls_and_a_second_takes_it() {
+        let tool = endmill(6.0);
+        for (walls, stock) in talls() {
+            let axis = walls.axis();
+            let rough = Pass {
+                stepdown: 4.0,
+                leave: Some(0.5),
+                ..PASS
+            };
+            let path = plan(&walls, &tool, &stock, &rough).expect("rough");
+            let slack = match walls.tool_side() {
+                ToolSide::Inside => 1e-9,
+                ToolSide::Outside => CHORD + 1e-9,
+            };
+            let levels = by_level(&path, |p| walls.locate(p).1);
+            assert_eq!(levels.len(), 3);
+            // The tip still goes to the walls' low end.
+            assert!((levels[2].0 - 2.0).abs() < 1e-9);
+            for (_, level) in &levels {
+                let at = round(&walls, level);
+                for w in at.windows(2) {
+                    // Along each move, not only at its ends.
+                    for i in 0..=8 {
+                        let t = i as f64 / 8.0;
+                        let uv = [
+                            w[0][0] + (w[1][0] - w[0][0]) * t,
+                            w[0][1] + (w[1][1] - w[0][1]) * t,
+                        ];
+                        let off = off_the_walls(&walls, uv);
+                        assert!(off >= 3.5 - 1e-9, "{uv:?} is {off} off");
+                        assert!(off <= 3.5 + slack, "{uv:?} is {off} off");
+                    }
+                }
+            }
+            let blank = stock.blank().clone();
+            let part = |p: P3| blank.distance(p).max(-walls.distance_tool_side(p));
+            assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+
+            // A corner that points away from the tool keeps what a round
+            // tool cannot reach.
+            let in_a_corner = |uv: [f64; 2], left: f64| {
+                walls.tool_side() == ToolSide::Inside
+                    && uv[0].abs() > 9.0 - left
+                    && uv[1].abs() > 5.0 - left
+            };
+            // The walls carry the stock to leave, as high as they stood,
+            // and a tool's width beyond it is cut to their low end.
+            let left = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+            let (mut taken, mut skin) = (0, 0);
+            for uv in grid([-19.0, -15.0], [19.0, 15.0], 0.25) {
+                let off = off_the_walls(&walls, uv);
+                let base = walls.at(uv, 0.0);
+                if stock.top_above(base, axis) < 11.0 - 1e-6 {
+                    continue;
+                }
+                let top = left.top_above(base, axis);
+                if (0.55..=6.45).contains(&off) && !in_a_corner(uv, 0.5) {
+                    assert!((top - 2.0).abs() < 1e-6, "{uv:?} stands {top}");
+                    taken += 1;
+                } else if off <= 0.45 {
+                    assert!((top - 11.0).abs() < 1e-6, "the wall at {uv:?} stands {top}");
+                    skin += usize::from(off >= 0.05);
+                }
+            }
+            assert!(taken > 1000 && skin > 100, "{taken} {skin}");
+
+            // The same walls with none: the pass takes what was left on
+            // them.
+            let finish = plan(&walls, &tool, &left, &PASS).expect("finish");
+            assert_eq!(findings(&part, &tool, &left, &finish), vec![]);
+            let done = left.cut(&Silhouette::of(&tool), &finish).expect("cut");
+            for uv in grid([-19.0, -15.0], [19.0, 15.0], 0.25) {
+                let off = off_the_walls(&walls, uv);
+                let base = walls.at(uv, 0.0);
+                if stock.top_above(base, axis) < 11.0 - 1e-6 {
+                    continue;
+                }
+                let top = done.top_above(base, axis);
+                if (0.05..=6.45).contains(&off) && !in_a_corner(uv, 0.0) {
+                    assert!((top - 2.0).abs() < 1e-6, "{uv:?} stands {top}");
+                } else if off <= -0.01 {
+                    assert!((top - 11.0).abs() < 1e-6, "the wall at {uv:?} stands {top}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stock_to_leave_that_is_no_length_or_leaves_the_tool_no_room_is_refused() {
+        let tool = endmill(6.0);
+        for (walls, stock) in talls() {
+            let with = |leave: f64| {
+                let how = Pass {
+                    leave: Some(leave),
+                    ..PASS
+                };
+                plan(&walls, &tool, &stock, &how)
+            };
+            assert_eq!(with(-0.5).err(), Some(OpsError::Leave));
+            assert_eq!(with(f64::NAN).err(), Some(OpsError::Leave));
+            assert_eq!(with(0.0), plan(&walls, &tool, &stock, &PASS));
+            // The loop is 16 across: 5 left on each wall leaves a tool
+            // of 6 no room inside. Outside there is always room.
+            match walls.tool_side() {
+                ToolSide::Inside => assert_eq!(with(5.0).err(), Some(OpsError::NoRoom)),
+                ToolSide::Outside => assert!(with(1.0).is_ok()),
+            }
+        }
     }
 }

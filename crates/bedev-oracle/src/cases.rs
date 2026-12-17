@@ -9,6 +9,15 @@
 //! clears first is not written again: the pass takes all that stands
 //! beside the walls.
 //!
+//! A case holds the runs of its old project that something here plans,
+//! and its first comment says which are left out. `pocket_levels` and
+//! `chamfer_profile` hold the clearing of their pocket and not the runs
+//! over its floor and round its walls, for which the clearing leaves
+//! nothing standing. `profile_pocket_rough` holds the pass that leaves
+//! stock on the walls and not the one that leaves the tool's radius to
+//! the control. `step` holds its shoulder as a pocket walled on every
+//! side.
+//!
 //! The finished part of a case is its blank less everything on the tool's
 //! side of its surfaces, which is what the paths are checked against.
 //!
@@ -99,13 +108,26 @@ pub const OWN: [&str; 1] = ["tilted_face"];
 /// project there is no case for.
 pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
     let (text, machine) = match name {
+        "chamfer_profile" => (include_str!("../cases/chamfer_profile.part"), machine()),
+        "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
+        "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
         "profile_boss" => (include_str!("../cases/profile_boss.part"), machine()),
         "profile_pocket" => (include_str!("../cases/profile_pocket.part"), machine()),
+        "profile_pocket_arc" => (include_str!("../cases/profile_pocket_arc.part"), machine()),
         "profile_pocket_clear" => (
             include_str!("../cases/profile_pocket_clear.part"),
             machine(),
         ),
+        "profile_pocket_clear_rough" => (
+            include_str!("../cases/profile_pocket_clear_rough.part"),
+            machine(),
+        ),
+        "profile_pocket_rough" => (
+            include_str!("../cases/profile_pocket_rough.part"),
+            machine(),
+        ),
+        "step" => (include_str!("../cases/step.part"), machine()),
         "tilted_face" => (include_str!("../cases/tilted_face.part"), tilting_machine()),
         _ => return None,
     };
@@ -119,11 +141,18 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 4] = [
+    const FROM_OLD: [&str; 11] = [
+        "chamfer_profile",
+        "floor_derive",
         "floor_work_offset",
+        "pocket_levels",
         "profile_boss",
         "profile_pocket",
+        "profile_pocket_arc",
         "profile_pocket_clear",
+        "profile_pocket_clear_rough",
+        "profile_pocket_rough",
+        "step",
     ];
 
     #[test]
