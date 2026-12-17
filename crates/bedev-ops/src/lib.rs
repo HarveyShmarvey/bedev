@@ -24,7 +24,7 @@ use bedev_surface::{Extrude, Region};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 
 pub use face::face;
-pub use pocket::pocket;
+pub use pocket::{pocket, pocket_round};
 pub use side::side;
 
 /// Lengths nearer than this are the same length.
@@ -84,8 +84,11 @@ pub enum OpsError {
     /// The chord tolerance is not a positive length, or the path goes
     /// round a corner and none was stated.
     Chord,
-    /// The outline turns inward, which these paths do not yet follow.
-    NotConvex,
+    /// The outline crosses or touches itself.
+    Crosses,
+    /// The walls stand too near each other somewhere for the tool to
+    /// pass, so no one pass follows the whole of them.
+    Parted,
     /// No material stands over the surface, so there is nothing to cut.
     NothingStands,
     /// More material stands over the surface than the tool's flutes are
@@ -112,7 +115,11 @@ impl fmt::Display for OpsError {
                 f,
                 "a path that goes round a corner needs a chord tolerance, a positive length"
             ),
-            OpsError::NotConvex => write!(f, "the outline turns inward"),
+            OpsError::Crosses => write!(f, "the outline crosses or touches itself"),
+            OpsError::Parted => write!(
+                f,
+                "the walls stand too near each other somewhere for the tool to pass, so it cannot follow the whole of them"
+            ),
             OpsError::NothingStands => write!(f, "no material stands over the surface"),
             OpsError::TooDeep { stands, cuts } => write!(
                 f,
@@ -176,17 +183,22 @@ fn moves(feed: f64, plunge: f64, lift: f64) -> Result<(), OpsError> {
 }
 
 /// The radius of the flat-ended tool a flat region is cut with, once the
-/// tool, the choices and the outline have been found sound.
-fn flat_radius(flat: &Region, tool: &Tool, how: &Cutting) -> Result<f64, OpsError> {
+/// tool and the choices have been found sound.
+fn flat_radius(tool: &Tool, how: &Cutting) -> Result<f64, OpsError> {
     let r = flat_end(tool)?;
     if !(positive(how.stepover) && how.stepover <= 2.0 * r + EPS) {
         return Err(OpsError::Stepover);
     }
     moves(how.feed, how.plunge, how.lift)?;
-    if !flat.is_convex() {
-        return Err(OpsError::NotConvex);
-    }
     Ok(r)
+}
+
+/// How far the stock's top stands above a height over the surface's
+/// plane, at most, over these points of it.
+fn top(on: &dyn Framed, height: f64, stock: &Stock, over: impl Iterator<Item = [f64; 2]>) -> f64 {
+    let axis = on.axis();
+    over.map(|uv| stock.top_above(on.at(uv, height), axis))
+        .fold(0.0, f64::max)
 }
 
 /// How far the stock's top stands above a height over the surface's
@@ -199,10 +211,7 @@ fn stands(
     stock: &Stock,
     over: impl Iterator<Item = [f64; 2]>,
 ) -> Result<f64, OpsError> {
-    let axis = on.axis();
-    let stands = over
-        .map(|uv| stock.top_above(on.at(uv, height), axis))
-        .fold(0.0, f64::max);
+    let stands = top(on, height, stock, over);
     if stands <= EPS {
         return Err(OpsError::NothingStands);
     }
@@ -285,6 +294,52 @@ pub(crate) mod tests {
         Stock::new(blank, Some(0.5)).expect("stock")
     }
 
+    /// An L about the origin whose arms are 8 wide and 20 long.
+    pub(crate) fn l_shape() -> Vec<[f64; 2]> {
+        vec![
+            [-8.0, -8.0],
+            [12.0, -8.0],
+            [12.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 12.0],
+            [-8.0, 12.0],
+        ]
+    }
+
+    /// A U about the origin: a foot 30 by 8 and two arms 10 wide, 10
+    /// apart, that stand 12 above it.
+    pub(crate) fn u_shape() -> Vec<[f64; 2]> {
+        vec![
+            [-15.0, -10.0],
+            [15.0, -10.0],
+            [15.0, 10.0],
+            [5.0, 10.0],
+            [5.0, -2.0],
+            [-5.0, -2.0],
+            [-5.0, 10.0],
+            [-15.0, 10.0],
+        ]
+    }
+
+    /// Two squares of 16 either side of the origin, joined by a neck 12
+    /// long and twice `half` wide.
+    pub(crate) fn dumbbell(half: f64) -> Vec<[f64; 2]> {
+        vec![
+            [-22.0, -8.0],
+            [-6.0, -8.0],
+            [-6.0, -half],
+            [6.0, -half],
+            [6.0, -8.0],
+            [22.0, -8.0],
+            [22.0, 8.0],
+            [6.0, 8.0],
+            [6.0, half],
+            [-6.0, half],
+            [-6.0, 8.0],
+            [-22.0, 8.0],
+        ]
+    }
+
     /// What checking a path against a finished part finds.
     pub(crate) fn findings(
         part: &dyn bedev_verify::Target,
@@ -299,17 +354,10 @@ pub(crate) mod tests {
 
     #[test]
     fn choices_that_make_no_sense_are_refused() {
-        let flat = Region::new(
-            P3::ORIGIN,
-            V3::X,
-            V3::Y,
-            vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
-        )
-        .expect("flat");
         let with = |change: fn(&mut Cutting)| {
             let mut how = HOW;
             change(&mut how);
-            flat_radius(&flat, &endmill(6.0), &how)
+            flat_radius(&endmill(6.0), &how)
         };
         assert_eq!(with(|_| {}), Ok(3.0));
         assert_eq!(with(|h| h.stepover = 0.0), Err(OpsError::Stepover));
@@ -318,11 +366,11 @@ pub(crate) mod tests {
         assert_eq!(with(|h| h.plunge = f64::NAN), Err(OpsError::Feed));
         assert_eq!(with(|h| h.lift = 0.0), Err(OpsError::Lift));
         assert_eq!(
-            flat_radius(&flat, &Tool::new(Kind::Ballmill, 6.0), &HOW),
+            flat_radius(&Tool::new(Kind::Ballmill, 6.0), &HOW),
             Err(OpsError::Tool(Kind::Ballmill))
         );
         assert!(matches!(
-            flat_radius(&flat, &endmill(-6.0), &HOW),
+            flat_radius(&endmill(-6.0), &HOW),
             Err(OpsError::BadTool(_))
         ));
     }
