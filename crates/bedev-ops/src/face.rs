@@ -56,6 +56,14 @@ struct Stroke {
 /// the flutes are long, and not because all that stands is: a shank or a
 /// holder that then touches something is for checking to find.
 ///
+/// An island of the region is not an open edge: what stands there is
+/// kept. A row whose band meets an island stops with the tool's side on
+/// it and begins again beyond it, as on two stretches that stay apart.
+/// So what those rows do not reach is left beside an island: a strip
+/// along the sides of it that the rows run along, nowhere wider than the
+/// tool, and cusps along the others. A pass round the island's walls
+/// takes them.
+///
 /// Where the outline turns inward a row may meet the region in more than
 /// one stretch. Stretches the tool would run together are cut as one.
 /// Those that stay apart are each cut on their own, and the tool lifts
@@ -97,6 +105,23 @@ pub fn face(
             }
             if apart.is_empty() {
                 apart.push((lo[0], hi[0]));
+            }
+            // The tool's side comes up to an island the row's band meets
+            // and no farther.
+            for island in flat.islands() {
+                for (low, high) in spans_in_band(island, row - r, row + r) {
+                    apart = apart
+                        .into_iter()
+                        .flat_map(|(from, to)| {
+                            // Where the tool's centre runs, short of the
+                            // island and beyond it.
+                            let (start, end) = (from - r, to + r);
+                            [(start, end.min(low - r)), (start.max(high + r), end)]
+                        })
+                        .filter(|(start, end)| end - start > EPS)
+                        .map(|(start, end)| (start + r, end - r))
+                        .collect();
+                }
             }
             apart
         };

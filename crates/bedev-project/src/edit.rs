@@ -1,11 +1,17 @@
-//! Changing a project's text: one value written anew, or one statement's
-//! lines moved. Everything else stays byte for byte, and a change whose
-//! result does not read is refused.
+//! Changing a project's text: one value written anew, a field, a row or
+//! a statement put in or taken out, or one statement's lines moved.
+//! Everything else stays byte for byte, and a change whose result does
+//! not read is refused.
+//!
+//! What is in a bracket is its items: its fields and its rows, in the
+//! order they are written. Two items are on one line when no line end
+//! stands between them.
 
 use std::fmt;
 use std::ops::Range;
 
 use crate::read::placed;
+use crate::text::{Body, Statement};
 use crate::{Placed, Project, ProjectError};
 
 /// Which value of a statement.
@@ -32,6 +38,11 @@ pub enum EditError {
     /// a row is, begins or ends with a space, or holds a comma, a
     /// bracket, a comment or a line end.
     NotOneValue,
+    /// The statement has no bracket for a field or a row to stand in.
+    NoBracket,
+    /// The new text would not stand as one statement on lines of its
+    /// own.
+    NotOneStatement,
     /// The text does not read, before the change or after it.
     Read(ProjectError),
 }
@@ -42,6 +53,8 @@ impl fmt::Display for EditError {
             EditError::NoStatement(at) => write!(f, "the project has no statement {at}"),
             EditError::NoSpot => write!(f, "the statement has no such value"),
             EditError::NotOneValue => write!(f, "that is not written as one value"),
+            EditError::NoBracket => write!(f, "the statement has no bracket"),
+            EditError::NotOneStatement => write!(f, "that is not written as one statement"),
             EditError::Read(e) => write!(f, "{e}"),
         }
     }
@@ -122,15 +135,39 @@ pub fn move_before(
     before: Option<usize>,
 ) -> Result<String, EditError> {
     let placed = cut(text)?;
+    let target = match before {
+        None => text.split_inclusive('\n').count(),
+        Some(at) => placed.get(at).ok_or(EditError::NoStatement(at))?.first - 1,
+    };
+    moved(text, &placed, statement, target)
+}
+
+/// A project's text with one statement's lines moved to stand just below
+/// another statement's last line. Both are places in
+/// [`Project::statements`]. Only the statement's own lines move, each
+/// with its line end, so a comment that stands over the statement below
+/// stays over it. A statement moved after itself gives the text back. The
+/// text ends with a line end only if it did.
+pub fn move_after(text: &str, statement: usize, after: usize) -> Result<String, EditError> {
+    let placed = cut(text)?;
+    let target = placed.get(after).ok_or(EditError::NoStatement(after))?.last;
+    moved(text, &placed, statement, target)
+}
+
+/// The text with one statement's lines moved to stand just above the
+/// line at `target`, counted from nothing, or after the last line when
+/// `target` is how many lines there are.
+fn moved(
+    text: &str,
+    placed: &[Placed],
+    statement: usize,
+    target: usize,
+) -> Result<String, EditError> {
     let moved = placed
         .get(statement)
         .ok_or(EditError::NoStatement(statement))?;
     let mut lines: Vec<(&str, &str)> = text.split_inclusive('\n').map(ended).collect();
     let (from, to) = (moved.first - 1, moved.last);
-    let target = match before {
-        None => lines.len(),
-        Some(at) => placed.get(at).ok_or(EditError::NoStatement(at))?.first - 1,
-    };
     if target < from {
         lines[target..to].rotate_right(to - from);
     } else if target > to {
@@ -143,6 +180,440 @@ pub fn move_before(
         lines[open].1 = std::mem::take(&mut lines[last].1);
     }
     let out: String = lines.iter().flat_map(|(line, end)| [*line, *end]).collect();
+    Project::read(&out).map_err(EditError::Read)?;
+    Ok(out)
+}
+
+/// A project's statements as its text is cut, each with what its bracket
+/// holds, whether or not they read.
+fn cut_whole(text: &str) -> Result<Vec<(Statement, Placed)>, EditError> {
+    placed(text).map_err(EditError::Read)
+}
+
+/// The statement at a place among a text's statements, and its bracket.
+fn bracket(found: &[(Statement, Placed)], statement: usize) -> Result<&Body, EditError> {
+    let (cut, _) = found
+        .get(statement)
+        .ok_or(EditError::NoStatement(statement))?;
+    cut.body.as_ref().ok_or(EditError::NoBracket)
+}
+
+/// The line a byte of a text stands on: where it begins, where what is
+/// written on it ends, and where its line end ends.
+fn line_of(text: &str, at: usize) -> (usize, usize, usize) {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+    let (written, _) = ended(&text[start..end]);
+    (start, start + written.len(), end)
+}
+
+/// Whether no line end stands between two bytes of a text.
+fn one_line(text: &str, from: usize, to: usize) -> bool {
+    !text[from..to].contains('\n')
+}
+
+/// A text with pieces of it put in and taken out. Each change is the
+/// bytes it replaces and what it puts there, and no two overlap.
+fn changed(text: &str, mut changes: Vec<(Range<usize>, String)>) -> String {
+    changes.sort_by_key(|(at, _)| at.start);
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, new) in &changes {
+        out.push_str(&text[from..at.start]);
+        out.push_str(new);
+        from = at.end;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// What a statement's fields and rows are, without where they stand.
+fn said(placed: &Placed) -> (Vec<(&str, &str)>, Vec<&str>) {
+    let fields = placed
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.value.text.as_str()))
+        .collect();
+    let rows = placed.rows.iter().map(|r| r.text.as_str()).collect();
+    (fields, rows)
+}
+
+/// The changed text, if its statement now says what it was meant to and
+/// the text reads. `wanted` is given what the statement said before the
+/// change and makes of it what it should say after.
+fn stands<'a>(
+    out: String,
+    before: &'a [(Statement, Placed)],
+    statement: usize,
+    wanted: impl FnOnce(&mut Vec<(&'a str, &'a str)>, &mut Vec<&'a str>),
+) -> Result<String, EditError> {
+    let after = cut(&out)?;
+    let (mut fields, mut rows) = said(&before[statement].1);
+    wanted(&mut fields, &mut rows);
+    if after.len() != before.len() || said(&after[statement]) != (fields, rows) {
+        return Err(EditError::NotOneValue);
+    }
+    Project::read(&out).map_err(EditError::Read)?;
+    Ok(out)
+}
+
+/// What separates two items that stand on one line, as the bracket
+/// already writes it between the item at `upto` and the nearest pair
+/// before it that stand on one line with only a comma between them.
+/// A comma and a space where it has no such pair.
+fn separator<'a>(text: &'a str, items: &[(Range<usize>, bool)], upto: usize) -> &'a str {
+    (1..=upto.min(items.len().saturating_sub(1)))
+        .rev()
+        .map(|i| &text[items[i - 1].0.end..items[i].0.start])
+        .find(|between| !between.contains('\n') && between.trim() == ",")
+        .unwrap_or(", ")
+}
+
+/// The changes that take one item out of a bracket, with what separated
+/// it from its neighbours.
+///
+/// An item with another before it on its line goes with what stands
+/// between the two. Otherwise one with another after it on its line goes
+/// with what stands between those. An item alone on its line goes with
+/// the comma after it, and if nothing else is written on the line, not a
+/// bracket and not a comment, the line goes too, with its line end. When
+/// an item alone on its line was the bracket's last and had no comma
+/// after it, the comma after the item before it goes as well.
+fn without(text: &str, body: &Body, at: usize) -> Vec<(Range<usize>, String)> {
+    let items = body.items();
+    let item = items[at].0.clone();
+    let before = at.checked_sub(1).map(|i| items[i].0.clone());
+    let after = items.get(at + 1).map(|(next, _)| next.clone());
+    let take = |range: Range<usize>| (range, String::new());
+    if let Some(before) = before.clone().filter(|b| one_line(text, b.end, item.start)) {
+        return vec![take(before.end..item.end)];
+    }
+    if let Some(after) = after.clone().filter(|a| one_line(text, item.end, a.start)) {
+        return vec![take(item.start..after.start)];
+    }
+    let (start, written, end) = line_of(text, item.start);
+    let gone = comma_after(text, item.end).unwrap_or(item.end);
+    let whole = text[start..item.start].trim().is_empty() && text[gone..written].trim().is_empty();
+    let mut changes = if whole {
+        vec![take(start..end)]
+    } else {
+        vec![take(item.start..gone)]
+    };
+    if let (Some(before), None, true) = (before, after, gone == item.end) {
+        if let Some(comma) = comma_after(text, before.end) {
+            changes.push(take(before.end..comma));
+        }
+    }
+    changes
+}
+
+/// Where the comma that follows an item ends, if one follows it on its
+/// line with nothing but spaces between. `from` is where the item ends.
+fn comma_after(text: &str, from: usize) -> Option<usize> {
+    let tail = &text[from..];
+    let spaces = tail.len() - tail.trim_start_matches([' ', '\t']).len();
+    tail[spaces..].starts_with(',').then_some(from + spaces + 1)
+}
+
+/// A project's text with a field, `name=value`, put into a statement's
+/// bracket. `statement` is its place in [`Project::statements`].
+///
+/// The field is written straight after the statement's last field, on
+/// that field's line, whichever line of the statement that is, so it
+/// stands before a comment on that line and before any rows that follow
+/// the fields. Before it comes what the statement already writes between
+/// two fields on one line: the nearest such pair above is copied, spaces
+/// and all, and a comma and a space are written where there is none. A
+/// bracket with no field has the new one straight after it opens.
+///
+/// Refused when the statement has no bracket, when it has the field
+/// already, when the name and value would not stand as one field, and
+/// when the result does not read.
+pub fn insert_field(
+    text: &str,
+    statement: usize,
+    name: &str,
+    value: &str,
+) -> Result<String, EditError> {
+    let before = cut_whole(text)?;
+    let body = bracket(&before, statement)?;
+    let items = body.items();
+    let field = format!("{name}={value}");
+    let last = items.iter().rposition(|(_, row)| !row);
+    let change = match last {
+        Some(last) => {
+            let at = items[last].0.end;
+            (at..at, format!("{}{field}", separator(text, &items, last)))
+        }
+        None => {
+            // Rows on the line the bracket opens on come after it.
+            let follows = items
+                .first()
+                .is_some_and(|(next, _)| one_line(text, body.open, next.start));
+            let after = if follows { ", " } else { "" };
+            (body.open..body.open, format!("{field}{after}"))
+        }
+    };
+    let out = changed(text, vec![change]);
+    stands(out, &before, statement, |fields, _| {
+        fields.push((name, value))
+    })
+}
+
+/// A project's text with one field taken out of a statement's bracket,
+/// with what separated it from its neighbours, as [`remove_row`] takes a
+/// row out. `statement` is its place in [`Project::statements`].
+///
+/// A field put in by [`insert_field`] and taken out again gives the text
+/// back. Refused when the statement has no such field, and when the
+/// result does not read: a field the statement must have stays.
+pub fn remove_field(text: &str, statement: usize, name: &str) -> Result<String, EditError> {
+    let before = cut_whole(text)?;
+    let body = bracket(&before, statement)?;
+    let field = body.field_at(name).ok_or(EditError::NoSpot)?;
+    let items = body.items();
+    let at = items
+        .iter()
+        .position(|(item, _)| *item == field)
+        .ok_or(EditError::NoSpot)?;
+    let out = changed(text, without(text, body, at));
+    stands(out, &before, statement, |fields, _| {
+        fields.retain(|(has, _)| *has != name)
+    })
+}
+
+/// A project's text with a row put into a statement's bracket, to be the
+/// row at `index` among its rows, from nothing. `statement` is its place
+/// in [`Project::statements`].
+///
+/// A row put before one that stands alone on its line, with no other
+/// item and no bracket, gets a line of its own above it, with that
+/// line's indent and line end, and a comma after it if that row has one.
+/// So does a row put after the last row when that one stands alone on
+/// its line, below it. Otherwise the row is written on
+/// the line of the row it goes before, or after the last row on its
+/// line, with between them what that line already writes between two
+/// items, or a comma and a space. In a bracket with no row it goes after
+/// the last field, on its line.
+///
+/// Refused when the statement has no bracket, when `index` is more than
+/// the rows it has, when the text would not stand as one row, and when
+/// the result does not read.
+pub fn insert_row(
+    text: &str,
+    statement: usize,
+    index: usize,
+    row: &str,
+) -> Result<String, EditError> {
+    let before = cut_whole(text)?;
+    let body = bracket(&before, statement)?;
+    let items = body.items();
+    let rows: Vec<usize> = (0..items.len()).filter(|&i| items[i].1).collect();
+    if index > rows.len() {
+        return Err(EditError::NoSpot);
+    }
+    // Whether an item has a line to itself: no other item on it and no
+    // bracket.
+    let alone = |at: usize| {
+        let item = &items[at].0;
+        let (start, _, end) = line_of(text, item.start);
+        let apart = |other: Option<&(Range<usize>, bool)>| {
+            other.is_none_or(|(o, _)| o.end <= start || o.start >= end)
+        };
+        apart(at.checked_sub(1).and_then(|i| items.get(i)))
+            && apart(items.get(at + 1))
+            && !(start..end).contains(&(body.open - 1))
+            && !(start..end).contains(&body.close)
+    };
+    // A line of the row's own, like the line of the row that stands on
+    // these bytes: its indent, its comma if it has one, its line end.
+    let line_like = |like: &Range<usize>| {
+        let (start, written, end) = line_of(text, like.start);
+        let indent = &text[start..like.start];
+        let comma = match comma_after(text, like.end) {
+            Some(_) => ",",
+            None => "",
+        };
+        let line = format!("{indent}{row}{comma}{}", &text[written..end]);
+        (start, end, line)
+    };
+    let change = if let Some(&next) = rows.get(index) {
+        let target = items[next].0.clone();
+        let shares = next
+            .checked_sub(1)
+            .map(|i| items[i].0.clone())
+            .filter(|b| one_line(text, b.end, target.start));
+        if alone(next) {
+            let (start, _, line) = line_like(&target);
+            (start..start, line)
+        } else if let Some(before) = shares {
+            let between = &text[before.end..target.start];
+            (before.end..before.end, format!("{between}{row}"))
+        } else {
+            let between = match items.get(next + 1) {
+                Some((after, _)) if one_line(text, target.end, after.start) => {
+                    &text[target.end..after.start]
+                }
+                _ => ", ",
+            };
+            (target.start..target.start, format!("{row}{between}"))
+        }
+    } else if let Some(&last) = rows.last() {
+        let target = items[last].0.clone();
+        if alone(last) {
+            let (_, end, line) = line_like(&target);
+            (end..end, line)
+        } else {
+            let between = match last.checked_sub(1).map(|i| items[i].0.clone()) {
+                Some(before) if one_line(text, before.end, target.start) => {
+                    &text[before.end..target.start]
+                }
+                _ => ", ",
+            };
+            (target.end..target.end, format!("{between}{row}"))
+        }
+    } else if let Some((field, _)) = items.last() {
+        (field.end..field.end, format!(", {row}"))
+    } else {
+        (body.open..body.open, row.to_string())
+    };
+    let out = changed(text, vec![change]);
+    stands(out, &before, statement, |_, rows| rows.insert(index, row))
+}
+
+/// A project's text with the row at `index` among a statement's rows,
+/// from nothing, taken out with what separated it from its neighbours.
+/// `statement` is its place in [`Project::statements`].
+///
+/// A row with another item before it on its line goes with what stands
+/// between the two. Otherwise one with another item after it on its line
+/// goes with what stands between those. A row alone on its line goes
+/// with the comma after it, and the line goes too, with its line end,
+/// unless a bracket or a comment is written on it. When a row alone on
+/// its line was the bracket's last item and had no comma after it, the
+/// comma after the item before it goes as well. So no line is left
+/// blank, and no comma is left with nothing after it that was not
+/// written so.
+///
+/// A row put in by [`insert_row`] and taken out again gives the text
+/// back. Refused when the statement has no such row, and when the result
+/// does not read.
+pub fn remove_row(text: &str, statement: usize, index: usize) -> Result<String, EditError> {
+    let before = cut_whole(text)?;
+    let body = bracket(&before, statement)?;
+    let items = body.items();
+    let at = (0..items.len())
+        .filter(|&i| items[i].1)
+        .nth(index)
+        .ok_or(EditError::NoSpot)?;
+    let out = changed(text, without(text, body, at));
+    stands(out, &before, statement, |_, rows| {
+        rows.remove(index);
+    })
+}
+
+/// The line end a text's lines are written with: that of the line a
+/// byte stands on, or of the first line that has one, or a line feed.
+fn line_end(text: &str, at: usize) -> &str {
+    let (_, written, end) = line_of(text, at);
+    if written < end {
+        return &text[written..end];
+    }
+    match text.find('\n') {
+        Some(i) if text[..i].ends_with('\r') => "\r\n",
+        _ => "\n",
+    }
+}
+
+/// A project's text with a new statement's lines put in, above another
+/// statement's first line or below its last. `beside` is that
+/// statement's place in [`Project::statements`].
+fn inserted(text: &str, beside: usize, below: bool, new: &str) -> Result<String, EditError> {
+    let before = cut(text)?;
+    let placed = before.get(beside).ok_or(EditError::NoStatement(beside))?;
+    // The byte the statement beside begins on, or the last it stands on.
+    let line = if below { placed.last } else { placed.first };
+    let at: usize = text
+        .split_inclusive('\n')
+        .take(line - 1)
+        .map(str::len)
+        .sum();
+    let end = line_end(text, at);
+    let lines: Vec<&str> = new.lines().collect();
+    let (start, _, after) = line_of(text, at);
+    let change = if !below {
+        (start..start, lines.join(end) + end)
+    } else if text[..after].ends_with('\n') {
+        (after..after, lines.join(end) + end)
+    } else {
+        // The text's last line has no line end, and still has none.
+        (after..after, end.to_string() + &lines.join(end))
+    };
+    let out = changed(text, vec![change]);
+    // The new text is one statement only if cutting the result finds one
+    // more, standing on the new lines and nowhere else.
+    let after = cut(&out)?;
+    let made = if below { beside + 1 } else { beside };
+    let (first, last) = if below {
+        (line + 1, line + lines.len())
+    } else {
+        (line, line + lines.len() - 1)
+    };
+    let stands = after.len() == before.len() + 1
+        && after
+            .get(made)
+            .is_some_and(|new| first <= new.first && new.last <= last);
+    if !stands {
+        return Err(EditError::NotOneStatement);
+    }
+    Project::read(&out).map_err(EditError::Read)?;
+    Ok(out)
+}
+
+/// A project's text with a new statement written on lines of its own
+/// just above another statement's first line, below any comment that
+/// stands over that one. `statement` is the other's place in
+/// [`Project::statements`], and becomes the new statement's. The new
+/// lines end as the text's lines do, whatever line ends `new` has.
+/// Refused when `new` is not one statement and when the result does not
+/// read.
+pub fn insert_before(text: &str, statement: usize, new: &str) -> Result<String, EditError> {
+    inserted(text, statement, false, new)
+}
+
+/// A project's text with a new statement written on lines of its own
+/// just below another statement's last line. `statement` is the other's
+/// place in [`Project::statements`], and the new statement's is the next.
+/// The new lines end as the text's lines do, whatever line ends `new`
+/// has, and the text ends with a line end only if it did. Refused when
+/// `new` is not one statement and when the result does not read.
+pub fn insert_after(text: &str, statement: usize, new: &str) -> Result<String, EditError> {
+    inserted(text, statement, true, new)
+}
+
+/// A project's text with one statement's lines taken out, each with its
+/// line end. `statement` is its place in [`Project::statements`]. A
+/// comment above it stays, and the text ends with a line end only if it
+/// did. A statement put in by [`insert_before`] or [`insert_after`] and
+/// taken out again gives the text back. Refused when the result does not
+/// read: a statement that another still names stays, and the fault says
+/// which name is no longer declared.
+pub fn remove_statement(text: &str, statement: usize) -> Result<String, EditError> {
+    let before = cut(text)?;
+    let placed = before
+        .get(statement)
+        .ok_or(EditError::NoStatement(statement))?;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let bytes = |count: usize| lines[..count].iter().map(|l| l.len()).sum::<usize>();
+    let (mut from, to) = (bytes(placed.first - 1), bytes(placed.last));
+    if to == text.len() && !text.ends_with('\n') && from > 0 {
+        // The line above becomes the last, and has no line end either.
+        from = line_of(text, from - 1).1;
+    }
+    let out = changed(text, vec![(from..to, String::new())]);
+    if cut(&out)?.len() + 1 != before.len() {
+        return Err(EditError::NotOneStatement);
+    }
     Project::read(&out).map_err(EditError::Read)?;
     Ok(out)
 }

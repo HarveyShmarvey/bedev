@@ -31,6 +31,10 @@ pub(crate) struct Body {
     fields: Vec<Field>,
     /// The rows, in the order they are written.
     pub rows: Vec<Row>,
+    /// The byte of the text just after the bracket opens.
+    pub open: usize,
+    /// The byte of the text the bracket closes on.
+    pub close: usize,
 }
 
 /// One row of a bracket.
@@ -49,6 +53,9 @@ struct Field {
     value: String,
     /// The bytes of the text the value stands on.
     at: Range<usize>,
+    /// The bytes of the text the field stands on, from its name to the
+    /// end of its value.
+    whole: Range<usize>,
     read: bool,
 }
 
@@ -111,7 +118,10 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
                 word: word.to_string(),
                 rest: between.to_string(),
                 rest_at: at(text, between),
-                body: after.map(|_| Body::default()),
+                body: after.map(|after| Body {
+                    open: at(text, after).start,
+                    ..Body::default()
+                }),
             };
             match after {
                 None => {
@@ -154,10 +164,14 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
                         name: name.to_string(),
                         value: value.to_string(),
                         at: at(text, value),
+                        whole: at(text, item),
                         read: false,
                     });
                 }
             }
+        }
+        if closes {
+            body.close = at(text, inside).end;
         }
         statement.last = line;
         if closes {
@@ -207,6 +221,23 @@ impl Body {
         self.fields
             .iter()
             .map(|f| (f.name.as_str(), f.value.as_str(), f.at.clone()))
+    }
+
+    /// The bytes of the text each field and each row stands on, in the
+    /// order they are written, and whether it is a row.
+    pub fn items(&self) -> Vec<(Range<usize>, bool)> {
+        let fields = self.fields.iter().map(|f| (f.whole.clone(), false));
+        let rows = self.rows.iter().map(|r| (r.at.clone(), true));
+        let mut items: Vec<(Range<usize>, bool)> = fields.chain(rows).collect();
+        items.sort_by_key(|(at, _)| at.start);
+        items
+    }
+
+    /// The bytes of the text the field with this name stands on, from
+    /// its name to the end of its value.
+    pub fn field_at(&self, name: &str) -> Option<Range<usize>> {
+        let field = self.fields.iter().find(|f| f.name == name)?;
+        Some(field.whole.clone())
     }
 
     /// The value of a field and the line it is on, if the bracket holds
@@ -333,6 +364,14 @@ run Face(tool=T1, lift=5,
                 }
                 for row in &body.rows {
                     assert_eq!(&text[row.at.clone()], row.text);
+                }
+                // The bracket opens just before and closes just after
+                // everything it holds.
+                assert_eq!(&text[body.open - 1..body.open], "(");
+                assert_eq!(&text[body.close..body.close + 1], ")");
+                for (item, row) in body.items() {
+                    assert!(body.open <= item.start && item.end <= body.close);
+                    assert_eq!(text[item].contains('='), !row);
                 }
             }
         }

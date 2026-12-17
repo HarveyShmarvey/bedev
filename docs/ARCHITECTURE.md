@@ -156,7 +156,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   turns the eye.
 - **What flows in.** `Project::read`, `Project::statements`,
   `Project::plan`, `Project::plan_from`, `Project::check`,
-  `Project::check_from`, `Project::program`, `Project::program_lines` and
+  `Project::check_from`, `Project::report`, `Project::report_from`,
+  `Project::program`, `Project::program_lines` and
   `bedev_project::machine`. The window calls nothing below `bedev-project` to
   compute anything; it reads the types they return. Each of
   `Project::statements` says what its statement says, value by value, with
@@ -168,11 +169,21 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **What is kept.** When the text changes, `kept_runs` counts the leading
   runs that are still what they were, whose paths `Project::plan_from`
   keeps, and `kept_findings` the ones whose findings `Project::check_from`
-  keeps.
+  keeps, and whose reports `Project::report_from` keeps.
+- **A report is asked for in parts.** `Project::report` gives, for each
+  run, its findings, how much of the tool it put in the cut and where the
+  tool above its flutes went into material, and for the project what is
+  left standing. `Checks` says which of those to make, and
+  `Project::report_from` makes the ones a report given back to it lacks,
+  so the parts that cost little can be shown first.
 - **What flows out.** The project's text, to its file. `bedev_project::set`
-  writes one value of one statement anew and `bedev_project::move_before`
-  moves one statement's lines. Each takes the project's text and gives the new text, the rest of
-  it byte for byte, or refuses a change whose result does not read.
+  writes one value of one statement anew. `insert_field` and
+  `remove_field` put a field into a statement's bracket and take one out,
+  `insert_row` and `remove_row` a row. `insert_before`, `insert_after`
+  and `remove_statement` put a whole statement in and take one out, and
+  `move_before` and `move_after` move one statement's lines. Each takes
+  the project's text and gives the new text, the rest of it byte for
+  byte, or refuses a change whose result does not read.
 
 ## Project text
 
@@ -208,7 +219,8 @@ owner's to give.
 | Frame | A plane to draw in: a point, the normal a tool stands along, and one direction across. |
 | Loop | A closed curve with straight sides, drawn in a frame. |
 | Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |
-| Region | The flat surface inside a loop. |
+| Region | The flat surface inside a loop, less its islands. |
+| Island | A loop drawn inside a region's loop and left out of the region. What stands there is kept, and its sides are walls. |
 | Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. |
 | Floor | A region whose edges are walls: what a pocket is cut down to. |
 | Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. An extrude is walls and nothing else. |

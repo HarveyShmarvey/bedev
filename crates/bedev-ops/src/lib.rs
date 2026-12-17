@@ -20,6 +20,8 @@
 //! lifts to its travel height and comes down, as it does between passes.
 
 mod face;
+#[cfg(test)]
+mod islands;
 mod outline;
 mod pocket;
 mod side;

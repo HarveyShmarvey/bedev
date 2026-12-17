@@ -18,6 +18,9 @@
 //! the control. `step` holds its shoulder as a pocket walled on every
 //! side.
 //!
+//! `pocket_post` holds its post as an island of the pocket's floor: a loop
+//! of straight sides round the old project's circle.
+//!
 //! The finished part of a case is its blank less everything on the tool's
 //! side of its surfaces, which is what the paths are checked against.
 //!
@@ -112,6 +115,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
         "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
+        "pocket_post" => (include_str!("../cases/pocket_post.part"), machine()),
         "profile_boss" => (include_str!("../cases/profile_boss.part"), machine()),
         "profile_pocket" => (include_str!("../cases/profile_pocket.part"), machine()),
         "profile_pocket_arc" => (include_str!("../cases/profile_pocket_arc.part"), machine()),
@@ -141,11 +145,12 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 11] = [
+    const FROM_OLD: [&str; 12] = [
         "chamfer_profile",
         "floor_derive",
         "floor_work_offset",
         "pocket_levels",
+        "pocket_post",
         "profile_boss",
         "profile_pocket",
         "profile_pocket_arc",
