@@ -56,10 +56,10 @@ pub fn face(
 
     // Everywhere the tool's end goes: the region and a radius round it.
     let swept = grid([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r], stock.cell());
-    let travel = stands(flat, tool, stock, swept)? + how.lift;
+    let travel = stands(flat, 0.0, tool, stock, swept)? + how.lift;
 
     let mut path = Steps {
-        flat,
+        on: flat,
         steps: Vec::new(),
     };
     let rows = rows(lo[1], hi[1], r, how.stepover);

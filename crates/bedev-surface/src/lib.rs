@@ -3,58 +3,50 @@
 //! A surface is geometry in a setup frame and nothing else. It does not say
 //! which tool cuts it or how.
 
+mod extrude;
+
 use std::fmt;
 
 use bedev_math::{P3, V3};
+
+pub use extrude::{Extrude, ExtrudeError, ToolSide};
 
 /// How far a frame's directions may be from unit length and from square
 /// to each other.
 const FRAME_EPS: f64 = 1e-9;
 
-/// A flat region: a plane, two directions that measure across it, and an
-/// outline drawn in those directions.
-///
-/// The tool that cuts it stands along `axis()`, which points away from the
-/// material under the plane. A face and a pocket's floor are both this.
-/// Which one it is, whether the outline is an open edge the tool may run
-/// past or a wall it must stay inside, is said by the path planned for it.
+/// A loop drawn in a frame: a plane, two directions that measure across
+/// it, and an outline drawn in those directions.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Region {
+struct Drawn {
     origin: P3,
     u: V3,
     v: V3,
     outline: Vec<[f64; 2]>,
 }
 
-/// Why a flat region could not be made.
+/// Why a loop could not be drawn in a frame.
 #[derive(Debug, Clone, PartialEq)]
-pub enum RegionError {
-    /// The origin or a direction is not finite, a direction is not of unit
-    /// length, or the two are not square to each other.
+enum DrawnError {
     Frame,
-    /// The outline has fewer than three points.
     TooFewPoints,
-    /// The outline's point with this number, from zero, is not finite.
     Point(usize),
-    /// The outline encloses no area.
     NoArea,
 }
 
-impl fmt::Display for RegionError {
+impl fmt::Display for DrawnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RegionError::Frame => write!(
+            DrawnError::Frame => write!(
                 f,
                 "the plane's two directions must be finite, of unit length and square to each other"
             ),
-            RegionError::TooFewPoints => write!(f, "an outline needs at least three points"),
-            RegionError::Point(i) => write!(f, "outline point {i} is not a finite number"),
-            RegionError::NoArea => write!(f, "the outline encloses no area"),
+            DrawnError::TooFewPoints => write!(f, "an outline needs at least three points"),
+            DrawnError::Point(i) => write!(f, "outline point {i} is not a finite number"),
+            DrawnError::NoArea => write!(f, "the outline encloses no area"),
         }
     }
 }
-
-impl std::error::Error for RegionError {}
 
 /// Twice the area an outline encloses, positive when it runs
 /// counter-clockwise.
@@ -68,41 +60,49 @@ fn twice_area(outline: &[[f64; 2]]) -> f64 {
         .sum()
 }
 
-impl Region {
-    /// A flat region through `origin`, measured along `u` and `v`. The
-    /// outline is kept running counter-clockwise seen from the tool, and
-    /// is turned round if it was given the other way.
-    pub fn new(
-        origin: P3,
-        u: V3,
-        v: V3,
-        mut outline: Vec<[f64; 2]>,
-    ) -> Result<Region, RegionError> {
+/// The signed distance to what lies inside both of two spaces, from the
+/// signed distance to each, when the two are measured in directions
+/// square to each other. Negative inside both.
+fn both(a: f64, b: f64) -> f64 {
+    if a <= 0.0 && b <= 0.0 {
+        a.max(b)
+    } else {
+        let (a, b) = (a.max(0.0), b.max(0.0));
+        (a * a + b * b).sqrt()
+    }
+}
+
+impl Drawn {
+    /// A loop in the plane through `origin`, measured along `u` and `v`.
+    /// The outline is kept running counter-clockwise seen from the side
+    /// `u` crossed with `v` points to, and is turned round if it was given
+    /// the other way.
+    fn new(origin: P3, u: V3, v: V3, mut outline: Vec<[f64; 2]>) -> Result<Drawn, DrawnError> {
         let finite = |w: V3| w.x.is_finite() && w.y.is_finite() && w.z.is_finite();
         let unit = |w: V3| (w.length() - 1.0).abs() <= FRAME_EPS;
         let placed = origin.x.is_finite() && origin.y.is_finite() && origin.z.is_finite();
         if !(placed && finite(u) && finite(v) && unit(u) && unit(v) && u.dot(v).abs() <= FRAME_EPS)
         {
-            return Err(RegionError::Frame);
+            return Err(DrawnError::Frame);
         }
         if outline.len() < 3 {
-            return Err(RegionError::TooFewPoints);
+            return Err(DrawnError::TooFewPoints);
         }
         if let Some(i) = outline
             .iter()
             .position(|p| !(p[0].is_finite() && p[1].is_finite()))
         {
-            return Err(RegionError::Point(i));
+            return Err(DrawnError::Point(i));
         }
         let area = twice_area(&outline);
         if area == 0.0 {
-            return Err(RegionError::NoArea);
+            return Err(DrawnError::NoArea);
         }
         if area < 0.0 {
             // The first point stays first.
             outline[1..].reverse();
         }
-        Ok(Region {
+        Ok(Drawn {
             origin,
             u,
             v,
@@ -110,33 +110,27 @@ impl Region {
         })
     }
 
-    /// The direction a tool cutting this region stands along: out of the
-    /// material, square to the plane.
-    pub fn axis(&self) -> V3 {
+    /// The direction square to the plane that the outline runs
+    /// counter-clockwise seen from.
+    fn axis(&self) -> V3 {
         self.u.cross(self.v)
-    }
-
-    /// The outline, counter-clockwise seen from the tool, as distances
-    /// along the two directions.
-    pub fn outline(&self) -> &[[f64; 2]] {
-        &self.outline
     }
 
     /// The point at these distances along the two directions and this
     /// height above the plane.
-    pub fn at(&self, uv: [f64; 2], height: f64) -> P3 {
+    fn at(&self, uv: [f64; 2], height: f64) -> P3 {
         self.origin + self.u * uv[0] + self.v * uv[1] + self.axis() * height
     }
 
     /// Where a point lies: its distances along the two directions, and its
     /// height above the plane.
-    pub fn locate(&self, p: P3) -> ([f64; 2], f64) {
+    fn locate(&self, p: P3) -> ([f64; 2], f64) {
         let d = p - self.origin;
         ([d.dot(self.u), d.dot(self.v)], d.dot(self.axis()))
     }
 
     /// Whether the outline never turns inward.
-    pub fn is_convex(&self) -> bool {
+    fn is_convex(&self) -> bool {
         let n = self.outline.len();
         (0..n).all(|i| {
             let (a, b, c) = (
@@ -148,11 +142,9 @@ impl Region {
         })
     }
 
-    /// The signed distance from `p` to the space over the region: all
-    /// that lies inside the outline and above the plane, however high.
-    /// Negative inside that space.
-    pub fn distance_above(&self, p: P3) -> f64 {
-        let (uv, height) = self.locate(p);
+    /// The signed distance, in the plane, from a point of it to the
+    /// outline. Negative inside the outline.
+    fn across(&self, uv: [f64; 2]) -> f64 {
         let n = self.outline.len();
         let mut nearest = f64::INFINITY;
         let mut inside = false;
@@ -175,17 +167,115 @@ impl Region {
                 inside = !inside;
             }
         }
-        let across = if inside {
+        if inside {
             -nearest.sqrt()
         } else {
             nearest.sqrt()
-        };
-        if across <= 0.0 && height >= 0.0 {
-            across.max(-height)
-        } else {
-            let (out, under) = (across.max(0.0), (-height).max(0.0));
-            (out * out + under * under).sqrt()
         }
+    }
+}
+
+/// A flat region: a plane, two directions that measure across it, and an
+/// outline drawn in those directions.
+///
+/// The tool that cuts it stands along `axis()`, which points away from the
+/// material under the plane. A face and a pocket's floor are both this.
+/// Which one it is, whether the outline is an open edge the tool may run
+/// past or a wall it must stay inside, is said by the path planned for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Region {
+    drawn: Drawn,
+}
+
+/// Why a flat region could not be made.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RegionError {
+    /// The origin or a direction is not finite, a direction is not of unit
+    /// length, or the two are not square to each other.
+    Frame,
+    /// The outline has fewer than three points.
+    TooFewPoints,
+    /// The outline's point with this number, from zero, is not finite.
+    Point(usize),
+    /// The outline encloses no area.
+    NoArea,
+}
+
+impl RegionError {
+    fn drawn(&self) -> DrawnError {
+        match *self {
+            RegionError::Frame => DrawnError::Frame,
+            RegionError::TooFewPoints => DrawnError::TooFewPoints,
+            RegionError::Point(i) => DrawnError::Point(i),
+            RegionError::NoArea => DrawnError::NoArea,
+        }
+    }
+}
+
+impl From<DrawnError> for RegionError {
+    fn from(e: DrawnError) -> RegionError {
+        match e {
+            DrawnError::Frame => RegionError::Frame,
+            DrawnError::TooFewPoints => RegionError::TooFewPoints,
+            DrawnError::Point(i) => RegionError::Point(i),
+            DrawnError::NoArea => RegionError::NoArea,
+        }
+    }
+}
+
+impl fmt::Display for RegionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.drawn().fmt(f)
+    }
+}
+
+impl std::error::Error for RegionError {}
+
+impl Region {
+    /// A flat region through `origin`, measured along `u` and `v`. The
+    /// outline is kept running counter-clockwise seen from the tool, and
+    /// is turned round if it was given the other way.
+    pub fn new(origin: P3, u: V3, v: V3, outline: Vec<[f64; 2]>) -> Result<Region, RegionError> {
+        Ok(Region {
+            drawn: Drawn::new(origin, u, v, outline)?,
+        })
+    }
+
+    /// The direction a tool cutting this region stands along: out of the
+    /// material, square to the plane.
+    pub fn axis(&self) -> V3 {
+        self.drawn.axis()
+    }
+
+    /// The outline, counter-clockwise seen from the tool, as distances
+    /// along the two directions.
+    pub fn outline(&self) -> &[[f64; 2]] {
+        &self.drawn.outline
+    }
+
+    /// The point at these distances along the two directions and this
+    /// height above the plane.
+    pub fn at(&self, uv: [f64; 2], height: f64) -> P3 {
+        self.drawn.at(uv, height)
+    }
+
+    /// Where a point lies: its distances along the two directions, and its
+    /// height above the plane.
+    pub fn locate(&self, p: P3) -> ([f64; 2], f64) {
+        self.drawn.locate(p)
+    }
+
+    /// Whether the outline never turns inward.
+    pub fn is_convex(&self) -> bool {
+        self.drawn.is_convex()
+    }
+
+    /// The signed distance from `p` to the space over the region: all
+    /// that lies inside the outline and above the plane, however high.
+    /// Negative inside that space.
+    pub fn distance_above(&self, p: P3) -> f64 {
+        let (uv, height) = self.locate(p);
+        both(self.drawn.across(uv), -height)
     }
 }
 

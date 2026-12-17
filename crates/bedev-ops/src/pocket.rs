@@ -5,7 +5,7 @@ use bedev_stock::Stock;
 use bedev_surface::Region;
 use bedev_tool::Tool;
 
-use crate::outline::{bounds, deepest, depth_inside, grid, inset};
+use crate::outline::{bounds, deepest, depth_inside, from_nearest, grid, inset};
 use crate::{flat_radius, stands, Cutting, Direction, OpsError, Steps, EPS};
 
 /// How far inside the walls each loop of a pocket path runs, innermost
@@ -60,23 +60,14 @@ pub fn pocket(
 
     let (lo, hi) = bounds(outline);
     let inside = grid(lo, hi, stock.cell()).filter(|&uv| depth_inside(outline, uv) >= 0.0);
-    let travel = stands(flat, tool, stock, inside)? + how.lift;
+    let travel = stands(flat, 0.0, tool, stock, inside)? + how.lift;
 
     let mut path = Steps {
-        flat,
+        on: flat,
         steps: Vec::new(),
     };
     for by in loops(r, how.stepover, deepest) {
-        let mut ring = inset(outline, by);
-        // The corner nearest the outline's first point comes first.
-        let near = |p: &[f64; 2]| (p[0] - outline[0][0]).powi(2) + (p[1] - outline[0][1]).powi(2);
-        let mut first = 0;
-        for i in 1..ring.len() {
-            if near(&ring[i]) < near(&ring[first]) {
-                first = i;
-            }
-        }
-        ring.rotate_left(first);
+        let mut ring = from_nearest(inset(outline, by), outline[0]);
         // Counter-clockwise seen from the tool puts the material on the
         // right of a cutter turning clockwise: a climb cut inside a wall.
         if direction == Direction::Conventional {

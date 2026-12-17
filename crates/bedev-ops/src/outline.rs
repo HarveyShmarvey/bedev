@@ -1,6 +1,8 @@
 //! Outlines that never turn inward, as points in a flat region's two
 //! directions, running counter-clockwise.
 
+use bedev_math::Portable;
+
 /// Points closer than this are one point.
 const SAME: f64 = 1e-9;
 
@@ -55,6 +57,85 @@ pub(crate) fn inset(outline: &[[f64; 2]], by: f64) -> Vec<[f64; 2]> {
         }
     }
     tidy(inner)
+}
+
+/// The same closed outline, begun from its corner nearest to `to`.
+pub(crate) fn from_nearest(mut outline: Vec<[f64; 2]>, to: [f64; 2]) -> Vec<[f64; 2]> {
+    let near = |p: &[f64; 2]| (p[0] - to[0]).powi(2) + (p[1] - to[1]).powi(2);
+    let mut first = 0;
+    for i in 1..outline.len() {
+        if near(&outline[i]) < near(&outline[first]) {
+            first = i;
+        }
+    }
+    outline.rotate_left(first);
+    outline
+}
+
+/// The closed path the centre of a round tool of radius `by` takes with
+/// its side on the outside of the outline, counter-clockwise.
+///
+/// It begins `by` off the outline's first point, square to the edge that
+/// leaves it, and runs `by` off each edge. Round a corner the true path is
+/// an arc of radius `by` about the corner. It is written as straight
+/// chords that touch that arc and lie outside it, so the centre is never
+/// nearer the corner than `by`, and never farther than `by + chord`. The
+/// first and last chords of a corner carry on the lines of the edges
+/// either side.
+pub(crate) fn outset(outline: &[[f64; 2]], by: f64, chord: f64) -> Vec<[f64; 2]> {
+    let pts = tidy(outline.to_vec());
+    let n = pts.len();
+    // The unit direction square to the edge leaving a point, outward.
+    let out = |i: usize| {
+        let (a, b) = (pts[i % n], pts[(i + 1) % n]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        [dy / len, -dx / len]
+    };
+    // Half the angle a chord may span and stay within the tolerance.
+    let half = (by / (by + chord)).pacos();
+    let first = out(0);
+    let mut path = vec![[pts[0][0] + first[0] * by, pts[0][1] + first[1] * by]];
+    for k in 1..=n {
+        let (corner, a, b) = (pts[k % n], out(k - 1), out(k));
+        let turn = (a[0] * b[1] - a[1] * b[0]).patan2(a[0] * b[0] + a[1] * b[1]);
+        if turn <= SAME {
+            continue;
+        }
+        let chords = (turn / (2.0 * half) - SAME).ceil().max(1.0);
+        let span = turn / chords;
+        let reach = by / (0.5 * span).pcos();
+        for j in 0..chords as usize {
+            let (s, c) = ((j as f64 + 0.5) * span).psin_cos();
+            let d = [a[0] * c - a[1] * s, a[0] * s + a[1] * c];
+            path.push([corner[0] + d[0] * reach, corner[1] + d[1] * reach]);
+        }
+    }
+    path
+}
+
+/// How far outside the outline a point is: its distance to the nearest
+/// point of the outline, negative inside.
+pub(crate) fn distance_outside(outline: &[[f64; 2]], p: [f64; 2]) -> f64 {
+    let inside = depth_inside(outline, p);
+    if inside >= 0.0 {
+        return -inside;
+    }
+    let n = outline.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (outline[i], outline[(i + 1) % n]);
+            let (e, w) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+            let len2 = e[0] * e[0] + e[1] * e[1];
+            let along = if len2 > 0.0 {
+                ((w[0] * e[0] + w[1] * e[1]) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let off = [w[0] - e[0] * along, w[1] - e[1] * along];
+            (off[0] * off[0] + off[1] * off[1]).sqrt()
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// How far inside the outline a point is: its distance to the nearest
@@ -165,6 +246,70 @@ mod tests {
     fn depth_inside_is_negative_outside() {
         assert!((depth_inside(&square(), [50.0, 23.0]) - 3.0).abs() < 1e-12);
         assert!((depth_inside(&square(), [50.0, 18.0]) + 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn distance_outside_is_to_the_nearest_edge_or_corner_and_negative_inside() {
+        assert!((distance_outside(&square(), [50.0, 18.0]) - 2.0).abs() < 1e-12);
+        assert!((distance_outside(&square(), [83.0, 84.0]) - 5.0).abs() < 1e-12);
+        assert!((distance_outside(&square(), [50.0, 23.0]) + 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn an_outline_begun_from_its_nearest_corner_keeps_its_order() {
+        let from = from_nearest(square(), [79.0, 82.0]);
+        assert_eq!(
+            from,
+            [[80.0, 80.0], [20.0, 80.0], [20.0, 20.0], [80.0, 20.0]]
+        );
+    }
+
+    #[test]
+    fn a_path_set_out_touches_each_corners_arc_and_stays_within_the_tolerance() {
+        let triangle = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]];
+        for outline in [&square()[..], &triangle[..]] {
+            for (by, chord) in [(5.0, 0.01), (5.0, 0.5), (0.5, 0.001), (3.0, 100.0)] {
+                let path = outset(outline, by, chord);
+                let first = outline[0];
+                assert!(
+                    (path[0][0] - first[0]).abs() < 1e-12,
+                    "square off the first edge"
+                );
+                assert!((path[0][1] - (first[1] - by)).abs() < 1e-12);
+                let n = path.len();
+                let mut touches = 0;
+                for i in 0..n {
+                    let (a, b) = (path[i], path[(i + 1) % n]);
+                    assert!((b[0] - a[0]).phypot(b[1] - a[1]) > 1e-9, "no point repeats");
+                    let mut nearest = f64::INFINITY;
+                    for k in 0..=64 {
+                        let t = k as f64 / 64.0;
+                        let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                        let off = distance_outside(outline, p);
+                        assert!(off >= by - 1e-9 && off <= by + chord + 1e-9, "{off}");
+                        nearest = nearest.min(off);
+                    }
+                    if nearest < by + 1e-3 * chord.min(by) {
+                        touches += 1;
+                    }
+                }
+                assert_eq!(touches, n, "every chord comes down to the radius");
+                // Counter-clockwise, as the outline runs.
+                let area: f64 = (0..n)
+                    .map(|i| {
+                        let (a, b) = (path[i], path[(i + 1) % n]);
+                        a[0] * b[1] - b[0] * a[1]
+                    })
+                    .sum();
+                assert!(area > 0.0);
+            }
+        }
+        // A square corner within a tolerance of 0.01 at radius 5: each
+        // chord may span twice the angle whose cosine is 5 / 5.01.
+        let chords = (std::f64::consts::FRAC_PI_2 / (2.0 * (5.0_f64 / 5.01).pacos())).ceil();
+        assert_eq!(outset(&square(), 5.0, 0.01).len(), 1 + 4 * chords as usize);
+        // A tolerance wide enough puts one point at each corner.
+        assert_eq!(outset(&square(), 3.0, 100.0).len(), 5);
     }
 
     #[test]
