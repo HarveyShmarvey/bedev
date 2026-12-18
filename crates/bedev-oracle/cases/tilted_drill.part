@@ -1,0 +1,30 @@
+# tilted_drill: the bevel of tilted_face, and a hole 4 across and 6 deep
+# drilled square to it in the middle of its width. The drill stands along
+# the bevel's normal and so leans 30 degrees, as the end mill does.
+#
+# The hole does not go through, so its walls say the cone the drill's
+# point leaves under them.
+units mm
+machine "tilting_mill.machine"
+
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+tool T2 Drill(dia=4.0, point=118, flute_len=22)
+
+setup Top(offset=G54, sits=100 170 -220)
+
+frame Bevel(origin=0 0 -3.4641016151, normal=0 -1 1.7320508076, u=1 0 0)
+curve Edge Loop(frame=Bevel
+    0 0
+    60 0
+    60 6.9282032303
+    0 6.9282032303
+)
+surface Chamfer Region(loop=Edge)
+curve Hole Circle(frame=Bevel, centre=30 3.4641016151, dia=4)
+surface Bore Extrude(loop=Hole, low=-6, high=0, side=inside, point=118)
+
+run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Drill(setup=Top, tool=T2, holes=Hole, depth=6, peck=2, back=0.5,
+          feed=120, lift=5, spindle=4000, coolant=on)

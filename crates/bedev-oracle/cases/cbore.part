@@ -1,0 +1,24 @@
+# cbore: a 6 mm drill opens two holes 15 deep in a block 20 thick. The old
+# project then seats a counterbore on each with a 16 mm end mill brought
+# straight down, which is left out: nothing here plans that.
+#
+# The old project takes the drill's tip to 15. Here 15 is how deep the
+# hole is at its full diameter, and the point goes its own length deeper.
+# Neither hole goes through, so the walls of each say the cone the point
+# leaves under them.
+units mm
+machine "mill.machine"
+
+stock Box(w=120, l=80, h=20, x=0, y=0, z=0)
+tool T7 Drill(dia=6.0, point=118, flute_len=28)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Hole1 Circle(frame=Deck, centre=30 40, dia=6)
+curve Hole2 Circle(frame=Deck, centre=60 40, dia=6)
+surface Bore1 Extrude(loop=Hole1, low=-15, high=0, side=inside, point=118)
+surface Bore2 Extrude(loop=Hole2, low=-15, high=0, side=inside, point=118)
+
+run Drill(setup=Top, tool=T7, holes=Hole1 Hole2, depth=15, feed=300,
+          lift=5, spindle=3000, coolant=on)

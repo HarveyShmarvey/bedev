@@ -89,10 +89,11 @@ pub fn unplanned(project: &Project) -> Vec<Entry> {
                 .then(|| project.runs.get(placed.index))
                 .flatten();
             let label = match run {
-                Some(run) => project
-                    .surfaces
-                    .get(run.cut.surface())
-                    .map(|surface| format!("{} {}", run.cut.word(), surface.name)),
+                Some(run) => Some(format!(
+                    "{} {}",
+                    run.cut.word(),
+                    project.cut_names(&run.cut)
+                )),
                 None => placed.name.clone(),
             };
             Entry {

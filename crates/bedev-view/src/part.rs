@@ -247,7 +247,7 @@ impl Part {
         }];
         let mut before = blank;
         for (index, (run, planned)) in project.runs.iter().zip(planned).enumerate() {
-            let (word, surface_at) = (run.cut.word(), run.cut.surface());
+            let (word, cuts) = (run.cut.word(), project.cut_names(&run.cut));
             let first = shapes.len();
             let kept = prior.filter(|p| index < p.kept_runs);
             let reused = kept.and_then(|p| p.part.shapes.0.get(first..first + 3));
@@ -263,7 +263,7 @@ impl Part {
             let was = kept.and_then(|p| p.part.stages.get(index + 1)?.played.clone());
             let tool = &project.tools[run.tool].tool;
             stages.push(Stage {
-                label: format!("{word} {}", project.surfaces[surface_at].name),
+                label: format!("{word} {cuts}"),
                 drawn: vec![
                     (first, Paint::Stock),
                     (first + 1, Paint::Cuts),
