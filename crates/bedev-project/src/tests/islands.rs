@@ -33,7 +33,7 @@ curve Pin Loop(frame=Base
 )
 surface Floor Region(loop=Rim, less=Post Pin)
 run Pocket(setup=Top, tool=T1, floor=Floor, stepover=2.0, direction=climb,
-    chord=0.01, stepdown=20, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+    entry=plunge, chord=0.01, stepdown=20, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
 "
     )
 }

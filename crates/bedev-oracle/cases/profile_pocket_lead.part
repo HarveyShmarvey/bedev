@@ -1,0 +1,23 @@
+# profile_pocket_lead: profile_pocket's pass, led in and out. The tool
+# comes down 10 from the pass's start, in the window and away from its
+# walls, feeds in to the start, and leaves the same way, as the old
+# program does. It is compared with profile_pocket's old program.
+units mm
+machine "mill.machine"
+
+stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck
+    20 20
+    80 20
+    80 80
+    20 80
+)
+surface Window Extrude(loop=Rim, low=-2, high=0, side=inside)
+
+run Side(setup=Top, tool=T5, walls=Window, direction=climb, stepdown=2,
+         lead=10, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

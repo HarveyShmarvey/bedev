@@ -39,7 +39,7 @@ const SKIM: &str = "run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown
 ";
 
 const CLEAR: &str =
-    "run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, stepdown=5,\r
+    "run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=plunge, stepdown=5,\r
            feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
 

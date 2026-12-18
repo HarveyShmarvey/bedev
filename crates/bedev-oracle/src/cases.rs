@@ -15,8 +15,15 @@
 //! over its floor and round its walls, for which the clearing leaves
 //! nothing standing. `profile_pocket_rough` holds the pass that leaves
 //! stock on the walls and not the one that leaves the tool's radius to
-//! the control. `step` holds its shoulder as a pocket walled on every
-//! side.
+//! the control. `step` holds its shoulder as a pocket, three of whose
+//! edges are found open.
+//!
+//! Some cases are a project's case cut another way, each named after it:
+//! `profile_pocket_lead`, `profile_pocket_rough_lead` and
+//! `profile_boss_lead` lead their pass in and out, and
+//! `pocket_levels_ramp` and `pocket_levels_helix` bring the tool down by
+//! a ramp and by a helix. [`against`] says which project's old program
+//! each is compared with.
 //!
 //! `pocket_post` holds its post as an island of the pocket's floor: a loop
 //! of straight sides round the old project's circle.
@@ -107,6 +114,25 @@ impl Case {
 /// The names of the cases that are no project of the previous engine's.
 pub const OWN: [&str; 1] = ["tilted_face"];
 
+/// The cases that are a project's case cut another way, each with the
+/// project whose old program it is compared with.
+pub const OTHER_WAYS: [(&str, &str); 5] = [
+    ("pocket_levels_helix", "pocket_levels"),
+    ("pocket_levels_ramp", "pocket_levels"),
+    ("profile_boss_lead", "profile_boss"),
+    ("profile_pocket_lead", "profile_pocket"),
+    ("profile_pocket_rough_lead", "profile_pocket_rough"),
+];
+
+/// The project whose old program a case is compared with, when that is
+/// not the project of the case's own name.
+pub fn against(name: &str) -> Option<&'static str> {
+    OTHER_WAYS
+        .iter()
+        .find(|(case, _)| *case == name)
+        .map(|(_, project)| *project)
+}
+
 /// The new pipeline's case for a project, by its name. `None` for a
 /// project there is no case for.
 pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
@@ -115,8 +141,11 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
         "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
+        "pocket_levels_helix" => (include_str!("../cases/pocket_levels_helix.part"), machine()),
+        "pocket_levels_ramp" => (include_str!("../cases/pocket_levels_ramp.part"), machine()),
         "pocket_post" => (include_str!("../cases/pocket_post.part"), machine()),
         "profile_boss" => (include_str!("../cases/profile_boss.part"), machine()),
+        "profile_boss_lead" => (include_str!("../cases/profile_boss_lead.part"), machine()),
         "profile_pocket" => (include_str!("../cases/profile_pocket.part"), machine()),
         "profile_pocket_arc" => (include_str!("../cases/profile_pocket_arc.part"), machine()),
         "profile_pocket_clear" => (
@@ -127,8 +156,13 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             include_str!("../cases/profile_pocket_clear_rough.part"),
             machine(),
         ),
+        "profile_pocket_lead" => (include_str!("../cases/profile_pocket_lead.part"), machine()),
         "profile_pocket_rough" => (
             include_str!("../cases/profile_pocket_rough.part"),
+            machine(),
+        ),
+        "profile_pocket_rough_lead" => (
+            include_str!("../cases/profile_pocket_rough_lead.part"),
             machine(),
         ),
         "step" => (include_str!("../cases/step.part"), machine()),
@@ -145,20 +179,66 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 12] = [
+    const FROM_OLD: [&str; 17] = [
         "chamfer_profile",
         "floor_derive",
         "floor_work_offset",
         "pocket_levels",
+        "pocket_levels_helix",
+        "pocket_levels_ramp",
         "pocket_post",
         "profile_boss",
+        "profile_boss_lead",
         "profile_pocket",
         "profile_pocket_arc",
         "profile_pocket_clear",
         "profile_pocket_clear_rough",
+        "profile_pocket_lead",
         "profile_pocket_rough",
+        "profile_pocket_rough_lead",
         "step",
     ];
+
+    #[test]
+    fn a_case_cut_another_way_is_compared_with_a_project_that_has_a_case() {
+        for (name, project) in OTHER_WAYS {
+            assert_eq!(against(name), Some(project));
+            assert!(FROM_OLD.contains(&name) && FROM_OLD.contains(&project));
+            assert_eq!(against(project), None);
+        }
+    }
+
+    #[test]
+    fn the_step_is_entered_from_the_air_and_never_comes_down_into_material() {
+        let case = case("step").expect("a case").expect("plans");
+        let path = case.paths().next().expect("one path");
+        // Every move down is over the air beyond the block, which is 100
+        // by 80, with all of a tool of 10 clear of it.
+        let mut downs = 0;
+        for pair in path.steps.windows(2) {
+            let (from, to) = (pair[0].pose.tip, pair[1].pose.tip);
+            if to.z < from.z - 1e-9 {
+                let clear = to.x >= 105.0 - 1e-6 || to.y <= -5.0 + 1e-6 || to.y >= 85.0 - 1e-6;
+                assert!(clear, "down at ({}, {})", to.x, to.y);
+                downs += 1;
+            }
+        }
+        assert_eq!(downs, 1);
+        // The loops reach a radius past the block on its three open
+        // sides and stay a radius off the wall at 60.
+        let reach = |of: fn(P3) -> f64, most: bool| {
+            let all = path.steps.iter().map(|s| of(s.pose.tip));
+            if most {
+                all.fold(f64::NEG_INFINITY, f64::max)
+            } else {
+                all.fold(f64::INFINITY, f64::min)
+            }
+        };
+        assert!((reach(|p| p.x, false) - 65.0).abs() < 1e-9);
+        assert!((reach(|p| p.x, true) - 105.0).abs() < 1e-6);
+        assert!((reach(|p| p.y, false) + 5.0).abs() < 1e-6);
+        assert!((reach(|p| p.y, true) - 85.0).abs() < 1e-6);
+    }
 
     #[test]
     fn every_case_plans_a_path() {

@@ -87,5 +87,5 @@ curve Post Loop(frame=Deep
 surface Floor Region(loop=Rim, less=Post)
 
 run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
-           chord=0.001, direction=climb, feed=800, plunge=300, lift=5,
-           spindle=3000, coolant=on)
+           chord=0.001, direction=climb, entry=plunge, feed=800,
+           plunge=300, lift=5, spindle=3000, coolant=on)

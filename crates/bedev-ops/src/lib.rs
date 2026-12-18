@@ -19,9 +19,11 @@
 //! Every level is the whole pattern again, and between levels the tool
 //! lifts to its travel height and comes down, as it does between passes.
 
+mod entry;
 mod face;
 #[cfg(test)]
 mod islands;
+mod open;
 mod outline;
 mod pocket;
 mod side;
@@ -34,9 +36,10 @@ use bedev_stock::Stock;
 use bedev_surface::{Extrude, Region};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 
+pub use entry::Entry;
 pub use face::face;
-pub use pocket::{pocket, pocket_round};
-pub use side::side;
+pub use pocket::{pocket, pocket_entered, pocket_round};
+pub use side::{side, side_led};
 
 /// Lengths nearer than this are the same length.
 const EPS: f64 = 1e-9;
@@ -109,7 +112,7 @@ pub enum OpsError {
     /// The stock to leave is not a length, or is less than nothing.
     Leave,
     /// The chord tolerance is not a positive length, or the path goes
-    /// round a corner and none was stated.
+    /// round a corner or down a helix and none was stated.
     Chord,
     /// The outline crosses or touches itself.
     Crosses,
@@ -122,6 +125,23 @@ pub enum OpsError {
     TooDeep { level: f64, cuts: f64 },
     /// The tool does not fit inside the outline.
     NoRoom,
+    /// The angle a tool comes down at is not between nothing and a right
+    /// angle.
+    Ramp,
+    /// The loop a tool would ramp down along is shorter round than the
+    /// tool is wide.
+    NoRamp,
+    /// The diameter of the helix a tool comes down is not a positive
+    /// length.
+    Helix,
+    /// The helix a tool would come down does not fit between the walls
+    /// where it must.
+    NoHelix,
+    /// The lead is not a positive length.
+    Lead,
+    /// The tool cannot stand a lead off the pass's start, or go from
+    /// there to the start, without cutting the walls.
+    NoLead,
 }
 
 impl fmt::Display for OpsError {
@@ -144,7 +164,7 @@ impl fmt::Display for OpsError {
             ),
             OpsError::Chord => write!(
                 f,
-                "a path that goes round a corner needs a chord tolerance, a positive length"
+                "a path that goes round a corner or down a helix needs a chord tolerance, a positive length"
             ),
             OpsError::Crosses => write!(f, "the outline crosses or touches itself"),
             OpsError::Parted => write!(
@@ -157,6 +177,24 @@ impl fmt::Display for OpsError {
                 "one level of the path is {level:.3} mm deep and the tool cuts {cuts:.3} mm deep"
             ),
             OpsError::NoRoom => write!(f, "the tool does not fit inside the outline"),
+            OpsError::Ramp => write!(
+                f,
+                "the angle the tool comes down at must be more than nothing and less than 90 degrees"
+            ),
+            OpsError::NoRamp => write!(
+                f,
+                "a loop the tool must ramp down along is shorter round than the tool is wide"
+            ),
+            OpsError::Helix => write!(f, "the helix's diameter must be a positive length"),
+            OpsError::NoHelix => write!(
+                f,
+                "the helix does not fit between the walls where the tool must come down"
+            ),
+            OpsError::Lead => write!(f, "the lead must be a positive length"),
+            OpsError::NoLead => write!(
+                f,
+                "the tool cannot come in from a lead off the pass's start without cutting the walls"
+            ),
         }
     }
 }
@@ -424,6 +462,32 @@ pub(crate) mod tests {
         bedev_verify::check(part, stock, &Silhouette::of(tool), path, 0.01)
             .expect("checked")
             .findings
+    }
+
+    /// What checking a path finds when each of its cuts that goes down
+    /// steeper than `angle`, in degrees from the plane square to `axis`,
+    /// is held to what a reposition is held to: that it meets no
+    /// material, as the stock is when the step begins.
+    pub(crate) fn steep_in_material(
+        part: &dyn bedev_verify::Target,
+        tool: &Tool,
+        stock: &Stock,
+        path: &bedev_path::Path,
+        angle: f64,
+        axis: V3,
+    ) -> Vec<bedev_verify::Finding> {
+        use bedev_math::Portable;
+        let slope = angle.to_radians().ptan();
+        let mut held = path.clone();
+        for i in 1..path.steps.len() {
+            let moved = path.steps[i].pose.tip - path.steps[i - 1].pose.tip;
+            let down = -moved.dot(axis);
+            let across = (moved + axis * down).length();
+            if down > 1e-9 && down > across * slope * (1.0 + 1e-9) + 1e-9 {
+                held.steps[i].motion = Motion::Reposition;
+            }
+        }
+        findings(part, tool, stock, &held)
     }
 
     /// A path's levels, each as a path of its own with the height it

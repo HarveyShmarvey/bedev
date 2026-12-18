@@ -20,4 +20,4 @@ surface Floor Region(loop=Rim)
 
 run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
            leave=0.5, direction=climb, feed=800, plunge=300, lift=5,
-           spindle=3000, coolant=on)
+           spindle=3000, coolant=on, entry=plunge)

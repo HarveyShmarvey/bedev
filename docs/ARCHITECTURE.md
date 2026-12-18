@@ -252,7 +252,8 @@ owner's to give.
 | Region | The flat surface inside a loop, less its islands. |
 | Island | A loop drawn inside a region's loop and left out of the region. What stands there is kept, and its sides are walls. |
 | Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. |
-| Floor | A region whose edges are walls: what a pocket is cut down to. |
+| Floor | A region whose edges are walls or open: what a pocket is cut down to. |
+| Open edge | An edge of a floor with no stock beyond it, anywhere along it, when the run starts. The tool crosses it, and comes in over it from the air. The stock says which edges are open, not the text. |
 | Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. An extrude is walls and nothing else. |
 | Finished part | The blank less everything on the tool's side of every surface. Paths are checked against it. |
 
@@ -268,12 +269,16 @@ owner's to give.
 | Reposition | A move that does not cut. |
 | Contact | Which part of the tool meets the surface: tip, face or flank. |
 | Pass | One stretch of a path that cuts without lifting. |
-| Face, Pocket, Side | The kinds of run: a region cut down to past its open edges, a region cleared between its walls, and walls cut with the tool's flank in a pass round them at each level. |
+| Face, Pocket, Side | The kinds of run: a region cut down to past its edges, a region cleared between its walls and out to its open edges, and walls cut with the tool's flank in a pass round them at each level. |
 | Stepover | The most that neighbouring passes may lie apart. |
 | Stepdown | The most a run takes along the tool axis in one level. |
 | Level | One height a run cuts at, and all it cuts there. What stands is cut in levels from the top down, evenly deep, the last at the surface or the stock to leave short of it. |
 | Chord | A straight move that stands for part of an arc. A run that goes round corners states how far its chords may lie from the arc. |
-| Plunge | The feed coming down along the tool axis. |
+| Plunge | The feed coming down along the tool axis; and the entry that comes straight down. |
+| Entry | How a pocket's tool comes down into material at each level: a plunge, a ramp or a helix. In air it comes straight down whatever the entry. |
+| Ramp | An entry that goes down along the loop about to be cut, in whole laps; and the steepest an entry may go, in degrees from the surface's plane. |
+| Helix | An entry that goes down a circle beside a loop's start, in whole laps; and that circle's diameter. |
+| Lead | A straight cut that brings the tool to a pass's start from off the walls, and takes it away again; and its length. |
 | Lift | How far above the stock's top, along the tool axis, the tool travels between cuts. |
 | Climb, conventional | Which way the cutting edge meets the material: entering at full chip and leaving at none, or the reverse. |
 | Stock to leave | Material deliberately left on a surface for a later path: how far short of the surface a run stops. |

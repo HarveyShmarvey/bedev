@@ -14,7 +14,7 @@ const SAME: f64 = 1e-9;
 const LINK: f64 = 1e-7;
 
 /// The part of an outline on the side of a line where `p . n >= d`.
-fn keep(outline: &[[f64; 2]], n: [f64; 2], d: f64) -> Vec<[f64; 2]> {
+pub(crate) fn keep(outline: &[[f64; 2]], n: [f64; 2], d: f64) -> Vec<[f64; 2]> {
     let side = |p: [f64; 2]| p[0] * n[0] + p[1] * n[1] - d;
     let mut out = Vec::with_capacity(outline.len() + 1);
     for i in 0..outline.len() {
@@ -32,7 +32,7 @@ fn keep(outline: &[[f64; 2]], n: [f64; 2], d: f64) -> Vec<[f64; 2]> {
 }
 
 /// An outline without the points that repeat their neighbour.
-fn tidy(mut outline: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+pub(crate) fn tidy(mut outline: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     let near =
         |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() <= SAME && (a[1] - b[1]).abs() <= SAME;
     outline.dedup_by(|b, a| near(*a, *b));

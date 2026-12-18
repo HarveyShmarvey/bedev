@@ -192,7 +192,8 @@ curve Edge Loop(frame=Skim
 )
 surface Deck Region(loop=Edge)
 run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, direction=climb,
-           stepdown=3, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+           stepdown=3, entry=plunge, feed=800, plunge=300, lift=5, spindle=3000,
+           coolant=on)
 run Face(setup=Top, tool=T2, on=Deck, stepover=8.0, stepdown=1,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";

@@ -4,7 +4,7 @@ mod islands;
 use super::*;
 use bedev_machine::{Carried, Joint, Words};
 use bedev_math::V3;
-use bedev_ops::OpsError;
+use bedev_ops::{Entry, OpsError};
 use bedev_surface::ToolSide;
 use bedev_tool::Kind;
 use bedev_verify::Finding;
@@ -28,7 +28,7 @@ curve Rim Loop(frame=Deep
 )
 surface Floor Region(loop=Rim)
 
-run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb, entry=plunge,
            stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)
 ";
 
@@ -109,7 +109,8 @@ fn a_project_is_read_into_what_it_says() {
                 floor: 0,
                 stepover: 4.0,
                 direction: Direction::Climb,
-                chord: None
+                chord: None,
+                entry: Entry::Plunge,
             },
             how: Pass {
                 feed: 800.0,
@@ -130,7 +131,7 @@ fn a_frame_that_leans_is_square_and_of_unit_length() {
         .replace("normal=0 0 2, u=3 0 0", "normal=0 -1 1.7320508076, u=1 0 0")
         .replace("run Pocket", "run Face")
         .replace("floor=Floor", "on=Floor")
-        .replace(" direction=climb,", "");
+        .replace(" direction=climb, entry=plunge,", "");
     let project = Project::read(&text).expect("read");
     let axis = project.surfaces[0].axis();
     assert!((axis - V3::new(0.0, -0.5, 3.0_f64.sqrt() / 2.0)).length() < 1e-9);
@@ -447,7 +448,7 @@ curve Rim Loop(frame=Deep, 20 20, 80 20   # two on a line
     # a comment between rows
     20 80)
 surface Floor Region(loop=Rim)
-  run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb,
+  run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, direction=climb, entry=plunge,
            stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)   # the last";
 
 /// Every case's text, each also with the other line end, and the texts
@@ -564,6 +565,7 @@ fn a_statement_says_its_kind_its_fields_and_its_rows_as_they_are_written() {
                     ("floor", "Floor"),
                     ("stepover", "4.0"),
                     ("direction", "climb"),
+                    ("entry", "plunge"),
                     ("stepdown", "5"),
                     ("feed", "800"),
                     ("plunge", "300"),
@@ -917,7 +919,7 @@ curve Rim Loop(frame=Deep
 surface Floor Region(loop=Rough)
 surface Wall Extrude(loop=Rim, low=0, high=5, side=inside)
 
-run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, direction=climb,
+run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, direction=climb, entry=plunge,
            stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 run Side(setup=Top, tool=T1, walls=Wall, direction=conventional,
          stepdown=5, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
@@ -988,7 +990,8 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
             cut: Cut::Side {
                 walls: 1,
                 direction: Direction::Conventional,
-                chord: None
+                chord: None,
+                lead: None,
             },
             how: Pass {
                 feed: 600.0,
@@ -1020,7 +1023,8 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
         Cut::Side {
             walls: 0,
             direction: Direction::Climb,
-            chord: Some(0.01)
+            chord: Some(0.01),
+            lead: None,
         }
     );
 }
@@ -1218,6 +1222,7 @@ fn a_run_pointed_at_a_surface_it_does_not_cut_is_not_planned() {
         walls: 0,
         direction: Direction::Climb,
         chord: None,
+        lead: None,
     };
     assert_eq!(
         project.plan().err(),
@@ -1405,7 +1410,8 @@ fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_
             floor: 0,
             stepover: 4.0,
             direction: Direction::Climb,
-            chord: Some(0.01)
+            chord: Some(0.01),
+            entry: Entry::Plunge,
         }
     );
     let planned = project.plan().expect("planned");
@@ -1442,7 +1448,8 @@ fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_
         Cut::Side {
             walls: 1,
             direction: Direction::Conventional,
-            chord: Some(0.01)
+            chord: Some(0.01),
+            lead: None,
         }
     );
     assert_eq!(
@@ -1451,7 +1458,7 @@ fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_
             fault: Fault::NoCorner
         }
         .to_string(),
-        "line 28: `chord` is given, and a tool inside an outline that never turns inward goes round no corner"
+        "line 28: `chord` is given, and nothing in the path is an arc: the tool is inside an outline that never turns inward, and comes down no helix"
     );
 }
 
@@ -1528,7 +1535,7 @@ fn pair(frame: &str, kind: &str) -> String {
         ),
         "Pocket" => (
             "Region(loop=Rim)",
-            "run Pocket(setup=Top, tool=T1, floor=Cut, stepover=4.0, direction=climb,",
+            "run Pocket(setup=Top, tool=T1, floor=Cut, stepover=4.0, direction=climb, entry=plunge,",
         ),
         "Inside" => (
             "Extrude(loop=Rim, low=0, high=12, side=inside)",
@@ -1737,4 +1744,218 @@ fn a_stepdown_set_anew_changes_only_its_own_bytes_and_the_runs_from_that_one_on(
         assert_eq!(moved.runs[1].how, project.runs[0].how);
         assert_eq!(kept_runs(&project, &moved), 0);
     }
+}
+
+#[test]
+fn how_a_pocket_is_entered_is_read_with_the_fields_that_entry_has_and_no_others() {
+    let entered = |to: &str| {
+        Project::read(&POCKET.replace("entry=plunge", to))
+            .map(|project| match project.runs[0].cut {
+                Cut::Pocket { entry, chord, .. } => (entry, chord),
+                other => panic!("{other:?}"),
+            })
+            .map_err(|e| (e.line, e.fault))
+    };
+    assert_eq!(entered("entry=plunge"), Ok((Entry::Plunge, None)));
+    assert_eq!(
+        entered("entry=ramp, ramp=3"),
+        Ok((Entry::Ramp { angle: 3.0 }, None))
+    );
+    let helix = Entry::Helix {
+        angle: 2.5,
+        diameter: 8.0,
+    };
+    assert_eq!(
+        entered("entry=helix, ramp=2.5, helix=8, chord=0.01"),
+        Ok((helix, Some(0.01)))
+    );
+    // Nothing has a default, and an entry is one of three words.
+    assert_eq!(
+        Project::read(&POCKET.replace(" entry=plunge,", ""))
+            .err()
+            .map(|e| (e.line, e.fault)),
+        Some((19, Fault::Missing("entry")))
+    );
+    assert_eq!(entered("entry=spiral"), Err((19, Fault::Value("entry"))));
+    // Each entry has its own fields.
+    assert_eq!(entered("entry=ramp"), Err((19, Fault::Missing("ramp"))));
+    assert_eq!(
+        entered("entry=helix, helix=8, chord=0.01"),
+        Err((19, Fault::Missing("ramp")))
+    );
+    assert_eq!(
+        entered("entry=helix, ramp=3, chord=0.01"),
+        Err((19, Fault::Missing("helix")))
+    );
+    assert_eq!(
+        entered("entry=ramp, ramp=steep"),
+        Err((19, Fault::Value("ramp")))
+    );
+    // And no other entry's.
+    let not_with = |field, entry| Fault::NotWith { field, entry };
+    assert_eq!(
+        entered("entry=plunge, ramp=3"),
+        Err((19, not_with("ramp", "plunge")))
+    );
+    assert_eq!(
+        entered("entry=plunge, helix=8"),
+        Err((19, not_with("helix", "plunge")))
+    );
+    assert_eq!(
+        entered("entry=ramp, ramp=3, helix=8"),
+        Err((19, not_with("helix", "ramp")))
+    );
+    assert_eq!(
+        Project::read(&POCKET.replace("entry=plunge", "entry=plunge, ramp=3"))
+            .expect_err("refused")
+            .to_string(),
+        "line 19: `ramp` is given, and a tool that comes down by `plunge` has none"
+    );
+    // A helix is written as chords, so it needs the tolerance that a
+    // floor whose outline never turns inward otherwise has no use for.
+    assert_eq!(
+        entered("entry=helix, ramp=3, helix=8"),
+        Err((19, Fault::Missing("chord")))
+    );
+    assert_eq!(
+        entered("entry=ramp, ramp=3, chord=0.01"),
+        Err((19, Fault::NoCorner))
+    );
+    // A run that is no pocket has no entry.
+    let faced = faced().replace("stepdown=2,", "stepdown=2, entry=plunge,");
+    assert_eq!(
+        Project::read(&faced).err().map(|e| (e.line, e.fault)),
+        Some((27, Fault::Field("entry".to_string())))
+    );
+    let walled = standing(FLAT, "inside").replace("stepdown=20,", "stepdown=20, entry=plunge,");
+    assert_eq!(
+        Project::read(&walled).err().map(|e| (e.line, e.fault)),
+        Some((15, Fault::Field("entry".to_string())))
+    );
+}
+
+#[test]
+fn a_ramp_and_a_helix_are_planned_from_the_text_and_one_that_does_not_fit_is_refused() {
+    let planned = |to: &str| {
+        let project = Project::read(&POCKET.replace("entry=plunge", to)).expect("read");
+        project.plan().map(|planned| {
+            let found = project.check(&planned, 0.01).expect("checked");
+            assert_eq!(found, vec![vec![]], "{to}");
+            planned[0].path.clone()
+        })
+    };
+    let plunged = planned("entry=plunge").expect("planned");
+    // Every cut of a plunge that goes down goes straight down.
+    let down = |path: &Path| -> Vec<(f64, f64)> {
+        path.steps
+            .windows(2)
+            .map(|w| w[1].pose.tip - w[0].pose.tip)
+            .filter(|moved| moved.z < -1e-9)
+            .map(|moved| (-moved.z, (moved.x * moved.x + moved.y * moved.y).sqrt()))
+            .collect()
+    };
+    assert!(down(&plunged).iter().all(|&(_, across)| across < 1e-9));
+    // A ramp or a helix of 3 degrees goes down 5 over 95.4 or more, and
+    // straight down only as far as the block's top.
+    for to in [
+        "entry=ramp, ramp=3",
+        "entry=helix, ramp=3, helix=8, chord=0.01",
+    ] {
+        let path = planned(to).expect("planned");
+        let (mut sloped, mut across) = (0.0, 0.0);
+        for (fell, went) in down(&path) {
+            if went < 1e-9 {
+                continue;
+            }
+            assert!(fell / went <= 3.0_f64.to_radians().tan() + 1e-9, "{to}");
+            sloped += fell;
+            across += went;
+        }
+        assert!(
+            (sloped - 5.0).abs() < 1e-9 && across >= 95.4,
+            "{to}: {across}"
+        );
+        assert!(path.steps.iter().all(|s| s.pose.tip.z >= -5.0 - 1e-9));
+    }
+    for (to, why) in [
+        ("entry=ramp, ramp=90", OpsError::Ramp),
+        ("entry=helix, ramp=3, helix=0, chord=0.01", OpsError::Helix),
+        (
+            "entry=helix, ramp=3, helix=51, chord=0.01",
+            OpsError::NoHelix,
+        ),
+    ] {
+        let refused = planned(to).expect_err("refused");
+        assert_eq!((refused.line, refused.why), (19, Why::Plan(why)), "{to}");
+    }
+}
+
+#[test]
+fn a_lead_is_read_on_a_pass_and_nowhere_else_and_the_pass_is_led_in_and_out() {
+    let text = standing(FLAT, "inside");
+    let led = text.replace("stepdown=20,", "stepdown=20, lead=4,");
+    let lead = |text: &str| match Project::read(text).expect("read").runs[0].cut {
+        Cut::Side { lead, .. } => lead,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(lead(&text), None);
+    assert_eq!(lead(&led), Some(4.0));
+    assert_eq!(
+        Project::read(&led.replace("lead=4", "lead=long"))
+            .err()
+            .map(|e| (e.line, e.fault)),
+        Some((15, Fault::Value("lead")))
+    );
+    assert_eq!(
+        Project::read(&POCKET.replace("entry=plunge", "entry=plunge, lead=4"))
+            .err()
+            .map(|e| (e.line, e.fault)),
+        Some((19, Fault::Field("lead".to_string())))
+    );
+    // The led pass is the plain one, come down onto 4 from its start
+    // and left the same way.
+    let path = |text: &str| {
+        let project = Project::read(text).expect("read");
+        project.plan().expect("planned")[0].path.clone()
+    };
+    let (plain, with) = (path(&text), path(&led));
+    assert_eq!(with.steps.len(), plain.steps.len() + 2);
+    let (down, start) = (with.steps[1].pose.tip, with.steps[2].pose.tip);
+    assert_eq!(start, plain.steps[1].pose.tip);
+    assert!(((down - start).length() - 4.0).abs() < 1e-9);
+    assert_eq!(with.steps[with.steps.len() - 2].pose.tip, down);
+    // The loop is 30 by 16 and the tool 10 across: a lead of 9 from the
+    // corner the pass starts in would cut the far wall.
+    let far = Project::read(&led.replace("lead=4", "lead=9")).expect("read");
+    let refused = far.plan().expect_err("refused");
+    assert_eq!(
+        (refused.line, refused.why.clone()),
+        (14, Why::Plan(OpsError::NoLead))
+    );
+    assert_eq!(
+        refused.to_string(),
+        "line 14: the tool cannot come in from a lead off the pass's start without cutting the walls"
+    );
+}
+
+#[test]
+fn a_run_whose_entry_or_lead_changes_is_not_kept() {
+    let old = Project::read(POCKET).expect("read");
+    let ramped =
+        Project::read(&POCKET.replace("entry=plunge", "entry=ramp, ramp=3")).expect("read");
+    let steeper =
+        Project::read(&POCKET.replace("entry=plunge", "entry=ramp, ramp=4")).expect("read");
+    assert_eq!(kept_runs(&old, &old), 1);
+    assert_eq!(kept_runs(&old, &ramped), 0);
+    assert_eq!(kept_runs(&ramped, &steeper), 0);
+    assert_eq!(kept_runs(&ramped, &ramped), 1);
+    let text = standing(FLAT, "inside");
+    let plain = Project::read(&text).expect("read");
+    let led = |lead: &str| {
+        let lead = format!("stepdown=20, lead={lead},");
+        Project::read(&text.replace("stepdown=20,", &lead)).expect("read")
+    };
+    assert_eq!(kept_runs(&plain, &led("4")), 0);
+    assert_eq!(kept_runs(&led("4"), &led("5")), 0);
+    assert_eq!(kept_runs(&led("4"), &led("4")), 1);
 }
