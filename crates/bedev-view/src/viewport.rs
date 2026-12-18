@@ -759,13 +759,23 @@ impl shader::Primitive for Frame {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let (Some(blocks), Some((_, group))) = (&self.blocks, kept.uniforms.get(self.drawn.len()))
+            if let (Some(blocks), Some((_, group))) =
+                (&self.blocks, kept.uniforms.get(self.drawn.len()))
             {
                 pass.set_pipeline(&kept.solid);
                 pass.set_bind_group(0, group, &[]);
                 for block in blocks.shown.iter() {
                     let held = uploaded.entries.get(blocks.first + *block as usize);
-                    let Some((_, Held { vertices, indices: Some(indices), count, .. })) = held else {
+                    let Some((
+                        _,
+                        Held {
+                            vertices,
+                            indices: Some(indices),
+                            count,
+                            ..
+                        },
+                    )) = held
+                    else {
                         continue;
                     };
                     pass.set_vertex_buffer(0, vertices.slice(..));

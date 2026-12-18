@@ -585,7 +585,9 @@ impl<Message> Showing<'_, Message> {
                 // and before the first rung, or while none is made, the
                 // stock the run began with.
                 Paint::Stock => {
-                    let rung = self.ladder.filter(|ladder| Arc::ptr_eq(&ladder.of, &head.of));
+                    let rung = self
+                        .ladder
+                        .filter(|ladder| Arc::ptr_eq(&ladder.of, &head.of));
                     let held = self.shapes.0.len().saturating_sub(self.part.shapes.0.len());
                     match rung.and_then(|ladder| ladder.shown(head.at, held)) {
                         Some(rung) => {
@@ -636,7 +638,10 @@ impl<Message> Showing<'_, Message> {
     /// before's.
     fn before(&self) -> Option<usize> {
         let before = self.part.stages.get(self.stage.checked_sub(1)?)?;
-        let stock = before.drawn.iter().find(|(_, paint)| *paint == Paint::Stock);
+        let stock = before
+            .drawn
+            .iter()
+            .find(|(_, paint)| *paint == Paint::Stock);
         stock.map(|(shape, _)| *shape)
     }
 
@@ -987,10 +992,18 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
             .map(|i| (i.statement, i.lines, i.faces))
             .collect();
         assert_eq!(drawn, [(4, 4, None), (5, 5, None), (6, 6, Some(7))]);
-        assert_eq!(part.shapes.0.len(), 8);
+        // After the drawing's stand the one tool's one part, a rod that is
+        // all flutes, and the segment.
+        assert_eq!(part.tools, [vec![(8, Paint::Tool(Of::Flutes))]]);
+        assert_eq!((part.segment, part.shapes.0.len()), (9, 10));
+        assert_eq!(part.stages[1].tool, part.tools[0]);
+        assert!(part.stages[0].played.is_none() && part.stages[0].tool.is_empty());
+        let played = part.stages[1].played.as_ref().expect("the run is played");
+        assert_eq!(played.path, planned[0].path);
+        assert!(part.hold >= part.drawing.reach && part.hold >= part.reach + 30.0);
         assert_eq!(part.drawing.lit[7], Some(2));
         assert!(part.drawing.reach >= part.reach);
-        for (at, shape) in part.shapes.0.iter().enumerate() {
+        for (at, shape) in part.shapes.0.iter().enumerate().take(8) {
             let corners = if shape.lines { 2 } else { 3 };
             assert_eq!(shape.indices.len() % corners, 0);
             assert!(shape
@@ -1040,6 +1053,21 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         // The run's path both cuts and repositions, and the cut stock has a
         // surface of its own.
         assert!(part.shapes.0.iter().all(|s| !s.indices.is_empty()));
+
+        // Read again unchanged, the run is played as it was and the
+        // tool's shapes are the ones they were.
+        let prior = Prior {
+            part: &part,
+            same_stock: true,
+            kept_runs: 1,
+        };
+        let name = "a.part".to_string();
+        let again = Part::update(name, TEXT, &project, &blank, &planned, &found, Some(prior));
+        let kept = again.stages[1].played.as_ref().expect("the run is played");
+        assert!(Arc::ptr_eq(kept, played));
+        for shape in [8, 9] {
+            assert!(Arc::ptr_eq(&again.shapes.0[shape], &part.shapes.0[shape]));
+        }
         assert_ne!(part.shapes.0[0], part.shapes.0[1]);
     }
 }

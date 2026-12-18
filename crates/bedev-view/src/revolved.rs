@@ -388,7 +388,11 @@ mod tests {
     #[test]
     fn the_tip_is_at_the_origin_and_the_tool_stands_up_its_own_axis() {
         for tool in tools() {
-            let corners: Vec<V> = triangles(&tool).into_iter().flatten().map(|c| c.0).collect();
+            let corners: Vec<V> = triangles(&tool)
+                .into_iter()
+                .flatten()
+                .map(|c| c.0)
+                .collect();
             let low = corners.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
             assert_eq!(low, 0.0);
             assert!(corners.contains(&[0.0; 3]));
@@ -422,7 +426,8 @@ mod tests {
             }
             // Nothing is stretched or turned inside out: the three
             // directions are square to each other and of length one.
-            let columns: [V; 3] = std::array::from_fn(|k| [placed[k][0], placed[k][1], placed[k][2]]);
+            let columns: [V; 3] =
+                std::array::from_fn(|k| [placed[k][0], placed[k][1], placed[k][2]]);
             for a in 0..3 {
                 for b in 0..3 {
                     let want = if a == b { 1.0 } else { 0.0 };

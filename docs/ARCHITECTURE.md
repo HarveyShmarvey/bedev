@@ -154,11 +154,41 @@ to one side: it may depend on any core crate and nothing depends on it.
   and the same eye the frame is drawn with, on the processor, where it is
   tested without a graphics card. A press that moves is a drag, which
   turns the eye.
+- **A tool stands on the path.** `revolved.rs` turns a tool's outline, as
+  `bedev_tool::Silhouette` gives it, about its axis into triangles: what
+  cuts, the neck and shank, and the holder, each a shape with a role of its
+  own. The shapes are made once in the tool's own frame, and a frame of the
+  3D view says where they stand: the tip at the pose's tip, along the
+  pose's axis, whichever way that points.
+- **A run is played.** `play.rs` holds the playhead: where along the path
+  of the stage's run the 3D view is looking, counted in steps, and whether
+  it is moving. Time passes at the run's feeds, and at one stated rate for
+  repositions, since neither a path nor a machine's file gives one. Between
+  two steps the tool is where `bedev_project::between` says. The playhead
+  is how the window is looked at: a run is first looked at from its end, a
+  project read again keeps the playhead on a path that is what it was, and
+  none of it is remembered. Under the 3D view stands what plays it, and
+  Space, Left, Right, Home and End do the same when the 3D view is the pane
+  last pressed.
+- **Playing changes what a frame says, not what the card holds.** A path's
+  moves are two shapes, and a frame says how many of each are done and
+  draws the rest faintly, through the stock; the move the tool is in is
+  one segment placed twice.
+- **The stock is shown part of the way through.** `ladder.rs` makes, off
+  the thread that draws and when a run is first played, the stock's
+  surface at up to 64 moments spread through the run's time, each cut from
+  the one before by `bedev_project::through`. A surface is kept in blocks,
+  and blocks the tool did not reach between two moments are one shape for
+  both. The 3D view shows the last of them at or before the playhead, and
+  the tool runs ahead of it until the next. They are handed to the
+  graphics card a few at a time, kept while the run is what it was, and
+  let go when a project read again has changed it.
 - **What flows in.** `Project::read`, `Project::statements`,
   `Project::plan`, `Project::plan_from`, `Project::check`,
   `Project::check_from`, `Project::report`, `Project::report_from`,
-  `Project::program`, `Project::program_lines` and
-  `bedev_project::machine`. The window calls nothing below `bedev-project` to
+  `Project::program`, `Project::program_lines`,
+  `bedev_project::machine`, `bedev_project::through` and
+  `bedev_project::between`. The window calls nothing below `bedev-project` to
   compute anything; it reads the types they return. Each of
   `Project::statements` says what its statement says, value by value, with
   the bytes of the text each value stands on, and `Project::statement`

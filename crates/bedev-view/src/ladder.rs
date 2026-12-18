@@ -107,7 +107,11 @@ pub fn make(
         for (block, pieces) in now {
             let same = |was: &Block| {
                 was.pieces.len() == pieces.len()
-                    && was.pieces.iter().zip(&pieces).all(|(a, b)| Arc::ptr_eq(a, b))
+                    && was
+                        .pieces
+                        .iter()
+                        .zip(&pieces)
+                        .all(|(a, b)| Arc::ptr_eq(a, b))
             };
             if !blocks.get(&block).is_some_and(same) {
                 rung.new.push(Arc::new(merged(&pieces)));
@@ -161,9 +165,8 @@ impl Maker {
         let stopped = stop.clone();
         let thread = thread::spawn(move || {
             for job in asked {
-                let wanted = || {
-                    !stopped.load(Ordering::Relaxed) && !job.dropped.load(Ordering::Relaxed)
-                };
+                let wanted =
+                    || !stopped.load(Ordering::Relaxed) && !job.dropped.load(Ordering::Relaxed);
                 if !wanted() {
                     continue;
                 }
@@ -346,7 +349,10 @@ mod tests {
     fn a_ladder_shows_the_last_rung_at_or_before_the_playhead_that_is_whole() {
         let run = run();
         let mut ladder = Ladder::of(run.clone());
-        assert_eq!((ladder.left, ladder.shown(3.0, 0)), (ladder.of.rungs(RUNGS).len(), None));
+        assert_eq!(
+            (ladder.left, ladder.shown(3.0, 0)),
+            (ladder.of.rungs(RUNGS).len(), None)
+        );
 
         ladder.take(&rung(&run, 1.0, &[10, 10], &[0, 1], 2));
         ladder.take(&rung(&run, 2.5, &[10], &[0, 2], 1));
@@ -459,7 +465,9 @@ run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, stepdown=5,
         let whole = planned[0].after.surface().tris.len();
         let triangles = |rung: &Standing| -> usize {
             let blocks = rung.blocks.iter();
-            blocks.map(|b| ladder.blocks[*b as usize].indices.len() / 3).sum()
+            blocks
+                .map(|b| ladder.blocks[*b as usize].indices.len() / 3)
+                .sum()
         };
         for pair in ladder.rungs.windows(2) {
             let shared = pair[1].blocks.iter().filter(|b| pair[0].blocks.contains(b));

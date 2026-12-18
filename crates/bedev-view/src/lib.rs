@@ -8,8 +8,6 @@ mod host;
 mod ladder;
 mod lines;
 mod look;
-#[cfg(test)]
-mod measure_tmp;
 mod outline;
 mod palette;
 mod panes;
@@ -272,7 +270,9 @@ impl Window {
     /// for.
     fn ladder(&self) -> Option<&Ladder> {
         let of = &self.head.as_ref()?.of;
-        self.ladders.iter().find(|ladder| Arc::ptr_eq(&ladder.of, of))
+        self.ladders
+            .iter()
+            .find(|ladder| Arc::ptr_eq(&ladder.of, of))
     }
 
     /// How many of the shown ladder's blocks are handed to the graphics
@@ -554,7 +554,10 @@ impl Window {
             Message::Play(act) => self.play(act),
             Message::Faster => self.speed = (self.speed + 1) % play::SPEEDS.len(),
             Message::Made(made) => {
-                if let Some(ladder) = self.ladders.iter_mut().find(|l| Arc::ptr_eq(&l.of, &made.of))
+                if let Some(ladder) = self
+                    .ladders
+                    .iter_mut()
+                    .find(|l| Arc::ptr_eq(&l.of, &made.of))
                 {
                     ladder.take(&made);
                 }
@@ -567,7 +570,6 @@ impl Window {
             Message::Frame(now) => {
                 let waited = now.duration_since(self.last).as_secs_f32() * 1000.0;
                 self.last = now;
-                if waited > 10.0 { eprintln!("TMP long {waited:.1} handed {} rungs {:?}", self.handed(), self.ladder().map(|l| (l.rungs.len(), l.blocks.len()))); }
                 self.played(f64::from(waited) / 1000.0);
                 self.counting.frames += 1;
                 self.counting.longest = self.counting.longest.max(waited);
@@ -754,10 +756,15 @@ impl Window {
         let head = self.head.as_ref()?;
         let palette = self.palette;
         let small = |word: &'static str, act: play::Act| {
-            button(text(word).size(STATUS).font(Font::MONOSPACE).wrapping(Wrapping::None))
-                .on_press(Message::Play(act))
-                .padding([2, 7])
-                .style(move |_, status| palette.small(true, status))
+            button(
+                text(word)
+                    .size(STATUS)
+                    .font(Font::MONOSPACE)
+                    .wrapping(Wrapping::None),
+            )
+            .on_press(Message::Play(act))
+            .padding([2, 7])
+            .style(move |_, status| palette.small(true, status))
         };
         let toggle = if head.playing { "pause" } else { "play" };
         let toggle = button(
@@ -1589,7 +1596,12 @@ mod tests {
     /// A rung of the ladder of the run a window's playhead is on, with
     /// one block of its own.
     fn rung(window: &Window, at: f64, block: u32, left: usize) -> Message {
-        let of = window.head.as_ref().expect("the stage is a run's").of.clone();
+        let of = window
+            .head
+            .as_ref()
+            .expect("the stage is a run's")
+            .of
+            .clone();
         Message::Made(Arc::new(ladder::Made {
             of,
             rung: Ok(ladder::Rung {
@@ -1680,7 +1692,9 @@ mod tests {
         assert!(window.ladders.is_empty() && window.shapes.is_none());
 
         window.update(Message::Play(play::Act::Seek(5.0)));
-        assert!(window.ladder().is_some_and(|ladder| ladder.rungs.is_empty()));
+        assert!(window
+            .ladder()
+            .is_some_and(|ladder| ladder.rungs.is_empty()));
         window.update(rung(&window, 1.0, 0, 3));
         window.update(rung(&window, 2.0, 1, 2));
         // Its blocks stand after the part's shapes once a frame has come.
@@ -1744,8 +1758,8 @@ mod tests {
         assert_eq!(head(&window), (3.0, false));
         assert!(window.ladders.is_empty() && window.shapes.is_none());
 
-        // With the run gone, the stage shown is the run before's, from
-        // where it was looked at... which is nowhere yet: its end.
+        // With the run gone, the stage shown is the run before's, looked
+        // at from its end.
         window.update(Message::Play(play::Act::Jump { end: false }));
         window.update(Message::Reloaded(playable("a.part", 1)));
         assert_eq!(window.stage, 1);
@@ -1756,11 +1770,13 @@ mod tests {
     fn the_keys_that_play_are_heard_when_the_3d_view_was_last_pressed() {
         use iced::keyboard::{key::Named, Key, Modifiers};
         let mut window = opened(Show::Part(playable("a.part", 2)));
-        let plays = |window: &Window, named: Named| {
-            match window.key(&Key::Named(named), Modifiers::empty(), false) {
-                Some(Message::Play(act)) => Some(act),
-                _ => None,
-            }
+        let plays = |window: &Window, named: Named| match window.key(
+            &Key::Named(named),
+            Modifiers::empty(),
+            false,
+        ) {
+            Some(Message::Play(act)) => Some(act),
+            _ => None,
         };
         let all = [
             (Named::Space, play::Act::Toggle),
