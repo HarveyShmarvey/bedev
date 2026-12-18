@@ -865,3 +865,31 @@ fn a_job_the_window_did_not_ask_for_is_nothing_to_it() {
     assert!(!bench.work());
     assert_eq!(bench.window.edits.said.as_deref(), Some("nothing to undo"));
 }
+
+#[test]
+fn something_is_typed_in_when_a_widget_has_the_keyboard() {
+    struct Entry(bool);
+    impl Focusable for Entry {
+        fn is_focused(&self) -> bool {
+            self.0
+        }
+        fn focus(&mut self) {
+            self.0 = true;
+        }
+        fn unfocus(&mut self) {
+            self.0 = false;
+        }
+    }
+    let asked = |entries: &mut [Entry]| {
+        let mut typing = Typing::default();
+        for entry in entries {
+            typing.focusable(None, Rectangle::default(), entry);
+        }
+        typing.any
+    };
+    assert!(!asked(&mut []));
+    assert!(!asked(&mut [Entry(false), Entry(false)]));
+    // Whichever has it, and whether it goes by a name or not.
+    assert!(asked(&mut [Entry(false), Entry(true)]));
+    assert!(asked(&mut [Entry(true), Entry(false)]));
+}

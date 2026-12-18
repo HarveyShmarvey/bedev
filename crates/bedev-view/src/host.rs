@@ -19,7 +19,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
-use crate::edit::Act;
+use crate::edit::{Act, Typing};
 use crate::file::{self, Dialogs};
 use crate::ladder::Maker;
 use crate::remembered::{Remembered, Saver};
@@ -257,6 +257,10 @@ impl Standing {
         for mut operation in operations {
             interface.operate(&self.renderer, operation.as_mut());
         }
+        // Whether something is typed in is asked before the widgets hear
+        // what happened, for a key goes to whatever had the keyboard.
+        let mut typing = Typing::default();
+        interface.operate(&self.renderer, &mut typing);
         let (state, statuses) = interface.update(
             &self.events,
             self.cursor,
@@ -267,7 +271,7 @@ impl Standing {
         // A key is the window's own to answer, after the widgets.
         for (event, status) in self.events.iter().zip(&statuses) {
             if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event {
-                let captured = *status == iced::event::Status::Captured;
+                let captured = typing.any || *status == iced::event::Status::Captured;
                 messages.extend(self.window.key(key, *modifiers, captured));
             }
         }

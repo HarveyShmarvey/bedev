@@ -391,6 +391,23 @@ fn focus(give: bool, focused: Arc<AtomicBool>) -> impl Operation {
     Focus { give, focused }
 }
 
+/// Asks the widgets whether one that is typed in has the keyboard.
+#[derive(Debug, Default)]
+pub struct Typing {
+    /// True once a widget that has the keyboard has been met.
+    pub any: bool,
+}
+
+impl Operation for Typing {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
+        self.any |= state.is_focused();
+    }
+}
+
 impl Window {
     /// The project's statements as the outline lists them: those of the
     /// text last read, whether or not it could be planned.
@@ -428,7 +445,8 @@ impl Window {
     }
 
     /// What a key pressed says to the window. `captured` is true when a
-    /// widget took the key for itself.
+    /// widget took the key for itself, or one that is typed in has the
+    /// keyboard: no key is the window's while something is typed.
     pub(crate) fn key(&self, key: &Key, modifiers: Modifiers, captured: bool) -> Option<Message> {
         let act = |act| Some(Message::Edit(act));
         if self.edits.editing.is_some() {
