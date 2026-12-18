@@ -1,0 +1,280 @@
+{
+  "faces": [
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F1",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0\n    0.0 0.0\n    0.0 40.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "outer profile under top cap F3: vertical wall loop F1 F2 F6 F4, top at z=20.0, base at z=0.0, material inside the loop"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F2",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0\n    0.0 0.0\n    0.0 40.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized outer profile F1_Profile (top cap F3)"
+    },
+    {
+      "checklist_row": "1.1",
+      "id": "F3",
+      "part": "feature F3_Top Plane(z=20.0)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "planar, normal +Z, topmost planar face"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F4",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0\n    0.0 0.0\n    0.0 40.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized outer profile F1_Profile (top cap F3)"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "plane_downward",
+      "id": "F5",
+      "reason": "downward-facing planar face -- unreachable from above (undercut relative to the tool axis)",
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F6",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0\n    0.0 0.0\n    0.0 40.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized outer profile F1_Profile (top cap F3)"
+    },
+    {
+      "checklist_row": "2.3",
+      "feature": "F7_Bore",
+      "id": "F7",
+      "part": "feature F7_Bore CylinderBore(dia=3.0, extent=6.0, x=50.0, y=8.0)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "cylindrical, axis +Z, full revolution, material outside (a bore), opens upward; flat floor F25 -- a milled bore"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F26_Pocket",
+      "id": "F8",
+      "part": "feature F26_Pocket ProfilePocket(z=20.0, extent=8.0\n    8.0 12.0\n    8.034 11.478\n    8.136 10.965\n    8.304 10.469\n    8.536 10.0\n    8.827 9.565\n    9.172 9.172\n    9.565 8.827\n    10.0 8.536\n    10.469 8.304\n    10.965 8.136\n    11.478 8.034\n    12.0 8.0\n    36.0 8.0\n    36.522 8.034\n    37.035 8.136\n    37.531 8.304\n    38.0 8.536\n    38.435 8.827\n    38.828 9.172\n    39.173 9.565\n    39.464 10.0\n    39.696 10.469\n    39.864 10.965\n    39.966 11.478\n    40.0 12.0\n    40.0 28.0\n    39.966 28.522\n    39.864 29.035\n    39.696 29.531\n    39.464 30.0\n    39.173 30.435\n    38.828 30.828\n    38.435 31.173\n    38.0 31.464\n    37.531 31.696\n    37.035 31.864\n    36.522 31.966\n    36.0 32.0\n    12.0 32.0\n    11.478 31.966\n    10.965 31.864\n    10.469 31.696\n    10.0 31.464\n    9.565 31.173\n    9.172 30.828\n    8.827 30.435\n    8.536 30.0\n    8.304 29.531\n    8.136 29.035\n    8.034 28.522\n    8.0 28.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F26_Pocket (floor F26)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F26_Pocket",
+      "id": "F9",
+      "part": "feature F26_Pocket ProfilePocket(z=20.0, extent=8.0\n    8.0 12.0\n    8.034 11.478\n    8.136 10.965\n    8.304 10.469\n    8.536 10.0\n    8.827 9.565\n    9.172 9.172\n    9.565 8.827\n    10.0 8.536\n    10.469 8.304\n    10.965 8.136\n    11.478 8.034\n    12.0 8.0\n    36.0 8.0\n    36.522 8.034\n    37.035 8.136\n    37.531 8.304\n    38.0 8.536\n    38.435 8.827\n    38.828 9.172\n    39.173 9.565\n    39.464 10.0\n    39.696 10.469\n    39.864 10.965\n    39.966 11.478\n    40.0 12.0\n    40.0 28.0\n    39.966 28.522\n    39.864 29.035\n    39.696 29.531\n    39.464 30.0\n    39.173 30.435\n    38.828 30.828\n    38.435 31.173\n    38.0 31.464\n    37.531 31.696\n    37.035 31.864\n    36.522 31.966\n    36.0 32.0\n    12.0 32.0\n    11.478 31.966\n    10.965 31.864\n    10.469 31.696\n    10.0 31.464\n    9.565 31.173\n    9.172 30.828\n    8.827 30.435\n    8.536 30.0\n    8.304 29.531\n    8.136 29.035\n    8.034 28.522\n    8.0 28.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F26_Pocket (floor F26)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F26_Pocket",
+      "id": "F10",
+      "part": "feature F26_Pocket ProfilePocket(z=20.0, extent=8.0\n    8.0 12.0\n    8.034 11.478\n    8.136 10.965\n    8.304 10.469\n    8.536 10.0\n    8.827 9.565\n    9.172 9.172\n    9.565 8.827\n    10.0 8.536\n    10.469 8.304\n    10.965 8.136\n    11.478 8.034\n    12.0 8.0\n    36.0 8.0\n    36.522 8.034\n    37.035 8.136\n    37.531 8.304\n    38.0 8.536\n    38.435 8.827\n    38.828 9.172\n    39.173 9.565\n    39.464 10.0\n    39.696 10.469\n    39.864 10.965\n    39.966 11.478\n    40.0 12.0\n    40.0 28.0\n    39.966 28.522\n    39.864 29.035\n    39.696 29.531\n    39.464 30.0\n    39.173 30.435\n    38.828 30.828\n    38.435 31.173\n    38.0 31.464\n    37.531 31.696\n    37.035 31.864\n    36.522 31.966\n    36.0 32.0\n    12.0 32.0\n    11.478 31.966\n    10.965 31.864\n    10.469 31.696\n    10.0 31.464\n    9.565 31.173\n    9.172 30.828\n    8.827 30.435\n    8.536 30.0\n    8.304 29.531\n    8.136 29.035\n    8.034 28.522\n    8.0 28.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F26_Pocket (floor F26)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F26_Pocket",
+      "id": "F11",
+      "part": "feature F26_Pocket ProfilePocket(z=20.0, extent=8.0\n    8.0 12.0\n    8.034 11.478\n    8.136 10.965\n    8.304 10.469\n    8.536 10.0\n    8.827 9.565\n    9.172 9.172\n    9.565 8.827\n    10.0 8.536\n    10.469 8.304\n    10.965 8.136\n    11.478 8.034\n    12.0 8.0\n    36.0 8.0\n    36.522 8.034\n    37.035 8.136\n    37.531 8.304\n    38.0 8.536\n    38.435 8.827\n    38.828 9.172\n    39.173 9.565\n    39.464 10.0\n    39.696 10.469\n    39.864 10.965\n    39.966 11.478\n    40.0 12.0\n    40.0 28.0\n    39.966 28.522\n    39.864 29.035\n    39.696 29.531\n    39.464 30.0\n    39.173 30.435\n    38.828 30.828\n    38.435 31.173\n    38.0 31.464\n    37.531 31.696\n    37.035 31.864\n    36.522 31.966\n    36.0 32.0\n    12.0 32.0\n    11.478 31.966\n    10.965 31.864\n    10.469 31.696\n    10.0 31.464\n    9.565 31.173\n    9.172 30.828\n    8.827 30.435\n    8.536 30.0\n    8.304 29.531\n    8.136 29.035\n    8.034 28.522\n    8.0 28.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F26_Pocket (floor F26)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F26_Pocket",
+      "id": "F12",
+      "part": "feature F26_Pocket ProfilePocket(z=20.0, extent=8.0\n    8.0 12.0\n    8.034 11.478\n    8.136 10.965\n    8.304 10.469\n    8.536 10.0\n    8.827 9.565\n    9.172 9.172\n    9.565 8.827\n    10.0 8.536\n    10.469 8.304\n    10.965 8.136\n    11.478 8.034\n    12.0 8.0\n    36.0 8.0\n    36.522 8.034\n    37.035 8.136\n    37.531 8.304\n    38.0 8.536\n    38.435 8.827\n    38.828 9.172\n    39.173 9.565\n    39.464 10.0\n    39.696 10.469\n    39.864 10.965\n    39.966 11.478\n    40.0 12.0\n    40.0 28.0\n    39.966 28.522\n    39.864 29.035\n    39.696 29.531\n    39.464 30.0\n    39.173 30.435\n    38.828 30.828\n    38.435 31.173\n    38.0 31.464\n    37.531 31.696\n    37.035 31.864\n    36.522 31.966\n    36.0 32.0\n    12.0 32.0\n    11.478 31.966\n    10.965 31.864\n    10.469 31.696\n    10.0 31.464\n    9.565 31.173\n    9.172 30.828\n    8.827 30.435\n    8.536 30.0\n    8.304 29.531\n    8.136 29.035\n    8.034 28.522\n    8.0 28.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F26_Pocket (floor F26)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F26_Pocket",
+      "id": "F13",
+      "part": "feature F26_Pocket ProfilePocket(z=20.0, extent=8.0\n    8.0 12.0\n    8.034 11.478\n    8.136 10.965\n    8.304 10.469\n    8.536 10.0\n    8.827 9.565\n    9.172 9.172\n    9.565 8.827\n    10.0 8.536\n    10.469 8.304\n    10.965 8.136\n    11.478 8.034\n    12.0 8.0\n    36.0 8.0\n    36.522 8.034\n    37.035 8.136\n    37.531 8.304\n    38.0 8.536\n    38.435 8.827\n    38.828 9.172\n    39.173 9.565\n    39.464 10.0\n    39.696 10.469\n    39.864 10.965\n    39.966 11.478\n    40.0 12.0\n    40.0 28.0\n    39.966 28.522\n    39.864 29.035\n    39.696 29.531\n    39.464 30.0\n    39.173 30.435\n    38.828 30.828\n    38.435 31.173\n    38.0 31.464\n    37.531 31.696\n    37.035 31.864\n    36.522 31.966\n    36.0 32.0\n    12.0 32.0\n    11.478 31.966\n    10.965 31.864\n    10.469 31.696\n    10.0 31.464\n    9.565 31.173\n    9.172 30.828\n    8.827 30.435\n    8.536 30.0\n    8.304 29.531\n    8.136 29.035\n    8.034 28.522\n    8.0 28.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F26_Pocket (floor F26)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F26_Pocket",
+      "id": "F14",
+      "part": "feature F26_Pocket ProfilePocket(z=20.0, extent=8.0\n    8.0 12.0\n    8.034 11.478\n    8.136 10.965\n    8.304 10.469\n    8.536 10.0\n    8.827 9.565\n    9.172 9.172\n    9.565 8.827\n    10.0 8.536\n    10.469 8.304\n    10.965 8.136\n    11.478 8.034\n    12.0 8.0\n    36.0 8.0\n    36.522 8.034\n    37.035 8.136\n    37.531 8.304\n    38.0 8.536\n    38.435 8.827\n    38.828 9.172\n    39.173 9.565\n    39.464 10.0\n    39.696 10.469\n    39.864 10.965\n    39.966 11.478\n    40.0 12.0\n    40.0 28.0\n    39.966 28.522\n    39.864 29.035\n    39.696 29.531\n    39.464 30.0\n    39.173 30.435\n    38.828 30.828\n    38.435 31.173\n    38.0 31.464\n    37.531 31.696\n    37.035 31.864\n    36.522 31.966\n    36.0 32.0\n    12.0 32.0\n    11.478 31.966\n    10.965 31.864\n    10.469 31.696\n    10.0 31.464\n    9.565 31.173\n    9.172 30.828\n    8.827 30.435\n    8.536 30.0\n    8.304 29.531\n    8.136 29.035\n    8.034 28.522\n    8.0 28.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F26_Pocket (floor F26)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F26_Pocket",
+      "id": "F15",
+      "part": "feature F26_Pocket ProfilePocket(z=20.0, extent=8.0\n    8.0 12.0\n    8.034 11.478\n    8.136 10.965\n    8.304 10.469\n    8.536 10.0\n    8.827 9.565\n    9.172 9.172\n    9.565 8.827\n    10.0 8.536\n    10.469 8.304\n    10.965 8.136\n    11.478 8.034\n    12.0 8.0\n    36.0 8.0\n    36.522 8.034\n    37.035 8.136\n    37.531 8.304\n    38.0 8.536\n    38.435 8.827\n    38.828 9.172\n    39.173 9.565\n    39.464 10.0\n    39.696 10.469\n    39.864 10.965\n    39.966 11.478\n    40.0 12.0\n    40.0 28.0\n    39.966 28.522\n    39.864 29.035\n    39.696 29.531\n    39.464 30.0\n    39.173 30.435\n    38.828 30.828\n    38.435 31.173\n    38.0 31.464\n    37.531 31.696\n    37.035 31.864\n    36.522 31.966\n    36.0 32.0\n    12.0 32.0\n    11.478 31.966\n    10.965 31.864\n    10.469 31.696\n    10.0 31.464\n    9.565 31.173\n    9.172 30.828\n    8.827 30.435\n    8.536 30.0\n    8.304 29.531\n    8.136 29.035\n    8.034 28.522\n    8.0 28.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F26_Pocket (floor F26)"
+    },
+    {
+      "checklist_row": "2.3",
+      "id": "F16",
+      "part": "feature F16_Hole CylinderBore(dia=4.0, extent=20.0, x=50.0, y=20.0)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "cylindrical, axis +Z, full revolution, material outside (a bore), opens upward; bottom opens through -- a drillable through hole"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "other_setup",
+      "id": "F17",
+      "reason": "planar face: the part's own material lies straight above it -- planar F27 is 1.5 up -- so nothing on this setup's tool axis reaches it; see what the other side makes of it with --up z-",
+      "refs": [
+        "F27"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "other_setup",
+      "id": "F18",
+      "reason": "cylindrical face: the part's own material lies straight above it -- planar F27 is 1.5 up -- so nothing on this setup's tool axis reaches it; see what the other side makes of it with --up z-",
+      "refs": [
+        "F27"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "other_setup",
+      "id": "F19",
+      "reason": "cylindrical face: the part's own material lies straight above it -- planar F27 is 1.5 up -- so nothing on this setup's tool axis reaches it; see what the other side makes of it with --up z-",
+      "refs": [
+        "F27"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "other_setup",
+      "id": "F20",
+      "reason": "planar face: the part's own material lies straight above it -- planar F27 is 1.5 up -- so nothing on this setup's tool axis reaches it; see what the other side makes of it with --up z-",
+      "refs": [
+        "F27"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "other_setup",
+      "id": "F21",
+      "reason": "planar face: the part's own material lies straight above it -- planar F27 is 1.5 up -- so nothing on this setup's tool axis reaches it; see what the other side makes of it with --up z-",
+      "refs": [
+        "F27"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "other_setup",
+      "id": "F22",
+      "reason": "cylindrical face: the part's own material lies straight above it -- planar F27 is 1.5 up -- so nothing on this setup's tool axis reaches it; see what the other side makes of it with --up z-",
+      "refs": [
+        "F27"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "other_setup",
+      "id": "F23",
+      "reason": "cylindrical face: the part's own material lies straight above it -- planar F27 is 1.5 up -- so nothing on this setup's tool axis reaches it; see what the other side makes of it with --up z-",
+      "refs": [
+        "F27"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "other_setup",
+      "id": "F24",
+      "reason": "planar face: the part's own material lies straight above it -- planar F27 is 1.5 up -- so nothing on this setup's tool axis reaches it; see what the other side makes of it with --up z-",
+      "refs": [
+        "F27"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "2.3",
+      "feature": "F7_Bore",
+      "id": "F25",
+      "part": "feature F7_Bore CylinderBore(dia=3.0, extent=6.0, x=50.0, y=8.0)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "flat floor of recognized bore F7_Bore (wall F7)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F26_Pocket",
+      "id": "F26",
+      "part": "feature F26_Pocket ProfilePocket(z=20.0, extent=8.0\n    8.0 12.0\n    8.034 11.478\n    8.136 10.965\n    8.304 10.469\n    8.536 10.0\n    8.827 9.565\n    9.172 9.172\n    9.565 8.827\n    10.0 8.536\n    10.469 8.304\n    10.965 8.136\n    11.478 8.034\n    12.0 8.0\n    36.0 8.0\n    36.522 8.034\n    37.035 8.136\n    37.531 8.304\n    38.0 8.536\n    38.435 8.827\n    38.828 9.172\n    39.173 9.565\n    39.464 10.0\n    39.696 10.469\n    39.864 10.965\n    39.966 11.478\n    40.0 12.0\n    40.0 28.0\n    39.966 28.522\n    39.864 29.035\n    39.696 29.531\n    39.464 30.0\n    39.173 30.435\n    38.828 30.828\n    38.435 31.173\n    38.0 31.464\n    37.531 31.696\n    37.035 31.864\n    36.522 31.966\n    36.0 32.0\n    12.0 32.0\n    11.478 31.966\n    10.965 31.864\n    10.469 31.696\n    10.0 31.464\n    9.565 31.173\n    9.172 30.828\n    8.827 30.435\n    8.536 30.0\n    8.304 29.531\n    8.136 29.035\n    8.034 28.522\n    8.0 28.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "pocket floor at z=12.0; vertical wall loop F8 F10 F12 F14 F15 F13 F11 F9, mouth at z=20.0, depth 8.0, opens upward; 1 inner wire -- standing material inside the pocket proposes beside it"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "plane_downward",
+      "id": "F27",
+      "reason": "downward-facing planar face -- unreachable from above (undercut relative to the tool axis)",
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "2.4",
+      "id": "F28",
+      "part": "feature F28_Boss CylinderBoss(dia=10.0, extent=5.0, x=24.0, y=20.0, z=12.0)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "cylindrical, axis +Z, full revolution, material inside (a standing boss), flat top cap F29, clean base at z=12.0"
+    },
+    {
+      "checklist_row": "1.1",
+      "id": "F29",
+      "part": "feature F29_Face Face(z=17.0\n    loop\n        19.0 20.0\n        19.039 19.373\n        19.157 18.757\n        19.351 18.159\n        19.618 17.591\n        19.955 17.061\n        20.355 16.577\n        20.813 16.147\n        21.321 15.778\n        21.871 15.476\n        22.455 15.245\n        23.063 15.089\n        23.686 15.01\n        24.314 15.01\n        24.937 15.089\n        25.545 15.245\n        26.129 15.476\n        26.679 15.778\n        27.187 16.147\n        27.645 16.577\n        28.045 17.061\n        28.382 17.591\n        28.649 18.159\n        28.843 18.757\n        28.961 19.373\n        29.0 20.0\n        28.961 20.627\n        28.843 21.243\n        28.649 21.841\n        28.382 22.409\n        28.045 22.939\n        27.645 23.423\n        27.187 23.853\n        26.679 24.222\n        26.129 24.524\n        25.545 24.755\n        24.937 24.911\n        24.314 24.99\n        23.686 24.99\n        23.063 24.911\n        22.455 24.755\n        21.871 24.524\n        21.321 24.222\n        20.813 23.853\n        20.355 23.423\n        19.955 22.939\n        19.618 22.409\n        19.351 21.841\n        19.157 21.243\n        19.039 20.627\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "planar, normal +Z, below the topmost height: a bounded face at z=17.0, 1 loop (outer); caps recognized outer profile F28_Boss"
+    }
+  ],
+  "faces_total": 29,
+  "schema": "bedev-recognition-report",
+  "source": "round_corners.step",
+  "units": "mm",
+  "version": 1
+}

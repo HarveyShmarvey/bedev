@@ -1,11 +1,12 @@
 //! The sidecar's `faces.json`, as `sidecar/CONTRACT.md` defines it: the
-//! box that bounds the imported solid and, for each of its flat faces, the
-//! face's boundary and the walls its loops make.
+//! box that bounds the imported solid and, for each of its faces, the
+//! surface it lies on, the directions it lies open from and its boundary;
+//! for a flat face the walls its loops make.
 //!
 //! The faces are the report's, in the report's order under the report's
 //! ids. Reading checks that every face a line refers to is there.
 
-use crate::report::Surface;
+use crate::report::{Surface, Up};
 use bedev_math::{P3, V3};
 use bedev_surface::ToolSide;
 use serde_json::{Map, Value};
@@ -14,7 +15,7 @@ use std::fmt;
 /// The schema name every `faces.json` carries.
 pub const FACES_SCHEMA: &str = "bedev-model-faces";
 /// The schema version this reader understands.
-pub const FACES_VERSION: i64 = 1;
+pub const FACES_VERSION: i64 = 2;
 
 /// The kind of curve under an edge, as the kernel names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +37,17 @@ impl Curve {
     }
 }
 
-/// One edge of a flat face's boundary.
+/// What a circular edge lies on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arc {
+    /// The circle's centre.
+    pub centre: P3,
+    /// The point midway along the edge, which says which way round the
+    /// centre it goes. On a whole circle it lies opposite the edge's end.
+    pub mid: P3,
+}
+
+/// One edge of a face's boundary.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edge {
     pub curve: Curve,
@@ -44,18 +55,20 @@ pub struct Edge {
     pub to: P3,
     /// The id of the face on the other side of the edge.
     pub across: Option<String>,
+    /// Present when the edge is an arc of a circle.
+    pub arc: Option<Arc>,
 }
 
 /// The walls one loop of a flat face makes: the faces across its edges,
-/// when each is flat, square to the face and exactly the rectangle its
-/// edge sweeps over one height.
+/// when each is flat and square to the face or round about a line along
+/// its normal, and all lie to one side of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walls {
     /// Which of the face's loops, from zero.
     pub of_loop: usize,
     /// The ids of the wall faces, in the loop's order.
     pub faces: Vec<String>,
-    /// How far the walls run from the face's plane along its normal.
+    /// How far the walls run whole from the face's plane along its normal.
     /// Negative for walls that descend from it.
     pub height: f64,
     /// The side of the walls that is not the part's material.
@@ -63,21 +76,58 @@ pub struct Walls {
     /// Whether that side, between the walls' two ends, holds none of the
     /// part.
     pub clear: bool,
+    /// Where the part stands on that side: the least height above the
+    /// face's plane, along its normal, from which that side holds none of
+    /// the part as far as the walls' end the normal points to. `None`
+    /// when the side is clear, and when no part of it is.
+    pub clear_above: Option<f64>,
 }
 
 /// What `faces.json` says of a flat face.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flat {
-    /// The unit normal that points out of the material, to three decimals.
-    /// It says the side; the plane itself is the corners'.
+    /// The unit normal that points out of the material.
     pub normal: V3,
     /// Whether the part's own material stands somewhere over the face,
     /// along that normal.
     pub covered: bool,
-    /// The face's boundary, the outer loop first.
-    pub loops: Vec<Vec<Edge>>,
     /// The walls its loops make.
     pub walls: Vec<Walls>,
+}
+
+/// What a face that goes round a line goes round it as.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum About {
+    Cylinder {
+        radius: f64,
+    },
+    /// `half_angle` is the angle between the face and its axis, degrees.
+    Cone {
+        half_angle: f64,
+    },
+    /// A ring of radius `major` about the axis, `minor` thick.
+    Torus {
+        major: f64,
+        minor: f64,
+    },
+}
+
+/// What `faces.json` says of a face that goes round a line: a cylinder, a
+/// cone or a torus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Round {
+    /// A point of the axis: the one nearest the origin, or a torus's
+    /// centre.
+    pub at: P3,
+    /// The axis's direction, of unit length.
+    pub along: V3,
+    /// Whether the material is on the face's inner side: inside a
+    /// cylinder or a cone, inside a torus's tube.
+    pub convex: bool,
+    /// How far along the axis from `at` the face's boundary runs: its
+    /// least and greatest heights.
+    pub span: [f64; 2],
+    pub about: About,
 }
 
 /// One face of the imported solid.
@@ -86,8 +136,25 @@ pub struct Shape {
     /// `F1`, `F2` and so on: the report's id for the same face.
     pub id: String,
     pub surface: Surface,
+    /// The directions the face lies open from, each named as the axis of
+    /// the model that points along it: from points spread over the face,
+    /// a line along the direction meets none of the part.
+    pub open: Vec<Up>,
+    /// The face's boundary, the outer loop first.
+    pub loops: Vec<Vec<Edge>>,
     /// Present when the face is flat.
     pub flat: Option<Flat>,
+    /// Present when the face is a cylinder, a cone or a torus.
+    pub round: Option<Round>,
+}
+
+impl Shape {
+    /// The edges of one loop, each with the point it starts at.
+    pub fn edges(&self, of_loop: usize) -> impl Iterator<Item = (P3, &Edge)> {
+        let edges = &self.loops[of_loop];
+        let n = edges.len();
+        (0..n).map(move |i| (edges[(i + n - 1) % n].to, &edges[i]))
+    }
 }
 
 /// The imported solid's faces, in the frame the import's setup leaves it
@@ -211,6 +278,12 @@ impl<'a> Entry<'a> {
         let [x, y, z] = self.triple(field)?;
         Ok(P3::new(x, y, z))
     }
+
+    /// A direction, which must have a length to be one.
+    fn direction(&self, field: &'static str) -> Result<V3, ModelError> {
+        let [x, y, z] = self.triple(field)?;
+        V3::new(x, y, z).unit().ok_or(self.missing(field))
+    }
 }
 
 impl Model {
@@ -262,24 +335,24 @@ impl Model {
     /// Every face and loop a face names is there.
     fn check_refs(&self) -> Result<(), ModelError> {
         for shape in &self.faces {
-            let Some(flat) = &shape.flat else { continue };
             let dangling = |reference: &str| ModelError::Dangling {
                 face: shape.id.clone(),
                 reference: reference.to_string(),
             };
-            let named = flat
+            let walls = shape.flat.iter().flat_map(|flat| &flat.walls);
+            let named = shape
                 .loops
                 .iter()
                 .flatten()
                 .filter_map(|edge| edge.across.as_ref())
-                .chain(flat.walls.iter().flat_map(|walls| &walls.faces));
+                .chain(walls.clone().flat_map(|walls| &walls.faces));
             for id in named {
                 if self.face(id).is_none() {
                     return Err(dangling(id));
                 }
             }
-            for walls in &flat.walls {
-                if walls.of_loop >= flat.loops.len() {
+            for walls in walls {
+                if walls.of_loop >= shape.loops.len() {
                     return Err(dangling(&format!("loop {}", walls.of_loop)));
                 }
             }
@@ -299,16 +372,21 @@ fn shape(position: usize, entry: &Value) -> Result<Shape, ModelError> {
         });
     }
     let surface = Surface::from_word(entry.text("surface")?);
-    let flat = if entry.map.contains_key("loops") {
-        let mut loops = Vec::new();
-        for edges in entry.list("loops")? {
-            let edges = edges.as_array().ok_or(entry.missing("loops"))?;
-            let read: Result<Vec<Edge>, ModelError> = edges.iter().map(|e| edge(e, at)).collect();
-            loops.push(read?);
-        }
-        if loops.is_empty() || loops.iter().any(Vec::is_empty) {
-            return Err(ModelError::NoBoundary { face: id });
-        }
+    let mut loops = Vec::new();
+    for edges in entry.list("loops")? {
+        let edges = edges.as_array().ok_or(entry.missing("loops"))?;
+        let read: Result<Vec<Edge>, ModelError> = edges.iter().map(|e| edge(e, at)).collect();
+        loops.push(read?);
+    }
+    if loops.is_empty() || loops.iter().any(Vec::is_empty) {
+        return Err(ModelError::NoBoundary { face: id });
+    }
+    let open: Option<Vec<Up>> = entry
+        .list("open")?
+        .iter()
+        .map(|word| word.as_str().and_then(Up::from_word))
+        .collect();
+    let flat = if surface == Surface::Plane {
         let walls = match entry.map.get("walls") {
             None => Vec::new(),
             Some(_) => entry
@@ -317,17 +395,49 @@ fn shape(position: usize, entry: &Value) -> Result<Shape, ModelError> {
                 .map(|w| walls(w, at))
                 .collect::<Result<Vec<Walls>, ModelError>>()?,
         };
-        let [x, y, z] = entry.triple("normal")?;
         Some(Flat {
-            normal: V3::new(x, y, z),
+            normal: entry.direction("normal")?,
             covered: entry.flag("covered")?,
-            loops,
             walls,
         })
     } else {
         None
     };
-    Ok(Shape { id, surface, flat })
+    let about = match surface {
+        Surface::Cylinder => Some(About::Cylinder {
+            radius: entry.number("radius")?,
+        }),
+        Surface::Cone => Some(About::Cone {
+            half_angle: entry.number("half_angle")?,
+        }),
+        Surface::Torus => Some(About::Torus {
+            major: entry.number("major")?,
+            minor: entry.number("minor")?,
+        }),
+        _ => None,
+    };
+    let round = match about {
+        None => None,
+        Some(about) => {
+            let span: Option<Vec<f64>> = entry.list("span")?.iter().map(Value::as_f64).collect();
+            let span = span.and_then(|v| <[f64; 2]>::try_from(v).ok());
+            Some(Round {
+                at: entry.point("at")?,
+                along: entry.direction("along")?,
+                convex: entry.flag("convex")?,
+                span: span.ok_or(entry.missing("span"))?,
+                about,
+            })
+        }
+    };
+    Ok(Shape {
+        id,
+        surface,
+        open: open.ok_or(entry.missing("open"))?,
+        loops,
+        flat,
+        round,
+    })
 }
 
 fn edge(value: &Value, face: Option<usize>) -> Result<Edge, ModelError> {
@@ -341,10 +451,19 @@ fn edge(value: &Value, face: Option<usize>) -> Result<Edge, ModelError> {
         None => None,
         Some(_) => Some(entry.text("across")?.to_string()),
     };
+    let arc = if curve == Curve::Circle {
+        Some(Arc {
+            centre: entry.point("centre")?,
+            mid: entry.point("mid")?,
+        })
+    } else {
+        None
+    };
     Ok(Edge {
         curve,
         to: entry.point("to")?,
         across,
+        arc,
     })
 }
 
@@ -361,12 +480,17 @@ fn walls(value: &Value, face: Option<usize>) -> Result<Walls, ModelError> {
         _ => return Err(entry.missing("side")),
     };
     let of_loop = entry.get("loop")?.as_u64().ok_or(entry.missing("loop"))?;
+    let clear_above = match entry.map.get("clear_above") {
+        None => None,
+        Some(_) => Some(entry.number("clear_above")?),
+    };
     Ok(Walls {
         of_loop: of_loop as usize,
         faces: faces.ok_or(entry.missing("faces"))?,
         height: entry.number("height")?,
         side,
         clear: entry.flag("clear")?,
+        clear_above,
     })
 }
 
@@ -377,16 +501,22 @@ mod tests {
     use crate::Report;
 
     const SMALL: &str = r#"{
-     "schema": "bedev-model-faces", "version": 1, "source": "a.step", "units": "mm",
+     "schema": "bedev-model-faces", "version": 2, "source": "a.step", "units": "mm",
      "box": {"min": [0.0, 0.0, 0.0], "max": [4.0, 3.0, 2.0]},
      "faces": [
       {"id": "F1", "surface": "plane", "normal": [0.0, 0.0, 1.0], "covered": false,
-       "walls": [{"loop": 0, "faces": ["F2"], "height": -2.0, "side": "outside", "clear": true}],
+       "open": ["z+"],
+       "walls": [{"loop": 0, "faces": ["F2"], "height": -2.0, "side": "outside",
+                  "clear": false, "clear_above": -1.0}],
        "loops": [[
         {"curve": "line", "to": [4.0, 0.0, 2.0], "across": "F2"},
-        {"curve": "circle", "to": [0.0, 0.0, 2.0]}
+        {"curve": "circle", "to": [0.0, 0.0, 2.0],
+         "centre": [2.0, 0.0, 2.0], "mid": [2.0, 2.0, 2.0]}
        ]]},
-      {"id": "F2", "surface": "cylinder"}
+      {"id": "F2", "surface": "cylinder", "open": ["x+", "z-"],
+       "at": [2.0, 0.0, 0.0], "along": [0.0, 0.0, 1.0], "radius": 2.0,
+       "convex": true, "span": [0.0, 2.0],
+       "loops": [[{"curve": "ellipse", "to": [4.0, 0.0, 2.0], "across": "F1"}]]}
      ]
     }"#;
 
@@ -400,12 +530,42 @@ mod tests {
     fn the_faces_read_to_their_boundaries_and_walls() {
         let m = Model::parse(SMALL).unwrap();
         assert_eq!((m.min, m.max), (P3::ORIGIN, P3::new(4.0, 3.0, 2.0)));
-        let flat = m.face("F1").unwrap().flat.as_ref().unwrap();
-        assert_eq!(flat.loops[0][0].across.as_deref(), Some("F2"));
-        assert_eq!(flat.loops[0][1].curve, Curve::Circle);
+        let top = m.face("F1").unwrap();
+        let flat = top.flat.as_ref().unwrap();
+        assert_eq!(top.loops[0][0].across.as_deref(), Some("F2"));
+        assert_eq!(top.loops[0][0].arc, None);
+        assert_eq!(top.loops[0][1].curve, Curve::Circle);
+        assert_eq!(
+            top.loops[0][1].arc,
+            Some(Arc {
+                centre: P3::new(2.0, 0.0, 2.0),
+                mid: P3::new(2.0, 2.0, 2.0)
+            })
+        );
+        assert_eq!(top.open, [Up::ZPlus]);
+        // Each edge starts where the one before it ends.
+        let starts: Vec<P3> = top.edges(0).map(|(start, _)| start).collect();
+        assert_eq!(starts, [P3::new(0.0, 0.0, 2.0), P3::new(4.0, 0.0, 2.0)]);
         assert_eq!(flat.walls[0].side, ToolSide::Outside);
         assert_eq!(flat.walls[0].height, -2.0);
-        assert!(m.face("F2").unwrap().flat.is_none());
+        assert_eq!(
+            (flat.walls[0].clear, flat.walls[0].clear_above),
+            (false, Some(-1.0))
+        );
+        let side = m.face("F2").unwrap();
+        assert!(side.flat.is_none() && top.round.is_none());
+        assert_eq!(side.open, [Up::XPlus, Up::ZMinus]);
+        assert_eq!(
+            side.round,
+            Some(Round {
+                at: P3::new(2.0, 0.0, 0.0),
+                along: V3::new(0.0, 0.0, 1.0),
+                convex: true,
+                span: [0.0, 2.0],
+                about: About::Cylinder { radius: 2.0 }
+            })
+        );
+        assert_eq!(side.loops[0][0].curve, Curve::Other("ellipse".to_string()));
         assert!(m.face("F3").is_none() && m.face("F0").is_none());
     }
 
@@ -417,8 +577,8 @@ mod tests {
             ModelError::Schema("other".to_string())
         );
         assert_eq!(
-            refused("\"version\": 1", "\"version\": 2"),
-            ModelError::Version(2)
+            refused("\"version\": 2", "\"version\": 1"),
+            ModelError::Version(1)
         );
         assert_eq!(
             refused("\"mm\"", "\"inch\""),
@@ -466,12 +626,40 @@ mod tests {
                 field: "side"
             }
         );
+        assert_eq!(
+            refused("\"centre\": [2.0, 0.0, 2.0], ", ""),
+            ModelError::Field {
+                face: Some(0),
+                field: "centre"
+            }
+        );
+        assert_eq!(
+            refused("\"open\": [\"z+\"],", "\"open\": [\"up\"],"),
+            ModelError::Field {
+                face: Some(0),
+                field: "open"
+            }
+        );
+        assert_eq!(
+            refused("\"radius\": 2.0,", ""),
+            ModelError::Field {
+                face: Some(1),
+                field: "radius"
+            }
+        );
+        assert_eq!(
+            refused("\"along\": [0.0, 0.0, 1.0]", "\"along\": [0.0, 0.0, 0.0]"),
+            ModelError::Field {
+                face: Some(1),
+                field: "along"
+            }
+        );
     }
 
     #[test]
     fn every_carried_faces_file_holds_its_reports_faces() {
         let files = fixtures_named(".faces.golden.json");
-        assert_eq!(files.len(), 29);
+        assert_eq!(files.len(), 30);
         for name in files {
             let model = Model::parse(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let report = name.replace(".faces.", ".report.");
@@ -486,6 +674,21 @@ mod tests {
                     "{name} {}",
                     shape.id
                 );
+                let round = matches!(
+                    shape.surface,
+                    Surface::Cylinder | Surface::Cone | Surface::Torus
+                );
+                assert_eq!(shape.round.is_some(), round, "{name} {}", shape.id);
+                // A loop closes: an arc's middle is as far from its centre
+                // as its ends are.
+                for (start, edge) in (0..shape.loops.len()).flat_map(|l| shape.edges(l)) {
+                    let Some(arc) = edge.arc else { continue };
+                    let radius = (arc.mid - arc.centre).length();
+                    for end in [start, edge.to] {
+                        let off = ((end - arc.centre).length() - radius).abs();
+                        assert!(off < 1e-4, "{name} {}: {off}", shape.id);
+                    }
+                }
             }
         }
     }

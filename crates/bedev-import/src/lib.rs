@@ -7,7 +7,8 @@
 //! into an error, and reads the files that have a reader here:
 //!
 //! - `report.json`, the recognition report, as `Report`
-//! - `faces.json`, the flat faces' boundaries and walls, as `Model`
+//! - `faces.json`, every face's boundary, the directions it lies open from
+//!   and the flat ones' walls, as `Model`
 //! - `model.stl` and `mesh.stl` as triangles
 //! - `.spline` and `.patch` files as exact b-splines
 //!
@@ -21,8 +22,14 @@ mod faces;
 mod propose;
 mod report;
 
-pub use faces::{Curve, Edge, Flat, Model, ModelError, Shape, Walls, FACES_SCHEMA, FACES_VERSION};
-pub use propose::{propose, Bounds, Frame, Kind, Proposal, Proposals, Unsaid, Why};
+pub use faces::{
+    About, Arc, Curve, Edge, Flat, Model, ModelError, Round, Shape, Walls, FACES_SCHEMA,
+    FACES_VERSION,
+};
+pub use propose::{
+    propose, Bend, Bounds, Broken, Corner, Edging, Frame, Held, Kind, Outline, Proposal, Proposals,
+    Unsaid, Why,
+};
 pub use report::{Face, Outcome, Report, ReportError, SolidChoice, Surface, Up, SCHEMA, VERSION};
 
 use bedev_geom::mesh::{parse_stl, StlError, Tri};
@@ -447,7 +454,7 @@ mod tests {
     fn every_step_file_has_the_script_that_made_it() {
         let scripts: String = fixtures_named(".py").iter().map(|n| fixture(n)).collect();
         let steps = fixtures_named(".step");
-        assert_eq!(steps.len(), 33);
+        assert_eq!(steps.len(), 34);
         for step in steps {
             assert!(
                 scripts.contains(&format!("\"{step}\"")),
@@ -515,6 +522,7 @@ mod tests {
             "open_pocket",
             "block_level",
             "boss_chamfer",
+            "round_corners",
         ]
         .into_iter()
         .map(|name| (name, plain, name))

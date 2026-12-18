@@ -100,7 +100,7 @@ Outputs, written into `<outdir>/`:
 | File            | When                | What                                        |
 |-----------------|---------------------|---------------------------------------------|
 | `report.json`   | always on success   | the total-accounting recognition report     |
-| `faces.json`    | always on success   | the flat faces' boundaries and the walls their loops make |
+| `faces.json`    | always on success   | every face's boundary and the directions it lies open from, and the walls the flat ones' loops make |
 | `proposed.part` | when ≥ 1 proposal   | `feature` lines ready for human review      |
 | `model.stl`     | when the mesher succeeds | the whole solid as triangles, a picture of the model |
 
@@ -209,64 +209,112 @@ Per-face fields:
   `pocket_plate` is a wall. A consumer that must place the block reads the
   prefix; every group names exactly one member this way.
 
-## `faces.json` — schema v1
+## `faces.json` — schema v2
 
 Where the report says what recognition made of each face, `faces.json`
-says how the flat ones lie: the same faces, in the same order, under the
+says how each one lies: the same faces, in the same order, under the
 same ids, in the frame `--up` and `--origin` leave the model in.
 
 ```json
 {
  "schema": "bedev-model-faces",
- "version": 1,
- "source": "pocket_plate.step",
+ "version": 2,
+ "source": "round_corners.step",
  "units": "mm",
- "box": {"max": [100.0, 80.0, 15.0], "min": [0.0, 0.0, 0.0]},
+ "box": {"max": [60.0, 40.0, 20.0], "min": [0.0, 0.0, 0.0]},
  "faces": [
-  {"covered": false, "id": "F27", "normal": [0.0, 0.0, 1.0], "surface": "plane", "walls": [{"clear": true, "faces": ["F7", "F9", "F10", "F8"], "height": 6.0, "loop": 0, "side": "inside"}], "loops": [
+  {"along": [0.0, 0.0, 1.0], "at": [12.0, 12.0, 0.0], "convex": false, "id": "F9", "open": ["z+"], "radius": 4.0, "span": [12.0, 20.0], "surface": "cylinder", "loops": [
    [
-    {"across": "F7", "curve": "line", "to": [40.0, 10.0, 9.0]},
-    {"across": "F9", "curve": "line", "to": [40.0, 30.0, 9.0]},
-    {"across": "F10", "curve": "line", "to": [10.0, 30.0, 9.0]},
-    {"across": "F8", "curve": "line", "to": [10.0, 10.0, 9.0]}
+    {"across": "F11", "curve": "line", "to": [8.0, 12.0, 20.0]},
+    {"across": "F3", "centre": [12.0, 12.0, 20.0], "curve": "circle", "mid": [9.171573, 9.171573, 20.0], "to": [12.0, 8.0, 20.0]},
+    {"across": "F8", "curve": "line", "to": [12.0, 8.0, 12.0]},
+    {"across": "F26", "centre": [12.0, 12.0, 12.0], "curve": "circle", "mid": [9.171573, 9.171573, 12.0], "to": [8.0, 12.0, 12.0]}
    ]
   ]},
-  {"id": "F12", "surface": "cylinder"}
+  {"covered": false, "id": "F26", "normal": [0.0, 0.0, 1.0], "open": ["z+"], "surface": "plane", "walls": [{"clear": false, "clear_above": 5.0, "faces": ["F9", "F8", "F10", "F12", "F14", "F15", "F13", "F11"], "height": 8.0, "loop": 0, "side": "inside"}, {"clear": false, "faces": ["F28"], "height": 5.0, "loop": 1, "side": "outside"}], "loops": [
+   [
+    {"across": "F9", "centre": [12.0, 12.0, 12.0], "curve": "circle", "mid": [9.171573, 9.171573, 12.0], "to": [12.0, 8.0, 12.0]},
+    {"across": "F8", "curve": "line", "to": [36.0, 8.0, 12.0]}
+   ],
+   [
+    {"across": "F28", "centre": [24.0, 20.0, 12.0], "curve": "circle", "mid": [19.0, 20.0, 12.0], "to": [29.0, 20.0, 12.0]}
+   ]
+  ]}
  ]
 }
 ```
 
-- `box` — the corners of the box that bounds the solid, along the axes.
-- `faces` — one entry per face. `id` and `surface` are the report's. A
-  face that is not a plane carries nothing more.
-- `normal` — a flat face's unit normal, pointing out of the material, to
-  three decimals. It says the side; the plane is the corners'.
-- `covered` — whether the part's own material stands over the face: the
-  face carried along its normal past the whole part shares volume with the
-  solid.
+(The example leaves out faces and edges.)
+
+- `box` — the corners of the box that bounds the solid, along the axes,
+  to three decimals.
+
+Every face has:
+
+- `id` and `surface` — the report's.
+- `open` — the directions the face lies open from, of `x+`, `x-`, `y+`,
+  `y-`, `z+` and `z-`, in that order: from points spread over the face,
+  each stood a little off it, a ray along the direction meets none of the
+  part. A flat face that is `covered` is not open from the direction it
+  faces.
 - `loops` — the face's boundary, the outer wire first, then the inner
   wires in the order of their least corners. A loop is its edges in the
   wire's order, ending with the edge that ends at the loop's least corner.
   An edge has `curve` (`line`, `circle`, `ellipse` or `other`), `to` (the
   point it ends at, where the next begins) and, when another face shares
-  it, `across` (that face's id). A loop may run either way round.
-- `walls` — present when a loop of the face makes walls: every edge of the
-  loop is a line, and the face across each is flat, has one straight-sided
-  loop and is exactly the rectangle the edge sweeps over one `height` along
-  the face's normal, the same for all. `height` is negative for walls that
-  descend from the face. `loop` is the loop's place in `loops`, `faces` the
-  wall faces in the loop's order, and `side` the side of the walls that is
-  not the part: `inside` for walls that rise from an outer loop or descend
-  from an inner one, `outside` for the other two. `clear` says whether that
-  side, between the walls' two ends, holds none of the part (inside the
-  loop, or everywhere outside it). One set of wall faces may be found from
-  more than one face: a pocket's from its floor and from the face its
-  mouth is in.
+  it, `across` (that face's id). A `circle` edge has `centre`, the centre
+  of its circle, and `mid`, the point midway along it: with the edge's
+  two ends they say which arc it is. An edge that ends where it begins is
+  a whole circle. A loop may run either way round.
 
-Numbers are rounded as `fmt()` rounds them. One line holds a face that has
-no boundary here, or one edge, so a change to a model reads as a change to
-the lines of the faces it touched. The schema grows as the report's does:
-additively under one version.
+A flat face (`plane`) has as well:
+
+- `normal` — its unit normal, pointing out of the material. A part of it
+  below a millionth is written as nothing. It says the side; the plane is
+  the corners'.
+- `covered` — whether the part's own material stands over the face: the
+  face carried along its normal past the whole part shares volume with
+  the solid, or a ray along the normal from a point of the face meets the
+  part.
+- `walls` — present when a loop of the face makes walls: every edge of the
+  loop is a line or an arc of a circle, and the face across each is flat
+  and square to the face, or a cylinder about a line along the face's
+  normal, all of them to one side of the face. `height`, along the face's
+  normal, is as far as every one of them runs whole, and is negative for
+  walls that descend from the face. `loop` is the loop's place in `loops`,
+  `faces` the wall faces in the loop's order, each once, and `side` the
+  side of the walls that is not the part: `inside` for walls that rise
+  from an outer loop or descend from an inner one, `outside` for the other
+  two. `clear` says whether that side, between the walls' two ends, holds
+  none of the part (inside the loop, or everywhere outside it). Where it
+  does not, `clear_above` is present when part of it does: the least
+  height along the face's normal, of the heights the solid has a vertex
+  at, from which that side is clear up to the walls' high end. One set of
+  wall faces may be found from more than one face: a pocket's from its
+  floor and from the face its mouth is in.
+
+A `cylinder`, a `cone` and a `torus` have as well:
+
+- `at` and `along` — the surface's axis: a point of it and its unit
+  direction. `along` is the direction whose greatest part is positive. For
+  a cylinder and a cone `at` is the axis's point nearest the origin; for a
+  torus it is the centre.
+- `span` — the least and greatest height along the axis, from `at`, of
+  the face's outer boundary.
+- `convex` — whether the part is inside the surface: a boss's wall is
+  convex and a hole's is not; a rounded edge is convex and the round of an
+  inside corner is not.
+- `radius` for a cylinder; `half_angle` for a cone, in degrees, the angle
+  between its side and its axis; `major` and `minor` for a torus, the
+  radius of the circle its tube runs round and the tube's own.
+
+A face on any other surface has nothing more.
+
+Lengths are written to a millionth of a millimetre and the parts of a
+direction to nine decimals. One line holds a face's own fields and one
+each edge, so a change to a model reads as a change to the lines of the
+faces it touched. The schema grows as the report's does: additively under
+one version.
 
 ## The totality invariant (total accounting)
 
@@ -824,9 +872,12 @@ can be goldens:
 
 ## Versioning
 
-v1 grows **additively only**: new optional fields and new `surface` values
-may appear under `"version": 1`. Removing, renaming, or repurposing a field
-revs the version — so does renaming a residue code, which a consumer keys
+A version grows **additively only**: new optional fields and new `surface`
+values may appear under it. The report is at `"version": 1`. `faces.json`
+is at `"version": 2`: its `walls` came to mean walls of lines and arcs,
+flat and round, where version 1's were flat rectangles only, and every
+face came to carry `loops` and `open`. Removing, renaming, or repurposing a
+field revs the version — so does renaming a residue code, which a consumer keys
 on; adding one is additive. A code a GRADUATION retires simply stops
 appearing and is never reused for another meaning — a consumer keyed on it
 sees fewer refusals, never a different one. The retired codes, which must

@@ -5,6 +5,7 @@
 //! proposed as part of a feature or unsupported with a reason. Reading it
 //! checks that accounting, so a report in hand is known to be total.
 
+use bedev_math::V3;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -51,6 +52,47 @@ impl Up {
     /// The axis a word names, if it is one of the six.
     pub fn from_word(word: &str) -> Option<Up> {
         Up::ALL.into_iter().find(|up| up.word() == word)
+    }
+
+    /// Which of x, y and z the axis is, from zero.
+    pub fn axis(self) -> usize {
+        match self {
+            Up::XPlus | Up::XMinus => 0,
+            Up::YPlus | Up::YMinus => 1,
+            Up::ZPlus | Up::ZMinus => 2,
+        }
+    }
+
+    /// Whether it points the way its axis grows.
+    pub fn positive(self) -> bool {
+        matches!(self, Up::XPlus | Up::YPlus | Up::ZPlus)
+    }
+
+    /// The same axis pointing the other way.
+    pub fn opposite(self) -> Up {
+        Up::along(self.axis(), !self.positive())
+    }
+
+    /// The axis with this number, from zero, pointing this way.
+    pub fn along(axis: usize, positive: bool) -> Up {
+        match (axis, positive) {
+            (0, true) => Up::XPlus,
+            (0, false) => Up::XMinus,
+            (1, true) => Up::YPlus,
+            (1, false) => Up::YMinus,
+            (_, true) => Up::ZPlus,
+            (_, false) => Up::ZMinus,
+        }
+    }
+
+    /// The direction the axis points along in the model's own frame.
+    pub fn direction(self) -> V3 {
+        let one = if self.positive() { 1.0 } else { -1.0 };
+        match self.axis() {
+            0 => V3::new(one, 0.0, 0.0),
+            1 => V3::new(0.0, one, 0.0),
+            _ => V3::new(0.0, 0.0, one),
+        }
     }
 }
 
@@ -552,7 +594,7 @@ mod tests {
     #[test]
     fn every_carried_report_accounts_for_every_face() {
         let reports = fixtures_named(".report.golden.json");
-        assert_eq!(reports.len(), 29);
+        assert_eq!(reports.len(), 30);
         for name in reports {
             let r = Report::parse(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(r.source.ends_with(".step"), "{name}");

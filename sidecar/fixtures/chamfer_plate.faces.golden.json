@@ -1,11 +1,11 @@
 {
  "schema": "bedev-model-faces",
- "version": 1,
+ "version": 2,
  "source": "chamfer_plate.step",
  "units": "mm",
  "box": {"max": [100.0, 80.0, 28.0], "min": [0.0, 0.0, 0.0]},
  "faces": [
-  {"covered": false, "id": "F1", "normal": [0.0, 0.0, 1.0], "surface": "plane", "walls": [{"clear": true, "faces": ["F5", "F6", "F4", "F3"], "height": -20.0, "loop": 0, "side": "outside"}, {"clear": false, "faces": ["F7", "F8", "F10", "F9"], "height": 7.0, "loop": 1, "side": "outside"}], "loops": [
+  {"covered": false, "id": "F1", "normal": [0.0, 0.0, 1.0], "open": ["z+"], "surface": "plane", "walls": [{"clear": true, "faces": ["F5", "F6", "F4", "F3"], "height": -20.0, "loop": 0, "side": "outside"}, {"clear": false, "clear_above": 1.0, "faces": ["F7", "F8", "F10", "F9"], "height": 7.0, "loop": 1, "side": "outside"}], "loops": [
    [
     {"across": "F5", "curve": "line", "to": [100.0, 0.0, 20.0]},
     {"across": "F6", "curve": "line", "to": [100.0, 80.0, 20.0]},
@@ -31,11 +31,18 @@
     {"across": "F12", "curve": "line", "to": [54.0, 9.0, 20.0]}
    ],
    [
-    {"across": "F2", "curve": "circle", "to": [77.0, 60.0, 20.0]}
+    {"across": "F2", "centre": [70.0, 60.0, 20.0], "curve": "circle", "mid": [63.0, 60.0, 20.0], "to": [77.0, 60.0, 20.0]}
    ]
   ]},
-  {"id": "F2", "surface": "cone"},
-  {"covered": false, "id": "F3", "normal": [-1.0, 0.0, 0.0], "surface": "plane", "loops": [
+  {"along": [0.0, 0.0, 1.0], "at": [70.0, 60.0, 0.0], "convex": false, "half_angle": 45.0, "id": "F2", "open": ["z+"], "span": [19.0, 20.0], "surface": "cone", "loops": [
+   [
+    {"curve": "line", "to": [77.0, 60.0, 20.0]},
+    {"across": "F1", "centre": [70.0, 60.0, 20.0], "curve": "circle", "mid": [63.0, 60.0, 20.0], "to": [77.0, 60.0, 20.0]},
+    {"curve": "line", "to": [76.0, 60.0, 19.0]},
+    {"across": "F19", "centre": [70.0, 60.0, 19.0], "curve": "circle", "mid": [64.0, 60.0, 19.0], "to": [76.0, 60.0, 19.0]}
+   ]
+  ]},
+  {"covered": false, "id": "F3", "normal": [-1.0, 0.0, 0.0], "open": ["x-", "y+", "y-", "z+", "z-"], "surface": "plane", "walls": [{"clear": false, "clear_above": -10.0, "faces": ["F5", "F1", "F4", "F20"], "height": -100.0, "loop": 0, "side": "outside"}], "loops": [
    [
     {"across": "F5", "curve": "line", "to": [0.0, 0.0, 20.0]},
     {"across": "F1", "curve": "line", "to": [0.0, 80.0, 20.0]},
@@ -43,7 +50,7 @@
     {"across": "F20", "curve": "line", "to": [0.0, 0.0, 0.0]}
    ]
   ]},
-  {"covered": false, "id": "F4", "normal": [0.0, 1.0, 0.0], "surface": "plane", "loops": [
+  {"covered": false, "id": "F4", "normal": [0.0, 1.0, 0.0], "open": ["x+", "x-", "y+", "z+", "z-"], "surface": "plane", "walls": [{"clear": false, "clear_above": -10.0, "faces": ["F3", "F1", "F6", "F20"], "height": -80.0, "loop": 0, "side": "outside"}], "loops": [
    [
     {"across": "F3", "curve": "line", "to": [0.0, 80.0, 20.0]},
     {"across": "F1", "curve": "line", "to": [100.0, 80.0, 20.0]},
@@ -51,7 +58,7 @@
     {"across": "F20", "curve": "line", "to": [0.0, 80.0, 0.0]}
    ]
   ]},
-  {"covered": false, "id": "F5", "normal": [0.0, -1.0, 0.0], "surface": "plane", "loops": [
+  {"covered": false, "id": "F5", "normal": [0.0, -1.0, 0.0], "open": ["x+", "x-", "y-", "z+", "z-"], "surface": "plane", "walls": [{"clear": false, "clear_above": -10.0, "faces": ["F20", "F6", "F1", "F3"], "height": -80.0, "loop": 0, "side": "outside"}], "loops": [
    [
     {"across": "F20", "curve": "line", "to": [100.0, 0.0, 0.0]},
     {"across": "F6", "curve": "line", "to": [100.0, 0.0, 20.0]},
@@ -59,7 +66,7 @@
     {"across": "F3", "curve": "line", "to": [0.0, 0.0, 0.0]}
    ]
   ]},
-  {"covered": false, "id": "F6", "normal": [1.0, 0.0, 0.0], "surface": "plane", "loops": [
+  {"covered": false, "id": "F6", "normal": [1.0, 0.0, 0.0], "open": ["x+", "y+", "y-", "z+", "z-"], "surface": "plane", "walls": [{"clear": false, "clear_above": -60.0, "faces": ["F20", "F4", "F1", "F5"], "height": -100.0, "loop": 0, "side": "outside"}], "loops": [
    [
     {"across": "F20", "curve": "line", "to": [100.0, 80.0, 0.0]},
     {"across": "F4", "curve": "line", "to": [100.0, 80.0, 20.0]},
@@ -67,7 +74,7 @@
     {"across": "F5", "curve": "line", "to": [100.0, 0.0, 0.0]}
    ]
   ]},
-  {"covered": false, "id": "F7", "normal": [-1.0, 0.0, 0.0], "surface": "plane", "loops": [
+  {"covered": false, "id": "F7", "normal": [-1.0, 0.0, 0.0], "open": ["x-", "y+", "y-", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F9", "curve": "line", "to": [10.0, 10.0, 27.0]},
     {"across": "F21", "curve": "line", "to": [10.0, 30.0, 27.0]},
@@ -75,7 +82,7 @@
     {"across": "F1", "curve": "line", "to": [10.0, 10.0, 20.0]}
    ]
   ]},
-  {"covered": true, "id": "F8", "normal": [0.0, 1.0, 0.0], "surface": "plane", "loops": [
+  {"covered": true, "id": "F8", "normal": [0.0, 1.0, 0.0], "open": ["x+", "x-", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F7", "curve": "line", "to": [10.0, 30.0, 27.0]},
     {"across": "F22", "curve": "line", "to": [40.0, 30.0, 27.0]},
@@ -83,7 +90,7 @@
     {"across": "F1", "curve": "line", "to": [10.0, 30.0, 20.0]}
    ]
   ]},
-  {"covered": false, "id": "F9", "normal": [0.0, -1.0, 0.0], "surface": "plane", "loops": [
+  {"covered": false, "id": "F9", "normal": [0.0, -1.0, 0.0], "open": ["x+", "x-", "y-", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F1", "curve": "line", "to": [40.0, 10.0, 20.0]},
     {"across": "F10", "curve": "line", "to": [40.0, 10.0, 27.0]},
@@ -91,7 +98,7 @@
     {"across": "F7", "curve": "line", "to": [10.0, 10.0, 20.0]}
    ]
   ]},
-  {"covered": false, "id": "F10", "normal": [1.0, 0.0, 0.0], "surface": "plane", "loops": [
+  {"covered": false, "id": "F10", "normal": [1.0, 0.0, 0.0], "open": ["x+", "y+", "y-", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F1", "curve": "line", "to": [40.0, 30.0, 20.0]},
     {"across": "F8", "curve": "line", "to": [40.0, 30.0, 27.0]},
@@ -99,7 +106,7 @@
     {"across": "F9", "curve": "line", "to": [40.0, 10.0, 20.0]}
    ]
   ]},
-  {"covered": false, "id": "F11", "normal": [0.707, 0.0, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F11", "normal": [0.707106781, 0.0, 0.707106781], "open": ["z+"], "surface": "plane", "loops": [
    [
     {"across": "F12", "curve": "line", "to": [55.0, 10.0, 19.0]},
     {"across": "F25", "curve": "line", "to": [55.0, 30.0, 19.0]},
@@ -107,7 +114,7 @@
     {"across": "F1", "curve": "line", "to": [54.0, 9.0, 20.0]}
    ]
   ]},
-  {"covered": false, "id": "F12", "normal": [0.0, 0.707, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F12", "normal": [0.0, 0.707106781, 0.707106781], "open": ["z+"], "surface": "plane", "loops": [
    [
     {"across": "F1", "curve": "line", "to": [86.0, 9.0, 20.0]},
     {"across": "F14", "curve": "line", "to": [85.0, 10.0, 19.0]},
@@ -115,7 +122,7 @@
     {"across": "F11", "curve": "line", "to": [54.0, 9.0, 20.0]}
    ]
   ]},
-  {"covered": false, "id": "F13", "normal": [0.0, -0.707, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F13", "normal": [0.0, -0.707106781, 0.707106781], "open": ["z+"], "surface": "plane", "loops": [
    [
     {"across": "F11", "curve": "line", "to": [55.0, 30.0, 19.0]},
     {"across": "F27", "curve": "line", "to": [85.0, 30.0, 19.0]},
@@ -123,7 +130,7 @@
     {"across": "F1", "curve": "line", "to": [54.0, 31.0, 20.0]}
    ]
   ]},
-  {"covered": false, "id": "F14", "normal": [-0.707, 0.0, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F14", "normal": [-0.707106781, 0.0, 0.707106781], "open": ["z+"], "surface": "plane", "loops": [
    [
     {"across": "F12", "curve": "line", "to": [86.0, 9.0, 20.0]},
     {"across": "F1", "curve": "line", "to": [86.0, 31.0, 20.0]},
@@ -131,7 +138,7 @@
     {"across": "F28", "curve": "line", "to": [85.0, 10.0, 19.0]}
    ]
   ]},
-  {"covered": false, "id": "F15", "normal": [0.0, -0.707, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F15", "normal": [0.0, -0.707106781, 0.707106781], "open": ["x+", "x-", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F1", "curve": "line", "to": [30.0, 50.0, 20.0]},
     {"across": "F17", "curve": "line", "to": [29.0, 51.0, 21.0]},
@@ -139,7 +146,7 @@
     {"across": "F16", "curve": "line", "to": [10.0, 50.0, 20.0]}
    ]
   ]},
-  {"covered": false, "id": "F16", "normal": [-0.707, 0.0, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F16", "normal": [-0.707106781, 0.0, 0.707106781], "open": ["x-", "y+", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F15", "curve": "line", "to": [11.0, 51.0, 21.0]},
     {"across": "F29", "curve": "line", "to": [11.0, 69.0, 21.0]},
@@ -147,7 +154,7 @@
     {"across": "F1", "curve": "line", "to": [10.0, 50.0, 20.0]}
    ]
   ]},
-  {"covered": false, "id": "F17", "normal": [0.707, 0.0, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F17", "normal": [0.707106781, 0.0, 0.707106781], "open": ["x+", "y+", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F15", "curve": "line", "to": [30.0, 50.0, 20.0]},
     {"across": "F1", "curve": "line", "to": [30.0, 70.0, 20.0]},
@@ -155,7 +162,7 @@
     {"across": "F29", "curve": "line", "to": [29.0, 51.0, 21.0]}
    ]
   ]},
-  {"covered": false, "id": "F18", "normal": [0.0, 0.707, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F18", "normal": [0.0, 0.707106781, 0.707106781], "open": ["x+", "x-", "y+", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F16", "curve": "line", "to": [11.0, 69.0, 21.0]},
     {"across": "F29", "curve": "line", "to": [29.0, 69.0, 21.0]},
@@ -163,8 +170,15 @@
     {"across": "F1", "curve": "line", "to": [10.0, 70.0, 20.0]}
    ]
   ]},
-  {"id": "F19", "surface": "cylinder"},
-  {"covered": false, "id": "F20", "normal": [0.0, 0.0, -1.0], "surface": "plane", "walls": [{"clear": true, "faces": ["F3", "F4", "F6", "F5"], "height": -20.0, "loop": 0, "side": "outside"}], "loops": [
+  {"along": [0.0, 0.0, 1.0], "at": [70.0, 60.0, 0.0], "convex": false, "id": "F19", "open": ["z+"], "radius": 6.0, "span": [10.0, 19.0], "surface": "cylinder", "loops": [
+   [
+    {"curve": "line", "to": [76.0, 60.0, 19.0]},
+    {"across": "F2", "centre": [70.0, 60.0, 19.0], "curve": "circle", "mid": [64.0, 60.0, 19.0], "to": [76.0, 60.0, 19.0]},
+    {"curve": "line", "to": [76.0, 60.0, 10.0]},
+    {"across": "F30", "centre": [70.0, 60.0, 10.0], "curve": "circle", "mid": [64.0, 60.0, 10.0], "to": [76.0, 60.0, 10.0]}
+   ]
+  ]},
+  {"covered": false, "id": "F20", "normal": [0.0, 0.0, -1.0], "open": ["x+", "x-", "y+", "y-", "z-"], "surface": "plane", "walls": [{"clear": true, "faces": ["F3", "F4", "F6", "F5"], "height": -20.0, "loop": 0, "side": "outside"}], "loops": [
    [
     {"across": "F3", "curve": "line", "to": [0.0, 80.0, 0.0]},
     {"across": "F4", "curve": "line", "to": [100.0, 80.0, 0.0]},
@@ -172,7 +186,7 @@
     {"across": "F5", "curve": "line", "to": [0.0, 0.0, 0.0]}
    ]
   ]},
-  {"covered": false, "id": "F21", "normal": [-0.707, 0.0, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F21", "normal": [-0.707106781, 0.0, 0.707106781], "open": ["x-", "y+", "y-", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F23", "curve": "line", "to": [11.0, 11.0, 28.0]},
     {"across": "F31", "curve": "line", "to": [11.0, 29.0, 28.0]},
@@ -180,7 +194,7 @@
     {"across": "F7", "curve": "line", "to": [10.0, 10.0, 27.0]}
    ]
   ]},
-  {"covered": false, "id": "F22", "normal": [0.0, 0.707, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F22", "normal": [0.0, 0.707106781, 0.707106781], "open": ["x+", "x-", "y+", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F21", "curve": "line", "to": [11.0, 29.0, 28.0]},
     {"across": "F31", "curve": "line", "to": [39.0, 29.0, 28.0]},
@@ -188,7 +202,7 @@
     {"across": "F8", "curve": "line", "to": [10.0, 30.0, 27.0]}
    ]
   ]},
-  {"covered": false, "id": "F23", "normal": [0.0, -0.707, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F23", "normal": [0.0, -0.707106781, 0.707106781], "open": ["x+", "x-", "y-", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F9", "curve": "line", "to": [40.0, 10.0, 27.0]},
     {"across": "F24", "curve": "line", "to": [39.0, 11.0, 28.0]},
@@ -196,7 +210,7 @@
     {"across": "F21", "curve": "line", "to": [10.0, 10.0, 27.0]}
    ]
   ]},
-  {"covered": false, "id": "F24", "normal": [0.707, 0.0, 0.707], "surface": "plane", "loops": [
+  {"covered": false, "id": "F24", "normal": [0.707106781, 0.0, 0.707106781], "open": ["x+", "y+", "y-", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F23", "curve": "line", "to": [40.0, 10.0, 27.0]},
     {"across": "F10", "curve": "line", "to": [40.0, 30.0, 27.0]},
@@ -204,7 +218,7 @@
     {"across": "F31", "curve": "line", "to": [39.0, 11.0, 28.0]}
    ]
   ]},
-  {"covered": true, "id": "F25", "normal": [1.0, 0.0, 0.0], "surface": "plane", "loops": [
+  {"covered": true, "id": "F25", "normal": [1.0, 0.0, 0.0], "open": ["z+"], "surface": "plane", "loops": [
    [
     {"across": "F32", "curve": "line", "to": [55.0, 30.0, 12.0]},
     {"across": "F27", "curve": "line", "to": [55.0, 30.0, 19.0]},
@@ -212,7 +226,7 @@
     {"across": "F26", "curve": "line", "to": [55.0, 10.0, 12.0]}
    ]
   ]},
-  {"covered": true, "id": "F26", "normal": [0.0, 1.0, 0.0], "surface": "plane", "loops": [
+  {"covered": true, "id": "F26", "normal": [0.0, 1.0, 0.0], "open": ["z+"], "surface": "plane", "loops": [
    [
     {"across": "F25", "curve": "line", "to": [55.0, 10.0, 19.0]},
     {"across": "F12", "curve": "line", "to": [85.0, 10.0, 19.0]},
@@ -220,7 +234,7 @@
     {"across": "F32", "curve": "line", "to": [55.0, 10.0, 12.0]}
    ]
   ]},
-  {"covered": true, "id": "F27", "normal": [0.0, -1.0, 0.0], "surface": "plane", "loops": [
+  {"covered": true, "id": "F27", "normal": [0.0, -1.0, 0.0], "open": ["z+"], "surface": "plane", "loops": [
    [
     {"across": "F32", "curve": "line", "to": [85.0, 30.0, 12.0]},
     {"across": "F28", "curve": "line", "to": [85.0, 30.0, 19.0]},
@@ -228,7 +242,7 @@
     {"across": "F25", "curve": "line", "to": [55.0, 30.0, 12.0]}
    ]
   ]},
-  {"covered": true, "id": "F28", "normal": [-1.0, 0.0, 0.0], "surface": "plane", "loops": [
+  {"covered": true, "id": "F28", "normal": [-1.0, 0.0, 0.0], "open": ["z+"], "surface": "plane", "loops": [
    [
     {"across": "F26", "curve": "line", "to": [85.0, 10.0, 19.0]},
     {"across": "F14", "curve": "line", "to": [85.0, 30.0, 19.0]},
@@ -236,7 +250,7 @@
     {"across": "F32", "curve": "line", "to": [85.0, 10.0, 12.0]}
    ]
   ]},
-  {"covered": false, "id": "F29", "normal": [0.0, 0.0, 1.0], "surface": "plane", "loops": [
+  {"covered": false, "id": "F29", "normal": [0.0, 0.0, 1.0], "open": ["x+", "x-", "y+", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F15", "curve": "line", "to": [29.0, 51.0, 21.0]},
     {"across": "F17", "curve": "line", "to": [29.0, 69.0, 21.0]},
@@ -244,12 +258,12 @@
     {"across": "F16", "curve": "line", "to": [11.0, 51.0, 21.0]}
    ]
   ]},
-  {"covered": false, "id": "F30", "normal": [0.0, 0.0, 1.0], "surface": "plane", "loops": [
+  {"covered": false, "id": "F30", "normal": [0.0, 0.0, 1.0], "open": ["z+"], "surface": "plane", "walls": [{"clear": true, "faces": ["F19"], "height": 9.0, "loop": 0, "side": "inside"}], "loops": [
    [
-    {"across": "F19", "curve": "circle", "to": [76.0, 60.0, 10.0]}
+    {"across": "F19", "centre": [70.0, 60.0, 10.0], "curve": "circle", "mid": [64.0, 60.0, 10.0], "to": [76.0, 60.0, 10.0]}
    ]
   ]},
-  {"covered": false, "id": "F31", "normal": [0.0, 0.0, 1.0], "surface": "plane", "loops": [
+  {"covered": false, "id": "F31", "normal": [0.0, 0.0, 1.0], "open": ["x+", "x-", "y+", "y-", "z+"], "surface": "plane", "loops": [
    [
     {"across": "F23", "curve": "line", "to": [39.0, 11.0, 28.0]},
     {"across": "F24", "curve": "line", "to": [39.0, 29.0, 28.0]},
@@ -257,7 +271,7 @@
     {"across": "F21", "curve": "line", "to": [11.0, 11.0, 28.0]}
    ]
   ]},
-  {"covered": false, "id": "F32", "normal": [0.0, 0.0, 1.0], "surface": "plane", "walls": [{"clear": true, "faces": ["F26", "F28", "F27", "F25"], "height": 7.0, "loop": 0, "side": "inside"}], "loops": [
+  {"covered": false, "id": "F32", "normal": [0.0, 0.0, 1.0], "open": ["z+"], "surface": "plane", "walls": [{"clear": true, "faces": ["F26", "F28", "F27", "F25"], "height": 7.0, "loop": 0, "side": "inside"}], "loops": [
    [
     {"across": "F26", "curve": "line", "to": [85.0, 10.0, 12.0]},
     {"across": "F28", "curve": "line", "to": [85.0, 30.0, 12.0]},
