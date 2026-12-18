@@ -25,12 +25,12 @@ mod through;
 use std::fmt;
 use std::ops::Range;
 
-use bedev_machine::{emit_lines, EmitError, Machine, MachineError};
+use bedev_machine::{emit_lines_in, EmitError, Machine, MachineError};
 
-pub use bedev_machine::Lines;
+pub use bedev_machine::{Lines, Unit};
 use bedev_math::{P3, V3};
 use bedev_ops::{face, pocket_entered, side_led, Cutting, Direction, Entry, OpsError, Pass};
-use bedev_path::{Path, SetupId, ToolId};
+use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{Extrude, ExtrudeError, Region, RegionError};
 use bedev_tool::{Silhouette, Tool, ToolError};
@@ -53,8 +53,11 @@ pub struct NamedTool {
     pub tool: Tool,
 }
 
-/// How the part is held for a group of paths. Its frame is the frame the
-/// project's surfaces are drawn in.
+/// How the part is held on the machine for a group of paths. Everything
+/// a project draws, its stock and its paths are in one frame, the part's,
+/// whichever setup a path is cut in. A setup says where that frame is on
+/// the machine: its origin is the part's, and its directions are the
+/// machine's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
     pub name: String,
@@ -63,6 +66,68 @@ pub struct Setup {
     /// Where the setup's origin sits in the machine's frame, with every
     /// joint at nothing.
     pub sits: P3,
+    /// How the part is turned on the machine. With none the part's
+    /// directions are the machine's.
+    pub turned: Option<Turned>,
+}
+
+/// How a part is turned on a machine: the directions the part frame's
+/// three axes have in the machine's frame, with every joint at nothing.
+/// They are of unit length, square to each other and right-handed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Turned {
+    pub x: V3,
+    pub y: V3,
+    pub z: V3,
+}
+
+impl Turned {
+    /// A direction of the part's frame, in the machine's.
+    pub fn on_machine(&self, v: V3) -> V3 {
+        self.x * v.x + self.y * v.y + self.z * v.z
+    }
+
+    /// A direction of the machine's frame, in the part's.
+    pub fn on_part(&self, v: V3) -> V3 {
+        V3::new(self.x.dot(v), self.y.dot(v), self.z.dot(v))
+    }
+}
+
+impl Setup {
+    /// A pose of the part's frame as the machine sees it in this setup:
+    /// in the setup's frame, whose origin is the part's and whose
+    /// directions are the machine's.
+    pub fn on_machine(&self, pose: &Pose) -> Pose {
+        match &self.turned {
+            None => *pose,
+            Some(turned) => Pose {
+                tip: P3::ORIGIN + turned.on_machine(pose.tip - P3::ORIGIN),
+                axis: turned.on_machine(pose.axis),
+            },
+        }
+    }
+
+    /// A pose the machine sees in this setup, in the part's frame.
+    pub fn on_part(&self, pose: &Pose) -> Pose {
+        match &self.turned {
+            None => *pose,
+            Some(turned) => Pose {
+                tip: P3::ORIGIN + turned.on_part(pose.tip - P3::ORIGIN),
+                axis: turned.on_part(pose.axis),
+            },
+        }
+    }
+
+    /// A path of the part's frame as the machine sees it in this setup.
+    /// `None` when the part is not turned, and the path is that already.
+    fn path_on_machine(&self, path: &Path) -> Option<Path> {
+        self.turned.as_ref()?;
+        let mut seen = path.clone();
+        for step in &mut seen.steps {
+            step.pose = self.on_machine(&step.pose);
+        }
+        Some(seen)
+    }
 }
 
 /// A plane to draw in. Its normal and its direction across are of unit
@@ -297,6 +362,12 @@ pub struct Run {
 /// A project, as its text says it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Project {
+    /// The unit every length of the text is written in, and every feed
+    /// by the minute. What is read from the text is millimetres whatever
+    /// it is: each length and feed is turned into them once, as it is
+    /// read. The program is written in this unit on a machine that
+    /// states it among the units its programs may be written in.
+    pub units: Unit,
     /// The file the project names for its machine, if it names one.
     /// Nothing opens it yet.
     pub machine: Option<String>,
@@ -456,6 +527,9 @@ pub enum Fault {
     /// A frame's normal or direction has no length, or the direction is
     /// not square to the normal.
     Frame,
+    /// A setup's `x` or `z` has no length, or the two are not square to
+    /// each other.
+    Turned,
     /// A loop does not bound a flat region.
     Region(RegionError),
     /// A curve cannot be left out of a region as an island.
@@ -526,6 +600,10 @@ impl fmt::Display for ProjectError {
             Fault::Frame => write!(
                 f,
                 "a frame needs a normal and a direction square to it, both with length"
+            ),
+            Fault::Turned => write!(
+                f,
+                "a setup that is turned needs `x` and `z` square to each other, both with length"
             ),
             Fault::Region(e) => write!(f, "{e}"),
             Fault::Island { name, why } => match why {
@@ -612,6 +690,13 @@ pub enum ProgramError {
         line: usize,
         word: String,
     },
+    /// The run on this line is in another setup than the run before it,
+    /// and the machine states no lines that stop a program for the part
+    /// to be moved.
+    SetupChange {
+        line: usize,
+        setup: String,
+    },
     Emit(EmitError),
 }
 
@@ -624,6 +709,10 @@ impl fmt::Display for ProgramError {
             ProgramError::Offset { line, word } => {
                 write!(f, "line {line}: the machine lists no work offset `{word}`")
             }
+            ProgramError::SetupChange { line, setup } => write!(
+                f,
+                "line {line}: the part is moved to setup `{setup}` here, and the machine has no `setup_change` line to stop for it"
+            ),
             ProgramError::Emit(e) => write!(f, "{e}"),
         }
     }
@@ -805,7 +894,12 @@ impl Project {
 
     /// The program [`Project::program`] writes, with the lines of it each
     /// run wrote, one for each run in their order. The program's first
-    /// and last lines are the machine's own and belong to no run.
+    /// and last lines are the machine's own and belong to no run, and so
+    /// do the lines that stop it between two runs of different setups,
+    /// for the part to be moved.
+    ///
+    /// The runs are written in their order. Each path's poses are turned
+    /// from the part's frame into its setup's, as the machine sees them.
     pub fn program_lines(
         &self,
         machine: &Machine,
@@ -817,10 +911,26 @@ impl Project {
                 paths: planned.len(),
             });
         }
+        // Each path as the machine sees it, where its setup turns the
+        // part.
+        let seen: Vec<Option<Path>> = self
+            .runs
+            .iter()
+            .zip(planned)
+            .map(|(run, cut)| self.setups[run.setup].path_on_machine(&cut.path))
+            .collect();
         let mut runs = Vec::with_capacity(planned.len());
-        for (run, cut) in self.runs.iter().zip(planned) {
-            let path = &cut.path;
+        let mut before = None;
+        for ((run, cut), seen) in self.runs.iter().zip(planned).zip(&seen) {
+            let path = seen.as_ref().unwrap_or(&cut.path);
             let setup = &self.setups[run.setup];
+            let moved = before.replace(run.setup).is_some_and(|b| b != run.setup);
+            if moved && machine.words.setup_change.is_empty() {
+                return Err(ProgramError::SetupChange {
+                    line: run.line,
+                    setup: setup.name.clone(),
+                });
+            }
             let offset = machine
                 .words
                 .offsets
@@ -838,6 +948,6 @@ impl Project {
                 origin: setup.sits,
             });
         }
-        emit_lines(machine, &runs).map_err(ProgramError::Emit)
+        emit_lines_in(machine, &runs, self.units).map_err(ProgramError::Emit)
     }
 }

@@ -1,0 +1,25 @@
+# pocket_levels_inch: `pocket_levels` written in inches. Every length is
+# the millimetre case's divided by 25.4 and every feed is inches a
+# minute, so the paths are the millimetre case's, and the program is in
+# inches on a machine that takes one.
+units inch
+machine "inch_mill.machine"
+
+stock Box(w=3.1496062992125986, l=2.362204724409449, h=0.7874015748031497, x=0, y=0, z=0)
+tool T5 Endmill(dia=0.3937007874015748)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deep(origin=0 0 -0.4724409448818898, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    0.5905511811023623 0.3937007874015748
+    2.5590551181102366 0.3937007874015748
+    2.5590551181102366 1.968503937007874
+    0.5905511811023623 1.968503937007874
+)
+surface Floor Region(loop=Rim)
+
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=0.15748031496062992,
+           stepdown=0.1968503937007874, direction=climb,
+           feed=31.496062992125985, plunge=11.811023622047244,
+           lift=0.1968503937007874, spindle=3000, coolant=on, entry=plunge)

@@ -28,6 +28,18 @@
 //! `pocket_post` holds its post as an island of the pocket's floor: a loop
 //! of straight sides round the old project's circle.
 //!
+//! `pocket_levels_inch` is `pocket_levels` written in inches, for a
+//! machine whose control takes a program in inches. Its paths are the
+//! millimetre case's, so it is compared with the same old program.
+//!
+//! `disc_step` is cut from a round blank. Its level is a region whose
+//! loop of straight sides lies just outside the round.
+//!
+//! `side_slot_setups` holds its part two ways, as two setups of one
+//! project. The previous engine cut it as two projects, one for each way
+//! the part is held. [`held`] says which project's old program each
+//! setup's paths are compared with, as the machine sees them.
+//!
 //! The finished part of a case is its blank less everything on the tool's
 //! side of its surfaces, which is what the paths are checked against.
 //!
@@ -43,6 +55,7 @@ use std::fmt;
 
 use bedev_machine::Machine;
 
+use bedev_math::V3;
 use bedev_path::Path;
 use bedev_project::{PlanError, Planned, ProgramError, Project, ProjectError};
 use bedev_verify::{Finding, VerifyError};
@@ -87,6 +100,13 @@ pub fn tilting_machine() -> Machine {
         .expect("the cases' machine file reads")
 }
 
+/// The same mill with a control that takes a program in inches or in
+/// millimetres.
+pub fn inch_machine() -> Machine {
+    bedev_project::machine(include_str!("../cases/inch_mill.machine"))
+        .expect("the cases' machine file reads")
+}
+
 /// The same mill taking arcs.
 pub fn arc_machine() -> Machine {
     bedev_project::machine(include_str!("../cases/arc_mill.machine"))
@@ -110,6 +130,27 @@ impl Case {
         self.planned.iter().map(|cut| &cut.path)
     }
 
+    /// The paths of the setup with this name, in the order they run, as
+    /// the machine sees them: each pose turned as the setup turns the
+    /// part, and measured from `zero`, a point of the setup's frame.
+    pub fn seen(&self, setup: &str, zero: [f64; 3]) -> Vec<Path> {
+        let zero = V3::new(zero[0], zero[1], zero[2]);
+        let mut seen = Vec::new();
+        for (run, cut) in self.project.runs.iter().zip(&self.planned) {
+            let held = &self.project.setups[run.setup];
+            if held.name != setup {
+                continue;
+            }
+            let mut path = cut.path.clone();
+            for step in &mut path.steps {
+                step.pose = held.on_machine(&step.pose);
+                step.pose.tip = step.pose.tip + zero * -1.0;
+            }
+            seen.push(path);
+        }
+        seen
+    }
+
     /// The program that runs the paths on the case's machine.
     pub fn program(&self) -> Result<String, ProgramError> {
         self.project.program(&self.machine, &self.planned)
@@ -126,8 +167,9 @@ pub const OWN: [&str; 2] = ["profile_boss_arcs", "tilted_face"];
 
 /// The cases that are a project's case cut another way, each with the
 /// project whose old program it is compared with.
-pub const OTHER_WAYS: [(&str, &str); 5] = [
+pub const OTHER_WAYS: [(&str, &str); 6] = [
     ("pocket_levels_helix", "pocket_levels"),
+    ("pocket_levels_inch", "pocket_levels"),
     ("pocket_levels_ramp", "pocket_levels"),
     ("profile_boss_lead", "profile_boss"),
     ("profile_pocket_lead", "profile_pocket"),
@@ -143,15 +185,43 @@ pub fn against(name: &str) -> Option<&'static str> {
         .map(|(_, project)| *project)
 }
 
+/// One way a case holds its part: the setup's name, the project whose
+/// old program cut the part held that way, and where that program's zero
+/// is in the setup's frame.
+pub type Held = (&'static str, &'static str, [f64; 3]);
+
+/// The cases that hold their part more than one way, each with its
+/// setups.
+pub const SETUPS: [(&str, &[Held]); 1] = [(
+    "side_slot_setups",
+    &[
+        ("Top", "side_slot", [0.0, 0.0, 0.0]),
+        ("Side", "side_slot_side", [-30.0, 0.0, 0.0]),
+    ],
+)];
+
+/// The ways a case holds its part, when it holds it more than one way.
+pub fn held(name: &str) -> Option<&'static [Held]> {
+    SETUPS
+        .iter()
+        .find(|(case, _)| *case == name)
+        .map(|(_, setups)| *setups)
+}
+
 /// The new pipeline's case for a project, by its name. `None` for a
 /// project there is no case for.
 pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
     let (text, machine) = match name {
         "chamfer_profile" => (include_str!("../cases/chamfer_profile.part"), machine()),
+        "disc_step" => (include_str!("../cases/disc_step.part"), machine()),
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
         "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
         "pocket_levels_helix" => (include_str!("../cases/pocket_levels_helix.part"), machine()),
+        "pocket_levels_inch" => (
+            include_str!("../cases/pocket_levels_inch.part"),
+            inch_machine(),
+        ),
         "pocket_levels_ramp" => (include_str!("../cases/pocket_levels_ramp.part"), machine()),
         "pocket_post" => (include_str!("../cases/pocket_post.part"), machine()),
         "profile_boss" => (include_str!("../cases/profile_boss.part"), machine()),
@@ -179,6 +249,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             include_str!("../cases/profile_pocket_rough_lead.part"),
             machine(),
         ),
+        "side_slot_setups" => (include_str!("../cases/side_slot_setups.part"), machine()),
         "step" => (include_str!("../cases/step.part"), machine()),
         "tilted_face" => (include_str!("../cases/tilted_face.part"), tilting_machine()),
         _ => return None,
@@ -193,12 +264,14 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 17] = [
+    const FROM_OLD: [&str; 20] = [
         "chamfer_profile",
+        "disc_step",
         "floor_derive",
         "floor_work_offset",
         "pocket_levels",
         "pocket_levels_helix",
+        "pocket_levels_inch",
         "pocket_levels_ramp",
         "pocket_post",
         "profile_boss",
@@ -210,6 +283,7 @@ mod tests {
         "profile_pocket_lead",
         "profile_pocket_rough",
         "profile_pocket_rough_lead",
+        "side_slot_setups",
         "step",
     ];
 
@@ -273,7 +347,8 @@ mod tests {
             let case = case(name).expect("a case").expect("plans");
             let text = case.program().expect("written");
             assert!(text.contains(&format!("\n{offset}\n")), "{name}");
-            let sections = bedev_machine::read(&machine(), &text).expect("read");
+            assert_eq!(text.contains("\nM00\n"), held(name).is_some(), "{name}");
+            let sections = bedev_machine::read(&case.machine, &text).expect("read");
             let steps: usize = case.paths().map(|p| p.steps.len()).sum();
             let moves: usize = sections.iter().map(|s| s.moves.len()).sum();
             assert_eq!(steps, moves, "{name}");
@@ -334,6 +409,126 @@ mod tests {
             sections[0].moves.iter().filter(|m| m.arc.is_some()).count(),
             4
         );
+    }
+
+    #[test]
+    fn the_block_stood_on_its_side_is_cut_as_the_machine_sees_it() {
+        let case = case("side_slot_setups").expect("a case").expect("plans");
+        let (top, side) = (&case.planned[0], &case.planned[1]);
+        // In the part's frame the slot's tool lies along -x, and it
+        // comes in over the step the first run cut.
+        let out = V3::new(-1.0, 0.0, 0.0);
+        assert!(side.path.steps.iter().all(|s| s.pose.axis == out));
+        assert!(!top.after.material_at(P3::new(1.5, 20.0, -9.0)));
+        assert!(top.after.material_at(P3::new(1.5, 20.0, -11.0)));
+        assert!(!side.after.material_at(P3::new(1.5, 20.0, -11.0)));
+        // The program stops once, between the two setups, and reads back
+        // to each setup's poses as the machine sees them: the tool along
+        // the spindle, and the slot 3 below the face that is up.
+        let text = case.program().expect("written");
+        assert_eq!(text.lines().filter(|l| *l == "M00").count(), 1);
+        let sections = bedev_machine::read(&case.machine, &text).expect("read");
+        assert_eq!((sections[0].moved, sections[1].moved), (false, true));
+        assert_eq!((sections[0].offset, sections[1].offset), (0, 1));
+        for (name, section) in ["Top", "Side"].into_iter().zip(&sections) {
+            let seen = case.seen(name, [0.0; 3]);
+            assert_eq!(seen.len(), 1);
+            assert_eq!(section.moves.len(), seen[0].steps.len());
+            for (m, s) in section.moves.iter().zip(&seen[0].steps) {
+                let pose = case.machine.pose(&m.values, P3::ORIGIN);
+                assert!((pose.tip - s.pose.tip).length() < 2e-3);
+                assert_eq!(s.pose.axis, case.machine.spindle);
+            }
+        }
+        let lowest = sections[1].moves.iter().map(|m| m.values[2]);
+        assert_eq!(lowest.fold(f64::INFINITY, f64::min), -3.0);
+        // Measured from the old program's zero, the slot is where the
+        // old project drew it.
+        let seen = case.seen("Side", [-30.0, 0.0, 0.0]);
+        let cuts = seen[0]
+            .steps
+            .iter()
+            .filter(|s| s.motion != Motion::Reposition);
+        assert!(cuts.clone().count() > 4);
+        for cut in cuts {
+            let tip = cut.pose.tip;
+            assert!((9.5 - 1e-9..=21.5 + 1e-9).contains(&tip.x), "{tip:?}");
+            assert!((19.5 - 1e-9..=20.5 + 1e-9).contains(&tip.y), "{tip:?}");
+        }
+    }
+
+    #[test]
+    fn the_part_written_in_inches_is_the_same_paths_and_a_program_in_inches() {
+        let mm = case("pocket_levels").expect("a case").expect("plans");
+        let inch = case("pocket_levels_inch").expect("a case").expect("plans");
+        assert_eq!(inch.project.units, bedev_project::Unit::Inch);
+        // The same steps, each pose within a billionth of a millimetre
+        // and each feed the same to as near.
+        let steps = |case: &Case| -> Vec<bedev_path::Step> {
+            case.paths().flat_map(|p| p.steps.clone()).collect()
+        };
+        let (a, b) = (steps(&mm), steps(&inch));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert!((a.pose.tip - b.pose.tip).length() < 1e-9);
+            assert_eq!(a.pose.axis, b.pose.axis);
+            match (a.motion, b.motion) {
+                (Motion::Reposition, Motion::Reposition) => {}
+                (Motion::Cut { feed: fa, .. }, Motion::Cut { feed: fb, .. }) => {
+                    assert!((fa - fb).abs() < 1e-9)
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // The program says it is in inches, with four decimal places:
+        // the pocket's floor 12 mm down and the feed of 800 mm a minute.
+        let text = inch.program().expect("written");
+        assert_eq!(text.lines().nth(1), Some("G20"));
+        assert!(text.contains(" Z-0.4724"), "{text}");
+        assert!(text.contains(" F31.4961"), "{text}");
+        assert!(text.contains("\nM03 S3000.0000\n"), "{text}");
+        // Read back it is millimetres again, where the paths are.
+        let sections = bedev_machine::read(&inch.machine, &text).expect("read");
+        assert_eq!(sections[0].moves.len(), a.len());
+        for (m, s) in sections[0].moves.iter().zip(&a) {
+            let pose = inch.machine.pose(&m.values, P3::ORIGIN);
+            assert!((pose.tip - s.pose.tip).length() < 3e-3);
+            if let (Some(read), Motion::Cut { feed, .. }) = (m.feed, s.motion) {
+                assert!((read - feed).abs() < 2e-3);
+            }
+        }
+        // On a machine that states no unit the same project is written
+        // in millimetres, as the millimetre case is.
+        let plain = inch.project.program(&mm.machine, &inch.planned);
+        assert_eq!(plain, mm.program());
+        // And the millimetre project, on the machine that takes either,
+        // is written in millimetres with the word that says so.
+        let either = mm.project.program(&inch.machine, &mm.planned);
+        assert_eq!(either, mm.program());
+    }
+
+    #[test]
+    fn the_disc_is_round_and_the_pass_round_its_pad_runs_off_it() {
+        let case = case("disc_step").expect("a case").expect("plans");
+        let blank = case.project.stock().expect("stock");
+        // Inside the round, and at a corner of the box about it.
+        assert!(blank.material_at(P3::new(0.0, 59.0, -5.0)));
+        assert!(!blank.material_at(P3::new(55.0, 55.0, -5.0)));
+        // The level is cut down round the pad, which is left standing.
+        let (level, pass) = (&case.planned[0], &case.planned[1]);
+        assert!(!level.after.material_at(P3::new(0.0, 0.0, -5.0)));
+        assert!(level.after.material_at(P3::new(0.0, 0.0, -11.0)));
+        assert!(pass.after.material_at(P3::new(44.0, 0.0, -5.0)));
+        // The pass goes round the pad with the tool's centre past the
+        // round, over nothing.
+        let far = |p: P3| (p.x * p.x + p.y * p.y).sqrt();
+        let cuts = pass
+            .path
+            .steps
+            .iter()
+            .filter(|s| s.motion != Motion::Reposition);
+        assert!(cuts.clone().count() > 8);
+        assert!(cuts.clone().any(|s| far(s.pose.tip) > 60.0));
     }
 
     #[test]

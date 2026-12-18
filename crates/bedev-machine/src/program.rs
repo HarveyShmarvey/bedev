@@ -7,7 +7,8 @@ use bedev_path::{Motion, Path, ToolId};
 
 use crate::arcs::{strays, Arc, Chain, Round};
 use crate::words::{pieces, Blank, Piece};
-use crate::{Machine, MachineError, DIR_EPS};
+use crate::words::{Unit, Writes};
+use crate::{scaled, Machine, MachineError, DIR_EPS};
 
 /// Slack for arithmetic when a written number is compared with the one it
 /// was written from.
@@ -60,6 +61,9 @@ pub struct Section {
     pub offset: usize,
     pub speed: f64,
     pub coolant: bool,
+    /// Whether the program stops before the tool is readied, for the
+    /// part to be moved to another setup.
+    pub moved: bool,
     pub moves: Vec<Move>,
 }
 
@@ -165,6 +169,9 @@ pub enum Differs {
     /// A step is not where the tool comes to it going round its arc: it
     /// goes back, or the arc goes a turn more or less than the steps do.
     Order { step: usize },
+    /// The program stops for the part to be moved where the setup is
+    /// the one before, or does not where it is another.
+    Moved,
 }
 
 /// Why no program was written.
@@ -214,6 +221,11 @@ pub enum EmitError {
     },
     /// A path asks for coolant on a machine with none.
     NoCoolant {
+        path: usize,
+    },
+    /// A path is in another setup than the path before it, on a machine
+    /// with no lines that stop a program for the part to be moved.
+    SetupChange {
         path: usize,
     },
     /// The program moves a joint farther, end to end, than the joint
@@ -271,6 +283,10 @@ impl fmt::Display for EmitError {
             EmitError::NoCoolant { path } => {
                 write!(f, "path {path} asks for coolant and the machine has none")
             }
+            EmitError::SetupChange { path } => write!(
+                f,
+                "path {path} is in another setup than the path before it, and the machine has no lines that stop for the part to be moved"
+            ),
             EmitError::Travel { word, needs, has } => write!(
                 f,
                 "the program moves {word} over {needs:.3} mm and the joint travels {has:.3} mm"
@@ -301,6 +317,10 @@ impl fmt::Display for EmitError {
                     Differs::Order { step } => {
                         write!(f, "step {step} is out of order round its arc")
                     }
+                    Differs::Moved => write!(
+                        f,
+                        "the stop for the part to be moved is not where the setup changes"
+                    ),
                 }
             }
         }
@@ -325,6 +345,12 @@ fn fill(machine: &Machine, line: &str, run: &Run) -> String {
     out
 }
 
+/// Whether the part is moved before a path: whether the path is in
+/// another setup than the path before it.
+fn moved(runs: &[Run], path: usize) -> bool {
+    path > 0 && runs[path].path.setup != runs[path - 1].path.setup
+}
+
 /// The joint values of every step of every path, or why one has none.
 fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Vec<Vec<f64>>>, EmitError> {
     let positive = |v: f64| v.is_finite() && v > 0.0;
@@ -344,6 +370,9 @@ fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Vec<Vec<f64>>>, EmitErro
         }
         if run.coolant && machine.words.coolant.is_empty() {
             return Err(EmitError::NoCoolant { path });
+        }
+        if moved(runs, path) && machine.words.setup_change.is_empty() {
+            return Err(EmitError::SetupChange { path });
         }
         let mut values = Vec::with_capacity(steps.len());
         for (step, s) in steps.iter().enumerate() {
@@ -373,18 +402,36 @@ fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Vec<Vec<f64>>>, EmitErro
 
 /// Refuses a program that moves a joint farther than the joint travels.
 /// Where a setup sits on the machine is not known here, so how far the
-/// values spread is what can be held against the limits.
-fn check_travel(machine: &Machine, values: &[Vec<Vec<f64>>]) -> Result<(), EmitError> {
-    for (j, joint) in machine.joints.iter().enumerate() {
-        let of_joint = || values.iter().flatten().map(|v| v[j]);
-        let needs =
-            of_joint().fold(f64::NEG_INFINITY, f64::max) - of_joint().fold(f64::INFINITY, f64::min);
-        if needs > joint.travel() + SLACK {
-            return Err(EmitError::Travel {
-                word: joint.word().to_string(),
-                needs,
-                has: joint.travel(),
-            });
+/// values spread within each setup is what can be held against the
+/// limits. The values of two setups are measured from two places.
+fn check_travel(
+    machine: &Machine,
+    runs: &[Run],
+    values: &[Vec<Vec<f64>>],
+) -> Result<(), EmitError> {
+    let mut setups: Vec<_> = runs.iter().map(|run| run.path.setup).collect();
+    setups.dedup();
+    for (at, setup) in setups.iter().enumerate() {
+        if setups[..at].contains(setup) {
+            continue;
+        }
+        for (j, joint) in machine.joints.iter().enumerate() {
+            let of_joint = || {
+                let held = runs
+                    .iter()
+                    .zip(values)
+                    .filter(|(r, _)| r.path.setup == *setup);
+                held.flat_map(|(_, values)| values).map(|v| v[j])
+            };
+            let needs = of_joint().fold(f64::NEG_INFINITY, f64::max)
+                - of_joint().fold(f64::INFINITY, f64::min);
+            if needs > joint.travel() + SLACK {
+                return Err(EmitError::Travel {
+                    word: joint.word().to_string(),
+                    needs,
+                    has: joint.travel(),
+                });
+            }
         }
     }
     Ok(())
@@ -427,7 +474,12 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
         line(text);
     }
     let mut last = words.start.len();
-    for (run, values) in runs.iter().zip(values) {
+    for (path, (run, values)) in runs.iter().zip(values).enumerate() {
+        if moved(runs, path) {
+            for text in &words.setup_change {
+                last = line(text);
+            }
+        }
         let first = last + 1;
         for text in &words.ready {
             line(&fill(machine, text, run));
@@ -743,7 +795,43 @@ fn read_move(
 ///
 /// It reads what [`emit`] writes and nothing more: the table's lines in
 /// their order, and between them lines that move.
+///
+/// A program of a machine that states the units its programs may be
+/// written in is read in the unit whose word its first lines hold, and
+/// what is read is given in millimetres.
 pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
+    machine.check().map_err(|e| ReadError {
+        line: 1,
+        fault: Fault::Machine(e),
+    })?;
+    let words = &machine.words;
+    let begins = |writes: &&Writes| {
+        let start = words.start_in(writes);
+        let mut lines = text.split('\n');
+        start.iter().all(|due| lines.next() == Some(due.as_str()))
+    };
+    let Some(writes) = words.writes.iter().find(begins).or(words.writes.first()) else {
+        return read_plain(machine, text);
+    };
+    let per = writes.unit.mm();
+    let measured = machine.in_unit(writes);
+    let mut sections = read_plain(&measured, text)?;
+    for m in sections.iter_mut().flat_map(|s| &mut s.moves) {
+        for (value, joint) in m.values.iter_mut().zip(&machine.joints) {
+            if !joint.turns() {
+                *value *= per;
+            }
+        }
+        m.feed = m.feed.map(|feed| feed * per);
+        if let Some(arc) = &mut m.arc {
+            arc.centre = arc.centre.map(|c| c * per);
+        }
+    }
+    Ok(sections)
+}
+
+/// Reads a program of a machine that states no units.
+fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
     machine.check().map_err(|e| ReadError {
         line: 1,
         fault: Fault::Machine(e),
@@ -770,7 +858,12 @@ pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
     }
     let mut sections = Vec::new();
     let end: Vec<&str> = words.end.iter().map(String::as_str).collect();
+    let change: Vec<&str> = words.setup_change.iter().map(String::as_str).collect();
     while lines[n.min(lines.len())..] != end[..] {
+        let moved = !change.is_empty() && lines[n.min(lines.len())..].starts_with(&change);
+        if moved {
+            n += change.len();
+        }
         let mut said = Readied::default();
         for due in &words.ready {
             let line = lines
@@ -823,6 +916,7 @@ pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
             offset,
             speed,
             coolant,
+            moved,
             moves,
         });
     }
@@ -937,19 +1031,95 @@ pub fn emit(machine: &Machine, runs: &[Run]) -> Result<String, EmitError> {
 /// The program [`emit`] gives, with the lines each path wrote, one for
 /// each path in their order. The lines before the first path's and after
 /// the last's are the machine's own and belong to no path.
+///
+/// On a machine that states the units its programs may be written in,
+/// the program is in millimetres when it states them, and in the first
+/// unit it states when not.
 pub fn emit_lines(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>), EmitError> {
+    emit_lines_in(machine, runs, Unit::Mm)
+}
+
+/// The program [`emit_lines`] gives, written in the unit asked for when
+/// the machine states that unit among those its programs may be written
+/// in, and in the first unit it states when not. A machine that states
+/// none is written for in millimetres whatever is asked.
+///
+/// The paths are in millimetres whatever the program is written in. Each
+/// length and each feed is turned into the program's unit once, as it is
+/// written.
+pub fn emit_lines_in(
+    machine: &Machine,
+    runs: &[Run],
+    asked: Unit,
+) -> Result<(String, Vec<Lines>), EmitError> {
+    machine.check().map_err(EmitError::Machine)?;
+    let Some(writes) = machine.words.writes_in(asked) else {
+        return emit_plain(machine, runs);
+    };
+    // The machine and the paths measured in the unit are a machine that
+    // states no units and its paths.
+    let per = writes.unit.mm();
+    let measured = machine.in_unit(writes);
+    let paths: Vec<Path> = runs.iter().map(|run| in_unit(run.path, per)).collect();
+    let runs: Vec<Run> = runs
+        .iter()
+        .zip(&paths)
+        .map(|(run, path)| Run {
+            path,
+            origin: scaled(run.origin, per),
+            ..*run
+        })
+        .collect();
+    emit_plain(&measured, &runs).map_err(|e| match e {
+        EmitError::Travel { word, needs, has } => {
+            let turns = machine.joints.iter().any(|j| j.turns() && j.word() == word);
+            let per = if turns { 1.0 } else { per };
+            EmitError::Travel {
+                word,
+                needs: needs * per,
+                has: has * per,
+            }
+        }
+        EmitError::ReadBack { path, differs } => EmitError::ReadBack {
+            path,
+            differs: match differs {
+                Differs::Pose { step, by } => Differs::Pose { step, by: by * per },
+                Differs::Arc { step, by } => Differs::Arc { step, by: by * per },
+                other => other,
+            },
+        },
+        other => other,
+    })
+}
+
+/// A path measured in a unit that is `per` millimetres, its feeds in
+/// that unit a minute.
+fn in_unit(path: &Path, per: f64) -> Path {
+    let mut measured = path.clone();
+    for step in &mut measured.steps {
+        step.pose.tip = scaled(step.pose.tip, per);
+        if let Motion::Cut { feed, .. } = &mut step.motion {
+            *feed /= per;
+        }
+    }
+    measured
+}
+
+/// Writes the program of a machine that states no units, in the unit its
+/// lengths and the paths are in.
+fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>), EmitError> {
     machine.check().map_err(EmitError::Machine)?;
     if runs.is_empty() {
         return Err(EmitError::Nothing);
     }
     let values = solve(machine, runs)?;
-    check_travel(machine, &values)?;
+    check_travel(machine, runs, &values)?;
     let Written {
         text,
         lines: wrote,
         stands,
     } = write(machine, runs, &values);
-    let sections = read(machine, &text).map_err(EmitError::Unreadable)?;
+    let sections = read_plain(machine, &text).map_err(EmitError::Unreadable)?;
     if sections.len() != runs.len() {
         return Err(EmitError::ReadBack {
             path: sections.len().min(runs.len()),
@@ -957,6 +1127,10 @@ pub fn emit_lines(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>
         });
     }
     for (path, ((run, section), stands)) in runs.iter().zip(&sections).zip(&stands).enumerate() {
+        if section.moved != moved(runs, path) {
+            let differs = Differs::Moved;
+            return Err(EmitError::ReadBack { path, differs });
+        }
         if let Some(differs) = differs(machine, run, section, stands) {
             return Err(EmitError::ReadBack { path, differs });
         }

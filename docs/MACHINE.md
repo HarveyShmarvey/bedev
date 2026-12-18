@@ -55,12 +55,14 @@ end "%"
 | `spindle x y z` | The direction from the tool's tip toward the spindle, in the machine's frame. Any length. Once. |
 | `joint Word Linear(carries=, direction=, min=, max=)` | A slide: the word the control knows it by, whether it moves the `tool` or the `part`, the way it moves, of any length, and the least and greatest values it reaches. |
 | `joint Word Rotary(carries=, axis=, through=, min=, max=)` | A joint that turns: the line it turns about, as a direction and a point on it, and its limits in degrees. |
-| `decimals n` | How many decimal places every number is written with. Once. |
+| `decimals n` | How many decimal places every number is written with. Once, on a machine with no `writes` line, and not on one with any. |
+| `writes mm(word=, decimals=)`, `writes inch(word=, decimals=)` | A unit the machine's programs may be written in: the word that tells the control so, and how many decimal places every number of such a program is written with. Once for a unit. None on a machine that is given millimetres and no word for them. |
 | `rapid Word`, `feed Word`, `feed_rate Word` | The words for a move that does not cut, a move that cuts, and the feed. Once each. |
 | `offsets Word ...` | The words for the work offsets. A project's setup names one of them. Once. |
-| `start "line"` | One line every program begins with. |
+| `start "line"` | One line every program begins with. On a machine with a `writes` line, one of them holds `{units}`, where the word of the program's unit is written. |
 | `ready "line"` | One line that readies a tool before a path. It may hold `{tool}`, `{speed}` and `{offset}`, and between them the lines must hold all three. |
 | `coolant "line"` | One line that turns the coolant on. None on a machine with none. |
+| `setup_change "line"` | One line that stops the program for the part to be moved, written between two paths of different setups. None on a machine whose programs each hold one setup. The first of them is not the first `ready` line or the first `end` line. |
 | `stop "line"` | One line that stops the tool and takes it clear after a path. |
 | `end "line"` | One line every program ends with. |
 | `arc_clockwise Word`, `arc_counter Word` | The words that begin an arc, clockwise and counter-clockwise. Once each. |
@@ -120,6 +122,36 @@ yes` the plane's third slide may move, evenly with the angle.
 `arc_within` counts everything between the poses and the arc, the rounding
 of the written numbers included, so it is set above the `chord` the runs
 state by a few of the least steps `decimals` shows.
+
+## The unit of a program
+
+```
+writes inch(word=G20, decimals=4)
+writes mm(word=G21, decimals=3)
+
+start "%"
+start "{units}"
+start "G90 G17"
+```
+
+A machine with no `writes` line is written for in millimetres, with the
+places `decimals` gives, and nothing in its program says the unit but
+what its own `start` lines say.
+
+A machine with `writes` lines is written for in one of the units they
+state: the unit of the project's file when that is among them, and the
+first of them when it is not. Every length and every feed of the paths,
+which are millimetres, is turned into the program's unit once, as it is
+written, and has that unit's decimal places. So has every other number,
+a spindle's speed and a joint's angle among them, which are turns a
+minute and degrees in any unit. The unit's word stands where a `start`
+line holds `{units}`.
+
+The lengths in the machine's own file are millimetres whatever its
+programs are written in: a slide's limits, the point a joint turns
+about, and `arc_within`. A program is read back in the unit its first
+lines say, and compared with the paths in that unit, to half of the last
+decimal place it writes.
 
 ## What can be written for
 

@@ -16,6 +16,10 @@
 
 mod arcs;
 mod program;
+#[cfg(test)]
+mod setup_tests;
+#[cfg(test)]
+mod unit_tests;
 mod words;
 
 use std::fmt;
@@ -25,9 +29,10 @@ use bedev_path::Pose;
 
 pub use arcs::Arc;
 pub use program::{
-    emit, emit_lines, read, Differs, EmitError, Fault, Lines, Move, ReadError, Run, Section,
+    emit, emit_lines, emit_lines_in, read, Differs, EmitError, Fault, Lines, Move, ReadError, Run,
+    Section,
 };
-pub use words::{ArcPlane, Arcs, Centre, Words};
+pub use words::{ArcPlane, Arcs, Centre, Unit, Words, Writes};
 
 /// How far a direction may be from unit length, and two directions from
 /// the same.
@@ -157,6 +162,10 @@ pub enum MachineError {
     /// One word is the start of another, so a line could be read two
     /// ways.
     Words(String, String),
+    /// The first line that stops a program for the part to be moved is
+    /// also the first that readies a tool or that ends a program, so a
+    /// program could be read two ways.
+    SetupChange(String),
     /// More decimal places than a number keeps.
     Decimals,
     /// No work offset is listed, or one is listed twice or is empty.
@@ -181,12 +190,20 @@ pub enum MachineError {
     /// No plane is listed for arcs, or of several planes one has no line
     /// that chooses it.
     ArcPlanes,
+    /// A unit the machine's programs may be written in is stated twice,
+    /// has no word or another unit's, or no line that begins every
+    /// program holds `{units}` for the word to stand in.
+    Units,
 }
 
 impl fmt::Display for MachineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MachineError::Spindle => write!(f, "the spindle's direction must be of unit length"),
+            MachineError::Units => write!(
+                f,
+                "a machine that states the units of its programs states each once, with a word of its own, and has a `start` line that holds {{units}}"
+            ),
             MachineError::Joint(word) => write!(
                 f,
                 "joint {word} needs a direction of unit length and a least limit below its greatest"
@@ -206,6 +223,10 @@ impl fmt::Display for MachineError {
             MachineError::Words(a, b) => {
                 write!(f, "the word `{a}` is the start of the word `{b}`")
             }
+            MachineError::SetupChange(line) => write!(
+                f,
+                "the line `{line}` both stops for the part to be moved and begins what readies a tool or ends a program"
+            ),
             MachineError::Decimals => write!(f, "no more than nine decimal places are written"),
             MachineError::Offsets => write!(
                 f,
@@ -243,6 +264,11 @@ impl fmt::Display for MachineError {
 }
 
 impl std::error::Error for MachineError {}
+
+/// A point measured in a unit that is `per` millimetres.
+pub(crate) fn scaled(p: P3, per: f64) -> P3 {
+    P3::new(p.x / per, p.y / per, p.z / per)
+}
 
 fn is_unit(v: V3) -> bool {
     let len = v.length();
@@ -324,6 +350,57 @@ impl Machine {
             .map(Joint::word)
             .collect();
         self.words.check(&words, &slides)
+    }
+
+    /// The same machine measured in one of the units its programs may be
+    /// written in, as a machine that states no units: every length of
+    /// it in that unit, the unit's decimals, and the unit's word in the
+    /// lines every program begins with. A program for it, from paths in
+    /// that unit, is the program in that unit.
+    pub(crate) fn in_unit(&self, writes: &Writes) -> Machine {
+        let per = writes.unit.mm();
+        let joints = self.joints.iter().cloned().map(|joint| match joint {
+            Joint::Linear {
+                word,
+                carries,
+                direction,
+                min,
+                max,
+            } => Joint::Linear {
+                word,
+                carries,
+                direction,
+                min: min / per,
+                max: max / per,
+            },
+            Joint::Rotary {
+                word,
+                carries,
+                axis,
+                through,
+                min,
+                max,
+            } => Joint::Rotary {
+                word,
+                carries,
+                axis,
+                through: scaled(through, per),
+                min,
+                max,
+            },
+        });
+        let mut words = self.words.clone();
+        words.decimals = writes.decimals;
+        words.start = self.words.start_in(writes);
+        words.writes = Vec::new();
+        if let Some(arcs) = &mut words.arcs {
+            arcs.within /= per;
+        }
+        Machine {
+            joints: joints.collect(),
+            spindle: self.spindle,
+            words,
+        }
     }
 
     /// The joint that turns, if the machine has one.
@@ -485,6 +562,7 @@ pub(crate) mod tests {
         let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
         Words {
             decimals: 3,
+            writes: Vec::new(),
             rapid: "G00".to_string(),
             feed: "G01".to_string(),
             feed_rate: "F".to_string(),
@@ -498,6 +576,7 @@ pub(crate) mod tests {
                 "G43 H{tool}",
             ]),
             coolant: lines(&["M08"]),
+            setup_change: Vec::new(),
             stop: lines(&["M09", "M05", "G53 G00 Z0"]),
             end: lines(&["M30", "%"]),
             arcs: None,

@@ -140,6 +140,11 @@ fn all(found: &[Project]) -> bool {
         "Cases of the new pipeline's own, with no old program: {}.",
         cases::OWN.join(", ")
     );
+    let held: Vec<&str> = cases::SETUPS.iter().map(|(case, _)| *case).collect();
+    println!(
+        "Cases that hold a part more than one way, each setup compared with the old program that cut it held so when named: {}.",
+        held.join(", ")
+    );
     let other: Vec<&str> = cases::OTHER_WAYS.iter().map(|(case, _)| *case).collect();
     println!(
         "Cases that cut a project another way, each compared with that project's old program when named: {}.",
@@ -180,28 +185,8 @@ fn checks(name: &str) {
     }
 }
 
-/// Reports on a project, with the new pipeline's case of this name set
-/// beside its old program.
-fn one(project: &Project, case: &str) -> bool {
-    if case == project.name {
-        println!("{} (oracle/{}.cam)", project.name, project.name);
-    } else {
-        println!(
-            "{case} (compared with the old program of oracle/{}.cam)",
-            project.name
-        );
-    }
-    let (program, new) = match outcome(project, case) {
-        Outcome::NoProgram => {
-            println!("  the previous engine wrote no program for it");
-            return true;
-        }
-        Outcome::Unreadable(why) => {
-            println!("  {why}");
-            return false;
-        }
-        Outcome::Read { program, new } => (program, new),
-    };
+/// Says what an old program holds, section by section.
+fn said(program: &Program) {
     println!("  the old program, arcs read as chords within {ARC_CHORD} mm:");
     for (n, s) in program.sections.iter().enumerate() {
         let t = tally(&s.legs);
@@ -237,35 +222,107 @@ fn one(project: &Project, case: &str) -> bool {
             );
         }
     }
+}
+
+/// Says how an old program's cuts and the new pipeline's compare.
+fn compared(program: &Program, new: &[Leg]) {
+    let old: Vec<Leg> = program.legs().copied().collect();
+    let d = compare(&old, new);
+    println!(
+        "  the new pipeline, cuts sampled every {SPACING} mm and held to {TOLERANCE} mm and {TURN_TOLERANCE} degrees:"
+    );
+    println!(
+        "     {}",
+        stray("the old program's", "the new path's", d.old)
+    );
+    println!(
+        "     {}",
+        stray("the new path's", "the old program's", d.new)
+    );
+    println!(
+        "     {}",
+        if d.agrees() {
+            "they agree"
+        } else {
+            "they differ: a question to look into, not a fault"
+        }
+    );
+}
+
+/// Reports on a project, with the new pipeline's case of this name set
+/// beside its old program.
+fn one(project: &Project, case: &str) -> bool {
+    if case == project.name {
+        println!("{} (oracle/{}.cam)", project.name, project.name);
+    } else {
+        println!(
+            "{case} (compared with the old program of oracle/{}.cam)",
+            project.name
+        );
+    }
+    let (program, new) = match outcome(project, case) {
+        Outcome::NoProgram => {
+            println!("  the previous engine wrote no program for it");
+            return true;
+        }
+        Outcome::Unreadable(why) => {
+            println!("  {why}");
+            return false;
+        }
+        Outcome::Read { program, new } => (program, new),
+    };
+    said(&program);
     match new {
         None => println!("  the new pipeline: nothing plans a path for this project yet"),
         Some(Err(why)) => println!("  the new pipeline refused it: {why}"),
         Some(Ok(new)) => {
-            let old: Vec<Leg> = program.legs().copied().collect();
-            let d = compare(&old, &new);
-            println!(
-                "  the new pipeline, cuts sampled every {SPACING} mm and held to {TOLERANCE} mm and {TURN_TOLERANCE} degrees:"
-            );
-            println!(
-                "     {}",
-                stray("the old program's", "the new path's", d.old)
-            );
-            println!(
-                "     {}",
-                stray("the new path's", "the old program's", d.new)
-            );
-            println!(
-                "     {}",
-                if d.agrees() {
-                    "they agree"
-                } else {
-                    "they differ: a question to look into, not a fault"
-                }
-            );
+            compared(&program, &new);
             checks(case);
         }
     }
     true
+}
+
+/// Reports on a case that holds its part more than one way: each setup's
+/// paths, as the machine sees them, beside the old program of the project
+/// that cut the part held that way.
+fn several(name: &str, setups: &[cases::Held], found: &[Project]) -> bool {
+    println!(
+        "{name} (a part held {} ways, each compared with the old program that cut it held so)",
+        setups.len()
+    );
+    let case = match cases::case(name) {
+        None => return true,
+        Some(Err(why)) => {
+            println!("  the new pipeline refused it: {why}");
+            return true;
+        }
+        Some(Ok(case)) => case,
+    };
+    let mut sound = true;
+    for (setup, of, zero) in setups {
+        println!(
+            "  setup {setup}, compared with the old program of oracle/{of}.cam, whose zero is at ({}, {}, {}) in the setup's frame",
+            mm(zero[0]),
+            mm(zero[1]),
+            mm(zero[2])
+        );
+        let old = found.iter().find(|p| p.name == *of).map(Project::old);
+        match old {
+            None | Some(Ok(None)) => println!("  the previous engine wrote no program for it"),
+            Some(Err(why)) => {
+                println!("  {why}");
+                sound = false;
+            }
+            Some(Ok(Some(program))) => {
+                said(&program);
+                let new: Vec<Leg> = case.seen(setup, *zero).iter().flat_map(legs).collect();
+                compared(&program, &new);
+            }
+        }
+    }
+    checks(name);
+    sound
 }
 
 /// Reports on a case that is no project of the previous engine's.
@@ -342,6 +399,9 @@ fn main() -> ExitCode {
             let of = cases::against(name).unwrap_or(name);
             match found.iter().find(|p| p.name == of) {
                 Some(project) => one(project, name),
+                None if cases::held(name).is_some() => {
+                    several(name, cases::held(name).unwrap_or_default(), &found)
+                }
                 None if cases::OWN.contains(&name) => {
                     own(name);
                     true

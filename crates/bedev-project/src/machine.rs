@@ -5,11 +5,16 @@
 //! program is written one to a statement, in quotes, in the order the
 //! program has them.
 //!
+//! A machine whose programs say their unit states each unit they may be
+//! written in on a line that begins `writes`.
+//!
 //! A machine that takes arcs says so in the lines that begin `arc_`. A
 //! file with none of them is a machine that is given every move as a
 //! straight one.
 
-use bedev_machine::{ArcPlane, Arcs, Carried, Centre, Joint, Machine, MachineError, Words};
+use bedev_machine::{
+    ArcPlane, Arcs, Carried, Centre, Joint, Machine, MachineError, Unit, Words, Writes,
+};
 use bedev_math::{P3, V3};
 
 use crate::text::{number, numbers, statements, Statement};
@@ -153,6 +158,35 @@ fn once_number(
     Ok(())
 }
 
+/// One unit a machine's programs may be written in.
+fn writes(s: &mut Statement) -> Result<Writes, ProjectError> {
+    const WAY: &str = "writes mm(word=, decimals=) or writes inch(word=, decimals=)";
+    let line = s.line;
+    let Some(unit) = Unit::of(&s.rest) else {
+        return fail(line, Fault::Written(WAY));
+    };
+    let Some(mut body) = s.body.take() else {
+        return fail(line, Fault::Written(WAY));
+    };
+    let word = match body.need(line, "word")? {
+        (at, word) if word.is_empty() || word.contains(char::is_whitespace) => {
+            return fail(at, Fault::Value("word"))
+        }
+        (_, word) => word.to_string(),
+    };
+    let (at, places) = body.need(line, "decimals")?;
+    let digits = !places.is_empty() && places.chars().all(|c| c.is_ascii_digit());
+    let Some(decimals) = places.parse::<usize>().ok().filter(|_| digits) else {
+        return fail(at, Fault::Value("decimals"));
+    };
+    body.done(false)?;
+    Ok(Writes {
+        unit,
+        word,
+        decimals,
+    })
+}
+
 /// Reads a machine's text.
 pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let mut units = false;
@@ -165,6 +199,8 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let (mut clockwise, mut counter, mut helix) = (None, None, None);
     let (mut within, mut largest) = (None, None);
     let mut planes: Vec<(usize, ArcPlane)> = Vec::new();
+    let mut setup_change = Vec::new();
+    let mut written: Vec<(usize, Writes)> = Vec::new();
     for mut s in statements(text)? {
         let twice = |s: &Statement| fail(s.line, Fault::Twice(s.word.clone()));
         match s.word.as_str() {
@@ -194,6 +230,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                     return fail(s.line, Fault::Written(WAY));
                 }
             }
+            "writes" => written.push((s.line, writes(&mut s)?)),
             "rapid" => once(&mut rapid, &s, "rapid Word")?,
             "feed" => once(&mut feed, &s, "feed Word")?,
             "feed_rate" => once(&mut feed_rate, &s, "feed_rate Word")?,
@@ -209,6 +246,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             "start" => program_line(&mut start, &s, "start \"line\"")?,
             "ready" => program_line(&mut ready, &s, "ready \"line\"")?,
             "coolant" => program_line(&mut coolant, &s, "coolant \"line\"")?,
+            "setup_change" => program_line(&mut setup_change, &s, "setup_change \"line\"")?,
             "stop" => program_line(&mut stop, &s, "stop \"line\"")?,
             "end" => program_line(&mut end, &s, "end \"line\"")?,
             "arc_clockwise" => once(&mut clockwise, &s, "arc_clockwise Word")?,
@@ -234,13 +272,23 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     if !units {
         return Err(lacks("units"));
     }
-    let decimals = decimals.ok_or_else(|| lacks("decimals"))?;
-    let Ok(decimals) = decimals.parse::<usize>() else {
-        return Err(ProjectError {
-            line: last,
-            fault: Fault::Machine(MachineError::Decimals),
-        });
+    // The decimal places are said once: by `decimals`, or by each unit
+    // the machine's programs may be written in.
+    let decimals = match (decimals, written.first()) {
+        (Some(_), Some((line, _))) => return fail(*line, Fault::Twice("decimals".to_string())),
+        (None, Some((_, first))) => first.decimals,
+        (None, None) => return Err(lacks("decimals")),
+        (Some(decimals), None) => match decimals.parse::<usize>() {
+            Ok(decimals) => decimals,
+            Err(_) => {
+                return Err(ProjectError {
+                    line: last,
+                    fault: Fault::Machine(MachineError::Decimals),
+                })
+            }
+        },
     };
+    let written_lines: Vec<usize> = written.iter().map(|(line, _)| *line).collect();
     let lines: Vec<usize> = joints.iter().map(|(line, _)| *line).collect();
     // A file that says anything of arcs says all a machine needs to take
     // them. Whether it takes a helix it may leave unsaid, and then it
@@ -277,6 +325,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
         spindle: spindle.ok_or_else(|| lacks("spindle"))?,
         words: Words {
             decimals,
+            writes: written.into_iter().map(|(_, writes)| writes).collect(),
             rapid: rapid.ok_or_else(|| lacks("rapid"))?,
             feed: feed.ok_or_else(|| lacks("feed"))?,
             feed_rate: feed_rate.ok_or_else(|| lacks("feed_rate"))?,
@@ -284,6 +333,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             start,
             ready,
             coolant,
+            setup_change,
             stop,
             end,
             arcs,
@@ -299,6 +349,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 .iter()
                 .position(|j| j.word() == word)
                 .map_or(last, |at| lines[at]),
+            MachineError::Units => written_lines.last().copied().unwrap_or(last),
             MachineError::ArcWithin => within_line,
             MachineError::ArcLargest => largest_line,
             MachineError::ArcPlane(a, b) => planes
@@ -397,6 +448,7 @@ end \"M30\"
             vec!["M06 T{tool} (change)", "{offset}", "M03 S{speed}"]
         );
         assert_eq!(m.words.coolant, vec!["M08"]);
+        assert!(m.words.setup_change.is_empty());
         assert_eq!((m.words.stop.len(), m.words.end.len()), (1, 1));
         assert_eq!(m.words.arcs, None);
     }
@@ -551,6 +603,112 @@ arc_plane Z X Centre(words=K I, select=G18)
         assert_eq!(
             arc_fault("words=K I", "words=K X"),
             Some((31, words("X", "X")))
+        );
+    }
+
+    /// The mill with a control that is told the unit of its program.
+    fn told() -> String {
+        MILL.replacen(
+            "decimals 3",
+            "writes inch(word=G20, decimals=4)\nwrites mm(word=G21, decimals=3)",
+            1,
+        )
+        .replacen("start \"%\"", "start \"%\"\nstart \"{units}\"", 1)
+    }
+
+    #[test]
+    fn the_units_a_machines_programs_may_be_written_in_are_read_in_their_order() {
+        let m = machine(&told()).expect("read");
+        let writes = |unit, word: &str, decimals| Writes {
+            unit,
+            word: word.to_string(),
+            decimals,
+        };
+        assert_eq!(
+            m.words.writes,
+            vec![writes(Unit::Inch, "G20", 4), writes(Unit::Mm, "G21", 3)]
+        );
+        assert_eq!(m.words.start, vec!["%", "{units}", "G90 G17"]);
+        assert!(machine(MILL).expect("read").words.writes.is_empty());
+
+        let fault = |from: &str, to: &str| {
+            let text = told();
+            assert!(text.contains(from), "{from}");
+            let changed = text.replacen(from, to, 1);
+            // The line the change is on, from one.
+            let line = text[..text.find(from).expect("found")]
+                .matches('\n')
+                .count()
+                + 1;
+            machine(&changed)
+                .err()
+                .map(|e| (e.line + 1 - line, e.fault))
+        };
+        assert_eq!(fault("writes inch", "writes inch"), None);
+        assert!(matches!(
+            fault("writes inch(", "writes yard("),
+            Some((1, Fault::Written(_)))
+        ));
+        assert!(matches!(
+            fault("writes inch(word=G20, decimals=4)", "writes inch"),
+            Some((1, Fault::Written(_)))
+        ));
+        assert_eq!(fault("word=G20, ", ""), Some((1, Fault::Missing("word"))));
+        assert_eq!(
+            fault("word=G20", "word=G 20"),
+            Some((1, Fault::Value("word")))
+        );
+        assert_eq!(
+            fault(", decimals=4", ""),
+            Some((1, Fault::Missing("decimals")))
+        );
+        assert_eq!(
+            fault("decimals=4", "decimals=4.5"),
+            Some((1, Fault::Value("decimals")))
+        );
+        assert_eq!(
+            fault("decimals=4", "decimals=4, feed_decimals=2"),
+            Some((1, Fault::Field("feed_decimals".to_string())))
+        );
+        // The decimal places are said by each unit or by `decimals`, not
+        // by both.
+        assert_eq!(
+            fault("writes inch", "decimals 3\nwrites inch"),
+            Some((2, Fault::Twice("decimals".to_string())))
+        );
+        // What reads and cannot be written with is on the last of the
+        // lines.
+        let units = Some((2, Fault::Machine(MachineError::Units)));
+        assert_eq!(fault("writes inch(word=G20", "writes inch(word=G21"), units);
+        assert_eq!(fault("writes inch(word=G20", "writes mm(word=G20"), units);
+        let unheld = told().replacen("start \"{units}\"\n", "", 1);
+        assert_eq!(
+            machine(&unheld).err().map(|e| e.fault),
+            Some(Fault::Machine(MachineError::Units))
+        );
+        // Where the word goes is no line of a machine that states none.
+        let unstated = MILL.replacen("start \"%\"", "start \"{units}\"", 1);
+        assert_eq!(
+            machine(&unstated).err().map(|e| e.fault),
+            Some(Fault::Machine(MachineError::Blank("{units}".to_string())))
+        );
+    }
+
+    #[test]
+    fn the_lines_that_stop_for_the_part_to_be_moved_are_read_in_their_order() {
+        let stops = "stop \"M05\"\nsetup_change \"M00 (move the part)\"\nsetup_change \"M01\"";
+        let m = machine(&MILL.replacen("stop \"M05\"", stops, 1)).expect("read");
+        assert_eq!(m.words.setup_change, vec!["M00 (move the part)", "M01"]);
+        assert!(matches!(
+            fault("stop \"M05\"", "stop \"M05\"\nsetup_change M00"),
+            Some((24, Fault::Written(_)))
+        ));
+        assert_eq!(
+            fault("stop \"M05\"", "stop \"M05\"\nsetup_change \"M30\""),
+            Some((
+                25,
+                Fault::Machine(MachineError::SetupChange("M30".to_string()))
+            ))
         );
     }
 
