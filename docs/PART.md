@@ -337,7 +337,7 @@ from them as the tool is wide at the walls' high end: how far its axis
 is set off the walls, and the break's width or radius more. A chamfer
 mill that does not fit at one setting is set nearer its tip, as it is
 where it would cut into the part. A run whose tool does not fit is
-refused with the walls' name and the curve's, the place on its pass
+refused with the curve's name, the place on its pass
 where the gap is too narrow, how wide the gap is there and how wide the
 tool needs it.
 

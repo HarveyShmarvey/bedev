@@ -940,13 +940,12 @@ pub enum Why {
     /// the normal of the frame the run's first hole is drawn in. Holds
     /// the hole's name and the first's.
     Normals { hole: String, first: String },
-    /// The tool does not fit between walls and a curve that bounds the
-    /// space on the tool's side of them. Holds the walls' name and the
-    /// curve's, where along the pass the tool comes nearest the curve,
-    /// at the walls' high end, no less than how wide the gap between the
+    /// The tool does not fit between the run's walls and a curve that
+    /// bounds the space on the tool's side of them. Holds the curve's
+    /// name, where along the pass the tool comes nearest the curve, at
+    /// the walls' high end, no less than how wide the gap between the
     /// two is there and how wide the tool needs it, in millimetres.
     Gap {
-        walls: String,
         bound: String,
         at: P3,
         gap: f64,
@@ -976,14 +975,13 @@ impl fmt::Display for PlanError {
                 "`{hole}` is drawn in a frame whose normal is not that of `{first}`'s frame, and one run drills along one direction"
             ),
             Why::Gap {
-                walls,
                 bound,
                 at,
                 gap,
                 needs,
             } => write!(
                 f,
-                "the gap between `{walls}` and `{bound}` is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
+                "the gap between the walls and `{bound}` is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
                 at.x, at.y, at.z
             ),
         }
@@ -1177,9 +1175,9 @@ impl Project {
                         hole: curve(hole),
                         first: curve(0),
                     },
-                    // A loop the tool does not fit beside is named, and
-                    // so are the walls: the loops left out of their
-                    // space come first, as the walls give them.
+                    // A loop the tool does not fit beside is named: the
+                    // loops left out of the walls' space come first, as
+                    // the walls give them.
                     OpsError::Gap {
                         bound,
                         at,
@@ -1187,7 +1185,6 @@ impl Project {
                         needs,
                     } => match run.cut.surface().map(|s| &self.surfaces[s]) {
                         Some(walls) => Why::Gap {
-                            walls: walls.name.clone(),
                             bound: walls
                                 .less
                                 .iter()

@@ -315,7 +315,6 @@ fn a_gap_narrower_than_the_tool_is_refused_on_the_runs_line_by_name() {
         line_of(&wide, "run Side(setup=Top, tool=T1, walls=PocketWalls")
     );
     let Why::Gap {
-        walls,
         bound,
         at: place,
         gap,
@@ -324,7 +323,7 @@ fn a_gap_narrower_than_the_tool_is_refused_on_the_runs_line_by_name() {
     else {
         panic!("{said}");
     };
-    assert_eq!((walls.as_str(), bound.as_str()), ("PocketWalls", "Boss"));
+    assert_eq!(bound, "Boss");
     assert!((gap - 5.0).abs() < 1e-6 && (needs - 6.0).abs() < 1e-6);
     let project = Project::read(&wide).expect("read");
     let frame = &project.frames[0];
@@ -338,7 +337,7 @@ fn a_gap_narrower_than_the_tool_is_refused_on_the_runs_line_by_name() {
     assert!(h.abs() < 1e-9, "at the walls' high end");
     assert!(
         said.starts_with(&format!(
-            "line {line}: the gap between `PocketWalls` and `Boss` is 5.000 mm at ("
+            "line {line}: the gap between the walls and `Boss` is 5.000 mm at ("
         )) && said.ends_with("), and the tool needs 6.000 mm"),
         "{said}"
     );
@@ -352,7 +351,7 @@ fn a_gap_narrower_than_the_tool_is_refused_on_the_runs_line_by_name() {
         line_of(&without, "run Side(setup=Top, tool=T1, walls=BossWalls")
     );
     assert!(
-        matches!(&why, Why::Gap { walls, bound, .. } if walls == "BossWalls" && bound == "Pocket"),
+        matches!(&why, Why::Gap { bound, .. } if bound == "Pocket"),
         "{said}"
     );
     // A lead that reaches the pocket's walls from the boss is refused
@@ -385,8 +384,8 @@ fn a_gap_narrower_than_the_tool_is_refused_on_the_runs_line_by_name() {
     let (line, why, said) = refused(&narrow);
     assert_eq!(line, line_of(&narrow, "run Edge("));
     assert!(
-        matches!(&why, Why::Gap { walls, bound, gap, needs, .. }
-            if walls == "BossWalls" && bound == "Pocket"
+        matches!(&why, Why::Gap { bound, gap, needs, .. }
+            if bound == "Pocket"
                 && (gap - 2.0).abs() < 0.01 && (needs - 2.6875).abs() < 0.02),
         "{said}"
     );
