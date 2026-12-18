@@ -76,7 +76,7 @@ fn cut(flat: &Region, stock: &Stock, how: &Cutting, direction: Direction) -> Pat
 /// Each cutting move of a path across a region: where it begins and ends
 /// and what it is cut with. The moves that come down onto a loop are
 /// left out.
-fn cuts(flat: &Region, path: &Path) -> Vec<([f64; 2], [f64; 2], Contact)> {
+pub(crate) fn cuts(flat: &Region, path: &Path) -> Vec<([f64; 2], [f64; 2], Contact)> {
     let at: Vec<[f64; 2]> = path
         .steps
         .iter()
@@ -94,7 +94,7 @@ fn cuts(flat: &Region, path: &Path) -> Vec<([f64; 2], [f64; 2], Contact)> {
 
 /// How far a point is from the nearest place a tool's centre may be,
 /// when the paths that bound those places are these.
-fn away(may: &[Vec<[f64; 2]>], uv: [f64; 2]) -> f64 {
+pub(crate) fn away(may: &[Vec<[f64; 2]>], uv: [f64; 2]) -> f64 {
     let area = |ring: &[[f64; 2]]| -> f64 {
         (0..ring.len())
             .map(|i| {

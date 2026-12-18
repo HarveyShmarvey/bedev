@@ -10,9 +10,11 @@
 use bedev_math::Portable;
 use bedev_path::Contact;
 use bedev_stock::Stock;
+use bedev_surface::Outline;
 
+use crate::curved::clear_between;
 use crate::open::Opened;
-use crate::outline::{grid, off_edge};
+use crate::outline::grid;
 use crate::{positive, Framed, OpsError, Steps, EPS};
 
 /// How a tool comes down into material. None is a default: a run states
@@ -105,33 +107,11 @@ pub(crate) fn in_air(
 }
 
 /// How far a point is from the nearest point of any of these outlines.
-fn apart(walls: &[&[[f64; 2]]], p: [f64; 2]) -> f64 {
+fn apart(walls: &[&Outline], p: [f64; 2]) -> f64 {
     walls
         .iter()
-        .flat_map(|wall| (0..wall.len()).map(move |i| (wall[i], wall[(i + 1) % wall.len()])))
-        .map(|(a, b)| off_edge(p, a, b))
+        .map(|wall| wall.off(p))
         .fold(f64::INFINITY, f64::min)
-}
-
-/// Whether the straight way between two points, neither of them nearer
-/// than `by` to any of these outlines, comes nowhere nearer than `by` to
-/// one.
-pub(crate) fn clear_between(walls: &[&[[f64; 2]]], a: [f64; 2], b: [f64; 2], by: f64) -> bool {
-    let cross = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| {
-        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
-    };
-    walls.iter().all(|wall| {
-        (0..wall.len()).all(|i| {
-            let (c, d) = (wall[i], wall[(i + 1) % wall.len()]);
-            let crosses = (cross(a, b, c) > 0.0) != (cross(a, b, d) > 0.0)
-                && (cross(c, d, a) > 0.0) != (cross(c, d, b) > 0.0);
-            let nearest = off_edge(a, c, d)
-                .min(off_edge(b, c, d))
-                .min(off_edge(c, a, b))
-                .min(off_edge(d, a, b));
-            !crosses && nearest >= by - EPS
-        })
-    })
 }
 
 fn length(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -153,7 +133,7 @@ pub(crate) struct Descent<'a> {
     pub stock: &'a Stock,
     pub entry: Entry,
     /// The outlines the tool's centre stays `first` from.
-    pub walls: Vec<&'a [[f64; 2]]>,
+    pub walls: Vec<&'a Outline>,
     pub first: f64,
     /// The tool's radius.
     pub r: f64,
@@ -965,8 +945,8 @@ mod tests {
 
     #[test]
     fn the_way_between_two_places_is_clear_when_it_keeps_its_distance_from_every_wall() {
-        let square: &[[f64; 2]] = &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-        let post: &[[f64; 2]] = &[[4.0, 4.0], [6.0, 4.0], [6.0, 6.0], [4.0, 6.0]];
+        let square = &Outline::polygon(vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        let post = &Outline::polygon(vec![[4.0, 4.0], [6.0, 4.0], [6.0, 6.0], [4.0, 6.0]]);
         assert!(clear_between(&[square], [2.0, 2.0], [8.0, 8.0], 2.0));
         assert!(!clear_between(&[square], [2.0, 2.0], [8.0, 8.0], 2.1));
         assert!(!clear_between(&[square, post], [2.0, 2.0], [8.0, 8.0], 1.0));

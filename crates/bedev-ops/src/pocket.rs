@@ -2,14 +2,13 @@
 
 use bedev_path::{Contact, Path, SetupId, ToolId};
 use bedev_stock::Stock;
-use bedev_surface::Region;
+use bedev_surface::{Outline, Region};
 use bedev_tool::Tool;
 
+use crate::curved::{depth_within, offset_within};
 use crate::entry::{Descent, Entry};
 use crate::open::opened;
-use crate::outline::{
-    bounds, deepest, depth_inside, depth_within, from_nearest, grid, inset, offset_within,
-};
+use crate::outline::{deepest, depth_inside, from_nearest, grid, inset};
 use crate::{flat_radius, levels, positive, stands, top, Cutting, Direction, OpsError, Steps, EPS};
 
 /// How far inside the walls each loop of a pocket path runs, innermost
@@ -125,8 +124,8 @@ pub fn pocket(
 /// far off the walls: the last level is that high, and the loops along
 /// the walls run a radius and the stock to leave inside them.
 ///
-/// In an outline that never turns inward nothing the tool can reach is
-/// left standing, whatever the stepover: where two loops a stepover
+/// In an outline with straight edges that never turns inward nothing
+/// the tool can reach is left standing, whatever the stepover: where two loops a stepover
 /// apart would leave material between their corners, the inner one runs
 /// a radius from the outer instead, and the innermost loop takes the
 /// tool over the middle.
@@ -135,18 +134,26 @@ pub fn pocket(
 /// loop goes round it on an arc about the corner. The arc is written as
 /// chords that lie beyond it and no farther from it than `chord`, in
 /// millimetres, or than the tool's radius if that is less. Such an
-/// outline needs a `chord`; one that never turns inward does not, and
-/// its loops are the same with one or without.
+/// outline needs a `chord`; one with straight edges that never turns
+/// inward does not, and its loops are the same with one or without.
 ///
-/// Inside an outline that turns inward the loops lie no farther apart
-/// than the tool's radius, whatever the stepover, and a loop is cut
+/// Beside an arc of the outline a loop goes on an arc about the same
+/// centre, written as chords no farther from it than `chord` and on the
+/// side of it away from the wall: inside an arc that bulges outward the
+/// chords end on the loop's arc, and round one that turns inward they
+/// touch it. Either way they end on one circle. An arc set in past its
+/// own centre is no part of a loop. An outline with an arc needs a
+/// `chord`.
+///
+/// Inside an outline that turns inward or has an arc the loops lie no
+/// farther apart than the tool's radius, whatever the stepover, and a loop is cut
 /// wherever one fits: in each part of the floor the tool cannot pass
 /// between at that distance from the walls. So everything the tool can
 /// reach is cut. The tool travels between loops above the highest stock
 /// anywhere in the box round the outline.
 ///
-/// An island of the floor is a wall too, and the floor is planned as one
-/// whose outline turns inward: it needs a `chord`, and the tool's centre
+/// An island of the floor is a wall too, with straight edges or arcs,
+/// and the floor is planned as one whose outline turns inward: it needs a `chord`, and the tool's centre
 /// never comes nearer an island than the tool's radius, or the radius
 /// and the stock to leave. A loop that goes round an island runs the
 /// other way round from one that runs along the outline, so that a climb
@@ -255,23 +262,31 @@ pub fn pocket_entered(
     }
     entry.check(chord)?;
     let opened = opened(flat, stock, r, leave);
-    let outline = opened
+    // The outline the loops are set in from: the floor's own, or the
+    // one its open edges give.
+    let extended = opened
         .as_ref()
-        .map_or(flat.outline(), |open| open.outline.as_slice());
+        .map(|open| Outline::polygon(open.outline.clone()));
+    let outline = extended.as_ref().unwrap_or(flat.true_outline());
+    let islands = flat.true_islands();
+    // Whether no loop goes round a corner or along an arc: the outline
+    // never turns inward and has straight edges, and no island is in it.
+    let sharp = flat.is_convex() && !flat.has_arc();
     // How far inside the walls the loops along them run.
     let first = r + leave;
 
     // How far inside the walls each loop runs, innermost first, and the
     // loops that run there.
     let mut rings: Vec<(f64, Vec<Vec<[f64; 2]>>)> = Vec::new();
-    if flat.is_convex() {
-        let deepest = deepest(outline);
+    if sharp {
+        let corners = outline.corners();
+        let deepest = deepest(corners);
         if deepest <= first + EPS {
             return Err(OpsError::NoRoom);
         }
-        let clears = |outer, inner| clears(outline, r, outer, inner);
+        let clears = |outer, inner| clears(corners, r, outer, inner);
         for by in loops(first, r, how.stepover, deepest, clears) {
-            rings.push((by, vec![inset(outline, by)]));
+            rings.push((by, vec![inset(corners, by)]));
         }
     } else {
         // A loop cuts everything from itself to a radius farther in, so
@@ -281,7 +296,7 @@ pub fn pocket_entered(
         let (step, chord) = (how.stepover.min(r), chord.map(|c| c.min(r)));
         for k in 0.. {
             let by = first + k as f64 * step;
-            let at = offset_within(outline, flat.islands(), by, chord)?;
+            let at = offset_within(outline, islands, by, chord)?;
             if at.is_empty() {
                 break;
             }
@@ -293,13 +308,13 @@ pub fn pocket_entered(
         rings.reverse();
     }
 
-    let (lo, hi) = bounds(outline);
+    let (lo, hi) = outline.bounds();
     let inside =
-        grid(lo, hi, stock.cell()).filter(|&uv| depth_within(outline, flat.islands(), uv) >= leave);
+        grid(lo, hi, stock.cell()).filter(|&uv| depth_within(outline, islands, uv) >= leave);
     let stands = stands(flat, leave, stock, inside)?;
     let levels = levels(stands, how.stepdown, tool)?;
     let mut clear = leave + stands;
-    if !flat.is_convex() {
+    if !sharp {
         // The straight way from one loop to the next may leave the
         // outline, but not the box round it.
         clear = clear.max(top(flat, 0.0, stock, grid(lo, hi, stock.cell())));
@@ -334,9 +349,7 @@ pub fn pocket_entered(
         on: flat,
         stock,
         entry,
-        walls: std::iter::once(outline)
-            .chain(flat.islands().iter().map(Vec::as_slice))
-            .collect(),
+        walls: std::iter::once(outline).chain(islands).collect(),
         first,
         r,
         chord,
@@ -391,7 +404,7 @@ pub fn pocket_entered(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::outline::offset;
+    use crate::outline::{bounds, offset};
     use crate::tests::{
         by_level, deepest_bite, dumbbell, endmill, findings, l_shape, leaning, raised, round_blank,
         u_shape, HOW,

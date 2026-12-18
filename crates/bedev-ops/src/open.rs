@@ -82,8 +82,9 @@ fn middles(length: f64, gap: f64) -> impl Iterator<Item = f64> {
 /// strip's ends. An edge with material beyond any part of it is a wall
 /// along all of it.
 ///
-/// Only a floor whose outline never turns inward has open edges. In one
-/// that turns inward every edge is a wall.
+/// Only a floor whose outline has straight edges and never turns inward
+/// has open edges. In one that turns inward or has an arc every edge is
+/// a wall.
 ///
 /// An open edge may be drawn any distance beyond the material. Where the
 /// material begins inside it is found along lines square to the edge, a
@@ -96,7 +97,7 @@ fn middles(length: f64, gap: f64) -> impl Iterator<Item = f64> {
 /// If material stands above the path's height anywhere it would go
 /// there, read the same way, no edge is taken as open.
 pub(crate) fn opened(flat: &Region, stock: &Stock, r: f64, leave: f64) -> Option<Opened> {
-    if !flat.is_convex() {
+    if !flat.is_convex() || flat.has_arc() {
         return None;
     }
     let outline = flat.outline();

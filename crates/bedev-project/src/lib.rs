@@ -32,7 +32,8 @@ use bedev_math::{P3, V3};
 use bedev_ops::{face, pocket_entered, side_led, Cutting, Direction, Entry, OpsError, Pass};
 use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
-use bedev_surface::{Extrude, ExtrudeError, Region, RegionError};
+pub use bedev_surface::Edge;
+use bedev_surface::{Extrude, ExtrudeError, Outline, OutlineError, Region, RegionError};
 use bedev_tool::{Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{
@@ -155,7 +156,8 @@ impl Frame {
     }
 }
 
-/// A closed curve with straight sides, drawn in a frame.
+/// A closed curve whose sides are straight lines or arcs, drawn in a
+/// frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Curve {
     pub name: String,
@@ -164,6 +166,29 @@ pub struct Curve {
     /// The corners in the order they are written, each measured along
     /// the frame's two directions.
     pub corners: Vec<[f64; 2]>,
+    /// The side that leaves each corner for the next, the last going
+    /// back to the first: a line or an arc. One for each corner.
+    pub edges: Vec<Edge>,
+}
+
+impl Curve {
+    /// The curve as an outline: its corners and the side that leaves
+    /// each.
+    pub fn outline(&self) -> Result<Outline, OutlineError> {
+        Outline::new(self.corners.clone(), self.edges.clone())
+    }
+
+    /// The curve as corners joined by straight lines: its own corners,
+    /// and along each arc as many points of it as keep every line within
+    /// `within` of the arc, in millimetres. For showing the curve;
+    /// nothing is planned or checked from it. A curve that is no outline
+    /// gives its corners.
+    pub fn chords(&self, within: f64) -> Vec<[f64; 2]> {
+        match self.outline() {
+            Ok(outline) => outline.chords(within),
+            Err(_) => self.corners.clone(),
+        }
+    }
 }
 
 /// A surface of the part. The tool that cuts it is on the side its
@@ -257,7 +282,8 @@ pub enum Cut {
         direction: Direction,
         /// How far the chords an arc is written as may lie from it, in
         /// millimetres. Stated when the floor's outline turns inward or
-        /// the tool comes down a helix, and only then.
+        /// has an arc, the floor has an island or the tool comes down a
+        /// helix, and only then.
         chord: Option<f64>,
         /// How the tool comes down into material.
         entry: Entry,
@@ -269,9 +295,9 @@ pub enum Cut {
         walls: usize,
         direction: Direction,
         /// How far the chords a corner's arc is written as may lie from
-        /// it, in millimetres. Stated when the tool goes round a corner:
-        /// when it is outside the walls, or inside walls whose outline
-        /// turns inward. Only then.
+        /// it, in millimetres. Stated when the tool goes round a corner
+        /// or along an arc: when it is outside the walls, or inside walls
+        /// whose outline turns inward or has an arc. Only then.
         chord: Option<f64>,
         /// How far from the pass's start the tool comes down and feeds
         /// in from, and feeds out to after the pass, in millimetres.
@@ -512,6 +538,13 @@ pub enum Fault {
     /// A row where the statement has none, or one that is not its
     /// numbers.
     Row(String),
+    /// A row that says an arc, with no corner on the row above it for
+    /// the arc to leave.
+    ArcFrom(String),
+    /// An arc whose two ends are not the same distance from its centre.
+    /// Holds how far each is, the end above first, and how far apart the
+    /// two may be, all in the unit the text is written in.
+    ArcEnds { above: f64, below: f64, within: f64 },
     /// A name is given to two things of one kind.
     Named(String),
     /// A statement names something the project does not declare.
@@ -539,8 +572,8 @@ pub enum Fault {
     /// A run is pointed at a surface of a kind it does not cut.
     WrongKind(WrongKind),
     /// A run states a chord tolerance and its path holds no arc: its
-    /// tool is inside an outline that never turns inward and comes down
-    /// no helix.
+    /// tool is inside an outline with straight sides that never turns
+    /// inward, with no island in it, and comes down no helix.
     NoCorner,
     /// A run states a field that belongs to another way of coming down
     /// than the one it states. Holds the field and the run's entry.
@@ -587,6 +620,14 @@ impl fmt::Display for ProjectError {
             Fault::Value(name) => write!(f, "the value of `{name}` is not what it holds"),
             Fault::Field(name) => write!(f, "there is no `{name}` here"),
             Fault::Row(row) => write!(f, "`{row}` is not a row of numbers that belongs here"),
+            Fault::ArcFrom(row) => write!(
+                f,
+                "`{row}` says an arc, and the row above it is no corner for the arc to leave"
+            ),
+            Fault::ArcEnds { above, below, within } => write!(
+                f,
+                "the arc's centre is {above} from the corner above it and {below} from the corner it goes to, and the two must be within {within} of each other and more than nothing"
+            ),
             Fault::Named(name) => write!(f, "the name `{name}` is already taken"),
             Fault::NoSuch { what, name } => {
                 write!(f, "no {what} named `{name}` is declared")
@@ -629,7 +670,7 @@ impl fmt::Display for ProjectError {
             Fault::WrongKind(e) => write!(f, "{e}"),
             Fault::NoCorner => write!(
                 f,
-                "`chord` is given, and nothing in the path is an arc: the tool is inside an outline that never turns inward, and comes down no helix"
+                "`chord` is given, and nothing in the path is an arc: the tool is inside an outline with straight sides that never turns inward, and comes down no helix"
             ),
             Fault::NotWith { field, entry } => write!(
                 f,

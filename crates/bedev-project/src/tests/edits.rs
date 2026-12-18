@@ -275,6 +275,11 @@ fn a_row_put_in_is_the_row_at_its_place_and_taken_out_gives_the_text_back() {
                 continue;
             }
             let count = placed.rows.len();
+            // A circle has no rows, and takes none.
+            if count == 0 {
+                assert!(insert_row(&text, at, 0, "1 2").is_err());
+                continue;
+            }
             for index in 0..=count {
                 // A corner on the side between two corners turns the
                 // outline nowhere new.
@@ -282,6 +287,12 @@ fn a_row_put_in_is_the_row_at_its_place_and_taken_out_gives_the_text_back() {
                     &placed.rows[(index + count - 1) % count].text,
                     &placed.rows[index % count].text,
                 );
+                // Where that side is an arc, or the corner would part
+                // an arc from the corner it leaves, the corner half way
+                // is not on the outline.
+                if a.starts_with("arc") || b.starts_with("arc") {
+                    continue;
+                }
                 let row = between(a, b);
                 let out = insert_row(&text, at, index, &row).expect("put in");
                 let read = Project::read(&out).expect("read");

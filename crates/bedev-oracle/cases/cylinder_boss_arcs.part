@@ -1,0 +1,17 @@
+# cylinder_boss_arcs: the pass of `cylinder_boss` on a machine that takes
+# arcs. The path is the same poses; the program goes round the boss at
+# each level in arcs and not in chords.
+units mm
+machine "arc_mill.machine"
+
+stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Round Circle(frame=Deck, centre=50 50, dia=40)
+surface Post Extrude(loop=Round, low=-12, high=0, side=outside)
+
+run Side(setup=Top, tool=T5, walls=Post, direction=climb, stepdown=5,
+         chord=0.001, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

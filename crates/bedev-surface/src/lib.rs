@@ -4,12 +4,14 @@
 //! which tool cuts it or how.
 
 mod extrude;
+mod outline;
 
 use std::fmt;
 
 use bedev_math::{P3, V3};
 
 pub use extrude::{Extrude, ExtrudeError, ToolSide};
+pub use outline::{carriers_meet, Edge, Outline, OutlineError, Piece};
 
 /// How far a frame's directions may be from unit length and from square
 /// to each other.
@@ -25,7 +27,7 @@ struct Drawn {
     origin: P3,
     u: V3,
     v: V3,
-    outline: Vec<[f64; 2]>,
+    outline: Outline,
 }
 
 /// Why a loop could not be drawn in a frame.
@@ -34,6 +36,7 @@ enum DrawnError {
     Frame,
     TooFewPoints,
     Point(usize),
+    Arc(usize),
     NoArea,
 }
 
@@ -44,23 +47,28 @@ impl fmt::Display for DrawnError {
                 f,
                 "the plane's two directions must be finite, of unit length and square to each other"
             ),
-            DrawnError::TooFewPoints => write!(f, "an outline needs at least three points"),
+            DrawnError::TooFewPoints => write!(
+                f,
+                "an outline needs at least three points, or an arc among its edges"
+            ),
             DrawnError::Point(i) => write!(f, "outline point {i} is not a finite number"),
+            DrawnError::Arc(i) => write!(
+                f,
+                "the arc that leaves outline point {i} does not have both its ends the same distance from its centre, and more than nothing"
+            ),
             DrawnError::NoArea => write!(f, "the outline encloses no area"),
         }
     }
 }
 
-/// Twice the area an outline encloses, positive when it runs
-/// counter-clockwise.
-fn twice_area(outline: &[[f64; 2]]) -> f64 {
-    let n = outline.len();
-    (0..n)
-        .map(|i| {
-            let (a, b) = (outline[i], outline[(i + 1) % n]);
-            a[0] * b[1] - b[0] * a[1]
-        })
-        .sum()
+impl From<OutlineError> for DrawnError {
+    fn from(e: OutlineError) -> DrawnError {
+        match e {
+            OutlineError::TooFewPoints => DrawnError::TooFewPoints,
+            OutlineError::Point(i) => DrawnError::Point(i),
+            OutlineError::Arc(i) => DrawnError::Arc(i),
+        }
+    }
 }
 
 /// The signed distance to what lies inside both of two spaces, from the
@@ -75,12 +83,27 @@ fn both(a: f64, b: f64) -> f64 {
     }
 }
 
+/// An outline found sound, running counter-clockwise from its first
+/// corner: turned round if it was given the other way.
+fn sound(outline: Outline) -> Result<Outline, DrawnError> {
+    let outline = Outline::new(outline.corners().to_vec(), outline.edges().to_vec())?;
+    let area = outline.twice_area();
+    if area == 0.0 {
+        return Err(DrawnError::NoArea);
+    }
+    Ok(if area < 0.0 {
+        outline.reversed()
+    } else {
+        outline
+    })
+}
+
 impl Drawn {
     /// A loop in the plane through `origin`, measured along `u` and `v`.
     /// The outline is kept running counter-clockwise seen from the side
     /// `u` crossed with `v` points to, and is turned round if it was given
     /// the other way.
-    fn new(origin: P3, u: V3, v: V3, mut outline: Vec<[f64; 2]>) -> Result<Drawn, DrawnError> {
+    fn new(origin: P3, u: V3, v: V3, outline: Outline) -> Result<Drawn, DrawnError> {
         let finite = |w: V3| w.x.is_finite() && w.y.is_finite() && w.z.is_finite();
         let unit = |w: V3| (w.length() - 1.0).abs() <= FRAME_EPS;
         let placed = origin.x.is_finite() && origin.y.is_finite() && origin.z.is_finite();
@@ -88,28 +111,11 @@ impl Drawn {
         {
             return Err(DrawnError::Frame);
         }
-        if outline.len() < 3 {
-            return Err(DrawnError::TooFewPoints);
-        }
-        if let Some(i) = outline
-            .iter()
-            .position(|p| !(p[0].is_finite() && p[1].is_finite()))
-        {
-            return Err(DrawnError::Point(i));
-        }
-        let area = twice_area(&outline);
-        if area == 0.0 {
-            return Err(DrawnError::NoArea);
-        }
-        if area < 0.0 {
-            // The first point stays first.
-            outline[1..].reverse();
-        }
         Ok(Drawn {
             origin,
             u,
             v,
-            outline,
+            outline: sound(outline)?,
         })
     }
 
@@ -134,82 +140,14 @@ impl Drawn {
 
     /// Whether the outline never turns inward.
     fn is_convex(&self) -> bool {
-        let n = self.outline.len();
-        (0..n).all(|i| {
-            let (a, b, c) = (
-                self.outline[i],
-                self.outline[(i + 1) % n],
-                self.outline[(i + 2) % n],
-            );
-            (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) >= 0.0
-        })
+        self.outline.is_convex()
     }
 
     /// The signed distance, in the plane, from a point of it to the
     /// outline. Negative inside the outline.
     fn across(&self, uv: [f64; 2]) -> f64 {
-        across(&self.outline, uv)
+        -self.outline.depth(uv)
     }
-}
-
-/// How far a point is from the nearest point of the straight line
-/// between two others, squared.
-fn off_edge2(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-    let (e, w) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
-    let len2 = e[0] * e[0] + e[1] * e[1];
-    let along = if len2 > 0.0 {
-        ((w[0] * e[0] + w[1] * e[1]) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let off = [w[0] - e[0] * along, w[1] - e[1] * along];
-    off[0] * off[0] + off[1] * off[1]
-}
-
-/// The signed distance from a point to an outline drawn in the same
-/// plane. Negative inside the outline.
-fn across(outline: &[[f64; 2]], uv: [f64; 2]) -> f64 {
-    let n = outline.len();
-    let mut nearest = f64::INFINITY;
-    let mut inside = false;
-    for i in 0..n {
-        let (a, b) = (outline[i], outline[(i + 1) % n]);
-        nearest = nearest.min(off_edge2(uv, a, b));
-        // A line from the point along the first direction crosses
-        // this edge.
-        if (a[1] > uv[1]) != (b[1] > uv[1])
-            && uv[0] < a[0] + (uv[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
-        {
-            inside = !inside;
-        }
-    }
-    if inside {
-        -nearest.sqrt()
-    } else {
-        nearest.sqrt()
-    }
-}
-
-/// Whether two outlines cross or touch: an edge of one meets an edge of
-/// the other, or comes as near as makes no difference.
-fn meet(one: &[[f64; 2]], other: &[[f64; 2]]) -> bool {
-    let cross = |o: [f64; 2], p: [f64; 2], q: [f64; 2]| {
-        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
-    };
-    let edges = |outline: &[[f64; 2]], i: usize| (outline[i], outline[(i + 1) % outline.len()]);
-    (0..one.len()).any(|i| {
-        let (a, b) = edges(one, i);
-        (0..other.len()).any(|j| {
-            let (c, d) = edges(other, j);
-            let crosses = (cross(a, b, c) > 0.0) != (cross(a, b, d) > 0.0)
-                && (cross(c, d, a) > 0.0) != (cross(c, d, b) > 0.0);
-            let apart2 = off_edge2(a, c, d)
-                .min(off_edge2(b, c, d))
-                .min(off_edge2(c, a, b))
-                .min(off_edge2(d, a, b));
-            crosses || apart2 <= TOUCH * TOUCH
-        })
-    })
 }
 
 /// A flat region: a plane, two directions that measure across it, and an
@@ -221,11 +159,16 @@ fn meet(one: &[[f64; 2]], other: &[[f64; 2]]) -> bool {
 /// past or a wall it must stay inside, is said by the path planned for it.
 /// An island is a loop inside the outline that is left out of the region:
 /// what stands there is no part of it.
+///
+/// An edge of the outline or of an island is a straight line or an arc,
+/// and every distance is measured to the true arc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Region {
     drawn: Drawn,
     /// Each island's outline, counter-clockwise seen from the tool.
-    islands: Vec<Vec<[f64; 2]>>,
+    islands: Vec<Outline>,
+    /// The corners of each island's outline.
+    island_corners: Vec<Vec<[f64; 2]>>,
 }
 
 /// Why a flat region could not be made.
@@ -234,10 +177,14 @@ pub enum RegionError {
     /// The origin or a direction is not finite, a direction is not of unit
     /// length, or the two are not square to each other.
     Frame,
-    /// The outline has fewer than three points.
+    /// The outline has fewer than three points and no arc.
     TooFewPoints,
     /// The outline's point with this number, from zero, is not finite.
     Point(usize),
+    /// The edge that leaves the outline's point with this number, from
+    /// zero, is no arc: its ends are not the same distance from its
+    /// centre, or it has no radius.
+    Arc(usize),
     /// The outline encloses no area.
     NoArea,
     /// The island with this number, from zero, cannot be left out of the
@@ -248,10 +195,13 @@ pub enum RegionError {
 /// Why a loop cannot be left out of a region as an island.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum IslandError {
-    /// Its outline has fewer than three points.
+    /// Its outline has fewer than three points and no arc.
     TooFewPoints,
     /// Its outline's point with this number, from zero, is not finite.
     Point(usize),
+    /// The edge that leaves its outline's point with this number, from
+    /// zero, is no arc.
+    Arc(usize),
     /// Its outline encloses no area.
     NoArea,
     /// It lies outside the region's outline.
@@ -268,6 +218,7 @@ impl fmt::Display for IslandError {
         match self {
             IslandError::TooFewPoints => DrawnError::TooFewPoints.fmt(f),
             IslandError::Point(i) => DrawnError::Point(*i).fmt(f),
+            IslandError::Arc(i) => DrawnError::Arc(*i).fmt(f),
             IslandError::NoArea => DrawnError::NoArea.fmt(f),
             IslandError::Outside => write!(f, "it lies outside the region's outline"),
             IslandError::Crosses => write!(f, "it crosses or touches the region's outline"),
@@ -284,8 +235,15 @@ impl From<DrawnError> for RegionError {
             DrawnError::Frame => RegionError::Frame,
             DrawnError::TooFewPoints => RegionError::TooFewPoints,
             DrawnError::Point(i) => RegionError::Point(i),
+            DrawnError::Arc(i) => RegionError::Arc(i),
             DrawnError::NoArea => RegionError::NoArea,
         }
+    }
+}
+
+impl From<OutlineError> for RegionError {
+    fn from(e: OutlineError) -> RegionError {
+        DrawnError::from(e).into()
     }
 }
 
@@ -295,6 +253,7 @@ impl fmt::Display for RegionError {
             RegionError::Frame => DrawnError::Frame.fmt(f),
             RegionError::TooFewPoints => DrawnError::TooFewPoints.fmt(f),
             RegionError::Point(i) => DrawnError::Point(i).fmt(f),
+            RegionError::Arc(i) => DrawnError::Arc(i).fmt(f),
             RegionError::NoArea => DrawnError::NoArea.fmt(f),
             RegionError::Island(i, why) => write!(f, "island {i}: {why}"),
         }
@@ -304,47 +263,65 @@ impl fmt::Display for RegionError {
 impl std::error::Error for RegionError {}
 
 impl Region {
-    /// A flat region through `origin`, measured along `u` and `v`. The
-    /// outline is kept running counter-clockwise seen from the tool, and
-    /// is turned round if it was given the other way.
+    /// A flat region through `origin`, measured along `u` and `v`, whose
+    /// outline has straight edges between these corners. The outline is
+    /// kept running counter-clockwise seen from the tool, and is turned
+    /// round if it was given the other way.
     pub fn new(origin: P3, u: V3, v: V3, outline: Vec<[f64; 2]>) -> Result<Region, RegionError> {
+        Region::of(origin, u, v, Outline::polygon(outline))
+    }
+
+    /// A flat region through `origin`, measured along `u` and `v`, within
+    /// an outline whose edges are lines or arcs. The outline is kept
+    /// running counter-clockwise seen from the tool, and is turned round
+    /// if it was given the other way.
+    pub fn of(origin: P3, u: V3, v: V3, outline: Outline) -> Result<Region, RegionError> {
         Ok(Region {
             drawn: Drawn::new(origin, u, v, outline)?,
             islands: Vec::new(),
+            island_corners: Vec::new(),
         })
     }
 
-    /// The region less these islands as well: loops drawn in the same
-    /// two directions, each wholly inside the outline, touching neither
-    /// it nor each other. Each is kept running counter-clockwise seen
-    /// from the tool, from its first point.
-    pub fn less(mut self, islands: Vec<Vec<[f64; 2]>>) -> Result<Region, RegionError> {
+    /// The region less these islands as well: loops with straight edges
+    /// drawn in the same two directions, each wholly inside the outline,
+    /// touching neither it nor each other. Each is kept running
+    /// counter-clockwise seen from the tool, from its first point.
+    pub fn less(self, islands: Vec<Vec<[f64; 2]>>) -> Result<Region, RegionError> {
+        self.without(islands.into_iter().map(Outline::polygon).collect())
+    }
+
+    /// The region less these islands as well, as `less` leaves them out:
+    /// loops whose edges are lines or arcs.
+    pub fn without(mut self, islands: Vec<Outline>) -> Result<Region, RegionError> {
         for island in islands {
             let at = self.islands.len();
             let fail = |why: IslandError| Err(RegionError::Island(at, why));
-            let drawn = match Drawn::new(self.drawn.origin, self.drawn.u, self.drawn.v, island) {
-                Ok(drawn) => drawn.outline,
+            let drawn = match sound(island) {
+                Ok(drawn) => drawn,
                 Err(DrawnError::Point(i)) => return fail(IslandError::Point(i)),
+                Err(DrawnError::Arc(i)) => return fail(IslandError::Arc(i)),
                 Err(DrawnError::NoArea) => return fail(IslandError::NoArea),
                 // The frame is the region's, which was found sound.
                 Err(DrawnError::TooFewPoints | DrawnError::Frame) => {
                     return fail(IslandError::TooFewPoints)
                 }
             };
-            if meet(&drawn, &self.drawn.outline) {
+            if drawn.apart(&self.drawn.outline) <= TOUCH {
                 return fail(IslandError::Crosses);
             }
-            if self.drawn.across(drawn[0]) >= 0.0 {
+            if self.drawn.across(drawn.corners()[0]) >= 0.0 {
                 return fail(IslandError::Outside);
             }
-            let overlaps = |other: &Vec<[f64; 2]>| {
-                meet(&drawn, other)
-                    || across(other, drawn[0]) < 0.0
-                    || across(&drawn, other[0]) < 0.0
+            let overlaps = |other: &Outline| {
+                drawn.apart(other) <= TOUCH
+                    || other.depth(drawn.corners()[0]) > 0.0
+                    || drawn.depth(other.corners()[0]) > 0.0
             };
             if let Some(other) = self.islands.iter().position(overlaps) {
                 return fail(IslandError::Meets(other));
             }
+            self.island_corners.push(drawn.corners().to_vec());
             self.islands.push(drawn);
         }
         Ok(self)
@@ -356,16 +333,36 @@ impl Region {
         self.drawn.axis()
     }
 
-    /// The outline, counter-clockwise seen from the tool, as distances
-    /// along the two directions.
+    /// The outline's corners, counter-clockwise seen from the tool, as
+    /// distances along the two directions. The edge between two of them
+    /// may be an arc: `true_outline` says.
     pub fn outline(&self) -> &[[f64; 2]] {
+        self.drawn.outline.corners()
+    }
+
+    /// The outline as it is: its corners and the line or arc that leaves
+    /// each, counter-clockwise seen from the tool.
+    pub fn true_outline(&self) -> &Outline {
         &self.drawn.outline
     }
 
-    /// The islands left out of the region, each as its outline,
-    /// counter-clockwise seen from the tool.
+    /// The islands left out of the region, each as its outline's
+    /// corners, counter-clockwise seen from the tool. The edge between
+    /// two of them may be an arc: `true_islands` says.
     pub fn islands(&self) -> &[Vec<[f64; 2]>] {
+        &self.island_corners
+    }
+
+    /// The islands left out of the region, each as its outline is:
+    /// corners and the line or arc that leaves each, counter-clockwise
+    /// seen from the tool.
+    pub fn true_islands(&self) -> &[Outline] {
         &self.islands
+    }
+
+    /// Whether an edge of the outline or of an island is an arc.
+    pub fn has_arc(&self) -> bool {
+        self.drawn.outline.has_arc() || self.islands.iter().any(Outline::has_arc)
     }
 
     /// The point at these distances along the two directions and this
@@ -380,8 +377,9 @@ impl Region {
         self.drawn.locate(p)
     }
 
-    /// Whether no corner of the region's edge points into it: the
-    /// outline never turns inward and no island is left out of it.
+    /// Whether nothing of the region's edge points into it: the outline
+    /// never turns inward, no arc of it bulges inward, and no island is
+    /// left out of it.
     pub fn is_convex(&self) -> bool {
         self.islands.is_empty() && self.drawn.is_convex()
     }
@@ -394,9 +392,7 @@ impl Region {
         // so the nearest edge is the one that decides.
         self.islands
             .iter()
-            .fold(self.drawn.across(uv), |d, island| {
-                d.max(-across(island, uv))
-            })
+            .fold(self.drawn.across(uv), |d, island| d.max(island.depth(uv)))
     }
 
     /// The signed distance from `p` to the space over the region: all
@@ -441,7 +437,7 @@ mod tests {
         let first = clockwise[0];
         let f = Region::new(P3::ORIGIN, V3::X, V3::Y, clockwise).expect("flat");
         assert_eq!(f.outline()[0], first);
-        assert!(twice_area(f.outline()) > 0.0);
+        assert!(f.true_outline().twice_area() > 0.0);
         assert!(f.is_convex());
     }
 
@@ -487,6 +483,117 @@ mod tests {
         assert!((f.distance_above(P3::new(0.5, 2.0, 5.0)) + 0.5).abs() < 1e-12);
     }
 
+    /// A slot 10 wide with a half circle at each end, about the centres
+    /// 0 5 and 20 5, and a round post 4 across in its middle, on a plane
+    /// that stands along nothing in particular.
+    fn slot() -> Region {
+        let ccw = |centre| Edge::Arc { centre, ccw: true };
+        let outline = Outline::new(
+            vec![[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]],
+            vec![Edge::Line, ccw([20.0, 5.0]), Edge::Line, ccw([0.0, 5.0])],
+        )
+        .expect("a slot");
+        let (u, v) = (V3::new(0.6, 0.8, 0.0), V3::new(0.0, 0.0, 1.0));
+        Region::of(P3::new(1.0, 2.0, 3.0), u, v, outline)
+            .expect("flat")
+            .without(vec![Outline::circle([10.0, 5.0], 2.0)])
+            .expect("a post")
+    }
+
+    #[test]
+    fn the_space_over_a_region_with_arcs_is_measured_from_the_arcs_themselves() {
+        let f = slot();
+        assert!(f.has_arc() && f.true_outline().is_convex());
+        let d = |uv, h| f.distance_above(f.at(uv, h));
+        // Inside a round end, and beyond it: from the arc.
+        assert!((d([23.0, 5.0], 9.0) + 2.0).abs() < 1e-12);
+        assert!((d([27.0, 5.0], 9.0) - 2.0).abs() < 1e-12);
+        assert!((d([-3.0, 9.0], 9.0)).abs() < 1e-12, "on the arc: 3 4 5");
+        assert!((d([-6.0, 13.0], 9.0) - 5.0).abs() < 1e-12);
+        // Where the corners of the outline are there is no corner: the
+        // arc leaves the straight side along it.
+        assert!((d([20.0, 0.5], 9.0) + 0.5).abs() < 1e-12);
+        assert!((d([24.0, 8.0], 9.0)).abs() < 1e-12, "on the arc: 4 3 5");
+        // Beside a straight side.
+        assert!((d([10.0, 9.0], 9.0) + 1.0).abs() < 1e-12);
+        assert!((d([10.0, 12.0], 9.0) - 2.0).abs() < 1e-12);
+        // Over the post, and beside it.
+        assert!((d([10.0, 5.0], 9.0) - 2.0).abs() < 1e-12);
+        assert!((d([11.0, 5.0], 9.0) - 1.0).abs() < 1e-12);
+        assert!((d([13.0, 5.0], 9.0) + 1.0).abs() < 1e-12);
+        assert!(
+            (d([13.0, 9.0], 9.0) + 1.0).abs() < 1e-12,
+            "the wall is nearer"
+        );
+        // Below the plane, and below it beyond the arc.
+        assert!((d([23.0, 5.0], -3.0) - 3.0).abs() < 1e-12);
+        assert!((d([28.0, 5.0], -4.0) - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_region_with_arcs_keeps_them_whichever_way_round_it_is_given() {
+        let f = slot();
+        let turned = Region::of(
+            P3::new(1.0, 2.0, 3.0),
+            V3::new(0.6, 0.8, 0.0),
+            V3::new(0.0, 0.0, 1.0),
+            f.true_outline().reversed(),
+        )
+        .expect("flat")
+        .without(vec![f.true_islands()[0].reversed()])
+        .expect("a post");
+        assert!(turned.true_outline().twice_area() > 0.0);
+        assert!(turned.true_islands()[0].twice_area() > 0.0);
+        assert_eq!(turned.outline()[0], f.outline()[0]);
+        for uv in [
+            [23.0, 5.0],
+            [27.0, 5.0],
+            [10.0, 5.0],
+            [13.0, 9.0],
+            [-6.0, 13.0],
+        ] {
+            let p = f.at(uv, 4.0);
+            assert!((turned.distance_above(p) - f.distance_above(p)).abs() < 1e-12);
+        }
+        // The area is the true one: a 20 by 10 rectangle and a circle
+        // of 10, less nothing for the post, which is no part of it.
+        let area = 0.5 * f.true_outline().twice_area();
+        assert!((area - (200.0 + 25.0 * std::f64::consts::PI)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_island_with_arcs_that_is_not_wholly_inside_is_refused() {
+        let round = |centre, r| slot_less(Outline::circle(centre, r));
+        let island = |why| RegionError::Island(0, why);
+        assert!(round([10.0, 5.0], 4.9).is_ok());
+        assert_eq!(
+            round([10.0, 5.0], 5.0).err(),
+            Some(island(IslandError::Crosses))
+        );
+        assert_eq!(
+            round([24.0, 5.0], 1.5).err(),
+            Some(island(IslandError::Crosses))
+        );
+        assert!(round([23.0, 5.0], 1.5).is_ok(), "within the round end");
+        assert_eq!(
+            round([30.0, 5.0], 1.0).err(),
+            Some(island(IslandError::Outside))
+        );
+    }
+
+    /// The slot with no post and this island.
+    fn slot_less(island: Outline) -> Result<Region, RegionError> {
+        let f = slot();
+        Region::of(
+            P3::new(1.0, 2.0, 3.0),
+            V3::new(0.6, 0.8, 0.0),
+            V3::new(0.0, 0.0, 1.0),
+            f.true_outline().clone(),
+        )
+        .expect("flat")
+        .without(vec![island])
+    }
+
     /// A square of 20 about the origin.
     fn plate() -> Region {
         let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
@@ -509,7 +616,7 @@ mod tests {
             .expect("islands");
         assert_eq!(f.islands().len(), 2);
         assert_eq!(f.islands()[0][0], first);
-        assert!(twice_area(&f.islands()[0]) > 0.0);
+        assert!(f.true_islands()[0].twice_area() > 0.0);
         assert!(!f.is_convex() && plate().is_convex());
         let d = |uv, h| f.distance_above(f.at(uv, h));
         // Over the island: as far outside as its nearest edge.
