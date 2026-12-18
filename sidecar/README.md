@@ -43,8 +43,8 @@ sidecar/.venv/bin/python sidecar/import_step.py <model.step> -o <outdir>/
 
 Writes `<outdir>/report.json` (every face accounted for: proposed primitive
 or explicit `unsupported` + its `checklist_row` label),
-`<outdir>/faces.json` (the flat faces' boundaries and the walls their loops
-make, which `cargo bedev import` writes a project's surfaces from) and
+`<outdir>/faces.json` (every face's boundary, the directions it lies open
+from and the walls the flat ones' loops make, which `cargo bedev import` writes a project's surfaces from) and
 `<outdir>/proposed.part` (feature lines to review and paste into a project).
 A multi-solid STEP (an
 assembly) rejects with a per-solid inventory unless `--solid` names the
