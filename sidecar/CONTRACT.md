@@ -291,7 +291,42 @@ A flat face (`plane`) has as well:
   height along the face's normal, of the heights the solid has a vertex
   at, from which that side is clear up to the walls' high end. One set of
   wall faces may be found from more than one face: a pocket's from its
-  floor and from the face its mouth is in.
+  floor and from the face its mouth is in. An entry may have as well:
+  - `less` — for walls with `side` `inside` that are not `clear`: the
+    loops, each as edges with `curve`, `to` and an arc's `centre` and
+    `mid`, in the plane the walls are measured from, of what stands
+    inside them, when the space inside the walls' loop and outside those
+    loops, between the walls' two ends, holds none of the part.
+  - `within` — for walls with `side` `outside` that are not `clear`:
+    `loop`, the loop of walls with `side` `inside` that goes round them,
+    as edges in the same plane, and `high`, the height along the face's
+    normal up to which the space between the two loops, from the walls'
+    low end, holds none of the part. It is present only when no other
+    thing stands in that space.
+- `walls_beyond` — present when a loop of the face makes walls beyond its
+  broken edges: every edge of the loop is a line or an arc, and the face
+  across each is a wall that descends from the face, or a chamfer or a
+  round between the face and such a wall. Each entry has what an entry of
+  `walls` has, the height measured from the face's plane, and:
+  - `trace` — the loop the walls make, carried out to them: edges in the
+    face's plane, with no `across`.
+  - `breaks` — one for each broken edge: `face`, the chamfer or the
+    round; `wall`, the wall beyond it; `kind`, `chamfer` or `round`;
+    `down`, how far below the face's plane the wall begins; and `across`,
+    how far beyond the face's edge the wall stands.
+  - `break` — present when every wall of the set has its edge broken and
+    all alike: `kind`, and `size`, a round's radius or the width of a
+    chamfer that goes as far down as across.
+  - `closed` — the walls the loop is closed along that are no walls of
+    the set. A wall the face's loop comes back to cuts it in two, each
+    part closed along that wall; where the wall's material is on the
+    other side of a part's loop from its other walls', it only closes
+    the part.
+- `loop_beyond` — the face's outer loop carried out to the walls beyond
+  its broken edges, as edges, present when the part stands over none of
+  what is inside it but the inner loops the part stands on or over.
+- `over` — the places in `loops` of the inner loops the part stands over
+  and not on: the mouth of a pocket that something rises through.
 
 A `cylinder`, a `cone` and a `torus` have as well:
 
@@ -876,7 +911,9 @@ A version grows **additively only**: new optional fields and new `surface`
 values may appear under it. The report is at `"version": 1`. `faces.json`
 is at `"version": 2`: its `walls` came to mean walls of lines and arcs,
 flat and round, where version 1's were flat rectangles only, and every
-face came to carry `loops` and `open`. Removing, renaming, or repurposing a
+face came to carry `loops` and `open`. `walls_beyond`, `loop_beyond`,
+`over` and the `less` and `within` of a set of walls are additions
+under it. Removing, renaming, or repurposing a
 field revs the version — so does renaming a residue code, which a consumer keys
 on; adding one is additive. A code a GRADUATION retires simply stops
 appearing and is never reused for another meaning — a consumer keyed on it
