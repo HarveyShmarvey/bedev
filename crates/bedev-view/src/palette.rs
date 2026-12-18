@@ -493,6 +493,34 @@ impl Palette {
         }
     }
 
+    /// A small mark beside a value that is pressed to put something in or
+    /// take the value out: quiet until the cursor is on it.
+    pub fn aside(&self, status: button::Status) -> button::Style {
+        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: over.then_some(self.hovered.into()),
+            text_color: if over { self.text } else { self.quiet },
+            border: iced::border::rounded(4),
+            ..button::Style::default()
+        }
+    }
+
+    /// What such marks stand on where they lie over a value: the pane,
+    /// covering what is under it.
+    pub fn over(&self) -> container::Style {
+        container::Style {
+            background: Some(
+                Color {
+                    a: 1.0,
+                    ..self.pane
+                }
+                .into(),
+            ),
+            border: iced::border::rounded(4),
+            ..container::Style::default()
+        }
+    }
+
     /// A value while it is typed over. `wrong` is true when what is typed
     /// cannot stand.
     pub fn input(&self, wrong: bool, status: text_input::Status) -> text_input::Style {

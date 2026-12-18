@@ -1,12 +1,14 @@
 //! The properties: what one statement says, one row to a value, each as it
-//! is written. A value is pressed to type over it. Under them stands what
-//! checking says of a run, each thing pressed to be shown where it is.
+//! is written. A value is pressed to type over it, a field or a row is
+//! taken out by the mark that shows beside it under the cursor, and one is
+//! put in where a `+` stands. Under them stands what checking says of a
+//! run, each thing pressed to be shown where it is.
 
 use bedev_math::P3;
 use bedev_project::RunReport;
 use bedev_verify::{Finding, Worst};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, row, scrollable, space, text, text_input};
+use iced::widget::{button, column, container, hover, row, scrollable, space, text, text_input};
 use iced::{Element, Fill};
 
 use crate::edit::{self, Act, Editing, Spot};
@@ -71,6 +73,15 @@ const INSET: f32 = 4.0;
 /// The gap between a value's name and what is pressed to type over it.
 const BESIDE: f32 = 8.0 - INSET;
 
+/// What puts something in: a `+`.
+const PUT: &str = "+";
+
+/// What takes something out.
+const TAKE: &str = "\u{d7}";
+
+/// What stands where a field is typed until something is.
+const FIELD: &str = "name=value";
+
 /// A value at a spot: as it is written, to press; or, when it is the one
 /// typed over, what is typed, with why that was refused under it.
 fn written<'a>(
@@ -90,7 +101,41 @@ fn written<'a>(
             .style(move |_, status| palette.value(status))
             .into();
     };
-    let typed = text_input("", &editing.typed)
+    typing(editing, "", palette)
+}
+
+/// A small mark that is pressed to put something in or take something
+/// out.
+fn aside<'a>(word: &'a str, act: Act, palette: Palette) -> Element<'a, Message> {
+    button(text(word).wrapping(Wrapping::None))
+        .on_press(Message::Edit(act))
+        .padding([0, 6])
+        .style(move |_, status| palette.aside(status))
+        .into()
+}
+
+/// A row with marks that show at its right while the cursor is on it.
+fn with_marks<'a>(
+    line: Element<'a, Message>,
+    marks: Vec<Element<'a, Message>>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let marks = container(row(marks).spacing(2)).style(move |_| palette.over());
+    hover(line, container(marks).width(Fill).align_x(iced::Right))
+}
+
+/// Why a value was not taken out, under the value.
+fn kept<'a>(why: &'a str, palette: Palette) -> Element<'a, Message> {
+    text(why)
+        .color(palette.fault)
+        .wrapping(Wrapping::WordOrGlyph)
+        .into()
+}
+
+/// What is being typed, with why it was refused under it. `hint` stands
+/// there until something is typed.
+pub fn typing<'a>(editing: &'a Editing, hint: &'a str, palette: Palette) -> Element<'a, Message> {
+    let typed = text_input(hint, &editing.typed)
         .id(edit::input())
         .on_input(|typed| Message::Edit(Act::Typed(typed)))
         .on_submit(Message::Edit(Act::Commit))
@@ -130,13 +175,15 @@ fn value<'a>(
 /// its kind, each field, each row, and what checking says of it: what was
 /// found, where the tool above its flutes went into material, and how
 /// much of the tool was in the cut. The value `editing` names is the one
-/// being typed over. `chosen` is the statement's place in the outline,
-/// with the statement, `checked` what checking says of its run as far as
-/// it is known, when it is a run that is planned, and `marked` the place
-/// marked in the 3D view.
+/// being typed over, and `refused` the one that was not taken out, with
+/// why. `chosen` is the statement's place in the outline, with the
+/// statement, `checked` what checking says of its run as far as it is
+/// known, when it is a run that is planned, and `marked` the place marked
+/// in the 3D view.
 pub fn view<'a>(
     chosen: Option<(usize, &'a Entry)>,
     editing: Option<&'a Editing>,
+    refused: Option<&'a (Spot, String)>,
     checked: Option<&'a RunReport>,
     marked: Option<P3>,
     palette: Palette,
@@ -172,18 +219,56 @@ pub fn view<'a>(
     if let Some(kind) = &placed.kind {
         rows = rows.push(value("kind", &kind.text, Spot::Kind, editing, palette));
     }
+    let typed_at = |spot: &Spot| editing.filter(|editing| editing.spot == *spot);
+    let why_kept = |spot: &Spot| {
+        let (_, why) = refused.filter(|(kept, _)| kept == spot)?;
+        Some(kept(why, palette))
+    };
     for field in &placed.fields {
         let spot = Spot::Field(field.name.clone());
-        rows = rows.push(value(
+        let line = value(
             &field.name,
             &field.value.text,
-            spot,
+            spot.clone(),
             editing,
             palette,
-        ));
+        );
+        // A value being typed over has no mark over it.
+        rows = rows.push(if typed_at(&spot).is_some() {
+            line
+        } else {
+            let take = aside(TAKE, Act::RemoveField(field.name.clone()), palette);
+            with_marks(line, vec![take], palette)
+        });
+        rows = rows.push(why_kept(&spot));
+    }
+    // A statement with a bracket has a field put into it at the foot of
+    // its fields.
+    if placed.value.is_none() {
+        rows = rows.push(match typed_at(&Spot::NewField) {
+            Some(editing) => typing(editing, FIELD, palette),
+            None => row![aside(PUT, Act::Open(Spot::NewField), palette)].into(),
+        });
     }
     for (at, written) in placed.rows.iter().enumerate() {
-        rows = rows.push(value("", &written.text, Spot::Row(at), editing, palette));
+        let spot = Spot::Row(at);
+        let line = value("", &written.text, spot.clone(), editing, palette);
+        rows = rows.push(if typed_at(&spot).is_some() {
+            line
+        } else {
+            let put = aside(PUT, Act::Open(Spot::NewRow(at + 1)), palette);
+            let take = aside(TAKE, Act::RemoveRow(at), palette);
+            with_marks(line, vec![put, take], palette)
+        });
+        rows = rows.push(why_kept(&spot));
+        // A row is put in under the row whose mark was pressed.
+        if let Some(editing) = typed_at(&Spot::NewRow(at + 1)) {
+            let under = row![
+                space::horizontal().width(NAMES),
+                typing(editing, "", palette)
+            ];
+            rows = rows.push(under.spacing(BESIDE));
+        }
     }
     let quiet = |said: &'static str| {
         text(said)

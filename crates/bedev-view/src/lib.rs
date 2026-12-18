@@ -772,6 +772,7 @@ impl Window {
             Some(_) => properties::view(
                 self.chosen.zip(self.entry()),
                 self.edits.editing.as_ref(),
+                self.edits.kept.as_ref(),
                 self.said_of(),
                 self.marked,
                 self.palette,
