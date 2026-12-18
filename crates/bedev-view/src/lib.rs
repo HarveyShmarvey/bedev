@@ -771,11 +771,25 @@ impl Window {
                 self.fault = None;
                 self.faulty = None;
                 if matches!(self.show, Show::Part(_)) {
+                    let was_bare = self.part().is_some_and(|part| part.bare);
                     self.stage = self.stage.min(part.stages.len().saturating_sub(1));
                     // What was marked was found on the part that is gone.
                     self.marked = None;
                     self.read_again(part.text.text(), &part.outline);
                     self.unplanned = None;
+                    // A part with nothing planned had no stage to look at:
+                    // planned, it is looked at by the run chosen, or with
+                    // none chosen as a part just opened is.
+                    if was_bare {
+                        let chosen = self.chosen.and_then(|at| part.outline.get(at));
+                        match chosen.and_then(|entry| entry.stage) {
+                            Some(stage) => self.stage = stage,
+                            None if self.chosen.is_none() => {
+                                (self.stage, self.chosen) = Self::last_of(&part);
+                            }
+                            None => {}
+                        }
+                    }
                     // The playhead stays on a run whose path is what it
                     // was, and the ladders of the runs that are what they
                     // were are kept.

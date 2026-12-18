@@ -1027,3 +1027,35 @@ fn the_text_shown_read_again_keeps_what_undo_puts_back() {
     assert!(bench.work());
     assert_eq!(bench.disk(), changed);
 }
+
+#[test]
+fn a_part_planned_at_last_is_looked_at_by_the_run_chosen() {
+    use crate::watch::Faulted;
+    let bare = |text: &str| {
+        let project = Project::read(text).unwrap();
+        Arc::new(Part::bare("a.part".to_string(), text, &project, None))
+    };
+    let fault = |text: &str| Faulted {
+        why: Arc::new(LoadError::Stock(bedev_stock::StockError::NoVolume)),
+        unread: None,
+        read: Some(Arc::new(Unplanned::of(text).unwrap())),
+        bare: Some(bare(text)),
+    };
+    // Opened with nothing planned, nothing is chosen and no stage is
+    // looked at; mended from outside, it is looked at as one just opened.
+    let mut window = Window::new(Show::Part(bare(&three())), Remembered::default());
+    window.faulted(fault(&three()));
+    assert_eq!((window.stage, window.chosen), (0, None));
+    assert!(window.fault.is_some());
+    window.update(Message::Reloaded(part_of(&three())));
+    assert_eq!((window.stage, window.chosen), (3, Some(FIRST_RUN + 2)));
+    assert!(window.fault.is_none());
+
+    // With a run chosen to be mended, that run's stage is looked at.
+    let mut window = Window::new(Show::Part(bare(&three())), Remembered::default());
+    window.faulted(fault(&three()));
+    window.update(Message::Choose(FIRST_RUN + 1));
+    assert_eq!(window.stage, 0);
+    window.update(Message::Reloaded(part_of(&three())));
+    assert_eq!((window.stage, window.chosen), (2, Some(FIRST_RUN + 1)));
+}
