@@ -47,7 +47,7 @@ fn worst<'a>(
         step: Some(worst.step),
         at: None,
     };
-    let said = format!("{:.3} mm at step {}", worst.amount, worst.step);
+    let said = report::worst(&worst);
     row![
         text(name)
             .color(palette.quiet)
@@ -288,7 +288,7 @@ pub fn view<'a>(
             step,
             at: Some(at),
         };
-        rows = rows.push(found(finding.to_string(), mark, marked, palette));
+        rows = rows.push(found(report::finding(finding), mark, marked, palette));
     }
     let body = checked.and_then(|checked| checked.body.as_ref());
     if let Some(body) = body {
@@ -298,7 +298,7 @@ pub fn view<'a>(
                 step: Some(touch.step),
                 at: Some(touch.at),
             };
-            rows = rows.push(found(touch.to_string(), mark, marked, palette));
+            rows = rows.push(found(report::touch(touch), mark, marked, palette));
         }
         if !body.unjudged.is_empty() {
             rows = rows.push(

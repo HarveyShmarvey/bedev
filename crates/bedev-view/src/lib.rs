@@ -1203,7 +1203,7 @@ impl Window {
         let steps = head.of.path.steps.len();
         let said = format!(
             "step {} of {}    {} of {}",
-            (head.at.floor() as usize + 1).min(steps),
+            report::step(head.at.floor() as usize).min(steps),
             steps,
             play::clock(head.of.seconds(head.at)),
             play::clock(whole),
