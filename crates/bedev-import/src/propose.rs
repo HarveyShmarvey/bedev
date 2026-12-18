@@ -1851,8 +1851,9 @@ impl Proposals {
                 write_proposal(&mut out, p);
             }
             // The holes one run can drill: of one diameter, and all
-            // through or all as deep as each other.
-            let mut alike: BTreeMap<(String, String), Vec<&str>> = BTreeMap::new();
+            // through or all as deep as each other. A run that drills
+            // through goes deeper than the deepest of its holes.
+            let mut alike: BTreeMap<(String, String), (f64, Vec<&str>)> = BTreeMap::new();
             for p in &surfaces {
                 if let (
                     Some(_),
@@ -1869,14 +1870,22 @@ impl Proposals {
                         Some(false) => format!("{} deep", number(depth, DECIMALS)),
                         None => continue,
                     };
-                    alike
-                        .entry((number(dia, DECIMALS), how))
-                        .or_default()
-                        .push(&p.name);
+                    let group = alike.entry((number(dia, DECIMALS), how)).or_default();
+                    group.0 = group.0.max(depth);
+                    group.1.push(&p.name);
                 }
             }
-            for ((dia, how), names) in alike.iter().filter(|(_, names)| names.len() > 1) {
+            for ((dia, how), (deepest, names)) in &alike {
+                if names.len() < 2 {
+                    continue;
+                }
                 let names = names.join(" ");
+                let how = match how.as_str() {
+                    "through" => {
+                        format!("through, the deepest {} deep", number(*deepest, DECIMALS))
+                    }
+                    _ => how.clone(),
+                };
                 let _ = writeln!(
                     out,
                     "\n# {names}: holes of dia {dia}, {how}, that one `run Drill` takes with `holes={names}`"
@@ -3277,7 +3286,7 @@ mod tests {
     fn holes_one_run_can_drill_are_named_together() {
         let (_, proposals) = proposed("split_hole.faces.golden.json");
         let text = proposals.text();
-        let line = "# Hole1 Hole2: holes of dia 4, through, that one `run Drill` takes with `holes=Hole1 Hole2`";
+        let line = "# Hole1 Hole2: holes of dia 4, through, the deepest 20 deep, that one `run Drill` takes with `holes=Hole1 Hole2`";
         assert!(text.lines().any(|l| l == line), "{text}");
         // One hole of a size is no group.
         let (_, proposals) = proposed("round_corners.faces.golden.json");
