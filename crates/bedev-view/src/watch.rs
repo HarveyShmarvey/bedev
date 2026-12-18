@@ -177,10 +177,15 @@ struct Stamp {
     len: u64,
 }
 
-/// The machine's file a project names and what it is stamped, to tell
-/// when either changes.
-fn machine_stamp(loaded: &Loaded) -> (Option<PathBuf>, Option<Stamp>) {
-    let machine = loaded.machine();
+/// The machine's file a project names, beside the project's file `name`,
+/// and what it is stamped: what tells when either changes.
+type Machine = (Option<PathBuf>, Option<Stamp>);
+
+fn machine_stamp(name: &str, project: &Project) -> Machine {
+    let machine = project
+        .machine
+        .as_ref()
+        .map(|machine| Path::new(name).with_file_name(machine));
     let stamped = machine.as_deref().and_then(stamp);
     (machine, stamped)
 }
@@ -204,6 +209,9 @@ pub(crate) struct Loaded {
     /// True while no text of the project has been planned: the project
     /// held is the one last read, and the part is bare.
     unplanned: bool,
+    /// The machine's file as it was just before the program of the part
+    /// was written from it, so that no change to it since goes unseen.
+    machine: Machine,
     planned: Vec<Planned>,
     part: Arc<Part>,
     /// What checking says of each run, as far as it is known.
@@ -229,6 +237,7 @@ impl Loaded {
     /// text that does not read is refused.
     pub(crate) fn read(name: String, text: &str) -> Result<(Self, Option<LoadError>), LoadError> {
         let project = Project::read(text).map_err(LoadError::Project)?;
+        let machine = machine_stamp(&name, &project);
         let (blank, planned, why) = match project.stock() {
             Err(why) => (None, Vec::new(), Some(LoadError::Stock(why))),
             Ok(blank) => match project.plan() {
@@ -246,6 +255,7 @@ impl Loaded {
             project,
             blank,
             unplanned: why.is_some(),
+            machine,
             planned,
             part: Arc::new(part),
             reports,
@@ -326,17 +336,17 @@ impl Loaded {
         self.part.clone()
     }
 
-    /// The machine's file, beside the project's, when the project names
-    /// one.
-    pub(crate) fn machine(&self) -> Option<PathBuf> {
-        let name = self.project.machine.as_ref()?;
-        Some(Path::new(&self.name).with_file_name(name))
+    /// True when the machine's file is no longer what it was when the
+    /// program was written from it: it changed, was made or went.
+    pub(crate) fn machine_changed(&self) -> bool {
+        machine_stamp(&self.name, &self.project) != self.machine
     }
 
     /// Writes the program again from the machine's file as it now is,
     /// and gives the part with it: the same stages and paths, so nothing
     /// played or found is lost. Nothing while no run is planned.
     pub(crate) fn reprogram(&mut self) -> Option<Arc<Part>> {
+        self.machine = machine_stamp(&self.name, &self.project);
         if self.unplanned {
             return None;
         }
@@ -386,6 +396,7 @@ impl Loaded {
         let checked = checked.min(self.reports.len());
         let mut reports = self.reports[..checked.min(planned.len())].to_vec();
         reports.resize_with(planned.len(), RunReport::default);
+        let machine = machine_stamp(&self.name, &project);
         let prior = (!self.unplanned).then_some(Prior {
             part: &self.part,
             same_stock,
@@ -401,6 +412,7 @@ impl Loaded {
         ));
         self.project = project;
         self.blank = Some(blank);
+        self.machine = machine;
         self.unplanned = false;
         self.planned = planned;
         self.part = part.clone();
@@ -487,7 +499,6 @@ impl Source {
             let mut owed = true;
             // True while the part handed over is of the text the file holds.
             let mut current = self.why.is_none();
-            let mut seen_machine = machine_stamp(&self.loaded);
 
             while !flag.load(Ordering::Relaxed) {
                 // What is owed is measured a piece at a time, and the file
@@ -506,9 +517,7 @@ impl Source {
                 // The machine's file is no part of the project's text, and
                 // the program is written from it: when it changes, is made
                 // or goes, the program is written again.
-                let machine = machine_stamp(&self.loaded);
-                if machine != seen_machine {
-                    seen_machine = machine;
+                if self.loaded.machine_changed() {
                     if let Some(part) = self.loaded.reprogram().filter(|_| current) {
                         let known = Arc::new(self.loaded.checked());
                         if !send(Update::Part(part)) || !send(Update::Checked(known)) {
@@ -530,7 +539,6 @@ impl Source {
                         seen_text = Some(text.clone());
                         let reloaded = self.loaded.reload(&text);
                         current = reloaded.is_ok();
-                        seen_machine = machine_stamp(&self.loaded);
                         let update = match reloaded {
                             Ok((part, _)) => {
                                 // What is known of the runs that are what
