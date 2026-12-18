@@ -239,6 +239,23 @@ impl Cutter {
                 cap: tool.cutting_top().map(|top| top - r),
                 base: 0.0,
             },
+            // The cone of the point, and the rod above it as far as it
+            // cuts.
+            Silhouette::Pointed { r, point_len, .. } => {
+                let mut pts = vec![
+                    Pt { r: 0.0, h: 0.0 },
+                    Pt {
+                        r: *r,
+                        h: *point_len,
+                    },
+                ];
+                pts.extend(
+                    tool.cutting_top()
+                        .filter(|top| top > point_len)
+                        .map(|top| Pt { r: *r, h: top }),
+                );
+                Cutter::Outline { pts }
+            }
             Silhouette::Profile { pts, .. }
             | Silhouette::Rounder { pts, .. }
             | Silhouette::Chamfer { pts, .. } => Cutter::Outline { pts: pts.clone() },

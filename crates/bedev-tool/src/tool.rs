@@ -19,7 +19,8 @@ pub enum Kind {
     Endmill,
     /// A ball-ended rod.
     Ballmill,
-    /// A rod that cuts on its ground point only.
+    /// A rod that cuts on its ground point only. One that drills states the
+    /// point's angle and how long its flutes are.
     Drill,
     /// A disc on a neck, with teeth on its rim only.
     TSlotCutter,
@@ -69,6 +70,9 @@ pub struct Tool {
     /// The ground cone and its clearance record. Present exactly on a
     /// `ChamferMill`.
     pub chamfer: Option<Chamfer>,
+    /// The included angle of a drill's point, in degrees: the cone its two
+    /// lips sweep. Only a `Drill` declares it, and with it `flute_len`.
+    pub point: Option<f64>,
     /// Where the flutes end. Only a rod declares it: a drawn outline's top
     /// point and a ground form's run-out already say where cutting stops.
     pub flute_len: Option<f64>,
@@ -120,6 +124,7 @@ impl Tool {
             profile: None,
             rounder: None,
             chamfer: None,
+            point: None,
             flute_len: None,
             shank_dia: None,
             neck_dia: None,
@@ -134,6 +139,13 @@ impl Tool {
             cut_bottom: None,
             cut_top: None,
         }
+    }
+
+    /// How long a drill's point is: how far its tip stands beyond where
+    /// its full diameter begins. `None` for a tool that declares no point.
+    pub fn point_len(&self) -> Option<f64> {
+        let half = (self.point? / 2.0).to_radians();
+        Some(self.dia / 2.0 / half.ptan())
     }
 
     /// The ground arc of a corner rounder. `None` for every other tool.

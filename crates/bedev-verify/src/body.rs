@@ -267,7 +267,9 @@ fn rungs_of(tool: &Silhouette) -> (Vec<Rung>, Vec<BodyPart>) {
         }
     };
     match tool {
-        Silhouette::Flat { body, .. } | Silhouette::Ball { body, .. } => {
+        Silhouette::Flat { body, .. }
+        | Silhouette::Ball { body, .. }
+        | Silhouette::Pointed { body, .. } => {
             let shank = body.and_then(|b| b.shank);
             let holder = body.and_then(|b| b.holder);
             // From the holder's nose face up, the holder covers the tool.

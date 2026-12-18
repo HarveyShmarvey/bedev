@@ -82,6 +82,8 @@ pub enum ToolError {
     CutAboveProfile { cut_top: f64, drawn_top: f64 },
     /// The bottom of the cut is at or above its top.
     EmptyCut { bottom: f64, top: f64 },
+    /// A drill's point is longer than its flutes.
+    PointPastFlutes { point_len: f64, flute_len: f64 },
     /// A drawn outline with no points.
     ProfileEmpty,
     /// A drawn outline whose points are not in order of height.
@@ -207,6 +209,13 @@ impl fmt::Display for ToolError {
                 f,
                 "cut_bottom ({bottom}) is at or above the top of the cut ({top})"
             ),
+            PointPastFlutes {
+                point_len,
+                flute_len,
+            } => write!(
+                f,
+                "the point is {point_len} long, longer than flute_len ({flute_len})"
+            ),
             ProfileEmpty => write!(f, "the drawn outline has no points"),
             ProfileNotSorted => write!(f, "the drawn outline's points are not in order of height"),
             ProfileHasNoWidth => write!(f, "the drawn outline is nowhere off the tool axis"),
@@ -238,13 +247,45 @@ impl Tool {
             check_chamfer(ch, self.dia)?;
         }
         self.check_body()?;
+        self.check_point()?;
         self.check_cut()
+    }
+
+    /// A drill's point: an angle only a drill has, with the flutes that
+    /// carry away what it cuts.
+    fn check_point(&self) -> Result<(), ToolError> {
+        let Some(angle) = self.point else {
+            return Ok(());
+        };
+        if self.kind != Kind::Drill {
+            return Err(ToolError::Conflicts {
+                field: "point",
+                with: self.kind.name(),
+            });
+        }
+        if !(angle > 0.0 && angle < 180.0) {
+            return Err(ToolError::AngleOutOfRange { angle });
+        }
+        let Some(flute_len) = self.flute_len else {
+            return Err(ToolError::Needs {
+                field: "flute_len",
+                needed_by: "point",
+            });
+        };
+        match self.point_len() {
+            Some(point_len) if point_len > flute_len => Err(ToolError::PointPastFlutes {
+                point_len,
+                flute_len,
+            }),
+            _ => Ok(()),
+        }
     }
 
     /// Every declared number is finite.
     fn check_finite(&self) -> Result<(), ToolError> {
         let mut numbers = vec![
             ("dia", Some(self.dia)),
+            ("point", self.point),
             ("flute_len", self.flute_len),
             ("shank_dia", self.shank_dia),
             ("neck_dia", self.neck_dia),
@@ -754,6 +795,45 @@ mod tests {
 
     fn conflicts(field: &'static str, with: &'static str) -> ToolError {
         ToolError::Conflicts { field, with }
+    }
+
+    #[test]
+    fn a_point_is_a_drills_and_comes_with_flutes_longer_than_itself() {
+        let drill = || Tool {
+            point: Some(118.0),
+            flute_len: Some(30.0),
+            ..Tool::new(Kind::Drill, 6.0)
+        };
+        assert_eq!(drill().check(), Ok(()));
+        assert_eq!(
+            refused(drill(), |t| t.kind = Kind::Endmill),
+            conflicts("point", "Endmill")
+        );
+        for angle in [0.0, -30.0, 180.0, 200.0] {
+            assert_eq!(
+                refused(drill(), |t| t.point = Some(angle)),
+                ToolError::AngleOutOfRange { angle }
+            );
+        }
+        assert_eq!(
+            refused(drill(), |t| t.point = Some(f64::NAN)),
+            ToolError::NotFinite { field: "point" }
+        );
+        assert_eq!(
+            refused(drill(), |t| t.flute_len = None),
+            needs("flute_len", "point")
+        );
+        let point_len = drill().point_len().unwrap();
+        assert_eq!(
+            refused(drill(), |t| t.flute_len = Some(1.0)),
+            ToolError::PointPastFlutes {
+                point_len,
+                flute_len: 1.0
+            }
+        );
+        // A drill that states no point is still a tool: it is one no run
+        // drills with.
+        assert_eq!(Tool::new(Kind::Drill, 6.0).check(), Ok(()));
     }
 
     #[test]

@@ -20,6 +20,7 @@
 //! lifts to its travel height and comes down, as it does between passes.
 
 mod curved;
+mod drill;
 mod entry;
 mod face;
 #[cfg(test)]
@@ -39,6 +40,7 @@ use bedev_stock::Stock;
 use bedev_surface::{Extrude, Region};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 
+pub use drill::{drill, Drilling, Hole, Peck, DRILL_WITHIN};
 pub use entry::Entry;
 pub use face::face;
 pub use pocket::{pocket, pocket_entered, pocket_round};
@@ -142,6 +144,24 @@ pub enum OpsError {
     NoHelix,
     /// The lead is not a positive length.
     Lead,
+    /// The drill states no point, so how far its tip stands beyond its
+    /// full diameter is not known.
+    NoPoint,
+    /// The depth of a hole is not a positive length.
+    Depth,
+    /// The peck is not a positive length.
+    Peck,
+    /// How far above where it left off a drill comes back down to is not
+    /// a positive length.
+    Back,
+    /// There is no hole to drill.
+    NoHoles,
+    /// The hole with this number, from zero, does not stand along the
+    /// direction the first does.
+    Axes { hole: usize },
+    /// The hole with this number, from zero, is `dia` across and the
+    /// drill is `drill`.
+    Diameter { hole: usize, dia: f64, drill: f64 },
     /// The tool cannot stand a lead off the pass's start, or go from
     /// there to the start, without cutting the walls.
     NoLead,
@@ -194,6 +214,27 @@ impl fmt::Display for OpsError {
                 "the helix does not fit between the walls where the tool must come down"
             ),
             OpsError::Lead => write!(f, "the lead must be a positive length"),
+            OpsError::NoPoint => write!(
+                f,
+                "a drill that drills must state its point, the angle between its lips"
+            ),
+            OpsError::Depth => write!(f, "the depth must be a positive length"),
+            OpsError::Peck => write!(f, "the peck must be a positive length"),
+            OpsError::Back => write!(
+                f,
+                "how far above where it left off the drill comes back down to must be a positive length"
+            ),
+            OpsError::NoHoles => write!(f, "there is no hole to drill"),
+            OpsError::Axes { hole } => write!(
+                f,
+                "hole {} does not stand along the direction the first hole does",
+                hole + 1
+            ),
+            OpsError::Diameter { hole, dia, drill } => write!(
+                f,
+                "hole {} is {dia} mm across and the drill is {drill} mm: a drill makes a hole of its own diameter",
+                hole + 1
+            ),
             OpsError::NoLead => write!(
                 f,
                 "the tool cannot come in from a lead off the pass's start without cutting the walls"
