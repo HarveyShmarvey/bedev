@@ -7,7 +7,8 @@
 //! into an error, and reads the files that have a reader here:
 //!
 //! - `report.json`, the recognition report, as `Report`
-//! - `faces.json`, the flat faces' boundaries and walls, as `Model`
+//! - `faces.json`, every face's boundary, the directions it lies open from
+//!   and the flat ones' walls, as `Model`
 //! - `model.stl` and `mesh.stl` as triangles
 //! - `.spline` and `.patch` files as exact b-splines
 //!

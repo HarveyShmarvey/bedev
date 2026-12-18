@@ -344,8 +344,8 @@ meets it.
 
 ## Starting from a model
 
-`cargo bedev import model.step` prints the `units`, `stock`, `frame`,
-`curve` and `surface` statements for a STEP file's surfaces.
+`cargo bedev import model.step` prints the `units`, `stock`, `setup`,
+`frame`, `curve` and `surface` statements for a STEP file's surfaces.
 `docs/IMPORT.md` says what it writes and what it cannot yet say.
 
 ## Writing the program
