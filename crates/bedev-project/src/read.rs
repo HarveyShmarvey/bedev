@@ -4,8 +4,8 @@ use bedev_math::{Portable, P3, V3};
 use bedev_ops::{Direction, Entry, Pass, Peck};
 use bedev_path::ToolId;
 use bedev_stock::Blank;
-use bedev_surface::{Edge, Extrude, IslandError, Region, RegionError, ToolSide};
-use bedev_tool::{Kind, Tool};
+use bedev_surface::{Break, Edge, Extrude, IslandError, Region, RegionError, ToolSide};
+use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::Unit;
@@ -231,9 +231,9 @@ impl Reading {
             "Ballmill" => Kind::Ballmill,
             "Drill" => Kind::Drill,
             "TSlotCutter" => Kind::TSlotCutter,
-            "FormTool" | "CornerRounder" | "ChamferMill" => {
-                return fail(s.line, Fault::NotRead(kind.to_string()))
-            }
+            "CornerRounder" => Kind::CornerRounder,
+            "ChamferMill" => Kind::ChamferMill,
+            "FormTool" => return fail(s.line, Fault::NotRead(kind.to_string())),
             _ => return fail(s.line, Fault::Written(WAY)),
         };
         let name = name.to_string();
@@ -255,6 +255,33 @@ impl Reading {
         tool.holder_body_dia = length("holder_body_dia")?;
         // An angle, whatever unit the lengths are in.
         tool.point = body.number("point")?;
+        // What is ground into a tool that cuts with its form. An error
+        // or a trail-off that is not stated is none.
+        match kind {
+            Kind::ChamferMill => {
+                tool.chamfer = Some(Chamfer {
+                    angle: body.need_number(s.line, "angle")?,
+                    angle_error: body.number("angle_error")?.unwrap_or(0.0),
+                    gauge_dia: body.need_number(s.line, "gauge_dia")? * per,
+                    gauge_z: body.need_number(s.line, "gauge_z")? * per,
+                    tip_dia: body.need_number(s.line, "tip_dia")? * per,
+                    measured: false,
+                });
+            }
+            Kind::CornerRounder => {
+                tool.rounder = Some(Rounder {
+                    radius: body.need_number(s.line, "radius")? * per,
+                    effective_dia: body.need_number(s.line, "effective_dia")? * per,
+                    gauge_z: body.need_number(s.line, "gauge_z")? * per,
+                    pilot: body.need_number(s.line, "pilot")? * per,
+                    radius_error: body.number("radius_error")?.unwrap_or(0.0) * per,
+                    trail_wall: body.number("trail_wall")?.unwrap_or(0.0),
+                    trail_face: body.number("trail_face")?.unwrap_or(0.0),
+                    measured: false,
+                });
+            }
+            _ => {}
+        }
         if let Some((line, text)) = body.take("holder") {
             match quoted(text) {
                 Some(holder) => tool.holder = Some(holder.to_string()),
@@ -452,7 +479,7 @@ impl Reading {
 
     fn surface(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
         const WAY: &str =
-            "surface Name Region(loop=, less=) or surface Name Extrude(loop=, low=, high=, side=, point=)";
+            "surface Name Region(loop=, less=) or surface Name Extrude(loop=, low=, high=, side=), which may have point=, chamfer= or round=";
         let [name, kind] = words(s, WAY)?;
         fresh(s.line, name, &self.surfaces, |t| &t.name)?;
         if matches!(kind, "Revolve" | "Patch" | "Face") {
@@ -494,11 +521,45 @@ impl Reading {
                     }
                 }
             };
+            // How the edge at the high end is broken: one way, or not.
+            let chamfer = body.number("chamfer")?.map(|v| v * self.per());
+            let broken = match (chamfer, body.take("round")) {
+                (Some(_), Some((at, _))) => {
+                    return fail(
+                        at,
+                        Fault::NotBoth {
+                            one: "chamfer",
+                            other: "round",
+                        },
+                    )
+                }
+                (Some(width), None) => Some(Break::Chamfer(width)),
+                (None, Some((at, text))) => match number(text) {
+                    Some(radius) => Some(Break::Round(radius * self.per())),
+                    None => return fail(at, Fault::Value("round")),
+                },
+                (None, None) => None,
+            };
+            // Walls that end in a drill's point are a hole's, whose mouth
+            // no run of these breaks.
+            if let (Some(_), Some(how)) = (&point, broken) {
+                return fail(
+                    line,
+                    Fault::NotBoth {
+                        one: "point",
+                        other: how.word(),
+                    },
+                );
+            }
             body.done(false)?;
             let made = drawn
                 .outline()
                 .map_err(Into::into)
-                .and_then(|outline| Extrude::of(origin, u, v, outline, low, high, side));
+                .and_then(|outline| Extrude::of(origin, u, v, outline, low, high, side))
+                .and_then(|walls| match broken {
+                    Some(how) => walls.with_break(how),
+                    None => Ok(walls),
+                });
             match made {
                 Ok(walls) => (SurfaceKind::Extrude(walls), point),
                 Err(e) => return fail(line, Fault::Extrude(e)),
@@ -591,12 +652,14 @@ impl Reading {
     }
 
     fn run(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
-        const WAY: &str = "run Face(...), run Pocket(...), run Side(...) or run Drill(...)";
+        const WAY: &str =
+            "run Face(...), run Pocket(...), run Side(...), run Edge(...) or run Drill(...)";
         let kind = match words(s, WAY)? {
             ["Drill"] => return self.drill(s, WAY),
             ["Face"] => "Face",
             ["Pocket"] => "Pocket",
             ["Side"] => "Side",
+            ["Edge"] => "Edge",
             _ => return fail(s.line, Fault::Written(WAY)),
         };
         let line = s.line;
@@ -659,6 +722,12 @@ impl Reading {
                 chord: scaled(body.number("chord")?),
                 entry: entry(&mut body)?,
             },
+            "Edge" => Cut::Edge {
+                walls: surface,
+                direction: direction(&mut body)?,
+                chord: scaled(body.number("chord")?),
+                lead: scaled(body.number("lead")?),
+            },
             _ => Cut::Side {
                 walls: surface,
                 direction: direction(&mut body)?,
@@ -666,12 +735,23 @@ impl Reading {
                 lead: scaled(body.number("lead")?),
             },
         };
+        // An edge is broken in one pass at one height: it has no
+        // stepdown and leaves no stock, and neither is read for it.
+        let levelled = !matches!(cut, Cut::Edge { .. });
         let how = Pass {
             feed: body.need_number(line, "feed")? * per,
             plunge: body.need_number(line, "plunge")? * per,
             lift: body.need_number(line, "lift")? * per,
-            stepdown: body.need_number(line, "stepdown")? * per,
-            leave: scaled(body.number("leave")?),
+            stepdown: if levelled {
+                body.need_number(line, "stepdown")? * per
+            } else {
+                f64::INFINITY
+            },
+            leave: if levelled {
+                scaled(body.number("leave")?)
+            } else {
+                None
+            },
         };
         let spindle = body.need_number(line, "spindle")?;
         let coolant = match body.need(line, "coolant")? {
@@ -684,6 +764,11 @@ impl Reading {
         if cuts.kind.word() != cut.cuts() {
             return fail(named_at, Fault::WrongKind(wrong_kind(&cut, cuts)));
         }
+        if let (Cut::Edge { .. }, SurfaceKind::Extrude(walls)) = (&cut, &cuts.kind) {
+            if walls.broken().is_none() {
+                return fail(named_at, Fault::NoBreak(cuts.name.clone()));
+            }
+        }
         // A tool goes round a corner that points at it on an arc written
         // as chords: every corner for a tool outside walls, and for a
         // tool inside an outline the corners where it turns inward. It
@@ -694,10 +779,12 @@ impl Reading {
                 chord,
                 !floor.is_convex() || floor.has_arc() || matches!(entry, Entry::Helix { .. }),
             )),
-            (Cut::Side { chord, .. }, SurfaceKind::Extrude(walls)) => Some((
-                chord,
-                walls.tool_side() == ToolSide::Outside || !walls.is_convex() || walls.has_arc(),
-            )),
+            (Cut::Side { chord, .. } | Cut::Edge { chord, .. }, SurfaceKind::Extrude(walls)) => {
+                Some((
+                    chord,
+                    walls.tool_side() == ToolSide::Outside || !walls.is_convex() || walls.has_arc(),
+                ))
+            }
             _ => None,
         };
         match stated {

@@ -62,25 +62,28 @@ that, in one level.
 | `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
 | `stock Cylinder(dia=, h=, base=x y z, axis=x y z)` | The blank, round: a cylinder `dia` across that stands on the centre of its base and runs `h` along `axis`, a direction of any length. In place of the box. |
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. |
+| `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder` and `flute_count`. |
+| `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder` and `flute_count`. |
 | `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
 | `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
-| `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. |
+| `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. Walls with no `point` may have `chamfer=` or `round=`, which break the edge at their high end. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
 | `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
 | `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. |
+| `run Edge(setup=, tool=, walls=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that breaks the edge at the high end of walls, as the walls state it, in one pass along it with a `ChamferMill` or a `CornerRounder`. It may have `lead=` as well, and it has `chord=` where a `Side` run round the same walls has it. It has no `stepdown` and no `leave`. |
 | `run Drill(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that drills round holes, each down its own axis. `holes` names one or more `Circle` curves, with spaces between them. It may have `peck=` as well, and with it `back=`. |
 
 `lift` is how far above the stock's top the tool travels between cuts,
 along its own axis. `direction` is `climb` or `conventional`. `coolant` is
 `on` or `off`.
 
-A `Face` or a `Pocket` run is pointed at a `Region` and a `Side` run at an
-`Extrude`. A run pointed at the other kind is refused. A `Drill` run is
-pointed at curves, each a `Circle`, and has no `plunge`, `stepdown` or
-`leave`.
+A `Face` or a `Pocket` run is pointed at a `Region`, and a `Side` or an
+`Edge` run at an `Extrude`. A run pointed at the other kind is refused. A
+`Drill` run is pointed at curves, each a `Circle`, and has no `plunge`,
+`stepdown` or `leave`.
 
 `stepdown` is the most a run takes along the tool's axis in one level.
 What stands where the tool goes, over a region or above the
@@ -90,6 +93,7 @@ stepdown, and the last is at the surface. A stepdown of all that stands,
 or more, is one level. Every level is the whole pattern again: all the
 rows of a `Face`, all the loops of a `Pocket`, the pass of a `Side`.
 Between levels the tool lifts to where it travels and comes down again.
+An `Edge` run is one pass at one height and has no levels.
 
 A run is refused when one level is deeper than the tool's flutes are
 long. It is not refused because all that stands is: whether the tool
@@ -358,6 +362,76 @@ walls with no `point` the part keeps everything below `low`, so the
 drill's point there is found as a gouge, as deep as the point is long.
 So is any hole drilled where no walls say one.
 
+## Broken edges
+
+```
+surface Rim Extrude(loop=Outer, low=-18, high=0, side=outside, chamfer=1)
+surface Wall Extrude(loop=Pocket, low=-5, high=0, side=inside, round=1)
+
+tool T5 ChamferMill(angle=90.0, gauge_dia=8.0, gauge_z=3.75, dia=12.0, tip_dia=0.5)
+tool T6 CornerRounder(radius=1.0, effective_dia=4.0, gauge_z=2.0, dia=6.0, pilot=3.9)
+
+run Edge(setup=Top, tool=T5, walls=Rim, direction=climb, chord=0.001,
+         feed=400, plunge=150, lift=5, spindle=6000, coolant=on)
+run Edge(setup=Top, tool=T6, walls=Wall, direction=climb, chord=0.001,
+         feed=400, plunge=150, lift=5, spindle=6000, coolant=on)
+```
+
+The top edge of a boss chamfered 1 wide, and the top edge of a pocket
+rounded to 1.
+
+The edge that is broken is the one at the walls' high end: the end the
+frame's normal points to, where the shank of a tool beside the walls is.
+`chamfer` is the width of a flat at 45 degrees to the walls: it leaves
+the walls that far below their high end and reaches that far across from
+them at it. `round` is the radius of a quarter-round the walls and the
+face at their high end both touch. Walls state one or neither, never
+both, and neither is more than the walls are high. No other angle of
+chamfer is read. Walls that state a `point` are a drilled hole's and
+state neither.
+
+The chamfer or the round is part of the finished part. Along a straight
+side and along an arc it follows the walls. At a corner that points at
+the tool the breaks of the two sides meet in a line, and at a corner that
+points away from it the break goes round the corner. Until an `Edge` run
+has cut it, checking says the sharp edge is left standing there.
+
+An `Edge` run goes once along the edge, the tool standing along the
+frame's normal on its own side of the walls. Its pass follows the walls
+as a `Side` run's does, so `direction`, `chord` and `lead` mean what they
+mean there, and `chord` is given when a `Side` run round the same walls
+would need it. The tool comes down onto the pass's start, or a `lead`
+from it, goes round and lifts.
+
+A `ChamferMill` cuts a `chamfer`, and its `angle` and `angle_error` must
+make 90 degrees. It is set with its cone on the chamfer. Its flank runs
+from the rim of its tip flat out to its body, and the chamfer takes its
+own width of that: what is left over is shared evenly below the chamfer
+and above it, so the chamfer is cut by the middle of the flank and never
+by the tip, which hardly moves, or by where the flank ends. The tool's
+axis is then the tip flat's radius and half of what is left over from
+the walls. Where the tool set so would cut into the finished part
+somewhere else, as its tip would into a floor that lies near under the
+chamfer, the chamfer is cut nearer the tip instead: with three eighths
+of what is left over below it, then a quarter, then an eighth, the first
+of them at which the tool keeps out of the part. A chamfer wider than
+the flank reaches across is refused, and so is a tool that goes into the
+part however it is set, with where.
+
+A `CornerRounder` cuts a `round`, and its `radius` and `radius_error`
+must make the round's radius to within 0.01 mm, whatever unit the file
+is written in. It has one setting: its axis half its `effective_dia`
+from the walls and its tip `gauge_z` below their high end, so that its
+arc touches the walls and the face at their high end. Its pilot is
+narrower than `effective_dia`, so it clears the walls below the round.
+A rounder that goes into the finished part set so is refused, with
+where.
+
+Inside a loop, an arc tighter than the tool's axis is set off the walls
+is no part of the pass, and neither tool reaches into a corner that
+points away from it: the edge there is left as it was, and checking says
+how much stands.
+
 ## Inches
 
 ```
@@ -369,10 +443,11 @@ tool T5 Endmill(dia=0.25)
 
 With `units inch` every length written in the file is inches: the stock,
 the tools, where a setup sits, a frame's origin, a curve's corners, a
-surface's heights, and a run's `stepover`, `stepdown`, `leave`, `chord`,
-`lead`, `helix`, `lift`, `depth`, `peck` and `back`. `feed` and `plunge`
-are inches a minute. Directions, `ramp`, `point` and `spindle` are what
-they are in any unit.
+surface's heights and its `chamfer` or `round`, and a run's `stepover`,
+`stepdown`, `leave`, `chord`, `lead`, `helix`, `lift`, `depth`, `peck` and
+`back`. `feed` and `plunge` are inches a minute. Directions, `ramp`,
+`point`, `spindle` and a tool's `angle`, `angle_error`, `trail_wall` and
+`trail_face` are what they are in any unit.
 
 Each of them is turned into millimetres once, where the file is read, by
 25.4 exactly. Paths, the stock and every check are in millimetres
@@ -469,11 +544,11 @@ The finished part is the blank less everything on the tool's side of each
 surface. Paths are checked against it. The tool's side of a region is all
 that is over it, and nothing over an island of it is. The tool's side of
 walls is all that is inside their loop, or all that is outside it, between
-their two heights, and under walls that state a `point` the cone below
-their low end.
+their two heights, under walls that state a `point` the cone below their
+low end, and with walls that state a `chamfer` or a `round` what it takes
+off the edge at their high end.
 
 ## Not read yet
 
-`stock Profile`; the tools `FormTool`,
-`CornerRounder` and `ChamferMill`; the curve
+`stock Profile`; the tool `FormTool`; the curve
 `Spline`; the surfaces `Revolve`, `Patch` and `Face`.

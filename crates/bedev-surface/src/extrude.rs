@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use bedev_math::{P3, V3};
+use bedev_math::{Portable as _, P3, V3};
 
 use crate::{both, Drawn, DrawnError, Outline, OutlineError};
 
@@ -15,18 +15,52 @@ pub enum ToolSide {
     Outside,
 }
 
+/// How the edge at the high end of walls is broken: what the finished
+/// part has there in place of a sharp corner between the walls and the
+/// face that meets them at their high end. Lengths are millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Break {
+    /// A flat at 45 degrees to the walls, this wide: it leaves the walls
+    /// this far below their high end and reaches this far across from
+    /// them at it.
+    Chamfer(f64),
+    /// A convex quarter-round of this radius, which the walls and the
+    /// face at their high end both touch.
+    Round(f64),
+}
+
+impl Break {
+    /// How far the break reaches along the walls from their high end,
+    /// and across from them: a chamfer's width or a round's radius.
+    pub fn size(self) -> f64 {
+        match self {
+            Break::Chamfer(size) | Break::Round(size) => size,
+        }
+    }
+
+    /// The word a break of this kind is written with.
+    pub fn word(self) -> &'static str {
+        match self {
+            Break::Chamfer(_) => "chamfer",
+            Break::Round(_) => "round",
+        }
+    }
+}
+
 /// The walls a loop makes when it is carried along its frame's normal: a
 /// plane, two directions that measure across it, an outline drawn in those
 /// directions, and the two heights above the plane the walls run between.
 ///
 /// The tool that cuts them stands along `axis()`, beside them, on the side
-/// `tool_side()` says.
+/// `tool_side()` says. Its shank is beyond their high end, so the edge at
+/// the high end is the one a tool reaches, and the one that may be broken.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Extrude {
     drawn: Drawn,
     low: f64,
     high: f64,
     tool_side: ToolSide,
+    broken: Option<Break>,
 }
 
 /// Why a loop's walls could not be made.
@@ -47,6 +81,9 @@ pub enum ExtrudeError {
     NoArea,
     /// A height is not finite, or the low end is not below the high end.
     Heights,
+    /// A chamfer's width or a round's radius is not a positive length, or
+    /// is more than the walls are high.
+    Break,
 }
 
 impl From<DrawnError> for ExtrudeError {
@@ -78,6 +115,10 @@ impl fmt::Display for ExtrudeError {
             ExtrudeError::Heights => write!(
                 f,
                 "the walls' two heights must be finite, the low end below the high end"
+            ),
+            ExtrudeError::Break => write!(
+                f,
+                "a chamfer's width or a round's radius must be a positive length, and no more than the walls are high"
             ),
         }
     }
@@ -125,7 +166,25 @@ impl Extrude {
             low,
             high,
             tool_side,
+            broken: None,
         })
+    }
+
+    /// The same walls with the edge at their high end broken: the
+    /// finished part has a chamfer or a round there, in the material
+    /// beside the walls.
+    pub fn with_break(mut self, how: Break) -> Result<Extrude, ExtrudeError> {
+        let size = how.size();
+        if !(size.is_finite() && size > 0.0 && size <= self.high - self.low) {
+            return Err(ExtrudeError::Break);
+        }
+        self.broken = Some(how);
+        Ok(self)
+    }
+
+    /// How the edge at the walls' high end is broken, if it is.
+    pub fn broken(&self) -> Option<Break> {
+        self.broken
     }
 
     /// The direction a tool cutting these walls stands along: the one the
@@ -189,13 +248,79 @@ impl Extrude {
     /// walls takes, between their two heights: all that lies inside the
     /// outline for a tool inside, all that lies outside it for a tool
     /// outside. Negative inside that space.
+    ///
+    /// Where the edge at the high end is broken, that space takes as well
+    /// what the chamfer or the round removes from the material beside the
+    /// walls. The distance is measured in the plane of the two numbers
+    /// that say where a point is: how far across from the walls, and how
+    /// high. That is the true distance wherever the nearest point of the
+    /// walls is the nearest all the way there, and nowhere more than the
+    /// true distance.
     pub fn distance_tool_side(&self, p: P3) -> f64 {
         let (uv, height) = self.locate(p);
         let across = match self.tool_side {
             ToolSide::Inside => self.drawn.across(uv),
             ToolSide::Outside => -self.drawn.across(uv),
         };
-        both(across, (self.low - height).max(height - self.high))
+        match self.broken {
+            None => both(across, (self.low - height).max(height - self.high)),
+            Some(how) => self.distance_broken(across, height, how),
+        }
+    }
+
+    /// The signed distance, in the plane of across and height, from a
+    /// point `s` across from the walls, positive into the material, and
+    /// `h` high, to the tool's side with its edge broken.
+    ///
+    /// That side is bounded by the low end out from the walls, the walls
+    /// up to where the break leaves them, the chamfer's flat or the
+    /// round's arc, and the high end out from where the break meets it.
+    fn distance_broken(&self, s: f64, h: f64, how: Break) -> f64 {
+        let (low, high, size) = (self.low, self.high, how.size());
+        // Where the break leaves the walls.
+        let leaves = high - size;
+        // The distance to the part of the line at height `at` that runs
+        // out from `from` across, away from the material.
+        let ray = |from: f64, at: f64| {
+            if s <= from {
+                (h - at).abs()
+            } else {
+                (s - from).phypot(h - at)
+            }
+        };
+        // The walls, from the low end up to where the break leaves them.
+        let wall = s.phypot(h - h.clamp(low, leaves));
+        let (edge, within) = match how {
+            Break::Chamfer(_) => {
+                // The flat from the walls at `leaves` to `size` across at
+                // the high end, and how far along it the point stands.
+                let t = (0.5 * (s + (h - leaves)) / size).clamp(0.0, 1.0);
+                let flat = (s - t * size).phypot(h - (leaves + t * size));
+                (flat, s + (high - h) <= size)
+            }
+            Break::Round(_) => {
+                // The arc about the point `size` into the material and
+                // `size` under the high end, from the walls to the high
+                // end. Off the ends of the arc its two ends are nearest,
+                // which the walls and the high end already measure.
+                let (x, y) = (s - size, h - leaves);
+                let from_centre = x.phypot(y);
+                let arc = if x <= 0.0 && y >= 0.0 {
+                    (from_centre - size).abs()
+                } else {
+                    f64::INFINITY
+                };
+                (arc, from_centre >= size)
+            }
+        };
+        let nearest = ray(0.0, low).min(wall).min(edge).min(ray(size, high));
+        let between = low <= h && h <= high;
+        let inside = between && (s <= 0.0 || (s <= size && h >= leaves && within));
+        if inside {
+            -nearest
+        } else {
+            nearest
+        }
     }
 }
 
@@ -346,6 +471,232 @@ mod tests {
             let p = inside.at(uv, 3.5);
             assert_eq!(inside.distance_tool_side(p), -outside.distance_tool_side(p));
         }
+    }
+
+    /// How far a number is from another, for a distance worked out by
+    /// hand.
+    fn near(got: f64, want: f64) {
+        assert!((got - want).abs() < 1e-12, "{got} is not {want}");
+    }
+
+    /// An outline that turns inward at 2 2: an L, 4 by 4 less its far
+    /// corner.
+    fn l_shape() -> Vec<[f64; 2]> {
+        vec![
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 2.0],
+            [2.0, 2.0],
+            [2.0, 4.0],
+            [0.0, 4.0],
+        ]
+    }
+
+    fn leaning(outline: Outline, tool_side: ToolSide, how: Break) -> Extrude {
+        let u = V3::new(0.6, 0.8, 0.0);
+        let v = V3::new(0.0, 0.0, 1.0);
+        Extrude::of(P3::new(1.0, 2.0, 3.0), u, v, outline, 1.0, 6.0, tool_side)
+            .and_then(|walls| walls.with_break(how))
+            .expect("walls")
+    }
+
+    #[test]
+    fn a_chamfer_is_a_flat_from_the_walls_to_the_high_end() {
+        let half = 0.5f64.sqrt();
+        let boss = leaning(
+            Outline::polygon(square()),
+            ToolSide::Outside,
+            Break::Chamfer(1.0),
+        );
+        assert_eq!(boss.broken(), Some(Break::Chamfer(1.0)));
+        let d = |uv, h| boss.distance_tool_side(boss.at(uv, h));
+        // On the flat: as far in from a side as under the high end, the
+        // two adding up to the width.
+        near(d([0.5, 1.5], 5.5), 0.0);
+        near(d([0.25, 1.5], 5.25), 0.0);
+        near(d([2.0, 2.75], 5.25), 0.0);
+        // Where the flat leaves the walls and where it meets the high end.
+        near(d([0.0, 1.5], 5.0), 0.0);
+        near(d([1.0, 1.5], 6.0), 0.0);
+        // In the material under the flat, square to it.
+        near(d([1.0, 1.5], 5.0), half);
+        near(d([1.5, 1.5], 5.5), half);
+        // In what the chamfer takes: the flat or the high end, whichever
+        // is nearer.
+        near(d([0.2, 1.5], 5.9), -0.1);
+        near(d([0.1, 1.5], 5.5), -0.4 * half);
+        // Below the chamfer the walls are what they were.
+        near(d([0.5, 1.5], 3.0), 0.5);
+        near(d([-0.5, 1.5], 3.0), -0.5);
+        // At a corner that points at the tool the flats of its two sides
+        // meet, and a point on both is on the part.
+        near(d([0.5, 0.5], 5.5), 0.0);
+        near(d([3.75, 2.75], 5.25), 0.0);
+        near(d([1.0, 1.0], 5.0), half);
+    }
+
+    #[test]
+    fn a_chamfer_follows_an_arc_and_goes_round_a_corner_that_points_away() {
+        let half = 0.5f64.sqrt();
+        let circle = || Outline::circle([3.0, 4.0], 5.0);
+        // 3 4 5: a point `r` from the centre along 0.6 0.8.
+        let out = |r: f64| [3.0 + 0.6 * r, 4.0 + 0.8 * r];
+        let boss = leaning(circle(), ToolSide::Outside, Break::Chamfer(1.0));
+        let d = |uv, h| boss.distance_tool_side(boss.at(uv, h));
+        near(d(out(4.5), 5.5), 0.0);
+        near(d(out(4.0), 6.0), 0.0);
+        near(d(out(4.0), 5.0), half);
+        near(d(out(5.5), 5.5), -0.5);
+        let bore = leaning(circle(), ToolSide::Inside, Break::Chamfer(1.0));
+        let d = |uv, h| bore.distance_tool_side(bore.at(uv, h));
+        near(d(out(5.5), 5.5), 0.0);
+        near(d(out(6.0), 6.0), 0.0);
+        near(d(out(6.0), 5.0), half);
+        near(d(out(4.5), 5.5), -0.5);
+        // Where an outline turns inward its corner points away from a
+        // tool outside it, and the chamfer goes round the corner: a point
+        // of the material as far from the corner as under the high end.
+        let ell = leaning(
+            Outline::polygon(l_shape()),
+            ToolSide::Outside,
+            Break::Chamfer(1.0),
+        );
+        let d = |uv, h| ell.distance_tool_side(ell.at(uv, h));
+        near(d([2.0 - 0.5 * half, 2.0 - 0.5 * half], 5.5), 0.0);
+        near(d([2.0 - 0.3, 2.0 - 0.4], 5.5), 0.0);
+        near(d([2.0 - 0.6, 2.0 - 0.8], 5.0), half);
+        // The same corner points at a tool inside the outline, and the
+        // flats of its two sides meet beyond it.
+        let pit = leaning(
+            Outline::polygon(l_shape()),
+            ToolSide::Inside,
+            Break::Chamfer(1.0),
+        );
+        let d = |uv, h| pit.distance_tool_side(pit.at(uv, h));
+        near(d([2.5, 2.5], 5.5), 0.0);
+        near(d([3.0, 3.0], 5.0), half);
+        near(d([3.0, 2.5], 5.5), 0.0);
+    }
+
+    #[test]
+    fn a_round_is_a_quarter_circle_the_walls_and_the_high_end_touch() {
+        let half = 0.5f64.sqrt();
+        let boss = leaning(
+            Outline::polygon(square()),
+            ToolSide::Outside,
+            Break::Round(1.0),
+        );
+        let d = |uv, h| boss.distance_tool_side(boss.at(uv, h));
+        // On the round: 1 from the point 1 in from the side and 1 under
+        // the high end.
+        near(d([1.0 - half, 1.5], 5.0 + half), 0.0);
+        near(d([1.0 - 0.6, 1.5], 5.0 + 0.8), 0.0);
+        near(d([0.0, 1.5], 5.0), 0.0);
+        near(d([1.0, 1.5], 6.0), 0.0);
+        // The middle of the round is in the material by its radius, and
+        // a point between is as far in as it is short of the round.
+        near(d([1.0, 1.5], 5.0), 1.0);
+        near(d([1.0 - 0.3, 1.5], 5.0 + 0.4), 0.5);
+        // In what the round takes, toward the sharp corner.
+        near(d([0.05, 1.5], 5.95), -0.05);
+        near(
+            d([1.0 - 0.9, 1.5], 5.0 + 0.9),
+            -(0.9 * 2f64.sqrt() - 1.0).min(0.1),
+        );
+        // Below the round the walls are what they were.
+        near(d([0.5, 1.5], 3.0), 0.5);
+        // At a corner that points at the tool the rounds of its two sides
+        // meet.
+        near(d([1.0 - half, 1.0 - half], 5.0 + half), 0.0);
+        // Along an arc, and inside one.
+        let circle = || Outline::circle([3.0, 4.0], 5.0);
+        let out = |r: f64| [3.0 + 0.6 * r, 4.0 + 0.8 * r];
+        let post = leaning(circle(), ToolSide::Outside, Break::Round(1.0));
+        near(
+            post.distance_tool_side(post.at(out(4.0 + half), 5.0 + half)),
+            0.0,
+        );
+        let bore = leaning(circle(), ToolSide::Inside, Break::Round(1.0));
+        near(
+            bore.distance_tool_side(bore.at(out(6.0 - half), 5.0 + half)),
+            0.0,
+        );
+        near(bore.distance_tool_side(bore.at(out(6.0), 5.0)), 1.0);
+        // Round a corner that points away from the tool.
+        let ell = leaning(
+            Outline::polygon(l_shape()),
+            ToolSide::Outside,
+            Break::Round(1.0),
+        );
+        let far = 1.0 - half;
+        near(
+            ell.distance_tool_side(ell.at([2.0 - 0.6 * far, 2.0 - 0.8 * far], 5.0 + half)),
+            0.0,
+        );
+    }
+
+    #[test]
+    fn a_broken_edge_takes_more_than_the_sharp_one_and_measures_no_farther_than_points_lie_apart() {
+        let outlines = || {
+            [
+                Outline::polygon(square()),
+                Outline::polygon(l_shape()),
+                Outline::circle([2.0, 2.0], 2.0),
+            ]
+        };
+        for how in [Break::Chamfer(1.0), Break::Round(1.0), Break::Chamfer(5.0)] {
+            for tool_side in [ToolSide::Inside, ToolSide::Outside] {
+                for outline in outlines() {
+                    let u = V3::new(0.6, 0.8, 0.0);
+                    let v = V3::new(0.0, 0.0, 1.0);
+                    let sharp =
+                        Extrude::of(P3::new(1.0, 2.0, 3.0), u, v, outline, 1.0, 6.0, tool_side)
+                            .expect("walls");
+                    let broken = sharp.clone().with_break(how).expect("broken");
+                    let place = |i: usize, j: usize, k: usize| {
+                        let uv = [-1.5 + 0.35 * i as f64, -1.5 + 0.35 * j as f64];
+                        broken.at(uv, 0.0 + 0.3 * k as f64)
+                    };
+                    let mut before: Option<(P3, f64)> = None;
+                    for i in 0..21 {
+                        for j in 0..21 {
+                            for k in 0..25 {
+                                let p = place(i, j, k);
+                                let (was, is) =
+                                    (sharp.distance_tool_side(p), broken.distance_tool_side(p));
+                                assert!(is <= was + 1e-12, "{how:?} gives back at {p:?}");
+                                // Away from the high end's edge nothing
+                                // has changed.
+                                let (_, h) = broken.locate(p);
+                                if h < 6.0 - how.size() - was.abs() {
+                                    assert!((is - was).abs() < 1e-12);
+                                }
+                                if let Some((q, at_q)) = before {
+                                    assert!((is - at_q).abs() <= (p - q).length() + 1e-12);
+                                }
+                                before = Some((p, is));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_break_that_is_no_length_or_more_than_the_walls_are_high_is_refused() {
+        let walls = || walls(ToolSide::Outside);
+        for how in [
+            Break::Chamfer(0.0),
+            Break::Round(-1.0),
+            Break::Chamfer(f64::NAN),
+            Break::Round(5.5),
+        ] {
+            assert_eq!(walls().with_break(how), Err(ExtrudeError::Break));
+        }
+        assert!(walls().with_break(Break::Round(5.0)).is_ok());
+        assert_eq!(Break::Chamfer(2.0).word(), "chamfer");
+        assert_eq!(Break::Round(2.0).word(), "round");
     }
 
     #[test]

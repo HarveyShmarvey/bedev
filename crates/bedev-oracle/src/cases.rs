@@ -66,6 +66,17 @@
 //! Another, `profile_boss_arcs`, is the pass of `profile_boss` written for
 //! a machine that takes arcs. Its path is that case's, and its program has
 //! an arc where the other has the chords round a corner.
+//!
+//! `chamfer` and `edge_round` hold their project's bore, cleared in one
+//! run and its mouth broken by a chamfer mill and by a corner rounder.
+//! Their boss is left out: what is outside a boss's walls is no part of
+//! the finished part, and in the old project the bore stands there. Four
+//! more cases of broken edges are no project of the previous engine's:
+//! `chamfer_boss` chamfers the top edge of a boss with straight sides,
+//! `chamfer_post` of a round one, `chamfer_post_arcs` is that on a
+//! machine that takes arcs, and `round_pocket` rounds the top edge of a
+//! pocket with round corners. Each cuts its walls first, so that nothing
+//! is left standing once the edge is broken.
 
 use std::fmt;
 
@@ -179,9 +190,13 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 4] = [
+pub const OWN: [&str; 8] = [
+    "chamfer_boss",
+    "chamfer_post",
+    "chamfer_post_arcs",
     "drilled_plate",
     "profile_boss_arcs",
+    "round_pocket",
     "tilted_drill",
     "tilted_face",
 ];
@@ -234,6 +249,13 @@ pub fn held(name: &str) -> Option<&'static [Held]> {
 pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
     let (text, machine) = match name {
         "cbore" => (include_str!("../cases/cbore.part"), machine()),
+        "chamfer" => (include_str!("../cases/chamfer.part"), machine()),
+        "chamfer_boss" => (include_str!("../cases/chamfer_boss.part"), machine()),
+        "chamfer_post" => (include_str!("../cases/chamfer_post.part"), machine()),
+        "chamfer_post_arcs" => (
+            include_str!("../cases/chamfer_post_arcs.part"),
+            arc_machine(),
+        ),
         "chamfer_profile" => (include_str!("../cases/chamfer_profile.part"), machine()),
         "cylinder_bore" => (include_str!("../cases/cylinder_bore.part"), machine()),
         "cylinder_boss" => (include_str!("../cases/cylinder_boss.part"), machine()),
@@ -243,6 +265,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         ),
         "disc_step" => (include_str!("../cases/disc_step.part"), machine()),
         "drilled_plate" => (include_str!("../cases/drilled_plate.part"), machine()),
+        "edge_round" => (include_str!("../cases/edge_round.part"), machine()),
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
         "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
@@ -282,6 +305,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             include_str!("../cases/profile_pocket_rough_lead.part"),
             machine(),
         ),
+        "round_pocket" => (include_str!("../cases/round_pocket.part"), machine()),
         "side_slot_setups" => (include_str!("../cases/side_slot_setups.part"), machine()),
         "step" => (include_str!("../cases/step.part"), machine()),
         "tilted_drill" => (
@@ -301,13 +325,15 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 25] = [
+    const FROM_OLD: [&str; 27] = [
         "cbore",
+        "chamfer",
         "chamfer_profile",
         "cylinder_bore",
         "cylinder_boss",
         "cylinder_boss_arcs",
         "disc_step",
+        "edge_round",
         "floor_derive",
         "floor_work_offset",
         "pocket_levels",
@@ -768,6 +794,105 @@ mod tests {
             .filter(|s| s.motion != Motion::Reposition);
         assert!(cuts.clone().count() > 8);
         assert!(cuts.clone().any(|s| far(s.pose.tip) > 60.0));
+    }
+
+    /// The cases that break an edge, each with the surface whose edge it
+    /// is.
+    const BROKEN: [(&str, &str); 6] = [
+        ("chamfer", "Bore"),
+        ("chamfer_boss", "Rim"),
+        ("chamfer_post", "Post"),
+        ("chamfer_post_arcs", "Post"),
+        ("edge_round", "Bore"),
+        ("round_pocket", "Wall"),
+    ];
+
+    /// What checking says of a project's paths, but for how much of the
+    /// tool is in the cut.
+    fn reported(project: &Project, planned: &[Planned]) -> bedev_project::Report {
+        let checks = bedev_project::Checks {
+            engagement: false,
+            ..bedev_project::Checks::ALL
+        };
+        project.report(planned, checks, 0.01).expect("checked")
+    }
+
+    #[test]
+    fn an_edge_that_is_broken_leaves_nothing_standing_and_one_that_is_not_stands_at_the_edge() {
+        for (name, edge) in BROKEN {
+            let case = case(name).expect("a case").expect("plans");
+            let project = &case.project;
+            assert_eq!(project.runs.last().map(|r| r.cut.word()), Some("Edge"));
+            let walls = project
+                .surfaces
+                .iter()
+                .find(|s| s.name == edge)
+                .and_then(|s| s.extrude())
+                .expect("walls");
+            let size = walls.broken().expect("a broken edge").size();
+            // The pass is one height, with the tool's tip under the
+            // walls' high end and over their low one.
+            let path = &case.planned.last().expect("a path").path;
+            let n = path.steps.len();
+            let tip = walls.locate(path.steps[1].pose.tip).1;
+            assert!(tip < walls.high() - size && tip > walls.low(), "{name}");
+            for step in &path.steps[1..n - 1] {
+                assert_ne!(step.motion, Motion::Reposition, "{name}");
+                assert!((walls.locate(step.pose.tip).1 - tip).abs() < 1e-9, "{name}");
+            }
+            let report = reported(project, &case.planned);
+            for run in &report.runs {
+                assert_eq!(run.findings.as_deref(), Some(&[][..]), "{name}");
+                let body = run.body.as_ref().expect("the body");
+                assert!(body.touches.is_empty(), "{name}: {:?}", body.touches);
+            }
+            let left = report.leftover.expect("the leftover");
+            assert_eq!(left.cells, 0, "{name}: {:?}", left.deepest);
+
+            // Without the last run the sharp edge stands, and what is
+            // thickest stands at it: within the break's size of the walls
+            // and of their high end.
+            let before = &case.planned[..case.planned.len() - 1];
+            let mut sharp = project.clone();
+            sharp.runs.pop();
+            let left = reported(&sharp, before).leftover.expect("the leftover");
+            assert!(left.cells > 0, "{name}");
+            let thickest = left.deepest.expect("a place");
+            assert!(thickest.thickness > 0.25 * size, "{name}: {thickest:?}");
+            assert!(walls.distance_tool_side(thickest.at).abs() < 0.02, "{name}");
+            let (_, height) = walls.locate(thickest.at);
+            let under = walls.high() - height;
+            assert!(under > -0.02 && under < size + 0.02, "{name}: {thickest:?}");
+        }
+    }
+
+    #[test]
+    fn a_round_edge_is_broken_in_chords_or_in_an_arc_as_the_machine_takes() {
+        let chords = case("chamfer_post").expect("a case").expect("plans");
+        let arcs = case("chamfer_post_arcs").expect("a case").expect("plans");
+        let steps = |case: &Case| -> Vec<bedev_path::Step> {
+            case.paths().flat_map(|p| p.steps.clone()).collect()
+        };
+        assert_eq!(steps(&chords), steps(&arcs));
+        // Every cut of the pass ends on one circle about the post's
+        // axis: as far from its wall as the chamfer mill is set, and no
+        // more than the chord tolerance farther.
+        let pass = &arcs.planned[1].path;
+        let far = |p: P3| (p.x * p.x + p.y * p.y).sqrt();
+        let first = far(pass.steps[1].pose.tip);
+        assert!(first > 12.5 + 0.25 && first < 12.5 + 5.75, "{first}");
+        for step in &pass.steps[1..pass.steps.len() - 1] {
+            assert!((far(step.pose.tip) - first).abs() < 1e-9);
+        }
+        let (long, short) = (
+            chords.program().expect("written"),
+            arcs.program().expect("written"),
+        );
+        assert!(!long.contains("G02 ") && !long.contains("G03 "));
+        assert_eq!(read_back(&chords, &long), 0);
+        // One arc round the wall and one round the edge.
+        assert_eq!(read_back(&arcs, &short), 2);
+        assert!(short.lines().count() * 8 < long.lines().count());
     }
 
     #[test]

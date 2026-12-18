@@ -1,5 +1,6 @@
 mod arcs;
 mod drilled;
+mod edges;
 mod edits;
 mod islands;
 mod round;
@@ -267,7 +268,7 @@ fn a_word_nothing_reads_yet_is_refused_by_name() {
         );
     };
     not_read("stock Box", "stock Profile", 5, "Profile");
-    not_read("T5 Endmill", "T5 ChamferMill", 6, "ChamferMill");
+    not_read("T5 Endmill", "T5 FormTool", 6, "FormTool");
     not_read("Rim Loop", "Rim Spline", 11, "Spline");
     not_read("Floor Region", "Floor Revolve", 17, "Revolve");
 }
@@ -479,6 +480,8 @@ fn texts() -> Vec<String> {
         arcs::rounded(LEANING),
         drilled::DRILLED.to_string(),
         drilled::leaning(),
+        edges::BOSS.to_string(),
+        edges::rounded(),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
@@ -625,6 +628,12 @@ fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
         let project = Project::read(&text).expect("read");
         let mut changed = 0;
         for (at, placed) in project.statements.iter().enumerate() {
+            // What is ground into a tool that cuts with its form is held
+            // to the rest of it: one of its sizes alone may not change.
+            let ground = |k: &Value| matches!(k.text.as_str(), "ChamferMill" | "CornerRounder");
+            if placed.kind.as_ref().is_some_and(ground) {
+                continue;
+            }
             for (spot, value) in spots(placed) {
                 let Ok(old) = value.text.parse::<f64>() else {
                     continue;

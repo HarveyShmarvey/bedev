@@ -1,0 +1,26 @@
+# chamfer_boss: a boss 28 by 18 and 5 high on a 40 by 30 block, with the
+# top edge of its walls chamfered 1 wide. A 10 mm end mill goes round its
+# walls, which takes all that stands beside them, and a chamfer mill of 90
+# degrees goes once round the edge. No project of the previous engine's.
+units mm
+machine "mill.machine"
+
+stock Box(w=40, l=30, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+tool T3 ChamferMill(angle=90.0, gauge_dia=8.0, gauge_z=3.75, dia=12.0, tip_dia=0.5)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Outer Loop(frame=Deck
+    6 6
+    34 6
+    34 24
+    6 24
+)
+surface Rim Extrude(loop=Outer, low=-5, high=0, side=outside, chamfer=1)
+
+run Side(setup=Top, tool=T5, walls=Rim, stepdown=5, direction=climb,
+         chord=0.001, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Edge(setup=Top, tool=T3, walls=Rim, direction=climb, chord=0.001,
+         lead=2, feed=400, plunge=150, lift=5, spindle=6000, coolant=on)

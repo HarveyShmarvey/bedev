@@ -4,8 +4,10 @@ use crate::tool::{GroundArc, GroundCone, Kind, Pt, Rounder, Tool};
 use bedev_math::Portable as _;
 
 /// The greatest distance, in millimetres, a chord of a corner rounder's
-/// outline may stand off the arc it replaces.
-pub const CHORD_TOL: f64 = 0.01;
+/// outline may stand off the arc it replaces. The stock is cut with the
+/// chords, so this is how much more than the arc a rounder may be found
+/// to take, and it is well under what checking a path reports.
+pub const CHORD_TOL: f64 = 0.001;
 
 /// The declared body above a rod's flutes. It stands beside the cutting
 /// outline instead of inside it, because whether a tool narrows going up is

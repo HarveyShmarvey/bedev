@@ -1,0 +1,20 @@
+# chamfer_post_arcs: `chamfer_post` on a machine that takes arcs. The
+# paths are the same poses; the program goes round the wall and round the
+# edge in arcs and not in chords.
+units mm
+machine "arc_mill.machine"
+
+stock Box(w=30, l=30, h=20, x=-15, y=-15, z=0)
+tool T5 Endmill(dia=10.0)
+tool T3 ChamferMill(angle=90.0, gauge_dia=8.0, gauge_z=3.75, dia=12.0, tip_dia=0.5)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Ring Circle(frame=Deck, centre=0 0, dia=25)
+surface Post Extrude(loop=Ring, low=-5, high=0, side=outside, chamfer=1)
+
+run Side(setup=Top, tool=T5, walls=Post, stepdown=5, direction=climb,
+         chord=0.001, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Edge(setup=Top, tool=T3, walls=Post, direction=climb, chord=0.001,
+         feed=400, plunge=150, lift=5, spindle=6000, coolant=on)

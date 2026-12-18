@@ -24,6 +24,7 @@
 
 mod curved;
 mod drill;
+mod edge;
 mod entry;
 mod face;
 #[cfg(test)]
@@ -44,6 +45,7 @@ use bedev_surface::{Extrude, Region};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 
 pub use drill::{drill, Drilling, Hole, Peck, DRILL_WITHIN};
+pub use edge::{edge, Feeds, ANGLE_WITHIN, ROUND_WITHIN};
 pub use entry::Entry;
 pub use face::face;
 pub use pocket::{pocket, pocket_entered, pocket_round};
@@ -168,6 +170,30 @@ pub enum OpsError {
     /// The tool cannot stand a lead off the pass's start, or go from
     /// there to the start, without cutting the walls.
     NoLead,
+    /// The walls state no chamfer and no round at their high end, so
+    /// there is no edge to break.
+    NoBreak,
+    /// The tool cuts one kind of break and the walls state the other.
+    /// Holds the tool's kind, the word for what it cuts and the word for
+    /// what the walls state.
+    EdgeTool {
+        tool: Kind,
+        cuts: &'static str,
+        edge: &'static str,
+    },
+    /// A chamfer is cut by a mill of 90 degrees included, and this one's
+    /// included angle, in degrees, is not that.
+    ChamferAngle { angle: f64 },
+    /// The chamfer is wider than the tool's cone reaches across, from the
+    /// rim of its tip flat to its body. Both in millimetres.
+    ChamferTooWide { width: f64, reaches: f64 },
+    /// The radius of the tool's arc is not the radius of the round the
+    /// walls state. Both in millimetres.
+    RoundRadius { tool: f64, edge: f64 },
+    /// Set on the edge, the tool goes into the finished part somewhere
+    /// off the edge. Holds how deep, in millimetres, and where it goes
+    /// deepest.
+    Touches { depth: f64, at: P3 },
 }
 
 impl fmt::Display for OpsError {
@@ -241,6 +267,33 @@ impl fmt::Display for OpsError {
             OpsError::NoLead => write!(
                 f,
                 "the tool cannot come in from a lead off the pass's start without cutting the walls"
+            ),
+            OpsError::NoBreak => write!(
+                f,
+                "the walls state no chamfer and no round, so there is no edge to break"
+            ),
+            OpsError::EdgeTool { tool, cuts, edge } => write!(
+                f,
+                "a {} cuts a {cuts}, and the walls state a {edge}",
+                tool.name()
+            ),
+            OpsError::ChamferAngle { angle } => write!(
+                f,
+                "a chamfer is cut by a chamfer mill of 90 degrees included, and this one is {angle} degrees"
+            ),
+            OpsError::ChamferTooWide { width, reaches } => write!(
+                f,
+                "the chamfer is {width:.3} mm wide and the tool's cone reaches {reaches:.3} mm across, from its tip flat to its body"
+            ),
+            OpsError::RoundRadius { tool, edge } => write!(
+                f,
+                "the tool's arc has a radius of {tool:.3} mm and the round is {edge:.3} mm, and the two must be within {} mm of each other",
+                edge::ROUND_WITHIN
+            ),
+            OpsError::Touches { depth, at } => write!(
+                f,
+                "set on the edge, the tool goes {depth:.3} mm into the finished part at ({:.3}, {:.3}, {:.3})",
+                at.x, at.y, at.z
             ),
         }
     }

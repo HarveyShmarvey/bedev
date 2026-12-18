@@ -76,7 +76,7 @@ pub fn side(
 /// Where the pass starts at a corner of its own, square to it is midway
 /// between square to the move that arrives and square to the move that
 /// leaves.
-fn lead_from(pass: &[[f64; 2]], lead: f64, left: bool) -> [f64; 2] {
+pub(crate) fn lead_from(pass: &[[f64; 2]], lead: f64, left: bool) -> [f64; 2] {
     let n = pass.len();
     // The unit direction square to the move between two points, away
     // from the walls.

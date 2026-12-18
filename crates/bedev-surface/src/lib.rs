@@ -10,7 +10,7 @@ use std::fmt;
 
 use bedev_math::{P3, V3};
 
-pub use extrude::{Extrude, ExtrudeError, ToolSide};
+pub use extrude::{Break, Extrude, ExtrudeError, ToolSide};
 pub use outline::{carriers_meet, Edge, Outline, OutlineError, Piece};
 
 /// How far a frame's directions may be from unit length and from square
