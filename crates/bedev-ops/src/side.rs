@@ -3,7 +3,7 @@
 
 use bedev_path::{Contact, Path, SetupId, ToolId};
 use bedev_stock::Stock;
-use bedev_surface::{Extrude, ToolSide};
+use bedev_surface::{Extrude, Outline, Piece, ToolSide};
 use bedev_tool::Tool;
 
 use crate::curved::{clear_between, offset};
@@ -97,6 +97,116 @@ pub(crate) fn lead_from(pass: &[[f64; 2]], lead: f64, left: bool) -> [f64; 2] {
     [pass[0][0] + away[0] * lead, pass[0][1] + away[1] * lead]
 }
 
+/// How far a point is on the side of a bounding loop that the space on
+/// the tool's side of walls is on: outside a loop that stands in that
+/// space, inside the loop the walls stand inside. Negative on the other
+/// side.
+fn room(walls: &Extrude, bound: usize, uv: [f64; 2]) -> f64 {
+    let standing = walls.less().len();
+    match walls.bounding().nth(bound) {
+        Some(outline) if bound < standing => -outline.depth(uv),
+        Some(outline) => outline.depth(uv),
+        None => f64::INFINITY,
+    }
+}
+
+/// Where along the straight way between two points a tool's axis has
+/// the least room from a bounding loop of walls.
+fn tightest(walls: &Extrude, bound: usize, a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    /// How many places along the way are looked at first.
+    const PLACES: usize = 64;
+    /// How many times the stretch about the tightest of them is narrowed.
+    const NARROWED: usize = 48;
+    let on = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let at = |t: f64| room(walls, bound, on(t));
+    let mut best = 0;
+    for k in 1..=PLACES {
+        if at(k as f64 / PLACES as f64) < at(best as f64 / PLACES as f64) {
+            best = k;
+        }
+    }
+    let (mut lo, mut hi) = (
+        best.saturating_sub(1) as f64 / PLACES as f64,
+        (best + 1).min(PLACES) as f64 / PLACES as f64,
+    );
+    for _ in 0..NARROWED {
+        let (third, two) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if at(third) <= at(two) {
+            hi = two;
+        } else {
+            lo = third;
+        }
+    }
+    on(0.5 * (lo + hi))
+}
+
+/// Whether a tool fits between walls and the loops that bound the space
+/// on the tool's side of them: those that stand in it and the one the
+/// walls stand inside. They are walls of the part as well, so the tool's
+/// axis, going round the closed `pass` and along the way in from `led`,
+/// may come no nearer any of them than `needs`, which is how wide the
+/// tool is about its axis where it is widest beside them.
+///
+/// A tool that does not fit is refused for the loop it comes nearest,
+/// with the place on its way where that is, at the walls' high end, and
+/// how wide the gap is there and would have to be: no more than from the
+/// walls to that place and on to the loop, and from the walls to the
+/// tool's axis and on by `needs`.
+pub(crate) fn fits_between(
+    walls: &Extrude,
+    pass: &[[f64; 2]],
+    led: Option<[f64; 2]>,
+    needs: f64,
+) -> Result<(), OpsError> {
+    let own = walls.true_outline();
+    // The moves of the pass, and the way in before them.
+    let ways = || {
+        let round = (0..pass.len()).map(|i| (pass[i], pass[(i + 1) % pass.len()]));
+        led.map(|from| (from, pass[0])).into_iter().chain(round)
+    };
+    // The least room from a bounding loop, with which loop and which
+    // way: how near the way comes to it, or less than nothing where the
+    // way is beyond it.
+    let mut worst: Option<(f64, usize, [f64; 2], [f64; 2])> = None;
+    for (bound, outline) in walls.bounding().enumerate() {
+        for (a, b) in ways() {
+            let near = apart(outline, a, b);
+            let room = if room(walls, bound, a) < 0.0 || room(walls, bound, b) < 0.0 {
+                room(walls, bound, a).min(room(walls, bound, b)).min(-near)
+            } else {
+                near
+            };
+            if room < needs - EPS && worst.is_none_or(|(least, ..)| room < least) {
+                worst = Some((room, bound, a, b));
+            }
+        }
+    }
+    let Some((_, bound, a, b)) = worst else {
+        return Ok(());
+    };
+    let uv = tightest(walls, bound, a, b);
+    let from_walls = own.off(uv);
+    Err(OpsError::Gap {
+        bound,
+        at: walls.at(uv, walls.high()),
+        gap: from_walls + room(walls, bound, uv).max(0.0),
+        needs: from_walls + needs,
+    })
+}
+
+/// How near the straight way between two points comes to an outline:
+/// nothing where it crosses or touches it.
+fn apart(outline: &Outline, a: [f64; 2], b: [f64; 2]) -> f64 {
+    if a == b {
+        return outline.off(a);
+    }
+    let way = Piece::line(a, b);
+    outline
+        .pieces()
+        .map(|piece| piece.apart(&way))
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// A path that cuts a loop's walls with the tool's flank as `side` does,
 /// led in and out.
 ///
@@ -112,6 +222,12 @@ pub(crate) fn lead_from(pass: &[[f64; 2]], lead: f64, left: bool) -> [f64; 2] {
 /// The way in must keep the tool's centre its radius and the stock to
 /// leave from the walls. A lead that does not, as inside walls nearer
 /// each other than the lead is long, is refused.
+///
+/// Where loops bound the space on the tool's side of the walls, the tool
+/// must fit between the walls and each of them, along the pass and along
+/// the way in: its centre no nearer one than its radius. Walls it does
+/// not fit beside are refused, as [`OpsError::Gap`] says. The stock to
+/// leave is left on the walls and not on the loops that bound them.
 ///
 /// What stands where the tool comes down and along the way in is cut in
 /// the same levels as the pass, and is counted with what stands along
@@ -184,6 +300,7 @@ pub fn side_led(
             Some(from)
         }
     };
+    fits_between(walls, &pass, led, r)?;
     // How far from the walls the tool's end reaches on the way in.
     let led_reach = lead.map_or(0.0, |lead| off + lead + r);
     let start = pass[0];
@@ -255,7 +372,7 @@ mod tests {
     use crate::{pocket, Cutting};
     use bedev_math::{Portable, P3, V3};
     use bedev_path::Motion;
-    use bedev_surface::Region;
+    use bedev_surface::{Outline, Region};
     use bedev_tool::{Kind, Silhouette};
 
     const PASS: Pass = Pass {
@@ -676,6 +793,258 @@ mod tests {
             )
         };
         assert_eq!(plan(None), plan(Some(CHORD)), "it changes nothing inside");
+    }
+
+    /// The walls of the 24 by 16 pocket with a round boss this wide left
+    /// standing at its middle, the boss's walls inside the pocket, and
+    /// the floor between them, in a blank nothing has been cut from.
+    fn pocket_and_boss(boss_dia: f64) -> (Extrude, Extrude, Region, Stock) {
+        let (walls, floor) = leaning_walls(ToolSide::Inside);
+        let (origin, u, v) = leaning();
+        let boss = || Outline::circle([0.0, 0.0], 0.5 * boss_dia);
+        let stock = round_blank(&floor, 30.0, 8.0, 4.0);
+        let around = walls.bounded(None, vec![boss()]).expect("a pocket");
+        let stands = Extrude::of(origin, u, v, boss(), 2.0, 6.0, ToolSide::Outside)
+            .and_then(|w| w.bounded(Some(Outline::polygon(outline())), vec![]))
+            .expect("a boss");
+        let floor = floor.without(vec![boss()]).expect("a floor");
+        (around, stands, floor, stock)
+    }
+
+    fn between(
+        walls: &Extrude,
+        stock: &Stock,
+        dia: f64,
+        lead: Option<f64>,
+        leave: Option<f64>,
+    ) -> Result<Path, OpsError> {
+        let (setup, id) = ids();
+        let how = Pass { leave, ..PASS };
+        side_led(
+            walls,
+            &endmill(dia),
+            stock,
+            &how,
+            Some(CHORD),
+            lead,
+            Direction::Climb,
+            setup,
+            id,
+        )
+    }
+
+    #[test]
+    fn between_walls_and_the_loops_that_bound_them_the_tools_centre_keeps_its_radius_from_all() {
+        let (around, stands, _, stock) = pocket_and_boss(6.0);
+        let pocket = Outline::polygon(outline());
+        let boss = Outline::circle([0.0, 0.0], 3.0);
+        // The gap is 5 at its narrowest, and 9 beside the boss's ends.
+        for (walls, lead) in [
+            (&around, None),
+            (&around, Some(1.5)),
+            (&stands, None),
+            (&stands, Some(0.9)),
+        ] {
+            let path = between(walls, &stock, 4.0, lead, None).expect("path");
+            let at: Vec<[f64; 2]> = path
+                .steps
+                .iter()
+                .map(|s| walls.locate(s.pose.tip).0)
+                .collect();
+            for w in at.windows(2) {
+                for i in 0..=8 {
+                    let t = i as f64 / 8.0;
+                    let uv = [
+                        w[0][0] + (w[1][0] - w[0][0]) * t,
+                        w[0][1] + (w[1][1] - w[0][1]) * t,
+                    ];
+                    assert!(pocket.depth(uv) >= 2.0 - 1e-9, "{uv:?} is near the pocket");
+                    assert!(-boss.depth(uv) >= 2.0 - 1e-9, "{uv:?} is near the boss");
+                }
+            }
+            // Bounds change nothing of a pass that fits.
+            let free = match walls.tool_side() {
+                ToolSide::Inside => leaning_walls(ToolSide::Inside).0,
+                ToolSide::Outside => {
+                    let (origin, u, v) = leaning();
+                    Extrude::of(origin, u, v, boss.clone(), 2.0, 6.0, ToolSide::Outside)
+                        .expect("a boss")
+                }
+            };
+            assert_eq!(Ok(path), between(&free, &stock, 4.0, lead, None));
+        }
+    }
+
+    #[test]
+    fn a_gap_narrower_than_the_tool_is_refused_with_where_and_how_wide() {
+        let (around, stands, _, stock) = pocket_and_boss(6.0);
+        // 5 wide at the boss's sides, where a tool of 6 cannot pass.
+        for walls in [&around, &stands] {
+            let Err(OpsError::Gap {
+                bound,
+                at,
+                gap,
+                needs,
+            }) = between(walls, &stock, 6.0, None, None)
+            else {
+                panic!("a tool of 6 in a gap of 5");
+            };
+            assert_eq!(bound, 0);
+            let (uv, h) = walls.locate(at);
+            // On the pass, 3 from the walls it follows, to a chord.
+            let from_middle = match walls.tool_side() {
+                ToolSide::Inside => 5.0,
+                ToolSide::Outside => 6.0,
+            };
+            assert!(uv[0].abs() < 0.5, "beside the boss's middle: {uv:?}");
+            assert!((uv[1].abs() - from_middle).abs() < CHORD + 1e-6, "{uv:?}");
+            assert!((h - 6.0).abs() < 1e-9, "at the high end");
+            // No wider than the gap is, to a chord: what the tool was
+            // refused for is true.
+            assert!((5.0 - 1e-6..5.0 + CHORD + 1e-6).contains(&gap), "{gap}");
+            assert!((6.0 - 1e-6..6.0 + CHORD + 1e-6).contains(&needs), "{needs}");
+            assert!(gap < needs);
+            // A tool as wide as the gap fits, and a hair wider does not.
+            assert!(between(walls, &stock, 5.0 - 2.0 * CHORD, None, None).is_ok());
+            assert!(matches!(
+                between(walls, &stock, 5.01, None, None),
+                Err(OpsError::Gap { .. })
+            ));
+        }
+        // The stock to leave is left on the walls, so it takes from the
+        // room, and the tool is told what it needs with it.
+        assert!(between(&around, &stock, 4.0, None, Some(0.9)).is_ok());
+        let Err(OpsError::Gap { gap, needs, .. }) = between(&around, &stock, 4.0, None, Some(1.5))
+        else {
+            panic!("a tool of 4 and 1.5 to leave in a gap of 5");
+        };
+        assert!((gap - 5.0).abs() < 1e-6 && (needs - 5.5).abs() < 1e-6);
+        // A boss that fills the pocket from side to side but for a hair
+        // leaves no room at all, whichever walls are cut.
+        let (around, stands, _, stock) = pocket_and_boss(15.0);
+        for walls in [&around, &stands] {
+            let Err(OpsError::Gap { gap, needs, .. }) = between(walls, &stock, 4.0, None, None) else {
+                panic!("a tool of 4 in a gap of a half");
+            };
+            assert!(gap < needs && gap >= 0.0, "{gap} {needs}");
+        }
+    }
+
+    #[test]
+    fn a_lead_that_leaves_the_bounded_space_is_refused() {
+        let (around, stands, _, stock) = pocket_and_boss(6.0);
+        // From the pocket's corner the way in points at the boss.
+        assert!(between(&around, &stock, 4.0, Some(5.0), None).is_ok());
+        let Err(OpsError::Gap { bound, at, .. }) = between(&around, &stock, 4.0, Some(9.0), None)
+        else {
+            panic!("a lead into the boss");
+        };
+        assert_eq!(bound, 0);
+        let (uv, _) = around.locate(at);
+        assert!((uv[0] - uv[1]).abs() < 4.0 + 1e-9 && uv[0] > -6.0, "{uv:?}");
+        // From the boss the way in points at the pocket's walls.
+        assert!(between(&stands, &stock, 4.0, Some(1.0), None).is_ok());
+        assert!(matches!(
+            between(&stands, &stock, 4.0, Some(5.5), None),
+            Err(OpsError::Gap { bound: 0, .. })
+        ));
+        // Without bounds the same lead is taken.
+        let (origin, u, v) = leaning();
+        let free = Extrude::of(
+            origin,
+            u,
+            v,
+            Outline::circle([0.0, 0.0], 3.0),
+            2.0,
+            6.0,
+            ToolSide::Outside,
+        )
+        .expect("a boss");
+        assert!(between(&free, &stock, 4.0, Some(5.5), None).is_ok());
+    }
+
+    #[test]
+    fn a_pocket_cleared_and_both_walls_cut_leaves_nothing_standing_and_gouges_nothing() {
+        let (around, stands, floor, blank) = pocket_and_boss(6.0);
+        let tool = endmill(4.0);
+        let (setup, id) = ids();
+        let rough = Cutting {
+            stepover: 1.6,
+            feed: PASS.feed,
+            plunge: PASS.plunge,
+            lift: PASS.lift,
+            stepdown: PASS.stepdown,
+            leave: Some(0.3),
+        };
+        let whole = blank.blank().clone();
+        // Each surface says the whole of the same space, and the part is
+        // what is left of the blank.
+        let part = |p: P3| {
+            whole
+                .distance(p)
+                .max(-around.distance_tool_side(p))
+                .max(-stands.distance_tool_side(p))
+                .max(-floor.distance_above(p))
+        };
+        let mut stock = blank.clone();
+        let roughed = crate::pocket_round(
+            &floor,
+            &tool,
+            &stock,
+            &rough,
+            Direction::Climb,
+            Some(CHORD),
+            setup,
+            id,
+        )
+        .expect("rough");
+        let finish = Cutting {
+            leave: None,
+            ..rough
+        };
+        // The floor and both walls are roughed, each of the walls is cut
+        // to itself, and the floor last.
+        let mut path = roughed;
+        for step in 0..3 {
+            assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+            stock = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+            path = match step {
+                0 => between(&around, &stock, 4.0, None, None).expect("the pocket's walls"),
+                1 => between(&stands, &stock, 4.0, None, None).expect("the boss's walls"),
+                _ => crate::pocket_round(
+                    &floor,
+                    &tool,
+                    &stock,
+                    &finish,
+                    Direction::Climb,
+                    Some(CHORD),
+                    setup,
+                    id,
+                )
+                .expect("floor"),
+            };
+        }
+        assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+        let after = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+        // Between the boss and the walls the floor is bare, but for the
+        // corners a round tool leaves; the boss and the surround stand.
+        let axis = around.axis();
+        let (pocket, boss) = (
+            Outline::polygon(outline()),
+            Outline::circle([0.0, 0.0], 3.0),
+        );
+        let mut bare = 0;
+        for uv in grid([-14.0, -10.0], [14.0, 10.0], 0.25) {
+            let top = after.top_above(around.at(uv, 0.0), axis);
+            let in_a_corner = uv[0].abs() > 10.0 && uv[1].abs() > 6.0;
+            if pocket.depth(uv) >= 0.05 && boss.depth(uv) <= -0.05 - CHORD && !in_a_corner {
+                assert!((top - 2.0).abs() < 1e-6, "{uv:?} stands {top}");
+                bare += 1;
+            } else if pocket.depth(uv) <= -0.01 || boss.depth(uv) >= 0.01 {
+                assert!((top - 6.0).abs() < 1e-6, "{uv:?} stands {top}");
+            }
+        }
+        assert!(bare > 1000, "{bare} places are bare");
     }
 
     /// The walls of a loop on a leaning frame, from 2 to 6 above its

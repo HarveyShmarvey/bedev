@@ -9,7 +9,7 @@ use bedev_tool::{Pt, Silhouette, Tool};
 
 use crate::curved::{clear_between, offset};
 use crate::outline::{deepest, from_nearest, grid, off_edge};
-use crate::side::lead_from;
+use crate::side::{fits_between, lead_from};
 use crate::{positive, top, Direction, OpsError, Steps, EPS};
 
 /// How far a chamfer mill's included angle may be from 90 degrees, in
@@ -266,6 +266,13 @@ fn probes(pass: &[[f64; 2]]) -> Vec<[f64; 2]> {
 /// it goes deepest. What the tool has above its cutting outline is not
 /// held against anything here: that is for checking to find.
 ///
+/// Where loops bound the space on the tool's side of the walls, the tool
+/// must fit between the walls and each of them at a setting, as a tool of
+/// `side_led` must: its axis no nearer one than the tool is wide about it
+/// at the walls' high end, which is how far its axis is set off the walls
+/// and the break's size more. A setting it does not fit at is passed over
+/// for the next.
+///
 /// The pass starts where a pass of `side` does and runs the way
 /// `direction` says. The tool travels to it `lift` above the top of the
 /// stock under it, comes straight down at the plunge feed, goes round
@@ -286,6 +293,7 @@ pub fn edge(
     id: ToolId,
 ) -> Result<Path, OpsError> {
     let settings = settings(walls, tool)?;
+    let how_broken = walls.broken().ok_or(OpsError::NoBreak)?;
     if !(positive(how.feed) && positive(how.plunge)) {
         return Err(OpsError::Feed);
     }
@@ -332,6 +340,9 @@ pub fn edge(
                 Some(from)
             }
         };
+        // Beside the walls the tool is widest at their high end, where
+        // its form reaches across the break.
+        fits_between(walls, &pass, led, off + how_broken.size())?;
         let tip = walls.high() - setting.below;
         let points = off_the_edge(tool, setting.band);
         let deepest = probes(&pass)
@@ -793,6 +804,98 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The round boss of radius 12 with a chamfer of 1, standing inside
+    /// a round pocket this much wider all round, in a blank nothing has
+    /// been cut from.
+    fn boss_in_a_pocket(gap: f64) -> (Extrude, Stock) {
+        let (walls, stock) = walls(circle(), ToolSide::Outside, 30.0);
+        let walls = walls
+            .with_break(Break::Chamfer(1.0))
+            .and_then(|w| w.bounded(Some(Outline::circle([0.0, 0.0], 12.0 + gap)), vec![]))
+            .expect("a boss in a pocket");
+        (walls, stock)
+    }
+
+    #[test]
+    fn between_walls_and_a_loop_that_bounds_them_the_tool_is_set_where_it_fits() {
+        let tool = chamfer_mill();
+        let cone = tool.ground_cone().expect("a cone");
+        // How far the axis is from the walls along a path, at least.
+        let set_off = |walls: &Extrude, path: &Path| {
+            let off = |s: &bedev_path::Step| off_walls(walls, walls.locate(s.pose.tip).0);
+            let cut = &path.steps[1..path.steps.len() - 1];
+            cut.iter().map(off).fold(f64::INFINITY, f64::min)
+        };
+        // With room for the whole tool the chamfer is on the middle of
+        // the flank, as it is with no pocket round the boss. The tool is
+        // 1 wider about its axis at the walls' high end than its axis is
+        // off them, so that is a gap of twice 2.625 and 1.
+        let (free, stock) = walls(circle(), ToolSide::Outside, 30.0);
+        let free = free.with_break(Break::Chamfer(1.0)).expect("broken");
+        let unbounded = broken(&free, &tool, &stock, None).expect("path");
+        let (wide, _) = boss_in_a_pocket(6.25 + 2.0 * CHORD);
+        assert_eq!(broken(&wide, &tool, &stock, None).as_ref(), Ok(&unbounded));
+        assert!((set_off(&wide, &unbounded) - 2.625).abs() < CHORD + 1e-9);
+        // In a gap of 4 it is set at a quarter of what is left over of
+        // its flank, 1.4375 off the walls: the first setting at which it
+        // keeps its width from the pocket.
+        let (narrow, _) = boss_in_a_pocket(4.0);
+        let path = broken(&narrow, &tool, &stock, None).expect("path");
+        assert!((set_off(&narrow, &path) - 1.4375).abs() < CHORD + 1e-9);
+        let within = narrow.within().expect("a pocket");
+        for step in &path.steps {
+            let (uv, h) = narrow.locate(step.pose.tip);
+            // As wide as the tool is at the walls' high end.
+            let wide = cone.radius_at(6.0 - h.min(6.0));
+            assert!(within.depth(uv) >= wide - 1e-9, "{uv:?}");
+        }
+        assert_eq!(
+            findings(&part(&narrow, &stock), &tool, &stock, &path),
+            vec![]
+        );
+        // The path planned with no pocket would cut the pocket's rim.
+        assert!(!findings(&part(&narrow, &stock), &tool, &stock, &unbounded).is_empty());
+        // In a gap of 2 it fits at no setting, and is refused for the
+        // one nearest its tip: 0.84375 off the walls and 1 wider.
+        let (tight, _) = boss_in_a_pocket(2.0);
+        let Err(OpsError::Gap {
+            bound,
+            at,
+            gap,
+            needs,
+        }) = broken(&tight, &tool, &stock, None)
+        else {
+            panic!("a chamfer mill in a gap of 2");
+        };
+        assert_eq!(bound, 0);
+        let (uv, h) = tight.locate(at);
+        near(h, 6.0);
+        assert!((off_walls(&tight, uv) - 0.84375).abs() < CHORD + 1e-9);
+        assert!((gap - 2.0).abs() < 1e-6, "{gap}");
+        assert!((needs - 2.6875).abs() < CHORD + 1e-6, "{needs}");
+        // A lead must fit as well.
+        assert!(broken(&narrow, &tool, &stock, Some(0.1)).is_ok());
+        assert!(matches!(
+            broken(&narrow, &tool, &stock, Some(2.0)),
+            Err(OpsError::Gap { .. })
+        ));
+        // A rounder is as wide at the high end as its arc reaches: the
+        // cylinder its arc touches and the round's radius more.
+        let rounded = |gap: f64| {
+            let (walls, _) = walls(circle(), ToolSide::Inside, 30.0);
+            walls
+                .with_break(Break::Round(1.0))
+                .and_then(|w| w.bounded(None, vec![Outline::circle([0.0, 0.0], 12.0 - gap)]))
+                .expect("a bore round a boss")
+        };
+        assert!(broken(&rounded(5.0 + 2.0 * CHORD), &rounder(), &stock, None).is_ok());
+        let Err(OpsError::Gap { gap, needs, .. }) = broken(&rounded(4.9), &rounder(), &stock, None)
+        else {
+            panic!("a rounder in a gap of 4.9");
+        };
+        assert!((gap - 4.9).abs() < 1e-6 && (needs - 5.0).abs() < CHORD + 1e-6);
     }
 
     #[test]
