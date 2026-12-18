@@ -19,6 +19,7 @@
 //! Every level is the whole pattern again, and between levels the tool
 //! lifts to its travel height and comes down, as it does between passes.
 
+mod curved;
 mod entry;
 mod face;
 #[cfg(test)]
@@ -26,6 +27,8 @@ mod islands;
 mod open;
 mod outline;
 mod pocket;
+#[cfg(test)]
+mod rounds;
 mod side;
 
 use std::fmt;
@@ -112,7 +115,7 @@ pub enum OpsError {
     /// The stock to leave is not a length, or is less than nothing.
     Leave,
     /// The chord tolerance is not a positive length, or the path goes
-    /// round a corner or down a helix and none was stated.
+    /// round a corner, along an arc or down a helix and none was stated.
     Chord,
     /// The outline crosses or touches itself.
     Crosses,
@@ -164,7 +167,7 @@ impl fmt::Display for OpsError {
             ),
             OpsError::Chord => write!(
                 f,
-                "a path that goes round a corner or down a helix needs a chord tolerance, a positive length"
+                "a path that goes round a corner, along an arc or down a helix needs a chord tolerance, a positive length"
             ),
             OpsError::Crosses => write!(f, "the outline crosses or touches itself"),
             OpsError::Parted => write!(

@@ -6,10 +6,8 @@ use bedev_stock::Stock;
 use bedev_surface::{Extrude, ToolSide};
 use bedev_tool::Tool;
 
-use crate::entry::clear_between;
-use crate::outline::{
-    bounds, deepest, depth_inside, distance_outside, from_nearest, grid, off_edge, offset,
-};
+use crate::curved::{clear_between, offset};
+use crate::outline::{deepest, from_nearest, grid, off_edge};
 use crate::{flat_end, levels, moves, positive, stands, Direction, OpsError, Pass, Steps, EPS};
 
 /// A path that cuts a loop's walls with the tool's flank.
@@ -33,11 +31,20 @@ use crate::{flat_end, levels, moves, positive, stands, Direction, OpsError, Pass
 /// the corner, written as chords that lie beyond the arc and no farther
 /// from it than `chord`, in millimetres. Every corner points at a tool
 /// outside the loop, and the corners where the outline turns inward point
-/// at a tool inside it. A pass that goes round no corner needs no
-/// `chord`.
+/// at a tool inside it.
 ///
-/// Outside an outline that never turns inward the pass starts a radius
-/// off the outline's first point, square to the edge that leaves it.
+/// Beside an arc of the outline the pass goes on an arc about the same
+/// centre, a radius nearer it or farther from it, written as chords no
+/// farther from that arc than `chord` and on the side of it away from
+/// the walls. The chords end on one circle about the centre: on the
+/// pass's arc where the tool is inside the outline's, and as far beyond
+/// it as makes them touch it where the tool is outside. An arc the tool
+/// is inside of and wider than is no part of the pass. A pass that goes
+/// round no corner and along no arc needs no `chord`.
+///
+/// Outside an outline with straight edges that never turns inward the
+/// pass starts a radius off the outline's first point, square to the
+/// edge that leaves it.
 /// Otherwise it starts at its corner nearest the outline's first point.
 ///
 /// At each level the tool comes straight down the tool axis onto the
@@ -132,11 +139,13 @@ pub fn side_led(
     if lead.is_some_and(|lead| !positive(lead)) {
         return Err(OpsError::Lead);
     }
-    let outline = walls.outline();
-    let (lo, hi) = bounds(outline);
-    // Whether the pass goes round no corner.
-    let sharp = walls.is_convex() && walls.tool_side() == ToolSide::Inside;
-    if sharp && deepest(outline) <= off + EPS {
+    let outline = walls.true_outline();
+    let (lo, hi) = outline.bounds();
+    // Whether the outline never turns inward and has straight edges.
+    let plain = walls.is_convex() && !walls.has_arc();
+    // Whether the pass goes round no corner and along no arc.
+    let sharp = plain && walls.tool_side() == ToolSide::Inside;
+    if sharp && deepest(outline.corners()) <= off + EPS {
         return Err(OpsError::NoRoom);
     }
 
@@ -150,8 +159,8 @@ pub fn side_led(
     };
     // Set out from an outline that never turns inward, the pass already
     // starts square off the first point.
-    if !(walls.is_convex() && walls.tool_side() == ToolSide::Outside) {
-        pass = from_nearest(pass, outline[0]);
+    if !(plain && walls.tool_side() == ToolSide::Outside) {
+        pass = from_nearest(pass, outline.corners()[0]);
     }
     let reach = leave + 2.0 * r + if sharp { 0.0 } else { chord.unwrap_or(0.0) };
 
@@ -183,24 +192,25 @@ pub fn side_led(
     // Everywhere the tool's end goes: the band from its near side, on
     // the walls or the stock to leave off them, to its far side, and
     // within a radius of the way in.
-    let swept: Box<dyn Iterator<Item = [f64; 2]>> = match walls.tool_side() {
-        ToolSide::Inside => Box::new(grid(lo, hi, stock.cell()).filter(move |&uv| {
-            (leave..=reach).contains(&depth_inside(outline, uv)) || on_the_way_in(uv)
-        })),
-        ToolSide::Outside => {
-            let out = reach.max(led_reach);
-            Box::new(
-                grid(
-                    [lo[0] - out, lo[1] - out],
-                    [hi[0] + out, hi[1] + out],
-                    stock.cell(),
+    let swept: Box<dyn Iterator<Item = [f64; 2]>> =
+        match walls.tool_side() {
+            ToolSide::Inside => Box::new(grid(lo, hi, stock.cell()).filter(move |&uv| {
+                (leave..=reach).contains(&outline.depth(uv)) || on_the_way_in(uv)
+            })),
+            ToolSide::Outside => {
+                let out = reach.max(led_reach);
+                Box::new(
+                    grid(
+                        [lo[0] - out, lo[1] - out],
+                        [hi[0] + out, hi[1] + out],
+                        stock.cell(),
+                    )
+                    .filter(move |&uv| {
+                        (leave..=reach).contains(&-outline.depth(uv)) || on_the_way_in(uv)
+                    }),
                 )
-                .filter(move |&uv| {
-                    (leave..=reach).contains(&distance_outside(outline, uv)) || on_the_way_in(uv)
-                }),
-            )
-        }
-    };
+            }
+        };
     let low = walls.low();
     let stands = stands(walls, low, stock, swept)?;
     let levels = levels(stands, how.stepdown, tool)?;
@@ -237,6 +247,7 @@ pub fn side_led(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outline::{depth_inside, distance_outside};
     use crate::tests::{
         by_level, deepest_bite, dumbbell, endmill, findings, l_shape, leaning, raised, round_blank,
         HOW,

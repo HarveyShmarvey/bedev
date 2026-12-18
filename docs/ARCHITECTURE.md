@@ -298,7 +298,7 @@ owner's to give.
 | Stock | The material that remains. It starts as the blank and each path leaves a new one. |
 | Setup | How the part is held on the machine for a group of paths: its work offset, where its origin sits, and how it is turned. Its frame has the part's origin and the machine's directions. |
 | Frame | A plane to draw in: a point, the normal a tool stands along, and one direction across. |
-| Loop | A closed curve with straight sides, drawn in a frame. |
+| Loop | A closed curve whose sides are straight lines or arcs, drawn in a frame. |
 | Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |
 | Region | The flat surface inside a loop, less its islands. |
 | Island | A loop drawn inside a region's loop and left out of the region. What stands there is kept, and its sides are walls. |

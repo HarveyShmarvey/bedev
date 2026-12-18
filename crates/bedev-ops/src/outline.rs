@@ -8,10 +8,10 @@ use bedev_surface::ToolSide;
 use crate::OpsError;
 
 /// Points closer than this are one point.
-const SAME: f64 = 1e-9;
+pub(crate) const SAME: f64 = 1e-9;
 
 /// Ends of pieces of a path nearer than this are joined into one corner.
-const LINK: f64 = 1e-7;
+pub(crate) const LINK: f64 = 1e-7;
 
 /// The part of an outline on the side of a line where `p . n >= d`.
 pub(crate) fn keep(outline: &[[f64; 2]], n: [f64; 2], d: f64) -> Vec<[f64; 2]> {
@@ -139,7 +139,7 @@ fn length(a: [f64; 2]) -> f64 {
 }
 
 /// Twice the area an outline goes round, positive counter-clockwise.
-fn twice_area(outline: &[[f64; 2]]) -> f64 {
+pub(crate) fn twice_area(outline: &[[f64; 2]]) -> f64 {
     let n = outline.len();
     (0..n)
         .map(|i| cross(outline[i], outline[(i + 1) % n]))
@@ -260,7 +260,7 @@ impl Round {
 }
 
 /// A straight piece of a path, from one point to another.
-type Piece = [[f64; 2]; 2];
+pub(crate) type Piece = [[f64; 2]; 2];
 
 /// The straight pieces the path `by` off an outline is made from, before
 /// any is found too near another part of the outline, each running the
@@ -347,7 +347,7 @@ fn beside(
 
 /// A stretch of a straight piece between the places other pieces cross
 /// it, and the unit direction it runs in.
-struct Stretch {
+pub(crate) struct Stretch {
     from: [f64; 2],
     to: [f64; 2],
     along: [f64; 2],
@@ -355,7 +355,7 @@ struct Stretch {
 
 /// The straight pieces cut where they cross each other, less the
 /// stretches whose middle is not `allowed`.
-fn stretches(raw: &[Piece], allowed: impl Fn([f64; 2]) -> bool) -> Vec<Stretch> {
+pub(crate) fn stretches(raw: &[Piece], allowed: impl Fn([f64; 2]) -> bool) -> Vec<Stretch> {
     // Where each piece is cut: how far along it, as a part of its
     // length, and the point. Two pieces that cross are cut at one point.
     let mut cuts: Vec<Vec<(f64, [f64; 2])>> =
@@ -406,7 +406,7 @@ fn stretches(raw: &[Piece], allowed: impl Fn([f64; 2]) -> bool) -> Vec<Stretch> 
 /// that touch at a point stay two paths. A stretch that leads to no
 /// closed path is one that lay along the edge of where the tool may be
 /// without bounding it, and is left out.
-fn closed(stretches: &[Stretch], left: bool) -> Vec<Vec<[f64; 2]>> {
+pub(crate) fn closed(stretches: &[Stretch], left: bool) -> Vec<Vec<[f64; 2]>> {
     let mut corners: Vec<[f64; 2]> = Vec::new();
     let mut corner = |p: [f64; 2]| {
         let found = corners
@@ -636,6 +636,7 @@ pub(crate) fn offset_within(
 /// How far inside a region a point is: its distance to the nearest point
 /// of the outline or of an island, negative outside the outline and
 /// inside an island.
+#[cfg(test)]
 pub(crate) fn depth_within(outline: &[[f64; 2]], islands: &[Vec<[f64; 2]>], p: [f64; 2]) -> f64 {
     islands
         .iter()
@@ -644,10 +645,14 @@ pub(crate) fn depth_within(outline: &[[f64; 2]], islands: &[Vec<[f64; 2]>], p: [
         })
 }
 
-/// The stretches of the first direction an outline covers within a band
-/// of the second, each low then high, in order and apart from each
-/// other. An outline that turns inward may cover more than one.
-pub(crate) fn spans_in_band(outline: &[[f64; 2]], low: f64, high: f64) -> Vec<(f64, f64)> {
+/// The part of one straight edge within a band of the second direction,
+/// as the stretch of the first direction it covers, low then high, and
+/// where the edge crosses the band's low side and its high side.
+pub(crate) fn edge_in_band(
+    edge: &[[f64; 2]; 2],
+    low: f64,
+    high: f64,
+) -> (Option<(f64, f64)>, Option<f64>, Option<f64>) {
     // The part of a line between two points on the side of another line
     // where `p . n >= d`, and the end of it that was cut there, if one
     // was.
@@ -664,21 +669,26 @@ pub(crate) fn spans_in_band(outline: &[[f64; 2]], low: f64, high: f64) -> Vec<(f
             (at, b, Some(at))
         })
     };
-    let mut spans = Vec::new();
-    // Where the outline crosses the band's low side and its high side.
-    let (mut at_low, mut at_high) = (Vec::new(), Vec::new());
-    let n = outline.len();
-    for i in 0..n {
-        let Some((a, b, cut)) = clip(outline[i], outline[(i + 1) % n], [0.0, 1.0], low) else {
-            continue;
-        };
-        at_low.extend(cut.map(|at| at[0]));
-        let Some((a, b, cut)) = clip(a, b, [0.0, -1.0], -high) else {
-            continue;
-        };
-        at_high.extend(cut.map(|at| at[0]));
-        spans.push((a[0].min(b[0]), a[0].max(b[0])));
-    }
+    let Some((a, b, cut)) = clip(edge[0], edge[1], [0.0, 1.0], low) else {
+        return (None, None, None);
+    };
+    let at_low = cut.map(|at: [f64; 2]| at[0]);
+    let Some((a, b, cut)) = clip(a, b, [0.0, -1.0], -high) else {
+        return (None, at_low, None);
+    };
+    let at_high = cut.map(|at: [f64; 2]| at[0]);
+    (Some((a[0].min(b[0]), a[0].max(b[0]))), at_low, at_high)
+}
+
+/// The stretches of the first direction an outline covers within a band
+/// of the second, each low then high, in order and apart from each
+/// other, from the stretch each of its edges covers there and from where
+/// it crosses the band's low side and its high side.
+pub(crate) fn spans_apart(
+    mut spans: Vec<(f64, f64)>,
+    mut at_low: Vec<f64>,
+    mut at_high: Vec<f64>,
+) -> Vec<(f64, f64)> {
     // Between one crossing of a side and the next the outline holds that
     // side of the band.
     for crossings in [&mut at_low, &mut at_high] {
@@ -700,6 +710,24 @@ pub(crate) fn spans_in_band(outline: &[[f64; 2]], low: f64, high: f64) -> Vec<(f
         }
     }
     apart
+}
+
+/// The stretches of the first direction an outline covers within a band
+/// of the second, each low then high, in order and apart from each
+/// other. An outline that turns inward may cover more than one.
+pub(crate) fn spans_in_band(outline: &[[f64; 2]], low: f64, high: f64) -> Vec<(f64, f64)> {
+    let mut spans = Vec::new();
+    // Where the outline crosses the band's low side and its high side.
+    let (mut at_low, mut at_high) = (Vec::new(), Vec::new());
+    let n = outline.len();
+    for i in 0..n {
+        let edge = [outline[i], outline[(i + 1) % n]];
+        let (within, low_at, high_at) = edge_in_band(&edge, low, high);
+        spans.extend(within);
+        at_low.extend(low_at);
+        at_high.extend(high_at);
+    }
+    spans_apart(spans, at_low, at_high)
 }
 
 /// How far a point is from the nearest point of the outline.
@@ -729,6 +757,7 @@ fn holds(outline: &[[f64; 2]], p: [f64; 2]) -> bool {
 
 /// How far outside the outline a point is: its distance to the nearest
 /// point of the outline, negative inside.
+#[cfg(test)]
 pub(crate) fn distance_outside(outline: &[[f64; 2]], p: [f64; 2]) -> f64 {
     -depth_inside(outline, p)
 }

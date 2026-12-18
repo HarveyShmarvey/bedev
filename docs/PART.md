@@ -64,12 +64,13 @@ that, in one level.
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. |
 | `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
-| `curve Name Loop(frame=` then rows `u v` `)` | A closed curve with straight sides, a row for each corner, measured along the frame's two directions. |
+| `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
+| `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
 | `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
-| `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward, the floor has an island or the tool comes down a helix it has `chord=`. |
-| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner it has `chord=`. |
+| `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
+| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. |
 
 `lift` is how far above the stock's top the tool travels between cuts,
 along its own axis. `direction` is `climb` or `conventional`. `coolant` is
@@ -99,22 +100,27 @@ with no `leave` cuts its surface to itself. So a run that roughs and a run
 that finishes are two runs pointed at one surface, the first with `leave`
 and the second without.
 
-A tool goes round a corner that points at it on an arc, which is written
-as straight moves. `chord` is how far those may lie from the arc. Every
-corner points at a tool outside walls. Where an outline
-turns inward, its corner there points at a tool inside it. So `chord`
-must be given on a `Side` run when the walls' `side` is `outside` or
-their loop turns inward, and on a `Pocket` run when its floor's loop turns
-inward or its floor has an island, whose every corner points at the tool.
-A helix is an arc too, so `chord` must be given on a `Pocket` run whose
-`entry` is `helix`. A tool inside a loop that never turns inward, with no
-island in it, goes round no corner, and `chord` is refused there unless
-it comes down a helix.
+A tool goes round a corner that points at it on an arc, and beside an arc
+of a loop on an arc about the same centre. An arc in a path is written as
+straight moves. `chord` is how far those may lie from the arc, and they lie on the side of it away from the wall: the tool
+is never nearer a wall than its radius. Every corner points at a tool
+outside walls. Where an outline turns inward, its corner there points at
+a tool inside it. So `chord` must be given on a `Side` run when the
+walls' `side` is `outside` or their loop turns inward or has an arc, and
+on a `Pocket` run when its floor's loop turns inward or has an arc, or
+its floor has an island, whose every corner points at the tool. A helix
+is an arc too, so `chord` must be given on a `Pocket` run whose `entry`
+is `helix`. A tool inside a loop with straight sides that never turns
+inward, with no island in it, goes round no corner, and `chord` is
+refused there unless it comes down a helix.
+
+The straight moves an arc is written as end on one circle, so a machine
+whose file says it takes arcs is given the arc again in its program.
 
 Whatever its `stepover`, a `Pocket` leaves nothing standing that its tool
-can reach inside a loop that never turns inward. Nor does it inside one
-that does, or round an island: there its loops lie no farther apart than
-the tool's radius. Where two loops a
+can reach inside a loop with straight sides that never turns inward. Nor
+does it inside one that turns inward or has an arc, or round an island:
+there its loops lie no farther apart than the tool's radius. Where two loops a
 stepover apart would leave material between their corners, the inner one
 runs a radius from the outer instead.
 
@@ -139,6 +145,46 @@ clear of the walls and of every island. A helix that would
 cut a wall, and a floor with no loop long enough to ramp along, are
 refused.
 
+## Arcs
+
+```
+curve Slot Loop(frame=Deck
+    20 40
+    80 40
+    arc 80 50 ccw
+    80 60
+    20 60
+    arc 20 50 ccw
+)
+curve Hole Circle(frame=Deck, centre=50 50, dia=40)
+```
+
+A row that begins with `arc` makes the side from the corner above it to
+the next corner an arc: the corner on the next corner's row, or the
+loop's first corner when the arc's row is the last. `cu cv` is the arc's
+centre, measured as a corner is. `cw` and `ccw` say which way round the
+centre the arc goes from the one corner to the other, clockwise or
+counter-clockwise, seen from the side the frame's normal points to. So
+the slot above has a half circle at each end.
+
+Both corners must be the same distance from the centre, to within 0.001
+mm, whatever unit the file is written in. An arc's centre, and a
+`Circle`'s `centre` and `dia`, are lengths in the file's unit as a corner
+is. The arc is then drawn about the point nearest the written centre that
+is exactly as far from the one corner as from the other. An arc whose
+corners are farther apart than that in their distances is refused, with
+the line it is written on and the two distances, in the file's unit. So is an `arc` row with
+no corner on the row above it: the first row of a loop, or one after
+another `arc` row.
+
+A loop that is one corner and one `arc` row is a whole circle through that
+corner. `Circle` says the same in one line: `centre` is its centre and
+`dia` its diameter, and it is the loop with the one corner `cu + dia/2,
+cv` and the row `arc cu cv ccw`.
+
+A loop with arcs may be written either way round, as one with straight
+sides may.
+
 ## Open edges
 
 An edge of a `Pocket` run's floor is a wall unless nothing stands beyond
@@ -146,7 +192,8 @@ it: no stock above the height the run cuts to, anywhere along the edge,
 within the tool's diameter beyond it. Such an edge is open. Nothing in the
 text says so; the stock does, as it is when the run starts. An edge with
 material beyond any part of it is a wall along all of it, and every edge
-of a floor whose loop turns inward, or that has an island, is a wall.
+of a floor whose loop turns inward or has an arc, or that has an island,
+is a wall: only a straight edge is ever open.
 
 The tool's centre stays a radius inside a wall. At an open edge it goes a
 radius beyond where the material ends, so the floor is cleared out to that
@@ -338,5 +385,5 @@ their two heights.
 ## Not read yet
 
 `stock Profile`; the tools `FormTool`,
-`CornerRounder` and `ChamferMill`; the curves `Arc` and
+`CornerRounder` and `ChamferMill`; the curve
 `Spline`; the surfaces `Revolve`, `Patch` and `Face`.

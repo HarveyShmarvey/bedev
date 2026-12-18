@@ -5,7 +5,8 @@ use bedev_stock::Stock;
 use bedev_surface::Region;
 use bedev_tool::Tool;
 
-use crate::outline::{bounds, grid, off_edge, reach_in_band, spans_in_band};
+use crate::curved::spans_in_band;
+use crate::outline::{grid, off_edge, reach_in_band};
 use crate::{flat_radius, levels, stands, top, Cutting, OpsError, Steps, EPS};
 
 /// Where the rows of a facing path lie across a region that reaches from
@@ -64,6 +65,9 @@ struct Stroke {
 /// tool, and cusps along the others. A pass round the island's walls
 /// takes them.
 ///
+/// A row reaches as far as the outline does anywhere in the band the
+/// tool covers, an arc of it measured as the arc it is.
+///
 /// Where the outline turns inward a row may meet the region in more than
 /// one stretch. Stretches the tool would run together are cut as one.
 /// Those that stay apart are each cut on their own, and the tool lifts
@@ -81,18 +85,22 @@ pub fn face(
     id: ToolId,
 ) -> Result<Path, OpsError> {
     let (r, leave) = flat_radius(tool, how)?;
-    let outline = flat.outline();
-    let (lo, hi) = bounds(outline);
+    let outline = flat.true_outline();
+    let (lo, hi) = outline.bounds();
+    // Whether every band between the outline's low and high sides
+    // crosses it once: it never turns inward, has straight edges and no
+    // island in it.
+    let plain = flat.is_convex() && !flat.has_arc();
 
     let mut strokes: Vec<Stroke> = Vec::new();
     // Whether the row before was cut in one stroke.
     let mut whole = false;
     for (i, &row) in rows(lo[1], hi[1], r, how.stepover).iter().enumerate() {
-        let mut spans = if flat.is_convex() {
+        let mut spans = if plain {
             // An outline that never turns inward is crossed by every
             // band between its low and high sides, and its whole width
             // holds any band.
-            vec![reach_in_band(outline, row - r, row + r).unwrap_or((lo[0], hi[0]))]
+            vec![reach_in_band(outline.corners(), row - r, row + r).unwrap_or((lo[0], hi[0]))]
         } else {
             let mut apart: Vec<(f64, f64)> = Vec::new();
             for (from, to) in spans_in_band(outline, row - r, row + r) {
@@ -108,7 +116,7 @@ pub fn face(
             }
             // The tool's side comes up to an island the row's band meets
             // and no farther.
-            for island in flat.islands() {
+            for island in flat.true_islands() {
                 for (low, high) in spans_in_band(island, row - r, row + r) {
                     apart = apart
                         .into_iter()
@@ -147,7 +155,7 @@ pub fn face(
     let boxed = || grid([lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r], stock.cell());
     // What stands above the height the path is cut down to, and the
     // height the tool travels at.
-    let (stands, travel) = if flat.is_convex() {
+    let (stands, travel) = if plain {
         let stands = stands(flat, leave, stock, boxed())?;
         (stands, leave + stands + how.lift)
     } else {

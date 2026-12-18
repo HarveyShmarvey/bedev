@@ -4,7 +4,7 @@ use std::fmt;
 
 use bedev_math::{P3, V3};
 
-use crate::{both, Drawn, DrawnError};
+use crate::{both, Drawn, DrawnError, Outline, OutlineError};
 
 /// Which side of a loop's walls the tool is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,10 +35,14 @@ pub enum ExtrudeError {
     /// The origin or a direction is not finite, a direction is not of unit
     /// length, or the two are not square to each other.
     Frame,
-    /// The outline has fewer than three points.
+    /// The outline has fewer than three points and no arc.
     TooFewPoints,
     /// The outline's point with this number, from zero, is not finite.
     Point(usize),
+    /// The edge that leaves the outline's point with this number, from
+    /// zero, is no arc: its ends are not the same distance from its
+    /// centre, or it has no radius.
+    Arc(usize),
     /// The outline encloses no area.
     NoArea,
     /// A height is not finite, or the low end is not below the high end.
@@ -51,8 +55,15 @@ impl From<DrawnError> for ExtrudeError {
             DrawnError::Frame => ExtrudeError::Frame,
             DrawnError::TooFewPoints => ExtrudeError::TooFewPoints,
             DrawnError::Point(i) => ExtrudeError::Point(i),
+            DrawnError::Arc(i) => ExtrudeError::Arc(i),
             DrawnError::NoArea => ExtrudeError::NoArea,
         }
+    }
+}
+
+impl From<OutlineError> for ExtrudeError {
+    fn from(e: OutlineError) -> ExtrudeError {
+        DrawnError::from(e).into()
     }
 }
 
@@ -62,6 +73,7 @@ impl fmt::Display for ExtrudeError {
             ExtrudeError::Frame => DrawnError::Frame.fmt(f),
             ExtrudeError::TooFewPoints => DrawnError::TooFewPoints.fmt(f),
             ExtrudeError::Point(i) => DrawnError::Point(i).fmt(f),
+            ExtrudeError::Arc(i) => DrawnError::Arc(i).fmt(f),
             ExtrudeError::NoArea => DrawnError::NoArea.fmt(f),
             ExtrudeError::Heights => write!(
                 f,
@@ -74,16 +86,32 @@ impl fmt::Display for ExtrudeError {
 impl std::error::Error for ExtrudeError {}
 
 impl Extrude {
-    /// The walls of the loop drawn in the plane through `origin`, measured
-    /// along `u` and `v`, from `low` to `high` above that plane, with the
-    /// tool on `tool_side` of them. The outline is kept running
-    /// counter-clockwise seen from the tool's shank, and is turned round
-    /// if it was given the other way.
+    /// The walls of the loop with straight edges between these corners,
+    /// drawn in the plane through `origin`, measured along `u` and `v`,
+    /// from `low` to `high` above that plane, with the tool on `tool_side`
+    /// of them. The outline is kept running counter-clockwise seen from
+    /// the tool's shank, and is turned round if it was given the other
+    /// way.
     pub fn new(
         origin: P3,
         u: V3,
         v: V3,
         outline: Vec<[f64; 2]>,
+        low: f64,
+        high: f64,
+        tool_side: ToolSide,
+    ) -> Result<Extrude, ExtrudeError> {
+        let outline = Outline::polygon(outline);
+        Extrude::of(origin, u, v, outline, low, high, tool_side)
+    }
+
+    /// The walls of a loop whose edges are lines or arcs, as `new` makes
+    /// them. Where the loop has an arc the wall is round.
+    pub fn of(
+        origin: P3,
+        u: V3,
+        v: V3,
+        outline: Outline,
         low: f64,
         high: f64,
         tool_side: ToolSide,
@@ -106,10 +134,22 @@ impl Extrude {
         self.drawn.axis()
     }
 
-    /// The outline, counter-clockwise seen from the tool's shank, as
-    /// distances along the two directions.
+    /// The outline's corners, counter-clockwise seen from the tool's
+    /// shank, as distances along the two directions. The edge between two
+    /// of them may be an arc: `true_outline` says.
     pub fn outline(&self) -> &[[f64; 2]] {
+        self.drawn.outline.corners()
+    }
+
+    /// The outline as it is: its corners and the line or arc that leaves
+    /// each, counter-clockwise seen from the tool's shank.
+    pub fn true_outline(&self) -> &Outline {
         &self.drawn.outline
+    }
+
+    /// Whether an edge of the outline is an arc.
+    pub fn has_arc(&self) -> bool {
+        self.drawn.outline.has_arc()
     }
 
     /// The height of the walls' low end above the plane.
@@ -139,7 +179,8 @@ impl Extrude {
         self.drawn.locate(p)
     }
 
-    /// Whether the outline never turns inward.
+    /// Whether the outline never turns inward: no corner of it points
+    /// into it and no arc of it bulges inward.
     pub fn is_convex(&self) -> bool {
         self.drawn.is_convex()
     }
@@ -161,6 +202,7 @@ impl Extrude {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bedev_math::Portable;
 
     fn square() -> Vec<[f64; 2]> {
         vec![[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]
@@ -251,6 +293,50 @@ mod tests {
         // Over the boss: across and along together.
         assert!((d([2.0, 1.5], 8.0) - 2.5).abs() < 1e-12);
         assert!((d([2.0, 1.5], -1.0) - 2.5).abs() < 1e-12);
+    }
+
+    /// The walls of a circle of radius 5 about 3 4 from 1 to 6 above the
+    /// same plane.
+    fn round(tool_side: ToolSide) -> Extrude {
+        let u = V3::new(0.6, 0.8, 0.0);
+        let v = V3::new(0.0, 0.0, 1.0);
+        let circle = Outline::circle([3.0, 4.0], 5.0);
+        Extrude::of(P3::new(1.0, 2.0, 3.0), u, v, circle, 1.0, 6.0, tool_side).expect("walls")
+    }
+
+    #[test]
+    fn round_walls_are_measured_from_the_circle_itself() {
+        let bore = round(ToolSide::Inside);
+        assert!(bore.has_arc() && bore.is_convex());
+        let d = |uv, h| bore.distance_tool_side(bore.at(uv, h));
+        assert!(
+            (d([3.0, 4.0], 3.5) + 2.5).abs() < 1e-12,
+            "the ends are nearer"
+        );
+        assert!((d([6.0, 8.0], 3.5)).abs() < 1e-12, "on the wall: 3 4 5");
+        assert!((d([5.4, 7.2], 3.5) + 1.0).abs() < 1e-12);
+        assert!((d([9.0, 12.0], 3.5) - 5.0).abs() < 1e-12);
+        assert!((d([9.0, 12.0], 18.0) - 13.0).abs() < 1e-12, "5 12 13");
+        let boss = round(ToolSide::Outside);
+        let d = |uv, h| boss.distance_tool_side(boss.at(uv, h));
+        assert!(
+            (d([9.0, 12.0], 3.5) + 2.5).abs() < 1e-12,
+            "the ends are nearer"
+        );
+        assert!((d([6.6, 8.8], 3.5) + 1.0).abs() < 1e-12);
+        assert!((d([5.4, 7.2], 3.5) - 1.0).abs() < 1e-12);
+        assert!((d([3.0, 4.0], 3.5) - 5.0).abs() < 1e-12);
+        // Nearer the wall than the ends, the two sides are each other's
+        // opposite everywhere round it.
+        for k in 0..32 {
+            let (sin, cos) = (f64::from(k) * 0.2).psin_cos();
+            for r in [3.5, 4.5, 5.0, 5.5, 6.5] {
+                let p = bore.at([3.0 + r * cos, 4.0 + r * sin], 3.5);
+                let (inside, outside) = (bore.distance_tool_side(p), boss.distance_tool_side(p));
+                assert!((inside + outside).abs() < 1e-12);
+                assert!((inside - (r - 5.0)).abs() < 1e-12);
+            }
+        }
     }
 
     #[test]

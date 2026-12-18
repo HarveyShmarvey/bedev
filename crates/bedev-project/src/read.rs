@@ -1,10 +1,10 @@
 //! Reading a project's statements into a [`Project`].
 
-use bedev_math::{P3, V3};
+use bedev_math::{Portable, P3, V3};
 use bedev_ops::{Direction, Entry, Pass};
 use bedev_path::ToolId;
 use bedev_stock::Blank;
-use bedev_surface::{Extrude, IslandError, Region, RegionError, ToolSide};
+use bedev_surface::{Edge, Extrude, IslandError, Region, RegionError, ToolSide};
 use bedev_tool::{Kind, Tool};
 
 use crate::text::{numbers, statements, Body, Statement};
@@ -17,6 +17,43 @@ use crate::{
 /// How far a frame's direction may be from square to its normal, as the
 /// cosine of the angle between them.
 const SQUARE_EPS: f64 = 1e-6;
+
+/// How far apart an arc's two ends may be in their distance from the
+/// centre written for it, in millimetres, whatever unit the file is
+/// written in.
+pub(crate) const ARC_WITHIN: f64 = 0.001;
+
+/// An arc row's centre and whether it turns counter-clockwise: `arc`,
+/// two numbers and `cw` or `ccw`. `None` for a row that does not begin
+/// with `arc`, and `Some(None)` for one that does and says no arc.
+fn arc_row(text: &str) -> Option<Option<([f64; 2], bool)>> {
+    let mut words = text.split_whitespace();
+    if words.next() != Some("arc") {
+        return None;
+    }
+    let rest: Vec<&str> = words.collect();
+    let said = match rest[..] {
+        [u, v, way @ ("cw" | "ccw")] => {
+            numbers::<2>(&format!("{u} {v}")).map(|c| (c, way == "ccw"))
+        }
+        _ => None,
+    };
+    Some(said)
+}
+
+/// The centre nearest the one written that is the same distance from
+/// both ends of an arc: the one written, moved along the line between
+/// the ends to stand midway of them.
+fn midway(centre: [f64; 2], from: [f64; 2], to: [f64; 2]) -> [f64; 2] {
+    let along = [to[0] - from[0], to[1] - from[1]];
+    let len2 = along[0] * along[0] + along[1] * along[1];
+    if len2 <= 0.0 {
+        return centre;
+    }
+    let middle = [0.5 * (from[0] + to[0]), 0.5 * (from[1] + to[1])];
+    let off = ((centre[0] - middle[0]) * along[0] + (centre[1] - middle[1]) * along[1]) / len2;
+    [centre[0] - along[0] * off, centre[1] - along[1] * off]
+}
 
 /// Everything read so far.
 #[derive(Default)]
@@ -318,32 +355,95 @@ impl Reading {
     }
 
     fn curve(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
-        const WAY: &str = "curve Name Loop(frame=, then a row `u v` for each corner)";
+        const WAY: &str = "curve Name Loop(frame=, then a row `u v` for each corner, and after a corner `arc cu cv cw` or `arc cu cv ccw` for an arc from it to the next) or curve Name Circle(frame=, centre=u v, dia=)";
         let [name, kind] = words(s, WAY)?;
         fresh(s.line, name, &self.curves, |t| &t.name)?;
-        if matches!(kind, "Arc" | "Spline") {
+        if kind == "Spline" {
             return fail(s.line, Fault::NotRead(kind.to_string()));
         }
-        if kind != "Loop" {
+        if !matches!(kind, "Loop" | "Circle") {
             return fail(s.line, Fault::Written(WAY));
         }
-        let name = name.to_string();
+        let (name, round) = (name.to_string(), kind == "Circle");
         let mut body = bracket(s, WAY)?;
         let frame = named(&mut body, s.line, "frame", "frame", &self.frames, |f| {
             &f.name
         })?;
-        body.done(true)?;
-        let mut corners = Vec::with_capacity(body.rows.len());
-        for row in &body.rows {
-            match numbers::<2>(&row.text) {
-                Some(corner) => corners.push(corner.map(|v| v * self.per())),
-                None => return fail(row.line, Fault::Row(row.text.clone())),
+        if round {
+            let (at, text) = body.need(s.line, "centre")?;
+            let Some(centre) = numbers::<2>(text) else {
+                return fail(at, Fault::Value("centre"));
+            };
+            let centre = centre.map(|v| v * self.per());
+            let dia = body.need_number(s.line, "dia")? * self.per();
+            body.done(false)?;
+            if dia <= 0.0 {
+                return fail(s.line, Fault::Value("dia"));
             }
+            // One corner, where the circle is farthest along the frame's
+            // first direction, and an arc from it to itself.
+            self.curves.push(Curve {
+                name,
+                frame,
+                corners: vec![[centre[0] + 0.5 * dia, centre[1]]],
+                edges: vec![Edge::Arc { centre, ccw: true }],
+            });
+            return Ok(());
+        }
+        body.done(true)?;
+        let mut corners: Vec<[f64; 2]> = Vec::with_capacity(body.rows.len());
+        let mut edges: Vec<Edge> = Vec::with_capacity(body.rows.len());
+        // The line each arc is written on, by the corner it leaves.
+        let mut arcs: Vec<(usize, usize)> = Vec::new();
+        for row in &body.rows {
+            match arc_row(&row.text) {
+                None => match numbers::<2>(&row.text) {
+                    Some(corner) => {
+                        corners.push(corner.map(|v| v * self.per()));
+                        edges.push(Edge::Line);
+                    }
+                    None => return fail(row.line, Fault::Row(row.text.clone())),
+                },
+                Some(None) => return fail(row.line, Fault::Row(row.text.clone())),
+                Some(Some((centre, ccw))) => match edges.last_mut() {
+                    Some(edge @ Edge::Line) => {
+                        let centre = centre.map(|v| v * self.per());
+                        *edge = Edge::Arc { centre, ccw };
+                        arcs.push((edges.len() - 1, row.line));
+                    }
+                    _ => return fail(row.line, Fault::ArcFrom(row.text.clone())),
+                },
+            }
+        }
+        for (at, line) in arcs {
+            let (from, to) = (corners[at], corners[(at + 1) % corners.len()]);
+            let Edge::Arc { centre, ccw } = edges[at] else {
+                continue;
+            };
+            let far = |p: [f64; 2]| (p[0] - centre[0]).phypot(p[1] - centre[1]);
+            let (above, below) = (far(from), far(to));
+            if !((above - below).abs() <= ARC_WITHIN && above > 0.0 && below > 0.0) {
+                // Said in the unit the file is written in.
+                let per = self.per();
+                return fail(
+                    line,
+                    Fault::ArcEnds {
+                        above: above / per,
+                        below: below / per,
+                        within: ARC_WITHIN / per,
+                    },
+                );
+            }
+            edges[at] = Edge::Arc {
+                centre: midway(centre, from, to),
+                ccw,
+            };
         }
         self.curves.push(Curve {
             name,
             frame,
             corners,
+            edges,
         });
         Ok(())
     }
@@ -376,7 +476,11 @@ impl Reading {
                 (at, _) => return fail(at, Fault::Value("side")),
             };
             body.done(false)?;
-            match Extrude::new(origin, u, v, drawn.corners.clone(), low, high, side) {
+            let made = drawn
+                .outline()
+                .map_err(Into::into)
+                .and_then(|outline| Extrude::of(origin, u, v, outline, low, high, side));
+            match made {
                 Ok(walls) => SurfaceKind::Extrude(walls),
                 Err(e) => return fail(line, Fault::Extrude(e)),
             }
@@ -412,21 +516,35 @@ impl Reading {
                 }
             }
             body.done(false)?;
-            let region = match Region::new(origin, u, v, drawn.corners.clone()) {
+            let made = drawn
+                .outline()
+                .map_err(Into::into)
+                .and_then(|outline| Region::of(origin, u, v, outline));
+            let region = match made {
                 Ok(region) => region,
                 Err(e) => return fail(line, Fault::Region(e)),
             };
-            let islands = less.iter().map(|&c| self.curves[c].corners.clone());
-            let region = match region.less(islands.collect()) {
+            let named = |c: usize| self.curves[less[c]].name.clone();
+            let mut islands = Vec::with_capacity(less.len());
+            for (at, &c) in less.iter().enumerate() {
+                match self.curves[c].outline() {
+                    Ok(island) => islands.push(island),
+                    Err(e) => {
+                        let (name, why) = (named(at), Islanded::Loop(e.into()));
+                        return fail(less_at, Fault::Island { name, why });
+                    }
+                }
+            }
+            let region = match region.without(islands) {
                 Ok(region) => region,
                 Err(RegionError::Island(island, e)) => {
-                    let named = |c: usize| self.curves[less[c]].name.clone();
                     let why = match e {
                         IslandError::Outside => Islanded::Outside,
                         IslandError::Crosses => Islanded::Crosses,
                         IslandError::Meets(other) => Islanded::Meets(named(other)),
                         IslandError::TooFewPoints => Islanded::Loop(RegionError::TooFewPoints),
                         IslandError::Point(i) => Islanded::Loop(RegionError::Point(i)),
+                        IslandError::Arc(i) => Islanded::Loop(RegionError::Arc(i)),
                         IslandError::NoArea => Islanded::Loop(RegionError::NoArea),
                     };
                     let name = named(island);
@@ -546,16 +664,17 @@ impl Reading {
         }
         // A tool goes round a corner that points at it on an arc written
         // as chords: every corner for a tool outside walls, and for a
-        // tool inside an outline the corners where it turns inward. A
-        // helix is written as chords too.
+        // tool inside an outline the corners where it turns inward. It
+        // goes beside an arc of the outline on an arc, and a helix is
+        // written as chords too.
         let stated = match (&cut, &cuts.kind) {
             (Cut::Pocket { chord, entry, .. }, SurfaceKind::Region(floor)) => Some((
                 chord,
-                !floor.is_convex() || matches!(entry, Entry::Helix { .. }),
+                !floor.is_convex() || floor.has_arc() || matches!(entry, Entry::Helix { .. }),
             )),
             (Cut::Side { chord, .. }, SurfaceKind::Extrude(walls)) => Some((
                 chord,
-                walls.tool_side() == ToolSide::Outside || !walls.is_convex(),
+                walls.tool_side() == ToolSide::Outside || !walls.is_convex() || walls.has_arc(),
             )),
             _ => None,
         };

@@ -25,8 +25,14 @@
 //! a ramp and by a helix. [`against`] says which project's old program
 //! each is compared with.
 //!
-//! `pocket_post` holds its post as an island of the pocket's floor: a loop
-//! of straight sides round the old project's circle.
+//! `pocket_post` holds its post as an island of the pocket's floor: a
+//! circle, as the old project's post is.
+//!
+//! `cylinder_boss` and `cylinder_bore` go round the walls of a circle,
+//! outside it and inside it, and `cylinder_boss_arcs` is the first on a
+//! machine that takes arcs: the same path, and a program that goes round
+//! the boss in one arc at each level. `profile_boss_arc` goes round a
+//! boss with corners on that machine, in an arc at each corner.
 //!
 //! `pocket_levels_inch` is `pocket_levels` written in inches, for a
 //! machine whose control takes a program in inches. Its paths are the
@@ -213,6 +219,12 @@ pub fn held(name: &str) -> Option<&'static [Held]> {
 pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
     let (text, machine) = match name {
         "chamfer_profile" => (include_str!("../cases/chamfer_profile.part"), machine()),
+        "cylinder_bore" => (include_str!("../cases/cylinder_bore.part"), machine()),
+        "cylinder_boss" => (include_str!("../cases/cylinder_boss.part"), machine()),
+        "cylinder_boss_arcs" => (
+            include_str!("../cases/cylinder_boss_arcs.part"),
+            arc_machine(),
+        ),
         "disc_step" => (include_str!("../cases/disc_step.part"), machine()),
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
@@ -225,6 +237,10 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "pocket_levels_ramp" => (include_str!("../cases/pocket_levels_ramp.part"), machine()),
         "pocket_post" => (include_str!("../cases/pocket_post.part"), machine()),
         "profile_boss" => (include_str!("../cases/profile_boss.part"), machine()),
+        "profile_boss_arc" => (
+            include_str!("../cases/profile_boss_arc.part"),
+            arc_machine(),
+        ),
         "profile_boss_arcs" => (
             include_str!("../cases/profile_boss_arcs.part"),
             arc_machine(),
@@ -264,8 +280,11 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 20] = [
+    const FROM_OLD: [&str; 24] = [
         "chamfer_profile",
+        "cylinder_bore",
+        "cylinder_boss",
+        "cylinder_boss_arcs",
         "disc_step",
         "floor_derive",
         "floor_work_offset",
@@ -275,6 +294,7 @@ mod tests {
         "pocket_levels_ramp",
         "pocket_post",
         "profile_boss",
+        "profile_boss_arc",
         "profile_boss_lead",
         "profile_pocket",
         "profile_pocket_arc",
@@ -350,8 +370,14 @@ mod tests {
             assert_eq!(text.contains("\nM00\n"), held(name).is_some(), "{name}");
             let sections = bedev_machine::read(&case.machine, &text).expect("read");
             let steps: usize = case.paths().map(|p| p.steps.len()).sum();
-            let moves: usize = sections.iter().map(|s| s.moves.len()).sum();
-            assert_eq!(steps, moves, "{name}");
+            let moves = sections.iter().flat_map(|s| &s.moves);
+            // A move for each step, but that an arc stands for the
+            // steps along it.
+            if moves.clone().any(|m| m.arc.is_some()) {
+                assert!(moves.count() < steps, "{name}");
+            } else {
+                assert_eq!(steps, moves.count(), "{name}");
+            }
         }
     }
 
@@ -408,6 +434,98 @@ mod tests {
         assert_eq!(
             sections[0].moves.iter().filter(|m| m.arc.is_some()).count(),
             4
+        );
+    }
+
+    /// A program read back, held against the steps it was written from:
+    /// how many of its moves are arcs.
+    fn read_back(case: &Case, text: &str) -> usize {
+        let sections = bedev_machine::read(&case.machine, text).expect("read");
+        let steps: Vec<&bedev_path::Step> = case.paths().flat_map(|p| &p.steps).collect();
+        let moves: Vec<_> = sections.iter().flat_map(|s| &s.moves).collect();
+        // Each move ends on a step of the path, in the path's order, and
+        // the last on the last: an arc stands for the steps along it.
+        let mut at = 0;
+        for m in &moves {
+            let pose = case.machine.pose(&m.values, case.project.setups[0].sits);
+            let near = |s: &bedev_path::Step| {
+                (pose.tip - s.pose.tip).length() < 2e-3 && (pose.axis - s.pose.axis).length() < 1e-5
+            };
+            at += steps[at..].iter().position(|s| near(s)).expect("a step") + 1;
+        }
+        assert_eq!(at, steps.len());
+        moves.iter().filter(|m| m.arc.is_some()).count()
+    }
+
+    #[test]
+    fn a_round_boss_is_gone_round_in_chords_or_in_one_arc_at_each_level_as_the_machine_takes() {
+        let chords = case("cylinder_boss").expect("a case").expect("plans");
+        let arcs = case("cylinder_boss_arcs").expect("a case").expect("plans");
+        let steps = |case: &Case| -> Vec<bedev_path::Step> {
+            case.paths().flat_map(|p| p.steps.clone()).collect()
+        };
+        assert_eq!(steps(&chords), steps(&arcs));
+        // Every cut that follows the wall ends on one circle about the
+        // boss's axis, a tool's radius and no more than the chord
+        // tolerance off the wall.
+        let path = chords.paths().next().expect("one path");
+        let mut round = 0;
+        for pair in path.steps.windows(2) {
+            let (a, b) = (pair[0].pose.tip, pair[1].pose.tip);
+            if pair[1].motion != Motion::Reposition && (a.z - b.z).abs() < 1e-9 {
+                for p in [a, b] {
+                    let far = ((p.x - 50.0).powi(2) + (p.y - 50.0).powi(2)).sqrt();
+                    assert!((25.0..=25.001 + 1e-9).contains(&far), "{far}");
+                }
+                round += 1;
+            }
+        }
+        assert!(round > 300, "{round}");
+        let (long, short) = (
+            chords.program().expect("written"),
+            arcs.program().expect("written"),
+        );
+        // Three levels, and one arc all the way round at each.
+        assert_eq!(short.lines().filter(|l| l.starts_with("G02 ")).count(), 3);
+        assert!(short.lines().count() < 30, "{short}");
+        assert!(long.lines().count() > 1000);
+        assert!(!long.contains("G02") && !long.contains("G03"));
+        assert_eq!(read_back(&arcs, &short), 3);
+        assert_eq!(read_back(&chords, &long), 0);
+    }
+
+    #[test]
+    fn a_boss_with_corners_is_gone_round_in_an_arc_at_each_corner() {
+        let case = case("profile_boss_arc").expect("a case").expect("plans");
+        let text = case.program().expect("written");
+        assert_eq!(text.lines().filter(|l| l.starts_with("G02 ")).count(), 4);
+        assert_eq!(read_back(&case, &text), 4);
+    }
+
+    #[test]
+    fn a_round_bore_and_a_pocket_round_a_round_post_keep_to_their_circles() {
+        // The bore's tool is inside a circle of 40 about 50 50, and its
+        // centre never farther from the axis than 15.
+        let bore = case("cylinder_bore").expect("a case").expect("plans");
+        for s in bore.paths().flat_map(|p| &p.steps) {
+            let far = ((s.pose.tip.x - 50.0).powi(2) + (s.pose.tip.y - 50.0).powi(2)).sqrt();
+            assert!(far <= 15.0 + 1e-9, "{far}");
+        }
+        let text = bore.program().expect("written");
+        assert_eq!(read_back(&bore, &text), 0);
+        // The pocket's tool never comes nearer the post's axis than the
+        // post's radius and its own, at any height it cuts at.
+        let post = case("pocket_post").expect("a case").expect("plans");
+        let mut nearest = f64::INFINITY;
+        for s in post.paths().flat_map(|p| &p.steps) {
+            if s.motion != Motion::Reposition {
+                let far = ((s.pose.tip.x - 50.0).powi(2) + (s.pose.tip.y - 50.0).powi(2)).sqrt();
+                nearest = nearest.min(far);
+            }
+        }
+        assert!(
+            (11.0 - 1e-9..=11.001 + 1e-9).contains(&nearest),
+            "{nearest}"
         );
     }
 

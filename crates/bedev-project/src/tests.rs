@@ -1,3 +1,4 @@
+mod arcs;
 mod edits;
 mod islands;
 mod round;
@@ -474,6 +475,7 @@ fn texts() -> Vec<String> {
         round::leaning(),
         units::INCH.to_string(),
         units::DRESSED.to_string(),
+        arcs::rounded(LEANING),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
@@ -653,6 +655,16 @@ fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
         read.runs[0].how.feed = project.runs[0].how.feed;
         assert_eq!(read.runs, project.runs);
         assert_eq!(read.surfaces, project.surfaces);
+        let frame = project.statement(Line::Frame, 0).expect("a frame");
+        let out = set(&text, frame, Spot::Field("origin"), "0 0 -7").expect("set");
+        let read = Project::read(&out).expect("read");
+        assert_eq!(read.frames[0].origin, P3::new(0.0, 0.0, -7.0 * per));
+        assert_eq!(read.curves, project.curves);
+        // A corner an arc ends on stays as far from the arc's centre
+        // as the arc's other end, and a circle has no row.
+        if project.curves[0].edges.iter().any(|e| *e != Edge::Line) {
+            continue;
+        }
         let curve = project.statement(Line::Curve, 0).expect("a curve");
         // A corner moved a little, so that the loop turns as it did.
         let written = &project.statements[curve].rows[1].text;
@@ -670,11 +682,6 @@ fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
         assert_ne!(read.surfaces[0], project.surfaces[0]);
         assert_eq!(read.surfaces[1..], project.surfaces[1..]);
         assert_eq!(read.runs, project.runs);
-        let frame = project.statement(Line::Frame, 0).expect("a frame");
-        let out = set(&text, frame, Spot::Field("origin"), "0 0 -7").expect("set");
-        let read = Project::read(&out).expect("read");
-        assert_eq!(read.frames[0].origin, P3::new(0.0, 0.0, -7.0 * per));
-        assert_eq!(read.curves, project.curves);
     }
 }
 
@@ -852,6 +859,7 @@ fn frames_and_curves_are_what_the_surfaces_were_made_from() {
             name: "Rim".to_string(),
             frame: 0,
             corners: vec![[20.0, 20.0], [80.0, 20.0], [80.0, 80.0], [20.0, 80.0]],
+            edges: vec![Edge::Line; 4],
         }]
     );
     for text in texts() {
@@ -1471,7 +1479,7 @@ fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_
             fault: Fault::NoCorner
         }
         .to_string(),
-        "line 28: `chord` is given, and nothing in the path is an arc: the tool is inside an outline that never turns inward, and comes down no helix"
+        "line 28: `chord` is given, and nothing in the path is an arc: the tool is inside an outline with straight sides that never turns inward, and comes down no helix"
     );
 }
 

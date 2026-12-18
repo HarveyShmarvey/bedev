@@ -1,0 +1,24 @@
+# profile_boss_arc: a 10 mm end mill goes once round the outside of a 60
+# by 60 boss's walls, half a millimetre high, on a 100 by 100 block, for a
+# machine that takes arcs. The loop is written clockwise, as the old
+# project has it. What the old project clears first is not written again.
+# Round each corner of the boss the program has one arc.
+units mm
+machine "arc_mill.machine"
+
+stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Edge Loop(frame=Deck
+    20 20
+    20 80
+    80 80
+    80 20
+)
+surface Pad Extrude(loop=Edge, low=-0.5, high=0, side=outside)
+
+run Side(setup=Top, tool=T5, walls=Pad, direction=climb, stepdown=0.5,
+         chord=0.001, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
