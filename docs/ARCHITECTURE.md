@@ -98,14 +98,19 @@ to one side: it may depend on any core crate and nothing depends on it.
   program the lines it wrote and the 3D view its stage. Choosing in any
   pane chooses in all.
 - **A change is written to the file.** A value of the chosen statement is
-  typed over in the properties, and a run is moved among the runs from the
-  outline (`edit.rs`). Off the thread that draws, `write.rs` asks
+  typed over in the properties. A field or a row is put into it there,
+  typed as it is written in the text, and taken out by the mark that
+  shows beside it under the cursor. From the outline a statement is typed
+  whole and put in under the chosen one, the chosen one is taken out or
+  written again under itself, and a run is moved among the runs
+  (`edit.rs`). The window knows no name a statement may hold: what is
+  typed is asked of the text, which refuses what does not read. Off the thread that draws, `write.rs` asks
   `bedev-project` for the new text and puts it in the file's place whole,
   only if the file still holds the text the change was made to. The window
   shows the change when the watcher reads the file again, as it shows a
-  save from anywhere else. A change that is refused says why and writes
-  nothing.
-- **What the window keeps is its own.** The value half typed, and the
+  save from anywhere else. A change that is refused says why, where it was asked
+  for, and writes nothing.
+- **What the window keeps is its own.** What is half typed, and the
   texts it wrote over, which undo puts back and redo after it. A text that
   came from outside the window empties both.
 - **A text that reads is shown, planned or not.** When the file's text

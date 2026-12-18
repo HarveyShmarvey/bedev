@@ -195,18 +195,23 @@ pub fn mark(report: &RunReport) -> Option<String> {
     (!said.is_empty()).then(|| said.join(", "))
 }
 
-/// A small button beside the chosen run that moves it one place among the
-/// runs, or that does nothing when there is no place that way.
-fn mover<'a>(word: &'a str, down: bool, can: bool, palette: Palette) -> Element<'a, Message> {
+/// What the button that takes a statement out says.
+const TAKE: &str = "\u{d7}";
+
+/// A small button beside the chosen statement that does one thing to it,
+/// or nothing when it cannot.
+fn doing<'a>(word: &'a str, act: Option<Act>, palette: Palette) -> Element<'a, Message> {
+    let can = act.is_some();
     button(text(word).wrapping(Wrapping::None))
-        .on_press_maybe(can.then_some(Message::Edit(Act::Move { down })))
+        .on_press_maybe(act.map(Message::Edit))
         .padding([4, 8])
         .style(move |_, status| palette.small(can, status))
         .into()
 }
 
 /// The list of a project's statements, each a row that chooses it. The
-/// chosen run has beside it the buttons that move it among the runs. A
+/// chosen statement has beside it the button that takes it out, and a run
+/// before that the buttons that move it among the runs. A
 /// run's row says what of `reports`, which holds what checking says of
 /// each run as far as it is known, was found on it. The list goes by `id`
 /// when it is scrolled.
@@ -257,16 +262,17 @@ pub fn view<'a>(
             .width(Fill)
             .clip(true)
             .style(move |_, status| palette.row(is_chosen, status));
-        if is_chosen && entry.placed.line == Line::Run {
-            let nth = entry.placed.index;
-            rows = rows.push(
-                row![
-                    chooses,
-                    mover(UP, false, nth > 0, palette),
-                    mover(DOWN, true, nth + 1 < runs, palette),
-                ]
-                .spacing(4),
-            );
+        if is_chosen {
+            let mut line = row![chooses].spacing(4);
+            if entry.placed.line == Line::Run {
+                let nth = entry.placed.index;
+                let up = (nth > 0).then_some(Act::Move { down: false });
+                let down = (nth + 1 < runs).then_some(Act::Move { down: true });
+                line = line
+                    .push(doing(UP, up, palette))
+                    .push(doing(DOWN, down, palette));
+            }
+            rows = rows.push(line.push(doing(TAKE, Some(Act::Remove), palette)));
         } else {
             rows = rows.push(chooses);
         }

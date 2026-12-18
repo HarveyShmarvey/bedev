@@ -688,7 +688,35 @@ impl Window {
         if let Some(said) = &self.edits.said {
             lines = lines.push(self.said(said.clone()));
         }
-        lines.push(self.left()).into()
+        lines.push(self.adding()).push(self.left()).into()
+    }
+
+    /// What stands under the outline to put a statement in: what is
+    /// pressed to type one and to write the chosen run again, or the
+    /// statement being typed.
+    fn adding(&self) -> Option<Element<'_, Message>> {
+        let palette = self.palette;
+        self.part()?;
+        let typing = self.edits.editing.as_ref();
+        if let Some(editing) = typing.filter(|editing| editing.spot == edit::Spot::NewStatement) {
+            return Some(properties::typing(editing, "a statement", palette));
+        }
+        let small = |word: &'static str, act: Option<edit::Act>| {
+            let can = act.is_some();
+            button(text(word).size(STATUS).wrapping(Wrapping::None))
+                .on_press_maybe(act.map(Message::Edit))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(can, status))
+        };
+        let run = self.entry().is_some_and(|e| e.placed.line == Line::Run);
+        Some(
+            row![
+                small("add", Some(edit::Act::Open(edit::Spot::NewStatement))),
+                small("duplicate", run.then_some(edit::Act::Duplicate)),
+            ]
+            .spacing(4)
+            .into(),
+        )
     }
 
     /// The row at the outline's foot that says how much is left standing
