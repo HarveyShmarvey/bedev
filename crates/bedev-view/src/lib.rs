@@ -1343,20 +1343,28 @@ impl Window {
             Kind::Report => self.report(),
             Kind::View => self.view_3d(),
         };
-        // What is not what the file holds says so, over itself.
-        let body: Element<'_, Message> = match self.stale(kind) {
-            None => body,
-            Some(note) => {
-                let note = text(note)
-                    .size(STATUS)
-                    .color(palette.fault)
-                    .wrapping(Wrapping::WordOrGlyph);
-                if kind == Kind::View {
-                    stack![body, container(note).padding([6, 10])].into()
-                } else {
-                    column![note, body].spacing(4).into()
-                }
+        // What is not what the file holds says so: over the 3D view, and
+        // under what any other pane shows, which is scrolled to its top
+        // again if it is moved down the pane. A pane is built alike with
+        // the note and without it, so that what it shows keeps its place
+        // when a fault comes and goes.
+        let note = |around: [u16; 2]| -> Element<'_, Message> {
+            let stale = self.stale(kind);
+            let said = text(stale.unwrap_or_default())
+                .size(STATUS)
+                .color(palette.fault)
+                .wrapping(Wrapping::WordOrGlyph);
+            // With nothing to say it is there and takes no room.
+            match stale {
+                Some(_) => container(said).padding(around),
+                None => container(said).height(0).clip(true),
             }
+            .into()
+        };
+        let body: Element<'_, Message> = if kind == Kind::View {
+            stack![body, note([6, 10])].into()
+        } else {
+            column![body, note([2, 0])].into()
         };
         // A pane too narrow for both keeps its tabs and not what stands
         // at their right.

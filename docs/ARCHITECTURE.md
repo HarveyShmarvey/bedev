@@ -132,7 +132,9 @@ to one side: it may depend on any core crate and nothing depends on it.
   view has the blank and the drawing, and no run has a stage or a program.
 - **What is not the file's says so.** While the file has a fault, every
   pane that shows something of the text before it says so over what it
-  shows (`Window::stale`). A text that does not read is shown in the text
+  shows (`Window::stale`): over the 3D view and under what any other pane
+  shows, and a pane is built alike with that said and without, so that
+  what it shows keeps its place. A text that does not read is shown in the text
   pane as the file holds it, with the line of the fault lit; the
   statements listed beside it are those of the last text that read.
 - **A project is opened from the window.** The strip at the window's
@@ -140,6 +142,9 @@ to one side: it may depend on any core crate and nothing depends on it.
   opens again one of the last opened (`file.rs`). Each asks for its file
   with the system's own dialog and does its work on a thread of its own,
   so the window draws while a dialog is open and while the sidecar runs.
+  A dialog stands over the window: the window names itself to the system
+  only on the thread that draws, so its name is taken there and carried
+  to the dialog's thread.
   An import runs what `cargo bedev import` runs, writes the project where
   the person says, and lists what the text could not say of the model in
   the report pane. The project opened is shown in the place of the one
