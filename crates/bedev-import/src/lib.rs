@@ -23,12 +23,12 @@ mod propose;
 mod report;
 
 pub use faces::{
-    About, Arc, Curve, Edge, Flat, Model, ModelError, Round, Shape, Walls, FACES_SCHEMA,
-    FACES_VERSION,
+    About, Arc, Breaking, Curve, Edge, Flat, Model, ModelError, Round, Shape, Walls, Within,
+    FACES_SCHEMA, FACES_VERSION,
 };
 pub use propose::{
-    propose, Bend, Bounds, Broken, Corner, Edging, Frame, Held, Kind, Outline, Proposal, Proposals,
-    Unsaid, Why,
+    propose, Apart, Bend, Bounds, Broken, Corner, Drilled, Edging, Frame, Held, Kind, Outline,
+    Proposal, Proposals, Unsaid, Why,
 };
 pub use report::{Face, Outcome, Report, ReportError, SolidChoice, Surface, Up, SCHEMA, VERSION};
 
@@ -454,7 +454,7 @@ mod tests {
     fn every_step_file_has_the_script_that_made_it() {
         let scripts: String = fixtures_named(".py").iter().map(|n| fixture(n)).collect();
         let steps = fixtures_named(".step");
-        assert_eq!(steps.len(), 34);
+        assert_eq!(steps.len(), 35);
         for step in steps {
             assert!(
                 scripts.contains(&format!("\"{step}\"")),
@@ -523,6 +523,7 @@ mod tests {
             "block_level",
             "boss_chamfer",
             "round_corners",
+            "broken_edges",
         ]
         .into_iter()
         .map(|name| (name, plain, name))

@@ -131,7 +131,7 @@
     {"across": "F10", "curve": "line", "to": [10.5, 30.0, 27.0]}
    ]
   ]},
-  {"covered": false, "id": "F15", "normal": [0.0, 0.0, 1.0], "open": ["x+", "x-", "y+", "y-", "z+"], "surface": "plane", "loops": [
+  {"covered": false, "id": "F15", "loop_beyond": [{"curve": "line", "to": [40.0, 10.0, 28.0]}, {"curve": "line", "to": [40.0, 30.0, 28.0]}, {"curve": "line", "to": [10.0, 30.0, 28.0]}, {"curve": "line", "to": [10.0, 10.0, 28.0]}], "normal": [0.0, 0.0, 1.0], "open": ["x+", "x-", "y+", "y-", "z+"], "surface": "plane", "walls_beyond": [{"breaks": [{"across": 1.0, "down": 1.0, "face": "F13", "kind": "chamfer", "wall": "F8"}, {"across": 1.5, "down": 1.5, "face": "F12", "kind": "chamfer", "wall": "F9"}, {"across": 1.0, "down": 1.0, "face": "F14", "kind": "chamfer", "wall": "F10"}, {"across": 1.5, "down": 1.5, "face": "F11", "kind": "chamfer", "wall": "F7"}], "clear": true, "faces": ["F8", "F9", "F10", "F7"], "height": -8.0, "loop": 0, "side": "outside", "trace": [{"curve": "line", "to": [40.0, 10.0, 28.0]}, {"curve": "line", "to": [40.0, 30.0, 28.0]}, {"curve": "line", "to": [10.0, 30.0, 28.0]}, {"curve": "line", "to": [10.0, 10.0, 28.0]}]}], "loops": [
    [
     {"across": "F13", "curve": "line", "to": [38.5, 11.0, 28.0]},
     {"across": "F12", "curve": "line", "to": [38.5, 29.0, 28.0]},

@@ -4489,6 +4489,83 @@ def boundary_points(wire):
     return pts
 
 
+def plane_axes(n):
+    """Two directions across a plane with the normal `n`, square to it and
+    to each other: the part's axis that lies nearest the plane, made square
+    to the normal, and the normal crossed with it."""
+    u = min(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+            key=lambda axis: abs(dot(axis, n)))
+    u = [u[k] - n[k] * dot(u, n) for k in range(3)]
+    size = math.sqrt(dot(u, u))
+    u = [x / size for x in u]
+    v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]]
+    return u, v
+
+
+def meet(a, b, near):
+    """Where two traces of walls in a plane meet, nearest the point `near`,
+    or None. A trace is ("line", point, unit direction) or ("circle",
+    centre, radius). Traces that only touch meet where they touch."""
+    found = []
+    if a[0] == "line" and b[0] == "line":
+        (_, p, d), (_, q, e) = a, b
+        across = d[0] * e[1] - d[1] * e[0]
+        if abs(across) < SQUARE_TOL:
+            return None
+        t = ((q[0] - p[0]) * e[1] - (q[1] - p[1]) * e[0]) / across
+        found = [(p[0] + t * d[0], p[1] + t * d[1])]
+    elif a[0] == "line" or b[0] == "line":
+        (_, p, d), (_, c, r) = (a, b) if a[0] == "line" else (b, a)
+        t = (c[0] - p[0]) * d[0] + (c[1] - p[1]) * d[1]
+        foot = (p[0] + t * d[0], p[1] + t * d[1])
+        off = math.dist(foot, c)
+        if off > r + LIN_TOL:
+            return None
+        h = math.sqrt(max(r * r - off * off, 0.0))
+        found = [(foot[0] + s * h * d[0], foot[1] + s * h * d[1]) for s in (1.0, -1.0)]
+    else:
+        (_, c, r), (_, o, q) = a, b
+        apart = math.dist(c, o)
+        if apart < LIN_TOL or apart > r + q + LIN_TOL or apart < abs(r - q) - LIN_TOL:
+            return None
+        t = (r * r - q * q + apart * apart) / (2.0 * apart)
+        h = math.sqrt(max(r * r - t * t, 0.0))
+        e = ((o[0] - c[0]) / apart, (o[1] - c[1]) / apart)
+        foot = (c[0] + t * e[0], c[1] + t * e[1])
+        found = [(foot[0] - s * h * e[1], foot[1] + s * h * e[0]) for s in (1.0, -1.0)]
+    return min(found, key=lambda q: math.dist(q, near))
+
+
+def arc_points(start, end, centre, mid, steps=12):
+    """Points along an arc in a plane from its start to its end, by way of
+    the point `mid`, the start left out. An arc that ends where it starts
+    is the whole circle."""
+    r = math.dist(centre, end)
+    a0 = math.atan2(start[1] - centre[1], start[0] - centre[0])
+    am = math.atan2(mid[1] - centre[1], mid[0] - centre[0])
+    a1 = math.atan2(end[1] - centre[1], end[0] - centre[0])
+    turn = 2.0 * math.pi
+    if math.dist(start, end) < LIN_TOL:
+        sweep = turn
+    else:
+        sweep = (a1 - a0) % turn
+        if (am - a0) % turn > sweep:
+            sweep -= turn
+    return [(centre[0] + r * math.cos(a0 + sweep * k / steps),
+             centre[1] + r * math.sin(a0 + sweep * k / steps)) for k in range(1, steps + 1)]
+
+
+def holds(polygon, q):
+    """Whether a closed run of points in a plane goes round the point."""
+    inside = False
+    for k, a in enumerate(polygon):
+        b = polygon[(k + 1) % len(polygon)]
+        if (a[1] > q[1]) != (b[1] > q[1]) and \
+                q[0] < a[0] + (q[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]):
+            inside = not inside
+    return inside
+
+
 def walls_round(loop, n, upright, rim):
     """The walls a loop of a flat face makes, if the faces across its edges
     are nothing else: every edge a line or an arc of a circle, and the face
@@ -4687,12 +4764,7 @@ def faces_text(step_path, solid, entries):
             # A square in the loop's plane that reaches past the whole
             # part, with the loop cut out of it.
             o = loop[0][1]
-            u = min(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                    key=lambda axis: abs(dot(axis, n)))
-            u = [u[k] - n[k] * dot(u, n) for k in range(3)]
-            size = math.sqrt(dot(u, u))
-            u = [x / size for x in u]
-            v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]]
+            u, v = plane_axes(n)
             square = cq.Wire.makePolygon(
                 [cq.Vector(*[o[k] + 2.0 * reach * (su * u[k] + sv * v[k]) for k in range(3)])
                  for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))], close=True)
@@ -4717,9 +4789,431 @@ def faces_text(step_path, solid, entries):
                 return h
         return None
 
+    line_or_arc = (GeomAbs_CurveType.GeomAbs_Line, GeomAbs_CurveType.GeomAbs_Circle)
+
+    def between(outer, holes, n, base, low, high):
+        """Whether the space inside one loop and outside every loop of
+        `holes`, between two heights above the plane through `base`, holds
+        none of the part. The loops may lie in other planes with the same
+        normal: each is taken along the normal to that one."""
+        def moved(loop, inside):
+            ring = stood_off(ring_of(loop, n), inside)
+            shift = dot([base[k] - loop[0][0][k] for k in range(3)], n)
+            return ring.translate(cq.Vector(*[x * shift for x in n]))
+        try:
+            space = cq.Face.makeFromWires(moved(outer, True), [moved(h, False) for h in holes])
+        except Exception:
+            return False
+        low, high = low + LIN_TOL, high - LIN_TOL
+        space = space.translate(cq.Vector(*[x * low for x in n]))
+        return not part_stands_in(carried(space.wrapped, n, high - low), solid)
+
+    def drawn(loop, n, base):
+        """A loop as the points it passes in the plane through `base` with
+        the normal `n`, along that plane's two axes."""
+        u, v = plane_axes(n)
+
+        def flat(q):
+            d = [q[k] - base[k] for k in range(3)]
+            return (dot(d, u), dot(d, v))
+        pts = []
+        for start, end, kind, _, arc in loop:
+            if kind == GeomAbs_CurveType.GeomAbs_Circle:
+                pts += arc_points(flat(start), flat(end), flat(arc[0]), flat(arc[1]))
+            else:
+                pts.append(flat(end))
+        return pts, flat
+
+    def lifts(j, base, n):
+        """How far the points round a face stand above a plane."""
+        return [dot([q[k] - base[k] for k in range(3)], n) for q in rims[j]]
+
+    def stood_on(i, loop):
+        """Whether the part stands on a loop of a flat face: a face across
+        one of its edges rises from the face's plane."""
+        base, n = loop[0][0], normals[i]
+        return any(other is not None and max(lifts(other, base, n)) > 2.0 * LIN_TOL
+                   for _, _, _, other, _ in loop)
+
+    def break_of(i, j, edge, n, base):
+        """Face `j`, across an edge of the flat face `i`, as the break of
+        the edge between that face and a wall that descends from it: (wall
+        index, kind, how far below the face's plane the wall begins, how far
+        beyond the face's edge the wall stands), or None. A chamfer is a
+        flat face that leans or a cone about a line along `n`; a round is a
+        quarter of a cylinder across `n`, or of a torus about a line along
+        it, with the part inside."""
+        start, end, kind, _, arc = edge
+        stands = upright(n)
+
+        def lift(q):
+            return dot([q[k] - base[k] for k in range(3)], n)
+
+        def along(a, b):
+            d = [b[k] - a[k] for k in range(3)]
+            size = math.sqrt(dot(d, d))
+            return [x / size for x in d] if size > LIN_TOL else None
+
+        line = GeomAbs_CurveType.GeomAbs_Line
+        circle = GeomAbs_CurveType.GeomAbs_Circle
+        if j in normals:
+            run = along(start, end)
+            if kind != line or run is None or abs(dot(normals[j], n)) > 1.0 - SQUARE_TOL:
+                return None
+            for s2, e2, kind2, w, _ in loops[j][0]:
+                if w in (None, i) or kind2 != line or w not in normals or not stands(w):
+                    continue
+                other = along(s2, e2)
+                if other is None or abs(abs(dot(other, run)) - 1.0) > SQUARE_TOL:
+                    continue
+                down = -lift(s2)
+                if down < 2.0 * LIN_TOL:
+                    continue
+                across = abs(dot([s2[k] - start[k] for k in range(3)], normals[w]))
+                return w, "chamfer", down, across
+            return None
+        shape = shapes.get(j)
+        if shape is None:
+            return None
+        surface = faces[j - 1].geomType()
+        lies_along = abs(dot(shape["along"], n)) > 1.0 - SQUARE_TOL
+        if surface in ("CONE", "TORUS") and lies_along and kind == circle:
+            if surface == "TORUS" and not shape["convex"]:
+                return None
+            here = math.dist(arc[0], end)
+            for loop in loops[j]:
+                for _, e2, kind2, w, _ in loop:
+                    if w in (None, i, j) or kind2 != circle or not stands(w) \
+                            or faces[w - 1].geomType() != "CYLINDER":
+                        continue
+                    down, across = -lift(e2), abs(shapes[w]["radius"] - here)
+                    if down < 2.0 * LIN_TOL:
+                        continue
+                    if surface == "CONE":
+                        return w, "chamfer", down, across
+                    r = shape["minor"]
+                    if abs(down - r) < LIN_TOL and abs(across - r) < LIN_TOL:
+                        return w, "round", r, r
+            return None
+        if surface == "CYLINDER" and shape["convex"] and kind == line \
+                and abs(dot(shape["along"], n)) < SQUARE_TOL:
+            r = shape["radius"]
+            for s2, e2, kind2, w, _ in loops[j][0]:
+                if w in (None, i) or kind2 != line or w not in normals or not stands(w):
+                    continue
+                other = along(s2, e2)
+                if other is None or abs(abs(dot(other, shape["along"])) - 1.0) > SQUARE_TOL:
+                    continue
+                down = -lift(s2)
+                across = abs(dot([s2[k] - start[k] for k in range(3)], normals[w]))
+                if abs(down - r) < LIN_TOL and abs(across - r) < LIN_TOL:
+                    return w, "round", r, r
+        return None
+
+    def traced(sides, n, base):
+        """The loop the walls of `sides` make in the plane through `base`:
+        each wall's own line or circle there, from where it meets the wall
+        before it to where it meets the wall after. `sides` is (wall index,
+        the face's edges that lead to it, ...) in the loop's order. Returns
+        the loop as edges, or None when the walls do not close one."""
+        u, v = plane_axes(n)
+
+        def flat(q):
+            d = [q[k] - base[k] for k in range(3)]
+            return (dot(d, u), dot(d, v))
+
+        def solid_point(q):
+            return tuple(base[k] + q[0] * u[k] + q[1] * v[k] for k in range(3))
+
+        traces = []
+        for side in sides:
+            w = side[0]
+            if w in normals:
+                m = normals[w]
+                d = (n[1] * m[2] - n[2] * m[1], n[2] * m[0] - n[0] * m[2], n[0] * m[1] - n[1] * m[0])
+                d = (dot(d, u), dot(d, v))
+                size = math.hypot(*d)
+                traces.append(("line", flat(rims[w][0]), (d[0] / size, d[1] / size)))
+            else:
+                traces.append(("circle", flat(shapes[w]["at"]), shapes[w]["radius"]))
+        line = GeomAbs_CurveType.GeomAbs_Line
+        circle = GeomAbs_CurveType.GeomAbs_Circle
+        if len(sides) == 1:
+            if traces[0][0] != "circle":
+                return None
+            _, c, r = traces[0]
+            toward = flat(sides[0][1][-1][1])
+            size = math.dist(toward, c)
+            if size < LIN_TOL:
+                return None
+            e = ((toward[0] - c[0]) / size, (toward[1] - c[1]) / size)
+            at = solid_point((c[0] + r * e[0], c[1] + r * e[1]))
+            mid = solid_point((c[0] - r * e[0], c[1] - r * e[1]))
+            return [(at, at, circle, None, (solid_point(c), mid))]
+        corners = []
+        for k, side in enumerate(sides):
+            corner = meet(traces[k], traces[(k + 1) % len(sides)], flat(side[1][-1][1]))
+            if corner is None:
+                return None
+            corners.append(corner)
+        loop = []
+        for k, side in enumerate(sides):
+            a, b = corners[k - 1], corners[k]
+            if math.dist(a, b) < LIN_TOL:
+                return None
+            if traces[k][0] == "line":
+                loop.append((solid_point(a), solid_point(b), line, None, None))
+                continue
+            _, c, r = traces[k]
+            # Which way round its centre the arc goes: the way the face's
+            # own edge beside it does.
+            s, e, kind, _, arc = side[1][len(side[1]) // 2]
+            beside = flat(arc[1]) if kind == circle else \
+                tuple((p + q) / 2.0 for p, q in zip(flat(s), flat(e)))
+            half = (math.atan2(a[1] - c[1], a[0] - c[0]) + math.atan2(b[1] - c[1], b[0] - c[0])) / 2.0
+            mids = [(c[0] + t * r * math.cos(half), c[1] + t * r * math.sin(half)) for t in (1.0, -1.0)]
+            mid = min(mids, key=lambda q: math.dist(q, beside))
+            loop.append((solid_point(a), solid_point(b), circle, None,
+                         (solid_point(c), solid_point(mid))))
+        return loop
+
+    def material_inside(side, trace_edge, polygon, flat, n):
+        """Whether the part's material behind one wall of a traced loop is
+        inside the loop: a step from the middle of the wall's side into the
+        material is."""
+        w = side[0]
+        start, end, kind, _, arc = trace_edge
+        if kind == GeomAbs_CurveType.GeomAbs_Circle:
+            at, c = flat(arc[1]), flat(arc[0])
+            size = math.dist(at, c)
+            into = ((c[0] - at[0]) / size, (c[1] - at[1]) / size)
+            if not shapes[w]["convex"]:
+                into = (-into[0], -into[1])
+        else:
+            at = tuple((p + q) / 2.0 for p, q in zip(flat(start), flat(end)))
+            u, v = plane_axes(n)
+            into = (-dot(normals[w], u), -dot(normals[w], v))
+        return holds(polygon, (at[0] + WALL_GAP * into[0], at[1] + WALL_GAP * into[1]))
+
+    def walls_beyond(i, k):
+        """The walls that stand beyond the breaks of a loop of a flat face:
+        every edge of the loop a line or an arc, and the face across each a
+        wall that descends from the face, or the break of the edge between
+        the face and such a wall. Returns (the loop the walls make, carried
+        out to them, or None; the sets of walls the loop makes, each a
+        dict), or None when a face across an edge is neither, or no edge is
+        broken.
+
+        A wall the loop comes back to cuts it in two, and each part is
+        closed along that wall. Where the wall's material is then on the
+        other side of the part's loop from its other walls', the wall only
+        closes the part and is no wall of it."""
+        n, loop = normals[i], loops[i][k]
+        if any(kind not in line_or_arc or other is None for _, _, kind, other, _ in loop):
+            return None
+        base = loop[0][0]
+        stands = upright(n)
+        sides = []
+        for edge in loop:
+            other = edge[3]
+            if stands(other):
+                wall, broken = other, None
+            else:
+                found = break_of(i, other, edge, n, base)
+                if found is None:
+                    return None
+                wall = found[0]
+                broken = dict(face=other, wall=wall, kind=found[1], down=found[2], across=found[3])
+            if sides and sides[-1][0] == wall:
+                sides[-1][1].append(edge)
+                sides[-1][2].append(broken)
+            else:
+                sides.append((wall, [edge], [broken]))
+        if len(sides) > 1 and sides[0][0] == sides[-1][0]:
+            last = sides.pop()
+            sides[0] = (sides[0][0], last[1] + sides[0][1], last[2] + sides[0][2])
+        if not any(b is not None for side in sides for b in side[2]):
+            return None
+        if any(max(lifts(side[0], base, n)) > 2.0 * LIN_TOL for side in sides):
+            return None
+        whole = traced(sides, n, base) if k == 0 else None
+
+        def parts(sides):
+            walls = [side[0] for side in sides]
+            for a in range(len(walls)):
+                for b in range(a + 1, len(walls)):
+                    if walls[a] == walls[b]:
+                        return parts(sides[a:b]) + parts(sides[b:] + sides[:a])
+            return [sides]
+
+        again = {side[0] for side in sides
+                 if sum(1 for other in sides if other[0] == side[0]) > 1}
+        found = []
+        for part in parts(sides):
+            trace = traced(part, n, base)
+            if trace is None:
+                continue
+            try:
+                cq.Face.makeFromWires(ring_of(trace, n))
+            except Exception:
+                continue
+            polygon, flat = drawn(trace, n, base)
+            inside = [material_inside(side, edge, polygon, flat, n)
+                      for side, edge in zip(part, trace)]
+            sure = [m for side, m in zip(part, inside) if side[0] not in again] or inside
+            boss = sure[0]
+            real = [side for side, m in zip(part, inside) if m == boss or side[0] not in again]
+            closed = [side[0] for side in part if side not in real]
+            height = max(min(lifts(side[0], base, n)) for side in real)
+            if height > -2.0 * LIN_TOL:
+                continue
+            breaks = [b for side in real for b in side[2] if b is not None]
+            ring = dict(loop=k, faces=[side[0] for side in real], height=height,
+                        side="outside" if boss else "inside", trace=trace, breaks=breaks)
+            if closed:
+                ring["closed"] = closed
+            # One break, the same all the way round: every edge that leads
+            # to a wall crosses a chamfer at 45 degrees of one width, or a
+            # round of one radius.
+            every = [b for side in real for b in side[2]]
+            if not closed and all(b is not None for b in every):
+                first = every[0]
+                alike = all(b["kind"] == first["kind"] and abs(b["down"] - first["down"]) < LIN_TOL
+                            and abs(b["across"] - b["down"]) < LIN_TOL for b in every)
+                if alike:
+                    ring["break"] = dict(kind=first["kind"], size=first["down"])
+            found.append(ring)
+        return whole, found
+
     inter = IntCurvesFace_ShapeIntersector()
     inter.Load(solid.wrapped, LIN_TOL)
     opens = open_from(inter, faces)
+
+    # Every set of walls: the ones a loop makes of the faces across its
+    # edges, and the ones that stand beyond the breaks of its edges. Each is
+    # (face, the loop the walls make, the entry to write).
+    rings = []
+    carried_out = {}
+    for i in sorted(normals):
+        n = normals[i]
+        for k, loop in enumerate(loops[i]):
+            found = walls_round(loop, n, upright(n), rims.get)
+            if found is not None:
+                members, height = found
+                # Walls that rise from a face's outer loop stand round a
+                # pocket and ones that descend from it round a boss; from an
+                # inner loop it is the other way about.
+                inside = (k == 0) == (height > 0.0)
+                rings.append((i, loop, dict(loop=k, faces=members, height=height,
+                                            side="inside" if inside else "outside")))
+                continue
+            found = walls_beyond(i, k)
+            if found is None:
+                continue
+            whole, sets = found
+            if whole is not None:
+                carried_out[i] = whole
+            rings += [(i, ring["trace"], ring) for ring in sets]
+    for i, loop, ring in rings:
+        n = normals[i]
+        inside = ring["side"] == "inside"
+        low, high = min(ring["height"], 0.0), max(ring["height"], 0.0)
+        ring["clear"] = clear(loop, n, low, high, inside)
+        if not ring["clear"]:
+            above = clear_above(loop, n, low, high, inside)
+            if above is not None:
+                ring["clear_above"] = above
+
+    def same_way(g, n):
+        return dot(normals[g], n) > 1.0 - SQUARE_TOL
+
+    # What stands in walls with the tool inside them, and what walls with
+    # the tool outside them stand in.
+    for i, loop, ring in rings:
+        if ring["clear"]:
+            continue
+        n, base = normals[i], loop[0][0]
+        low, high = min(ring["height"], 0.0), max(ring["height"], 0.0)
+        polygon, flat = drawn(loop, n, base)
+        if ring["side"] == "inside":
+            # The loops the part stands on, of the flat faces that look the
+            # same way from inside these walls and below their high end.
+            stood = []
+            for g in sorted(normals):
+                if not same_way(g, n):
+                    continue
+                for kk, other in enumerate(loops[g]):
+                    if kk == 0 or any(kind not in line_or_arc for _, _, kind, _, _ in other):
+                        continue
+                    lift = dot([other[0][0][k] - base[k] for k in range(3)], n)
+                    if lift < high - 2.0 * LIN_TOL and holds(polygon, flat(other[0][1])) \
+                            and stood_on(g, other):
+                        stood.append(other)
+            if stood and between(loop, stood, n, base, low, high):
+                ring["less"] = stood
+            continue
+        # The loops these walls may stand in: the outer loop of a flat face
+        # that looks the same way from at or under their low end, the
+        # nearest first, and then the loop of other walls with the tool
+        # inside them.
+        floors = []
+        for g in sorted(normals):
+            other = loops[g][0]
+            if not same_way(g, n) or other is loop \
+                    or any(kind not in line_or_arc for _, _, kind, _, _ in other):
+                continue
+            lift = dot([other[0][0][k] - base[k] for k in range(3)], n)
+            if lift < low + 2.0 * LIN_TOL and holds(drawn(other, n, base)[0], flat(loop[0][1])):
+                floors.append((-lift, g, other))
+        round_it = [other for _, other, _ in sorted(floors, key=lambda f: f[:2])]
+        round_it = [other for _, _, other in sorted(floors, key=lambda f: f[:2])]
+        for j, other, pocket in rings:
+            if pocket["side"] == "inside" and "trace" in pocket and same_way(j, n) \
+                    and holds(drawn(other, n, base)[0], flat(loop[0][1])):
+                round_it.append(other)
+        for other in round_it:
+            if between(other, [loop], n, base, low, high):
+                ring["within"] = dict(loop=other, high=high)
+                break
+        if "within" in ring:
+            continue
+        seen = sorted({num(dot([v.X - base[0], v.Y - base[1], v.Z - base[2]], n))
+                       for v in solid.Vertices()}, reverse=True)
+        tries = [h for h in seen if low + 2.0 * LIN_TOL < h < high - 2.0 * LIN_TOL][:CLEAR_TRIES]
+        for other in round_it:
+            top = next((h for h in tries if between(other, [loop], n, base, low, h)), None)
+            if top is not None:
+                ring["within"] = dict(loop=other, high=top)
+                break
+
+    def edges_out(loop):
+        return [dict(curve=CURVE_WORD.get(kind, "other"), to=[num(x) for x in end],
+                     **({} if arc is None else {"centre": [num(x) for x in arc[0]],
+                                                "mid": [num(x) for x in arc[1]]}))
+                for _, end, kind, _, arc in loop]
+
+    def ring_out(ring):
+        """One set of walls as `faces.json` writes it."""
+        w = dict(loop=ring["loop"], faces=[f"F{j}" for j in ring["faces"]],
+                 height=num(ring["height"]), side=ring["side"], clear=ring["clear"])
+        if "clear_above" in ring:
+            w["clear_above"] = num(ring["clear_above"])
+        if "trace" in ring:
+            w["trace"] = edges_out(ring["trace"])
+            w["breaks"] = [dict(face=f"F{b['face']}", wall=f"F{b['wall']}", kind=b["kind"],
+                                down=num(b["down"]), across=num(b["across"]))
+                           for b in ring["breaks"]]
+        if "break" in ring:
+            w["break"] = dict(kind=ring["break"]["kind"], size=num(ring["break"]["size"]))
+        if "closed" in ring:
+            w["closed"] = [f"F{j}" for j in ring["closed"]]
+        if "less" in ring:
+            w["less"] = [edges_out(other) for other in ring["less"]]
+        if "within" in ring:
+            w["within"] = dict(loop=edges_out(ring["within"]["loop"]),
+                               high=num(ring["within"]["high"]))
+        return w
+
     out = []
     for i, (face, entry) in enumerate(zip(faces, entries), start=1):
         e = dict(id=f"F{i}", surface=entry["surface"])
@@ -4738,27 +5232,30 @@ def faces_text(step_path, solid, entries):
             # nothing of the part stands anywhere over it.
             if e["covered"]:
                 open_words = [w for w in open_words if dot(REACH_DIRS[w], n) < 1.0 - SQUARE_TOL]
-            walls = []
-            for k, loop in enumerate(loops[i]):
-                found = walls_round(loop, n, upright(n), rims.get)
-                if found is None:
-                    continue
-                members, height = found
-                # Walls that rise from a face's outer loop stand round a
-                # pocket and ones that descend from it round a boss; from an
-                # inner loop it is the other way about.
-                inside = (k == 0) == (height > 0.0)
-                low, high = min(height, 0.0), max(height, 0.0)
-                w = dict(loop=k, faces=[f"F{j}" for j in members], height=num(height),
-                         side="inside" if inside else "outside",
-                         clear=clear(loop, n, low, high, inside))
-                if not w["clear"]:
-                    above = clear_above(loop, n, low, high, inside)
-                    if above is not None:
-                        w["clear_above"] = num(above)
-                walls.append(w)
+            walls = [ring_out(ring) for j, _, ring in rings if j == i and "trace" not in ring]
             if walls:
                 e["walls"] = walls
+            beyond = [ring_out(ring) for j, _, ring in rings if j == i and "trace" in ring]
+            if beyond:
+                e["walls_beyond"] = beyond
+            # The face's outer loop carried out to the walls beyond its
+            # breaks, where the part stands over none of what that adds.
+            whole = carried_out.get(i)
+            if not e["covered"]:
+                # The loops inside the face that the part stands over and
+                # not on: something rises through the mouth of a pocket.
+                def known(loop):
+                    return all(kind in line_or_arc for _, _, kind, _, _ in loop)
+                over = [k for k, loop in enumerate(loops[i])
+                        if k > 0 and known(loop) and not stood_on(i, loop)
+                        and not between(loop, [], n, loop[0][0], 0.0, reach)]
+                if over:
+                    e["over"] = over
+                stood = [loop for k, loop in enumerate(loops[i])
+                         if k > 0 and (k in over or stood_on(i, loop))]
+                if whole is not None and all(known(loop) for loop in stood) \
+                        and between(whole, stood, n, whole[0][0], 0.0, reach):
+                    e["loop_beyond"] = edges_out(whole)
         e["open"] = open_words
         e["loops"] = [
             [dict(curve=CURVE_WORD.get(kind, "other"), to=[num(x) for x in end],

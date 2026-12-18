@@ -8,7 +8,7 @@
 
 use crate::report::{Surface, Up};
 use bedev_math::{P3, V3};
-use bedev_surface::ToolSide;
+use bedev_surface::{Break, ToolSide};
 use serde_json::{Map, Value};
 use std::fmt;
 
@@ -59,9 +59,36 @@ pub struct Edge {
     pub arc: Option<Arc>,
 }
 
+/// A face that breaks the edge between a flat face and a wall that
+/// descends from it: a chamfer or a round.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Breaking {
+    /// The id of the face that is the break.
+    pub face: String,
+    /// The id of the wall beyond it.
+    pub wall: String,
+    /// Whether it is a round, and not a chamfer.
+    pub round: bool,
+    /// How far below the flat face's plane the wall begins.
+    pub down: f64,
+    /// How far beyond the flat face's edge the wall stands.
+    pub across: f64,
+}
+
+/// The loop that walls with the tool outside them stand in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Within {
+    /// The loop, as edges.
+    pub edges: Vec<Edge>,
+    /// The height above the face's plane, along its normal, up to which
+    /// the space between that loop and the walls holds none of the part.
+    pub high: f64,
+}
+
 /// The walls one loop of a flat face makes: the faces across its edges,
 /// when each is flat and square to the face or round about a line along
-/// its normal, and all lie to one side of it.
+/// its normal, and all lie to one side of it. Or the walls that stand
+/// beyond the breaks of the loop's edges, which descend from the face.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walls {
     /// Which of the face's loops, from zero.
@@ -81,6 +108,24 @@ pub struct Walls {
     /// the part as far as the walls' end the normal points to. `None`
     /// when the side is clear, and when no part of it is.
     pub clear_above: Option<f64>,
+    /// For walls beyond the breaks of a loop's edges: the loop the walls
+    /// make in the face's plane. `None` for walls across the loop's own
+    /// edges, whose loop is the face's.
+    pub trace: Option<Vec<Edge>>,
+    /// The faces that break the edge between the face and these walls.
+    pub breaks: Vec<Breaking>,
+    /// The one break every edge of the walls has, where they all have the
+    /// same: a chamfer at 45 degrees of one width, or a round of one
+    /// radius.
+    pub broken: Option<Break>,
+    /// The faces the walls' loop is closed along that are no walls of it.
+    pub closed: Vec<String>,
+    /// The loops the part stands on inside walls with the tool inside
+    /// them, when the space inside the walls and outside those loops
+    /// holds none of the part.
+    pub less: Vec<Vec<Edge>>,
+    /// The loop that walls with the tool outside them stand in.
+    pub within: Option<Within>,
 }
 
 /// What `faces.json` says of a flat face.
@@ -91,8 +136,15 @@ pub struct Flat {
     /// Whether the part's own material stands somewhere over the face,
     /// along that normal.
     pub covered: bool,
-    /// The walls its loops make.
+    /// The walls its loops make, and then the walls that stand beyond the
+    /// breaks of its loops' edges.
     pub walls: Vec<Walls>,
+    /// The face's outer loop carried out to the walls beyond its breaks,
+    /// when the part stands over none of what that adds.
+    pub beyond: Option<Vec<Edge>>,
+    /// The loops inside the face, from one, that the part stands over
+    /// and not on: something rises through the mouth of a pocket.
+    pub over: Vec<usize>,
 }
 
 /// What a face that goes round a line goes round it as.
@@ -345,7 +397,14 @@ impl Model {
                 .iter()
                 .flatten()
                 .filter_map(|edge| edge.across.as_ref())
-                .chain(walls.clone().flat_map(|walls| &walls.faces));
+                .chain(walls.clone().flat_map(|walls| &walls.faces))
+                .chain(walls.clone().flat_map(|walls| &walls.closed))
+                .chain(
+                    walls
+                        .clone()
+                        .flat_map(|walls| &walls.breaks)
+                        .flat_map(|b| [&b.face, &b.wall]),
+                );
             for id in named {
                 if self.face(id).is_none() {
                     return Err(dangling(id));
@@ -354,6 +413,11 @@ impl Model {
             for walls in walls {
                 if walls.of_loop >= shape.loops.len() {
                     return Err(dangling(&format!("loop {}", walls.of_loop)));
+                }
+            }
+            for &of_loop in shape.flat.iter().flat_map(|flat| &flat.over) {
+                if of_loop == 0 || of_loop >= shape.loops.len() {
+                    return Err(dangling(&format!("loop {of_loop}")));
                 }
             }
         }
@@ -387,18 +451,35 @@ fn shape(position: usize, entry: &Value) -> Result<Shape, ModelError> {
         .map(|word| word.as_str().and_then(Up::from_word))
         .collect();
     let flat = if surface == Surface::Plane {
-        let walls = match entry.map.get("walls") {
+        let mut found = Vec::new();
+        for field in ["walls", "walls_beyond"] {
+            if entry.map.contains_key(field) {
+                for w in entry.list(field)? {
+                    found.push(walls(w, at, field)?);
+                }
+            }
+        }
+        let beyond = match entry.map.get("loop_beyond") {
+            None => None,
+            Some(value) => Some(edges(value, at, "loop_beyond")?),
+        };
+        let over = match entry.map.get("over") {
             None => Vec::new(),
-            Some(_) => entry
-                .list("walls")?
-                .iter()
-                .map(|w| walls(w, at))
-                .collect::<Result<Vec<Walls>, ModelError>>()?,
+            Some(_) => {
+                let loops: Option<Vec<usize>> = entry
+                    .list("over")?
+                    .iter()
+                    .map(|k| k.as_u64().map(|k| k as usize))
+                    .collect();
+                loops.ok_or(entry.missing("over"))?
+            }
         };
         Some(Flat {
             normal: entry.direction("normal")?,
             covered: entry.flag("covered")?,
-            walls,
+            walls: found,
+            beyond,
+            over,
         })
     } else {
         None
@@ -467,8 +548,18 @@ fn edge(value: &Value, face: Option<usize>) -> Result<Edge, ModelError> {
     })
 }
 
-fn walls(value: &Value, face: Option<usize>) -> Result<Walls, ModelError> {
-    let entry = Entry::of(value, face, "walls")?;
+/// A loop written as its edges, which must be at least one.
+fn edges(value: &Value, face: Option<usize>, field: &'static str) -> Result<Vec<Edge>, ModelError> {
+    let missing = ModelError::Field { face, field };
+    let list = value.as_array().ok_or(missing.clone())?;
+    if list.is_empty() {
+        return Err(missing);
+    }
+    list.iter().map(|e| edge(e, face)).collect()
+}
+
+fn walls(value: &Value, face: Option<usize>, field: &'static str) -> Result<Walls, ModelError> {
+    let entry = Entry::of(value, face, field)?;
     let faces: Option<Vec<String>> = entry
         .list("faces")?
         .iter()
@@ -484,6 +575,62 @@ fn walls(value: &Value, face: Option<usize>) -> Result<Walls, ModelError> {
         None => None,
         Some(_) => Some(entry.number("clear_above")?),
     };
+    let trace = match (field, entry.map.get("trace")) {
+        ("walls_beyond", None) => return Err(entry.missing("trace")),
+        (_, None) => None,
+        (_, Some(value)) => Some(edges(value, face, "trace")?),
+    };
+    let mut breaks = Vec::new();
+    if entry.map.contains_key("breaks") {
+        for value in entry.list("breaks")? {
+            let b = Entry::of(value, face, "breaks")?;
+            breaks.push(Breaking {
+                face: b.text("face")?.to_string(),
+                wall: b.text("wall")?.to_string(),
+                round: kind_is_round(&b)?,
+                down: b.number("down")?,
+                across: b.number("across")?,
+            });
+        }
+    }
+    let broken = match entry.map.get("break") {
+        None => None,
+        Some(value) => {
+            let b = Entry::of(value, face, "break")?;
+            let size = b.number("size")?;
+            Some(match kind_is_round(&b)? {
+                true => Break::Round(size),
+                false => Break::Chamfer(size),
+            })
+        }
+    };
+    let closed = match entry.map.get("closed") {
+        None => Vec::new(),
+        Some(_) => {
+            let ids: Option<Vec<String>> = entry
+                .list("closed")?
+                .iter()
+                .map(|id| id.as_str().map(str::to_string))
+                .collect();
+            ids.ok_or(entry.missing("closed"))?
+        }
+    };
+    let mut less = Vec::new();
+    if entry.map.contains_key("less") {
+        for value in entry.list("less")? {
+            less.push(edges(value, face, "less")?);
+        }
+    }
+    let within = match entry.map.get("within") {
+        None => None,
+        Some(value) => {
+            let w = Entry::of(value, face, "within")?;
+            Some(Within {
+                edges: edges(w.get("loop")?, face, "within")?,
+                high: w.number("high")?,
+            })
+        }
+    };
     Ok(Walls {
         of_loop: of_loop as usize,
         faces: faces.ok_or(entry.missing("faces"))?,
@@ -491,7 +638,22 @@ fn walls(value: &Value, face: Option<usize>) -> Result<Walls, ModelError> {
         side,
         clear: entry.flag("clear")?,
         clear_above,
+        trace,
+        breaks,
+        broken,
+        closed,
+        less,
+        within,
     })
+}
+
+/// Whether an entry's `kind` says a round: `round`, and not `chamfer`.
+fn kind_is_round(entry: &Entry) -> Result<bool, ModelError> {
+    match entry.text("kind")? {
+        "round" => Ok(true),
+        "chamfer" => Ok(false),
+        _ => Err(entry.missing("kind")),
+    }
 }
 
 #[cfg(test)]
@@ -567,6 +729,125 @@ mod tests {
         );
         assert_eq!(side.loops[0][0].curve, Curve::Other("ellipse".to_string()));
         assert!(m.face("F3").is_none() && m.face("F0").is_none());
+    }
+
+    /// `SMALL` with its top face's walls found beyond the break of its
+    /// edge, which is a face of its own.
+    fn broken() -> String {
+        let walls = r#""walls": [{"loop": 0, "faces": ["F2"], "height": -2.0, "side": "outside",
+                  "clear": false, "clear_above": -1.0}],"#;
+        let beyond = r#""walls_beyond": [{"loop": 0, "faces": ["F2"], "height": -2.0,
+                  "side": "outside", "clear": false,
+                  "trace": [{"curve": "circle", "to": [5.0, 0.0, 2.0],
+                             "centre": [2.0, 0.0, 2.0], "mid": [-1.0, 0.0, 2.0]}],
+                  "breaks": [{"face": "F3", "wall": "F2", "kind": "chamfer",
+                              "down": 1.0, "across": 1.0}],
+                  "break": {"kind": "chamfer", "size": 1.0}, "closed": ["F3"],
+                  "less": [[{"curve": "line", "to": [1.0, 0.0, 2.0]},
+                            {"curve": "line", "to": [2.0, 1.0, 2.0]},
+                            {"curve": "line", "to": [3.0, 0.0, 2.0]}]],
+                  "within": {"high": -0.5, "loop": [
+                      {"curve": "circle", "to": [9.0, 0.0, 2.0],
+                       "centre": [2.0, 0.0, 2.0], "mid": [-5.0, 0.0, 2.0]}]}}],
+       "loop_beyond": [{"curve": "circle", "to": [5.0, 0.0, 2.0],
+                        "centre": [2.0, 0.0, 2.0], "mid": [-1.0, 0.0, 2.0]}],
+       "over": [1],"#;
+        let third = r#",
+      {"id": "F3", "surface": "cone", "open": ["z+"],
+       "at": [2.0, 0.0, 0.0], "along": [0.0, 0.0, 1.0], "half_angle": 45.0,
+       "convex": true, "span": [1.0, 2.0],
+       "loops": [[{"curve": "circle", "to": [4.0, 0.0, 2.0], "across": "F1",
+                   "centre": [2.0, 0.0, 2.0], "mid": [0.0, 0.0, 2.0]}]]}
+     ]
+    }"#;
+        assert!(SMALL.contains(walls));
+        let text = SMALL.replacen(walls, beyond, 1);
+        // The face has a second loop, which the part stands over.
+        let loops = r#"{"curve": "circle", "to": [0.0, 0.0, 2.0],
+         "centre": [2.0, 0.0, 2.0], "mid": [2.0, 2.0, 2.0]}
+       ]]},"#;
+        let two = r#"{"curve": "circle", "to": [0.0, 0.0, 2.0],
+         "centre": [2.0, 0.0, 2.0], "mid": [2.0, 2.0, 2.0]}
+       ], [{"curve": "circle", "to": [2.5, 0.5, 2.0],
+            "centre": [2.0, 0.5, 2.0], "mid": [1.5, 0.5, 2.0]}]]},"#;
+        assert!(text.contains(loops));
+        let text = text.replacen(loops, two, 1);
+        let end = text.rfind("\n     ]\n    }").unwrap();
+        format!("{}{third}", &text[..end])
+    }
+
+    #[test]
+    fn walls_beyond_the_breaks_of_a_loop_read_with_their_loop_and_their_breaks() {
+        let m = Model::parse(&broken()).unwrap_or_else(|e| panic!("{e}\n{}", broken()));
+        let flat = m.face("F1").unwrap().flat.as_ref().unwrap();
+        let [walls] = flat.walls.as_slice() else {
+            panic!("{:?}", flat.walls)
+        };
+        assert_eq!(walls.faces, ["F2"]);
+        let trace = walls.trace.as_ref().unwrap();
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0].to, P3::new(5.0, 0.0, 2.0));
+        assert_eq!(trace[0].across, None);
+        assert_eq!(
+            walls.breaks,
+            [Breaking {
+                face: "F3".to_string(),
+                wall: "F2".to_string(),
+                round: false,
+                down: 1.0,
+                across: 1.0
+            }]
+        );
+        assert_eq!(walls.broken, Some(Break::Chamfer(1.0)));
+        assert_eq!(walls.closed, ["F3"]);
+        assert_eq!(walls.less.len(), 1);
+        assert_eq!(walls.less[0].len(), 3);
+        let within = walls.within.as_ref().unwrap();
+        assert_eq!((within.edges.len(), within.high), (1, -0.5));
+        assert_eq!(flat.beyond.as_ref().map(Vec::len), Some(1));
+        assert_eq!(flat.over, [1]);
+        // Walls across a loop's own edges have none of it.
+        let plain = Model::parse(SMALL).unwrap();
+        let walls = &plain.face("F1").unwrap().flat.as_ref().unwrap().walls[0];
+        assert_eq!(
+            (&walls.trace, walls.broken, &walls.within),
+            (&None, None, &None)
+        );
+        assert!(walls.breaks.is_empty() && walls.closed.is_empty() && walls.less.is_empty());
+
+        let refused = |from: &str, to: &str| {
+            let text = broken();
+            assert!(text.contains(from), "{from}");
+            Model::parse(&text.replacen(from, to, 1)).expect_err("the change must be refused")
+        };
+        let field = |field| ModelError::Field {
+            face: Some(0),
+            field,
+        };
+        assert_eq!(
+            refused(r#""kind": "chamfer", "size""#, r#""kind": "bevel", "size""#),
+            field("kind")
+        );
+        assert_eq!(
+            refused(r#""wall": "F2""#, r#""wall": "F9""#),
+            ModelError::Dangling {
+                face: "F1".to_string(),
+                reference: "F9".to_string()
+            }
+        );
+        assert_eq!(
+            refused(r#""over": [1]"#, r#""over": [2]"#),
+            ModelError::Dangling {
+                face: "F1".to_string(),
+                reference: "loop 2".to_string()
+            }
+        );
+        assert_eq!(refused(r#""less": [["#, r#""less": [[], ["#), field("less"));
+        // Walls beyond a break have a loop of their own.
+        let start = broken().find(r#""trace""#).unwrap();
+        let end = broken().find(r#""breaks""#).unwrap();
+        let text = format!("{}{}", &broken()[..start], &broken()[end..]);
+        assert_eq!(Model::parse(&text), Err(field("trace")));
     }
 
     #[test]
@@ -659,7 +940,7 @@ mod tests {
     #[test]
     fn every_carried_faces_file_holds_its_reports_faces() {
         let files = fixtures_named(".faces.golden.json");
-        assert_eq!(files.len(), 30);
+        assert_eq!(files.len(), 31);
         for name in files {
             let model = Model::parse(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let report = name.replace(".faces.", ".report.");
