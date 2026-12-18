@@ -24,6 +24,7 @@ use crate::ladder::Made;
 use crate::lines::Numbered;
 use crate::outline::{self, Entry};
 use crate::part::{Part, Prior};
+use crate::program::Program;
 use crate::report::Checked;
 use crate::ViewError;
 
@@ -176,6 +177,14 @@ struct Stamp {
     len: u64,
 }
 
+/// The machine's file a project names and what it is stamped, to tell
+/// when either changes.
+fn machine_stamp(loaded: &Loaded) -> (Option<PathBuf>, Option<Stamp>) {
+    let machine = loaded.machine();
+    let stamped = machine.as_deref().and_then(stamp);
+    (machine, stamped)
+}
+
 fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
     Some(Stamp {
@@ -315,6 +324,25 @@ impl Loaded {
 
     pub(crate) fn part(&self) -> Arc<Part> {
         self.part.clone()
+    }
+
+    /// The machine's file, beside the project's, when the project names
+    /// one.
+    pub(crate) fn machine(&self) -> Option<PathBuf> {
+        let name = self.project.machine.as_ref()?;
+        Some(Path::new(&self.name).with_file_name(name))
+    }
+
+    /// Writes the program again from the machine's file as it now is,
+    /// and gives the part with it: the same stages and paths, so nothing
+    /// played or found is lost. Nothing while no run is planned.
+    pub(crate) fn reprogram(&mut self) -> Option<Arc<Part>> {
+        if self.unplanned {
+            return None;
+        }
+        let program = Program::of(Path::new(&self.name), &self.project, &self.planned);
+        self.part = Arc::new(self.part.with_program(program));
+        Some(self.part.clone())
     }
 
     /// The fault of a text that was read from the file and refused by
@@ -457,6 +485,9 @@ impl Source {
             let mut io_faulted = false;
             // True while checking has more to say of the part handed over.
             let mut owed = true;
+            // True while the part handed over is of the text the file holds.
+            let mut current = self.why.is_none();
+            let mut seen_machine = machine_stamp(&self.loaded);
 
             while !flag.load(Ordering::Relaxed) {
                 // What is owed is measured a piece at a time, and the file
@@ -472,8 +503,20 @@ impl Source {
                 if flag.load(Ordering::Relaxed) {
                     break;
                 }
-                let current = stamp(&self.path);
-                if current == seen_stamp && !io_faulted {
+                // The machine's file is no part of the project's text, and
+                // the program is written from it: when it changes, is made
+                // or goes, the program is written again.
+                let machine = machine_stamp(&self.loaded);
+                if machine != seen_machine {
+                    seen_machine = machine;
+                    if let Some(part) = self.loaded.reprogram().filter(|_| current) {
+                        let known = Arc::new(self.loaded.checked());
+                        if !send(Update::Part(part)) || !send(Update::Checked(known)) {
+                            break;
+                        }
+                    }
+                }
+                if stamp(&self.path) == seen_stamp && !io_faulted {
                     continue;
                 }
                 match read_settled(&self.path, &flag) {
@@ -485,7 +528,10 @@ impl Source {
                             continue;
                         }
                         seen_text = Some(text.clone());
-                        let update = match self.loaded.reload(&text) {
+                        let reloaded = self.loaded.reload(&text);
+                        current = reloaded.is_ok();
+                        seen_machine = machine_stamp(&self.loaded);
+                        let update = match reloaded {
                             Ok((part, _)) => {
                                 // What is known of the runs that are what
                                 // they were comes with the part.
@@ -506,6 +552,7 @@ impl Source {
                         seen_stamp = read_stamp;
                         if !io_faulted {
                             io_faulted = true;
+                            current = false;
                             seen_text = None;
                             let gone = Faulted {
                                 why: Arc::new(LoadError::File(err)),
@@ -870,6 +917,59 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
             .unwrap();
         assert_eq!(all.runs, loaded.checked().runs);
         assert_eq!(all.leftover, loaded.checked().leftover);
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_program_is_written_again_when_the_machines_file_changes() {
+        let dir = std::env::temp_dir().join(format!("bedev-machine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("case.part");
+        let named = pocket("4.0").replace("units mm\n", "units mm\nmachine \"m.machine\"\n");
+        std::fs::write(&path, &named).unwrap();
+
+        // The machine's file is not there when the project is opened.
+        let source = Source::open(&path).unwrap();
+        let initial = source.part();
+        assert!(matches!(initial.program, Err(NoProgram::File(..))));
+        let (tx, rx) = mpsc::channel();
+        let guard = source.spawn_every(Duration::from_millis(20), move |update| {
+            matches!(update, Update::Checked(_)) || tx.send(update).is_ok()
+        });
+        let next = || match rx.recv_timeout(Duration::from_secs(10)).expect("a part") {
+            Update::Part(part) => part,
+            other => panic!("expected Part, got {other:?}"),
+        };
+
+        // Made, it is read, with the project's file as it was: the part
+        // is the same in all but its program.
+        std::fs::write(dir.join("m.machine"), "units furlongs\n").unwrap();
+        let made = next();
+        assert!(
+            matches!(made.program, Err(NoProgram::Reads(..))),
+            "{:?}",
+            made.program
+        );
+        assert!(Arc::ptr_eq(&initial.shapes, &made.shapes));
+        assert_eq!(initial.text, made.text);
+
+        // Gone again, the program says so.
+        std::fs::remove_file(dir.join("m.machine")).unwrap();
+        let gone = next();
+        assert!(matches!(gone.program, Err(NoProgram::File(..))));
+
+        // While the project's text has a fault, the picture that stays is
+        // not handed over again as if it were the file's.
+        let broken = named.replace("stepover=4.0", "stepover=");
+        std::fs::write(&path, &broken).unwrap();
+        let fault = rx.recv_timeout(Duration::from_secs(10)).expect("a fault");
+        assert!(matches!(fault, Update::Fault(_)), "{fault:?}");
+        std::fs::write(dir.join("m.machine"), "units furlongs\n").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

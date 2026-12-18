@@ -382,6 +382,27 @@ impl Part {
         }
     }
 
+    /// This part with another program, and all else what it is: its
+    /// shapes, stages and paths are the same ones.
+    pub fn with_program(&self, program: Result<Program, NoProgram>) -> Part {
+        Part {
+            name: self.name.clone(),
+            text: self.text.clone(),
+            program,
+            shapes: self.shapes.clone(),
+            stages: self.stages.clone(),
+            outline: self.outline.clone(),
+            drawing: self.drawing.clone(),
+            centre: self.centre,
+            reach: self.reach,
+            hold: self.hold,
+            tools: self.tools.clone(),
+            segment: self.segment,
+            marker: self.marker,
+            bare: self.bare,
+        }
+    }
+
     /// The view of a project whose text reads and whose runs could not be
     /// planned: the blank, when it could be made, and the drawing. No run
     /// has a stage or a program, and with no blank there is nothing to

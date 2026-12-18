@@ -1006,3 +1006,24 @@ fn a_press_in_the_view_chooses_the_statement_as_the_outline_lists_it() {
     bench.window.update(Message::Choose(FIRST_RUN));
     assert_eq!(bench.window.chosen_drawn(), None);
 }
+
+#[test]
+fn the_text_shown_read_again_keeps_what_undo_puts_back() {
+    let mut bench = Bench::open("shown-again", &two());
+    bench.set("stepover", "3.0");
+    assert!(bench.work());
+    bench.reload();
+    let changed = bench.disk();
+    assert_ne!(changed, two());
+    // The same text comes again, as when the machine's file changed.
+    bench.reload();
+    bench.act(Act::Undo);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), two());
+    // And again before the window has read what it wrote.
+    bench.window.update(Message::Reloaded(part_of(&changed)));
+    bench.reload();
+    bench.act(Act::Redo);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), changed);
+}

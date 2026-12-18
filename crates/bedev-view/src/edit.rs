@@ -735,9 +735,13 @@ impl Window {
     /// makes the file no longer the window's own. The chosen statement is
     /// found again, or the run that was waited for is chosen.
     pub(crate) fn read_again(&mut self, text: &str, outline: &[Entry]) {
-        match self.edits.written.iter().position(|wrote| wrote == text) {
-            Some(at) => drop(self.edits.written.drain(..=at)),
-            None => self.edits.outside(),
+        // The text already shown, read again, is no change from outside:
+        // the machine's file changed, or the file was away and is back.
+        if self.held() != Some(text) {
+            match self.edits.written.iter().position(|wrote| wrote == text) {
+                Some(at) => drop(self.edits.written.drain(..=at)),
+                None => self.edits.outside(),
+            }
         }
         let followed = self.edits.follow.take().and_then(|follow| match follow {
             Follow::Run(run) => outline::run(outline, run),

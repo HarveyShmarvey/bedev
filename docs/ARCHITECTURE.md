@@ -162,7 +162,10 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **The program comes with the part.** Where the project is planned, off
   the thread that draws, the machine's file is read from beside the
   project's and the program is written (`program.rs`). A project with no
-  program still shows, with the reason in the program's pane.
+  program still shows, with the reason in the program's pane. The watcher
+  looks at the machine's file as it looks at the project's, and when it
+  changes, is made or goes, the program is written again for the same
+  part.
 - **What checking says comes after the picture.** A part is handed to the
   window as soon as it is planned. The thread that planned it then asks
   for the report a piece at a time (`watch.rs`): what each run did that it
