@@ -9,7 +9,7 @@
 //! What today's text cannot say is not proposed and not approximated. It
 //! is listed, each face with the reason by name.
 
-use crate::faces::{About, Curve, Edge, Model, Round, Shape, Walls, Within};
+use crate::faces::{About, Curve, Edge, Model, Round, Shape, Walls};
 use crate::report::{Surface, Up};
 use bedev_math::{snap, Portable, P3, V3};
 use bedev_surface::{Break, ToolSide};
@@ -1275,7 +1275,7 @@ pub fn propose(model: &Model) -> Proposals {
             Some(edges) => edges.as_slice(),
             None => shape.loops[walls.of_loop].as_slice(),
         };
-        let (less_loops, stood_in): (&[Vec<Edge>], Option<&Within>) = (&[], None);
+        let (less_loops, stood_in) = (walls.less.as_slice(), walls.within.as_ref());
         let drawn = frame_through(shape.loops[0][0].to, out, lift).and_then(|frame| {
             let outline = outline_of(&frame, own)?;
             let less: Option<Vec<Outline>> = less_loops
@@ -2119,6 +2119,45 @@ mod tests {
         )
     }
 
+    /// The text with no walls bounded: each `less=` and `within=` of an
+    /// `Extrude` taken out, and the curves they name left drawn.
+    fn unbounded(text: &str) -> String {
+        let line = |line: &str| {
+            if !line.contains(" Extrude(") {
+                return line.to_string();
+            }
+            let kept: Vec<&str> = line
+                .split(", ")
+                .filter(|part| !part.starts_with("less=") && !part.starts_with("within="))
+                .collect();
+            kept.join(", ")
+        };
+        text.lines().map(|l| line(l) + "\n").collect()
+    }
+
+    /// A point on an outline.
+    fn on(outline: &Outline) -> [f64; 2] {
+        match outline {
+            Outline::Loop(corners) => corners[0].at,
+            Outline::Circle { centre, dia } => [centre[0] + dia / 2.0, centre[1]],
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_text_reads_as_a_project_with_its_walls_bounded() {
+        let mut bounded = 0;
+        for (name, _, proposals) in carried() {
+            let text = proposals.text();
+            Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+            bounded += text
+                .lines()
+                .filter(|l| *l != unbounded(l).trim_end())
+                .count();
+        }
+        assert!(bounded >= 12, "{bounded} walls bounded");
+    }
+
     #[test]
     fn a_number_is_written_with_no_more_decimals_than_it_needs() {
         assert_eq!(number(10.0, 4), "10");
@@ -2269,6 +2308,7 @@ mod tests {
         let (mut broken, mut drilled_walls, mut pointed) = (0, 0, 0);
         for (name, _, proposals) in carried() {
             let text = proposals.text();
+            let text = unbounded(&text);
             let project = Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
             assert_eq!(
                 project.stock,
@@ -2296,7 +2336,12 @@ mod tests {
             assert_eq!(project.surfaces.len(), surfaces.len(), "{name}");
             for (read, p) in project.surfaces.iter().zip(&surfaces) {
                 assert_eq!(project.curves[read.curve].name, p.loop_name(), "{name}");
-                assert_eq!(read.less.len(), p.islands.len(), "{name}: {}", p.name);
+                let islands = if p.kind == Kind::Region {
+                    p.islands.len()
+                } else {
+                    0
+                };
+                assert_eq!(read.less.len(), islands, "{name}: {}", p.name);
                 for (i, &less) in read.less.iter().enumerate() {
                     assert_eq!(project.curves[less].name, p.island_name(i), "{name}");
                 }
@@ -2381,7 +2426,7 @@ mod tests {
     fn every_region_lies_on_its_face_with_its_normal_out_of_the_material() {
         let (mut regions, mut islands, mut carried_out) = (0, 0, 0);
         for (name, model, proposals) in carried() {
-            let project = Project::read(&proposals.text()).unwrap();
+            let project = Project::read(&unbounded(&proposals.text())).unwrap();
             for p in proposals.surfaces.iter().filter(|p| p.kind == Kind::Region) {
                 regions += 1;
                 let [id] = p.faces.as_slice() else {
@@ -2451,8 +2496,9 @@ mod tests {
     #[test]
     fn every_extrude_is_its_wall_faces_with_the_tool_on_their_open_side() {
         let (mut inside_sets, mut outside_sets, mut round, mut stated) = (0, 0, 0, 0);
+        let (mut less, mut within) = (0, 0);
         for (name, model, proposals) in carried() {
-            let project = Project::read(&proposals.text()).unwrap();
+            let project = Project::read(&unbounded(&proposals.text())).unwrap();
             let mut seen = BTreeSet::new();
             for p in &proposals.surfaces {
                 let Kind::Extrude {
@@ -2479,6 +2525,27 @@ mod tests {
                     p.name
                 );
                 let (outline, frame) = read_outline(&project, &p.loop_name());
+                // What stands in the walls is inside their loop and clear
+                // of it, and the loop they stand in goes round theirs: each
+                // is a loop of the model's walls, drawn in their plane.
+                assert_eq!(p.islands.len(), ring.less.len(), "{name}: {}", p.name);
+                for (i, island) in p.islands.iter().enumerate() {
+                    assert_eq!(side, ToolSide::Inside, "{name}: {}", p.name);
+                    let (read, _) = read_outline(&project, &p.island_name(i));
+                    assert!(outline.holds(on(island)), "{name}: {}", p.name);
+                    assert!(outline.off(on(island)) > NEAR, "{name}: {}", p.name);
+                    assert!(!read.holds(on(&p.outline)), "{name}: {}", p.name);
+                    less += 1;
+                }
+                if let Some(round) = &p.within {
+                    assert_eq!(side, ToolSide::Outside, "{name}: {}", p.name);
+                    assert!(ring.within.is_some(), "{name}: {}", p.name);
+                    let (read, _) = read_outline(&project, &p.within_name());
+                    assert!(read.holds(on(&p.outline)), "{name}: {}", p.name);
+                    assert!(read.off(on(&p.outline)) > NEAR, "{name}: {}", p.name);
+                    assert!(!outline.holds(on(round)), "{name}: {}", p.name);
+                    within += 1;
+                }
                 // A break the walls state is the one break of the model's
                 // walls: its faces lie along the loop, no farther from it
                 // than the break is wide and no lower under the walls' high
@@ -2552,6 +2619,7 @@ mod tests {
             inside_sets >= 10 && outside_sets >= 15 && round >= 20 && stated >= 10,
             "{inside_sets} {outside_sets} {round} {stated}"
         );
+        assert!(less >= 5 && within >= 5, "{less} less, {within} within");
     }
 
     #[test]
@@ -2690,32 +2758,48 @@ mod tests {
                 dia: 10.0
             }]
         );
-        // Its walls are said only above the boss that stands inside them.
+        // Its walls are said whole, less the boss that stands inside them,
+        // and the boss is said within the pocket's loop.
         let walls = named("Walls3");
         assert_eq!(walls.faces.len(), 8);
         assert_eq!(
             walls.kind,
             Kind::Extrude {
-                low: 5.0,
+                low: 0.0,
                 high: 8.0,
                 side: ToolSide::Inside,
                 edge: None
             }
         );
-        assert!(proposals.unsaid.iter().any(|u| u.faces == walls.faces
-            && u.why
-                == Why::ToolSideTakenPartly {
-                    side: ToolSide::Inside,
-                    low: 5.0,
-                    high: 8.0
-                }));
-        // The boss has the block outside it all the way up, and is listed.
-        let boss = proposals
-            .unsaid
-            .iter()
-            .find(|u| u.faces == ["F28"])
-            .unwrap();
-        assert_eq!(boss.why, Why::ToolSideTaken(ToolSide::Outside));
+        assert_eq!(walls.islands, floor.islands);
+        let boss = named("Walls4");
+        assert_eq!(boss.faces, ["F28"]);
+        assert_eq!(
+            boss.kind,
+            Kind::Extrude {
+                low: 0.0,
+                high: 5.0,
+                side: ToolSide::Outside,
+                edge: None
+            }
+        );
+        assert_eq!(boss.within.as_ref(), Some(&walls.outline));
+        assert_eq!(boss.outline, floor.islands[0]);
+        let text = proposals.text();
+        for line in [
+            "surface Walls3 Extrude(loop=Walls3Loop, less=Walls3Island1, low=0, high=8, side=inside)",
+            "surface Walls4 Extrude(loop=Walls4Loop, within=Walls4Within, low=0, high=5, side=outside)",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+        }
+        // Nothing of the pocket or the boss is left unsaid.
+        let listed = |id: &str| {
+            proposals
+                .unsaid
+                .iter()
+                .any(|u| u.faces.iter().any(|f| f == id))
+        };
+        assert!(!listed("F28") && !walls.faces.iter().any(|id| listed(id)));
 
         // The recess in the back: its floor looks down, and its walls are
         // whole, cut in the second setup.
@@ -2723,7 +2807,7 @@ mod tests {
         assert_eq!(recess.setup, Some(1));
         assert_eq!(recess.frame.normal, -V3::Z);
         assert_eq!(recess.frame.origin, P3::new(0.0, 0.0, 3.0));
-        let back_walls = named("Walls4");
+        let back_walls = named("Walls5");
         assert_eq!(back_walls.setup, Some(1));
         assert_eq!(
             back_walls.kind,
@@ -2879,14 +2963,16 @@ mod tests {
 
     #[test]
     fn walls_with_the_part_on_the_tools_side_are_listed_not_proposed() {
-        // A post stands in this pocket, so inside its walls is not empty.
+        // Two posts stand in this pocket. Its walls are said less both,
+        // but neither post's walls can be: the space between a post and
+        // the pocket's loop holds the other post.
         let (_, proposals) = proposed("pocket_post.faces.golden.json");
         let taken: Vec<&Unsaid> = proposals
             .unsaid
             .iter()
             .filter(|u| matches!(u.why, Why::ToolSideTaken(_)))
             .collect();
-        assert_eq!(taken.len(), 3);
+        assert_eq!(taken.len(), 2);
         for unsaid in taken {
             let mut key = unsaid.faces.clone();
             key.sort();
@@ -2896,13 +2982,18 @@ mod tests {
                 assert_ne!(said, key, "{} is proposed", p.name);
             }
         }
-        // The pocket is still said, by its floor less what stands on it.
+        let pocket = proposals
+            .surfaces
+            .iter()
+            .find(|p| matches!(p.kind, Kind::Extrude { .. }) && p.islands.len() == 2)
+            .unwrap();
+        assert_eq!(pocket.faces, ["F7", "F8", "F9", "F10"]);
         let floor = proposals
             .surfaces
             .iter()
-            .find(|p| p.islands.len() == 2)
+            .find(|p| p.kind == Kind::Region && p.islands.len() == 2)
             .unwrap();
-        assert_eq!(floor.kind, Kind::Region);
+        assert_eq!(floor.islands, pocket.islands);
     }
 
     #[test]
@@ -2982,6 +3073,50 @@ mod tests {
         assert_eq!(at, [[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [0.0, 40.0]]);
         // The top inside those chamfers is said out to the walls, less the
         // mouth of the pocket, which the boss rises through.
+        // No chamfer or round of the part is left to a comment.
+        assert!(proposals.edgings.is_empty(), "{:?}", proposals.edgings);
+        // The pocket's walls go round the boss and state the round of
+        // their mouth; the boss is said again within the pocket's loop,
+        // up to where it stands clear.
+        let [pocket] = with("F24")[..] else { panic!() };
+        assert_eq!(pocket.faces.len(), 16);
+        assert_eq!(
+            pocket.kind,
+            Kind::Extrude {
+                low: 0.0,
+                high: 8.0,
+                side: ToolSide::Inside,
+                edge: Some(Break::Round(1.0))
+            }
+        );
+        let [free, stood] = with("F31")[..] else {
+            panic!()
+        };
+        assert_eq!(
+            pocket.islands.as_slice(),
+            std::slice::from_ref(&free.outline)
+        );
+        assert_eq!(
+            (free.within.as_ref(), stood.within.as_ref()),
+            (None, Some(&pocket.outline))
+        );
+        assert_eq!(
+            (free.kind, stood.kind),
+            (
+                Kind::Extrude {
+                    low: 8.0,
+                    high: 12.0,
+                    side: ToolSide::Outside,
+                    edge: Some(Break::Chamfer(1.0))
+                },
+                Kind::Extrude {
+                    low: 0.0,
+                    high: 8.0,
+                    side: ToolSide::Outside,
+                    edge: None
+                }
+            )
+        );
         let [top] = with("F1")[..] else { panic!() };
         assert!(top.beyond && top.kind == Kind::Region);
         assert_eq!(top.outline, outline.outline);
