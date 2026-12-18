@@ -13,8 +13,7 @@ use crate::text::{number, numbers, statements, Body, Statement};
 use crate::Unit;
 use crate::{
     wrong_kind, Bounded, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed,
-    Pointed,
-    Project, ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
+    Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
 };
 
 /// How far a frame's direction may be from square to its normal, as the
@@ -595,9 +594,7 @@ impl Reading {
             let mut within_at = line;
             let within = match body.take("within") {
                 None => None,
-                Some((at, _)) if side == ToolSide::Inside => {
-                    return fail(at, Fault::WithinInside)
-                }
+                Some((at, _)) if side == ToolSide::Inside => return fail(at, Fault::WithinInside),
                 Some((at, wanted)) => {
                     within_at = at;
                     Some(bounds(at, wanted)?)

@@ -35,10 +35,10 @@ use bedev_ops::{
 };
 use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
-pub use bedev_surface::{Break, Edge};
 use bedev_surface::{
     BoundError, Extrude, ExtrudeError, Outline, OutlineError, Region, RegionError,
 };
+pub use bedev_surface::{Break, Edge};
 use bedev_tool::{Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{

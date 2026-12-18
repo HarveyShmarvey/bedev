@@ -923,7 +923,8 @@ mod tests {
         // leaves no room at all, whichever walls are cut.
         let (around, stands, _, stock) = pocket_and_boss(15.0);
         for walls in [&around, &stands] {
-            let Err(OpsError::Gap { gap, needs, .. }) = between(walls, &stock, 4.0, None, None) else {
+            let Err(OpsError::Gap { gap, needs, .. }) = between(walls, &stock, 4.0, None, None)
+            else {
                 panic!("a tool of 4 in a gap of a half");
             };
             assert!(gap < needs && gap >= 0.0, "{gap} {needs}");

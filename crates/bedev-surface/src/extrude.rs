@@ -144,10 +144,9 @@ impl fmt::Display for BoundError {
             BoundError::NoArea => DrawnError::NoArea.fmt(f),
             BoundError::Crosses => write!(f, "it crosses or touches the walls' loop"),
             BoundError::Apart => write!(f, "it is not on the tool's side of the walls"),
-            BoundError::Leaves => write!(
-                f,
-                "it is not wholly inside the loop the walls stand inside"
-            ),
+            BoundError::Leaves => {
+                write!(f, "it is not wholly inside the loop the walls stand inside")
+            }
             BoundError::Meets(other) => write!(f, "it touches or overlaps loop {other}"),
         }
     }
@@ -1147,7 +1146,11 @@ mod tests {
             no(BoundError::TooFewPoints)
         );
         assert_eq!(
-            less(Outline::polygon(vec![[2.0, 2.0], [3.0, f64::NAN], [3.0, 3.0]])),
+            less(Outline::polygon(vec![
+                [2.0, 2.0],
+                [3.0, f64::NAN],
+                [3.0, 3.0]
+            ])),
             no(BoundError::Point(1))
         );
         // Two that cross, and one inside another.
@@ -1210,7 +1213,10 @@ mod tests {
             no(BoundError::Leaves)
         );
         assert!(outside()
-            .bounded(Some(pocket()), vec![post(), block([14.0, 9.0], [16.0, 11.0])])
+            .bounded(
+                Some(pocket()),
+                vec![post(), block([14.0, 9.0], [16.0, 11.0])]
+            )
             .is_ok());
     }
 
