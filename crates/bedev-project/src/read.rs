@@ -1,17 +1,17 @@
 //! Reading a project's statements into a [`Project`].
 
 use bedev_math::{Portable, P3, V3};
-use bedev_ops::{Direction, Entry, Pass};
+use bedev_ops::{Direction, Entry, Pass, Peck};
 use bedev_path::ToolId;
 use bedev_stock::Blank;
 use bedev_surface::{Edge, Extrude, IslandError, Region, RegionError, ToolSide};
 use bedev_tool::{Kind, Tool};
 
-use crate::text::{numbers, statements, Body, Statement};
+use crate::text::{number, numbers, statements, Body, Statement};
 use crate::Unit;
 use crate::{
-    wrong_kind, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed, Project,
-    ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
+    wrong_kind, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed, Pointed,
+    Project, ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
 };
 
 /// How far a frame's direction may be from square to its normal, as the
@@ -253,6 +253,8 @@ impl Reading {
         tool.holder_nose_dia = length("holder_nose_dia")?;
         tool.holder_nose_len = length("holder_nose_len")?;
         tool.holder_body_dia = length("holder_body_dia")?;
+        // An angle, whatever unit the lengths are in.
+        tool.point = body.number("point")?;
         if let Some((line, text)) = body.take("holder") {
             match quoted(text) {
                 Some(holder) => tool.holder = Some(holder.to_string()),
@@ -450,7 +452,7 @@ impl Reading {
 
     fn surface(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
         const WAY: &str =
-            "surface Name Region(loop=, less=) or surface Name Extrude(loop=, low=, high=, side=)";
+            "surface Name Region(loop=, less=) or surface Name Extrude(loop=, low=, high=, side=, point=)";
         let [name, kind] = words(s, WAY)?;
         fresh(s.line, name, &self.surfaces, |t| &t.name)?;
         if matches!(kind, "Revolve" | "Patch" | "Face") {
@@ -467,7 +469,7 @@ impl Reading {
         let drawn = &self.curves[curve];
         let frame = &self.frames[drawn.frame];
         let (origin, u, v) = (frame.origin, frame.u, frame.v());
-        let kind = if walls {
+        let (kind, point) = if walls {
             let low = body.need_number(line, "low")? * self.per();
             let high = body.need_number(line, "high")? * self.per();
             let side = match body.need(line, "side")? {
@@ -475,13 +477,30 @@ impl Reading {
                 (_, "outside") => ToolSide::Outside,
                 (at, _) => return fail(at, Fault::Value("side")),
             };
+            // The cone a drill's point leaves under a hole.
+            let point = match body.take("point") {
+                None => None,
+                Some((at, text)) => {
+                    let Some(angle) = number(text).filter(|a| *a > 0.0 && *a < 180.0) else {
+                        return fail(at, Fault::Value("point"));
+                    };
+                    match drawn.circle() {
+                        Some((centre, dia)) if side == ToolSide::Inside => Some(Pointed {
+                            angle,
+                            centre,
+                            radius: dia / 2.0,
+                        }),
+                        _ => return fail(at, Fault::Pointed),
+                    }
+                }
+            };
             body.done(false)?;
             let made = drawn
                 .outline()
                 .map_err(Into::into)
                 .and_then(|outline| Extrude::of(origin, u, v, outline, low, high, side));
             match made {
-                Ok(walls) => SurfaceKind::Extrude(walls),
+                Ok(walls) => (SurfaceKind::Extrude(walls), point),
                 Err(e) => return fail(line, Fault::Extrude(e)),
             }
         } else {
@@ -556,6 +575,7 @@ impl Reading {
                 name,
                 curve,
                 less,
+                point: None,
                 kind: SurfaceKind::Region(region),
             });
             return Ok(());
@@ -564,14 +584,16 @@ impl Reading {
             name,
             curve,
             less: Vec::new(),
+            point,
             kind,
         });
         Ok(())
     }
 
     fn run(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
-        const WAY: &str = "run Face(...), run Pocket(...) or run Side(...)";
+        const WAY: &str = "run Face(...), run Pocket(...), run Side(...) or run Drill(...)";
         let kind = match words(s, WAY)? {
+            ["Drill"] => return self.drill(s, WAY),
             ["Face"] => "Face",
             ["Pocket"] => "Pocket",
             ["Side"] => "Side",
@@ -692,6 +714,82 @@ impl Reading {
             tool,
             cut,
             how,
+            spindle,
+            coolant,
+        });
+        Ok(())
+    }
+}
+
+impl Reading {
+    /// A run that drills holes: the circles it names, in their order.
+    fn drill(&mut self, s: &mut Statement, way: &'static str) -> Result<(), ProjectError> {
+        let line = s.line;
+        let per = self.per();
+        let mut body = bracket(s, way)?;
+        let setup = named(&mut body, line, "setup", "setup", &self.setups, |t| &t.name)?;
+        let tool_at = body.need(line, "tool")?.0;
+        let tool = named(&mut body, line, "tool", "tool", &self.tools, |t| &t.name)?;
+        let with = &self.tools[tool];
+        if with.tool.kind != Kind::Drill {
+            let (tool, kind) = (with.name.clone(), with.tool.kind.name());
+            return fail(tool_at, Fault::NotDrill { tool, kind });
+        }
+        let (at, names) = body.need(line, "holes")?;
+        if names.is_empty() {
+            return fail(at, Fault::Value("holes"));
+        }
+        let mut holes: Vec<usize> = Vec::new();
+        for wanted in names.split_whitespace() {
+            let Some(found) = self.curves.iter().position(|c| c.name == wanted) else {
+                let (what, name) = ("curve", wanted.to_string());
+                return fail(at, Fault::NoSuch { what, name });
+            };
+            if holes.contains(&found) {
+                return fail(at, Fault::Twice(wanted.to_string()));
+            }
+            if self.curves[found].circle().is_none() {
+                return fail(at, Fault::NotCircle(wanted.to_string()));
+            }
+            holes.push(found);
+        }
+        let depth = body.need_number(line, "depth")? * per;
+        let peck = match body.number("peck")? {
+            Some(takes) => Some(Peck {
+                takes: takes * per,
+                back: body.need_number(line, "back")? * per,
+            }),
+            None => match body.take("back") {
+                Some((at, _)) => {
+                    let (field, beside) = ("back", "peck");
+                    return fail(at, Fault::Without { field, beside });
+                }
+                None => None,
+            },
+        };
+        let feed = body.need_number(line, "feed")? * per;
+        let lift = body.need_number(line, "lift")? * per;
+        let spindle = body.need_number(line, "spindle")?;
+        let coolant = match body.need(line, "coolant")? {
+            (_, "on") => true,
+            (_, "off") => false,
+            (at, _) => return fail(at, Fault::Value("coolant")),
+        };
+        body.done(false)?;
+        self.runs.push(Run {
+            line,
+            setup,
+            tool,
+            cut: Cut::Drill { holes, depth, peck },
+            how: Pass {
+                feed,
+                // A drill has no feed coming down but its feed, and
+                // takes no levels.
+                plunge: 0.0,
+                lift,
+                stepdown: 0.0,
+                leave: None,
+            },
             spindle,
             coolant,
         });

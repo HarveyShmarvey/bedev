@@ -4,7 +4,7 @@ use crate::{Cut, Project, Run};
 
 /// Whether a run of one project and a run of another plan the same path
 /// through the same stock: the same setup, tool and choices, and a cut of
-/// the same kind into a surface that is the same.
+/// the same kind into a surface, or holes, that are the same.
 fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
     if a.setup != b.setup
         || old.setups[a.setup] != new.setups[b.setup]
@@ -12,13 +12,27 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
         || a.how != b.how
         || a.spindle != b.spindle
         || a.coolant != b.coolant
-        || old.surfaces[a.cut.surface()] != new.surfaces[b.cut.surface()]
     {
         return false;
     }
+    match (a.cut.surface(), b.cut.surface()) {
+        (Some(was), Some(is)) if old.surfaces[was] == new.surfaces[is] => {}
+        (None, None) => {}
+        _ => return false,
+    }
+    // A hole is its curve and the frame the curve is drawn in.
+    let hole = |of: &Project, at: usize| {
+        let curve = &of.curves[at];
+        let frame = &of.frames[curve.frame];
+        (
+            curve.corners.clone(),
+            curve.edges.clone(),
+            (frame.origin, frame.normal, frame.u),
+        )
+    };
     // The surfaces are the same. What is left is the kind of cut and its
     // own choices, wherever each project keeps the surface.
-    match (a.cut, b.cut) {
+    match (&a.cut, &b.cut) {
         (Cut::Face { stepover: sa, .. }, Cut::Face { stepover: sb, .. }) => sa == sb,
         (
             Cut::Pocket {
@@ -50,6 +64,26 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                 ..
             },
         ) => da == db && ca == cb && la == lb,
+        (
+            Cut::Drill {
+                holes: ha,
+                depth: da,
+                peck: pa,
+            },
+            Cut::Drill {
+                holes: hb,
+                depth: db,
+                peck: pb,
+            },
+        ) => {
+            da == db
+                && pa == pb
+                && ha.len() == hb.len()
+                && ha
+                    .iter()
+                    .zip(hb)
+                    .all(|(&x, &y)| hole(old, x) == hole(new, y))
+        }
         _ => false,
     }
 }

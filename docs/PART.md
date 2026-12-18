@@ -61,23 +61,26 @@ that, in one level.
 | `machine "file"` | The machine's data file, looked for beside the project's. `docs/MACHINE.md` says what one holds. A project with none still reads, and no program is written for it. |
 | `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
 | `stock Cylinder(dia=, h=, base=x y z, axis=x y z)` | The blank, round: a cylinder `dia` across that stands on the centre of its base and runs `h` along `axis`, a direction of any length. In place of the box. |
-| `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. |
+| `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. |
 | `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
 | `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
-| `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. |
+| `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
 | `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
 | `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. |
+| `run Drill(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that drills round holes, each down its own axis. `holes` names one or more `Circle` curves, with spaces between them. It may have `peck=` as well, and with it `back=`. |
 
 `lift` is how far above the stock's top the tool travels between cuts,
 along its own axis. `direction` is `climb` or `conventional`. `coolant` is
 `on` or `off`.
 
 A `Face` or a `Pocket` run is pointed at a `Region` and a `Side` run at an
-`Extrude`. A run pointed at the other kind is refused.
+`Extrude`. A run pointed at the other kind is refused. A `Drill` run is
+pointed at curves, each a `Circle`, and has no `plunge`, `stepdown` or
+`leave`.
 
 `stepdown` is the most a run takes along the tool's axis in one level.
 What stands where the tool goes, over a region or above the
@@ -270,6 +273,91 @@ between square to the two moves that meet there. A lead the tool cannot
 come in from without cutting the walls is refused. With no `lead` the tool
 comes down onto the pass's start.
 
+## Holes
+
+```
+tool T3 Drill(dia=3.4, point=118, flute_len=39)
+tool T4 Drill(dia=6.0, point=118, flute_len=28)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve H1 Circle(frame=Deck, centre=8 8, dia=3.4)
+curve H2 Circle(frame=Deck, centre=72 8, dia=3.4)
+curve Middle Circle(frame=Deck, centre=40 30, dia=6)
+
+surface Through1 Extrude(loop=H1, low=-12, high=0, side=inside)
+surface Through2 Extrude(loop=H2, low=-12, high=0, side=inside)
+surface Blind Extrude(loop=Middle, low=-8, high=0, side=inside, point=118)
+
+run Drill(setup=Top, tool=T3, holes=H1 H2, depth=13, peck=3.4, back=0.5,
+          feed=120, lift=5, spindle=4000, coolant=on)
+run Drill(setup=Top, tool=T4, holes=Middle, depth=8, feed=150, lift=5,
+          spindle=2500, coolant=on)
+```
+
+Two holes drilled through a plate 12 thick, in pecks, and one drilled 8
+deep that does not go through.
+
+A hole is a `Circle`. Its mouth is the circle, on its frame's plane, and
+its axis is the frame's normal through the circle's centre. The drill
+stands along that normal and goes in against it, so a hole drawn on a
+frame that leans is drilled leaning, by a machine that can hold the drill
+so. The holes of one run are drilled in the order they are named. They
+may be drawn in more than one frame, and the normals of those frames are
+one direction.
+
+`depth` is how far below the mouth the hole is drilled at its full
+diameter, along its axis. The drill's point goes deeper by its own
+length. There is one way to say a hole that goes through: a depth that
+takes the full diameter out of the far side, so that the point is clear
+of it. The plate above is 12 thick and its corner holes are 13 deep.
+
+The tool is a `Drill` that states its `point`, the angle between its two
+lips in degrees, and its `flute_len`. The point is a cone of that angle,
+`dia / 2 / tan(point / 2)` long, and with it the stock loses what a drill
+takes: the round of the hole and the cone under it. A hole is as wide as
+its drill, so the drill's `dia` and the circle's are the same to within
+0.001 mm, whatever unit the file is written in, and a run whose are not
+is refused with both names and both diameters. A hole wider than any
+drill is opened by a `Pocket` or a `Side` run. A hole is refused when
+what stands in it is deeper than the drill's flutes are long, since the
+flutes are what brings the chips out, and when nothing stands in it.
+
+Without `peck` the drill feeds from where it travels to its depth in one
+go, and comes out. With `peck` it takes what stands in the hole in bites,
+evenly deep, as few as leaves none deeper than the peck. After each bite
+it comes right out, to where it travels, and goes back down to `back`
+above where it left off, neither at a feed, and feeds again. Where that
+is no lower than where it travels, it feeds on from where it travels.
+`back` goes with `peck` and is refused without it.
+
+`feed` is the feed going down. `lift` is how far above the stock's top
+the drill travels between holes and comes out to between bites: the top
+over the holes and over the straight way from each to the next, or the
+highest mouth where that is higher. Where stock stands over a mouth the
+drill starts its bites from the stock's top.
+
+The program has a straight move for each of these. No machine is given a
+drilling cycle of its own.
+
+### What the finished part has of a hole
+
+A run does not make a hole part of the finished part. A surface does:
+the walls of the hole, an `Extrude` of its circle with `side=inside`.
+
+A hole that goes through is its walls and nothing else, from the mouth
+to the far side: `low` at the far side or beyond it, `high` at the
+mouth. The drill's point comes out into air, where the part keeps
+nothing.
+
+A hole that does not go through ends in the cone the drill's point
+leaves, and its walls say so with `point=`, the cone's angle in degrees:
+`low` is where the full diameter ends, `depth` below the mouth, and the
+cone goes on below `low` to its tip on the hole's axis. `point` is given
+only on walls whose loop is a `Circle` and whose `side` is `inside`. On
+walls with no `point` the part keeps everything below `low`, so the
+drill's point there is found as a gouge, as deep as the point is long.
+So is any hole drilled where no walls say one.
+
 ## Inches
 
 ```
@@ -282,8 +370,9 @@ tool T5 Endmill(dia=0.25)
 With `units inch` every length written in the file is inches: the stock,
 the tools, where a setup sits, a frame's origin, a curve's corners, a
 surface's heights, and a run's `stepover`, `stepdown`, `leave`, `chord`,
-`lead`, `helix` and `lift`. `feed` and `plunge` are inches a minute.
-Directions, `ramp` and `spindle` are what they are in any unit.
+`lead`, `helix`, `lift`, `depth`, `peck` and `back`. `feed` and `plunge`
+are inches a minute. Directions, `ramp`, `point` and `spindle` are what
+they are in any unit.
 
 Each of them is turned into millimetres once, where the file is read, by
 25.4 exactly. Paths, the stock and every check are in millimetres
@@ -380,7 +469,8 @@ The finished part is the blank less everything on the tool's side of each
 surface. Paths are checked against it. The tool's side of a region is all
 that is over it, and nothing over an island of it is. The tool's side of
 walls is all that is inside their loop, or all that is outside it, between
-their two heights.
+their two heights, and under walls that state a `point` the cone below
+their low end.
 
 ## Not read yet
 

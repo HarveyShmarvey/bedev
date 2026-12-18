@@ -30,6 +30,9 @@ fn spare(placed: &Placed) -> Option<(&'static str, &'static str)> {
     let lacks = |name: &str| placed.fields.iter().all(|f| f.name != name);
     match placed.line {
         Line::Tool if lacks("flute_count") => Some(("flute_count", "2")),
+        // A run that drills leaves no stock, and has no field that may
+        // stand alone.
+        Line::Run if placed.kind.as_ref().is_some_and(|k| k.text == "Drill") => None,
         Line::Run if lacks("leave") => Some(("leave", "0.25")),
         _ => None,
     }

@@ -386,7 +386,8 @@ pub fn lit(project: &Project, items: &[Item]) -> Vec<Option<usize>> {
             Line::Run => of(project
                 .runs
                 .get(placed.index)
-                .and_then(|run| project.statement(Line::Surface, run.cut.surface()))),
+                .and_then(|run| run.cut.surface())
+                .and_then(|surface| project.statement(Line::Surface, surface))),
             _ => None,
         })
         .collect()

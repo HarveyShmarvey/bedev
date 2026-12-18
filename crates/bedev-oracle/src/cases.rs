@@ -53,6 +53,16 @@
 //! takes a path that stands along no axis of its frame through the same
 //! stages, on a machine with a table that turns.
 //!
+//! `cbore` holds the two holes its old project drills and not the seats an
+//! end mill then sinks on them. The old program takes the drill's tip to
+//! the holes' depth. The case takes the drill's full diameter there, so
+//! its tip ends the length of the point deeper.
+//!
+//! `drilled_plate` is no project of the previous engine's either: a plate
+//! with a hole drilled through each corner in pecks and one in its middle
+//! that does not go through. `tilted_drill` is `tilted_face` with a hole
+//! drilled square to the bevel, the drill leaning as the end mill does.
+//!
 //! Another, `profile_boss_arcs`, is the pass of `profile_boss` written for
 //! a machine that takes arcs. Its path is that case's, and its program has
 //! an arc where the other has the chords round a corner.
@@ -169,7 +179,12 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 2] = ["profile_boss_arcs", "tilted_face"];
+pub const OWN: [&str; 4] = [
+    "drilled_plate",
+    "profile_boss_arcs",
+    "tilted_drill",
+    "tilted_face",
+];
 
 /// The cases that are a project's case cut another way, each with the
 /// project whose old program it is compared with.
@@ -218,6 +233,7 @@ pub fn held(name: &str) -> Option<&'static [Held]> {
 /// project there is no case for.
 pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
     let (text, machine) = match name {
+        "cbore" => (include_str!("../cases/cbore.part"), machine()),
         "chamfer_profile" => (include_str!("../cases/chamfer_profile.part"), machine()),
         "cylinder_bore" => (include_str!("../cases/cylinder_bore.part"), machine()),
         "cylinder_boss" => (include_str!("../cases/cylinder_boss.part"), machine()),
@@ -226,6 +242,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             arc_machine(),
         ),
         "disc_step" => (include_str!("../cases/disc_step.part"), machine()),
+        "drilled_plate" => (include_str!("../cases/drilled_plate.part"), machine()),
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
         "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
@@ -267,6 +284,10 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         ),
         "side_slot_setups" => (include_str!("../cases/side_slot_setups.part"), machine()),
         "step" => (include_str!("../cases/step.part"), machine()),
+        "tilted_drill" => (
+            include_str!("../cases/tilted_drill.part"),
+            tilting_machine(),
+        ),
         "tilted_face" => (include_str!("../cases/tilted_face.part"), tilting_machine()),
         _ => return None,
     };
@@ -280,7 +301,8 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 24] = [
+    const FROM_OLD: [&str; 25] = [
+        "cbore",
         "chamfer_profile",
         "cylinder_bore",
         "cylinder_boss",
@@ -413,6 +435,105 @@ mod tests {
             assert!((pose.tip - s.pose.tip).length() < 2e-3);
             assert!((pose.axis - s.pose.axis).length() < 1e-5);
         }
+    }
+
+    /// How far a point is from the axis of a hole, and how high above
+    /// its mouth.
+    fn in_hole(case: &Case, curve: usize, p: P3) -> (f64, f64) {
+        let drawn = &case.project.curves[curve];
+        let frame = &case.project.frames[drawn.frame];
+        let (centre, _) = drawn.circle().expect("a circle");
+        let d = p - frame.at(centre);
+        let up = d.dot(frame.normal);
+        ((d - frame.normal * up).length(), up)
+    }
+
+    #[test]
+    fn the_plate_is_drilled_through_at_its_corners_and_part_way_in_its_middle() {
+        let case = case("drilled_plate").expect("a case").expect("plans");
+        let found = case.findings(0.01).expect("checked");
+        assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
+        let (pecked, plain) = (&case.planned[0], &case.planned[1]);
+        // Each corner hole in its turn, the tip on its axis, down to the
+        // point's length past 13, no bite deeper than the peck.
+        let holes = case.project.runs[0].cut.holes().to_vec();
+        assert_eq!(holes.len(), 4);
+        let point = case.project.tools[0].tool.point_len().expect("a point");
+        let cuts: Vec<P3> = pecked
+            .path
+            .steps
+            .iter()
+            .filter(|s| s.motion != Motion::Reposition)
+            .map(|s| s.pose.tip)
+            .collect();
+        assert_eq!(cuts.len() % 4, 0);
+        for (hole, bites) in holes.iter().zip(cuts.chunks(cuts.len() / 4)) {
+            let mut reached = 0.0;
+            for &tip in bites {
+                let (off, up) = in_hole(&case, *hole, tip);
+                assert!(off < 1e-9);
+                assert!(-up > reached && -up - reached <= 3.4 + 1e-9);
+                reached = -up;
+            }
+            assert!((reached - 13.0 - point).abs() < 1e-9);
+        }
+        // Every hole is open from the plate's top out of its far side,
+        // and the plate stands beside it.
+        for &hole in &holes {
+            let frame = &case.project.frames[case.project.curves[hole].frame];
+            let (centre, _) = case.project.curves[hole].circle().expect("a circle");
+            for down in [0.3, 6.0, 11.7] {
+                let at = |off: f64| frame.at([centre[0] + off, centre[1]]) + frame.normal * -down;
+                assert!(pecked.after.distance_at(at(0.0)) > 0.0);
+                assert!(pecked.after.distance_at(at(1.5)) > 0.0);
+                assert!(pecked.after.distance_at(at(2.0)) < 0.0);
+            }
+        }
+        // The middle hole ends in the plate, under the cone its walls
+        // say.
+        let tip = plain.path.steps[1].pose.tip;
+        let (off, up) = in_hole(&case, case.project.runs[1].cut.holes()[0], tip);
+        let point = case.project.tools[1].tool.point_len().expect("a point");
+        assert!(off < 1e-9 && (up + 8.0 + point).abs() < 1e-9);
+        assert!(plain.after.distance_at(tip + V3::Z * -0.3) < 0.0);
+        // Nothing is left standing in any hole.
+        let last = &case.planned[1].after;
+        let part = |p: P3| case.project.finished(p);
+        let left = bedev_verify::leftover(&part, last, 0.05, 1).expect("measured");
+        assert!(left.deepest.is_none(), "{:?}", left.deepest);
+        let text = case.program().expect("written");
+        let sections = bedev_machine::read(&case.machine, &text).expect("read");
+        assert_eq!(sections.len(), 2);
+    }
+
+    #[test]
+    fn a_hole_square_to_the_bevel_is_drilled_with_the_table_turned() {
+        let case = case("tilted_drill").expect("a case").expect("plans");
+        let found = case.findings(0.01).expect("checked");
+        assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
+        let path = &case.planned[1].path;
+        let lean = V3::new(0.0, -0.5, 3.0_f64.sqrt() / 2.0);
+        assert!(path
+            .steps
+            .iter()
+            .all(|s| (s.pose.axis - lean).length() < 1e-9));
+        let hole = case.project.runs[1].cut.holes()[0];
+        let point = case.project.tools[1].tool.point_len().expect("a point");
+        let mut deepest = 0.0_f64;
+        for s in &path.steps {
+            let (off, up) = in_hole(&case, hole, s.pose.tip);
+            assert!(off < 1e-9);
+            // The drill comes out to a lift above the bevel the face
+            // left, and no higher.
+            assert!(up <= 5.0 + 1e-6, "{up}");
+            deepest = deepest.max(-up);
+        }
+        assert!((deepest - 6.0 - point).abs() < 1e-9);
+        let text = case.program().expect("written");
+        let drilled = text.split("M06 T2").nth(1).expect("the drill's part");
+        let moves: Vec<&str> = drilled.lines().filter(|l| l.starts_with("G0")).collect();
+        assert_eq!(moves[0], "G00 A-30.000");
+        assert!(moves[2..].iter().all(|l| l.contains(" A-30.000")), "{text}");
     }
 
     #[test]

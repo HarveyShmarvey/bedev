@@ -28,8 +28,11 @@ use std::ops::Range;
 use bedev_machine::{emit_lines_in, EmitError, Machine, MachineError};
 
 pub use bedev_machine::{Lines, Unit};
-use bedev_math::{P3, V3};
-use bedev_ops::{face, pocket_entered, side_led, Cutting, Direction, Entry, OpsError, Pass};
+use bedev_math::{Portable as _, P3, V3};
+use bedev_ops::{
+    drill, face, pocket_entered, side_led, Cutting, Direction, Drilling, Entry, Hole, OpsError,
+    Pass, Peck, DRILL_WITHIN,
+};
 use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 pub use bedev_surface::Edge;
@@ -178,6 +181,17 @@ impl Curve {
         Outline::new(self.corners.clone(), self.edges.clone())
     }
 
+    /// The centre and the diameter of the curve, if it is one circle.
+    pub fn circle(&self) -> Option<([f64; 2], f64)> {
+        match (&self.corners[..], &self.edges[..]) {
+            ([corner], [Edge::Arc { centre, .. }]) => {
+                let radius = (corner[0] - centre[0]).phypot(corner[1] - centre[1]);
+                Some((*centre, 2.0 * radius))
+            }
+            _ => None,
+        }
+    }
+
     /// The curve as corners joined by straight lines: its own corners,
     /// and along each arc as many points of it as keep every line within
     /// `within` of the arc, in millimetres. For showing the curve;
@@ -201,7 +215,30 @@ pub struct Surface {
     /// Which of the project's curves are left out of it as islands, in
     /// the order they are named. None for walls.
     pub less: Vec<usize>,
+    /// The cone a drill's point leaves under round walls with the tool
+    /// inside them, where the surface says one. None for a region.
+    pub point: Option<Pointed>,
     pub kind: SurfaceKind,
+}
+
+/// The cone under the low end of round walls: what a drill's point
+/// leaves at the bottom of a hole that does not go through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pointed {
+    /// The cone's included angle, in degrees.
+    pub angle: f64,
+    /// The centre of the walls' circle, measured along their frame's two
+    /// directions.
+    pub centre: [f64; 2],
+    /// The circle's radius, in millimetres.
+    pub radius: f64,
+}
+
+impl Pointed {
+    /// How far the cone's tip is below the walls' low end.
+    pub fn length(&self) -> f64 {
+        self.radius / (self.angle / 2.0).to_radians().ptan()
+    }
 }
 
 /// What a surface is made of its loop.
@@ -255,13 +292,30 @@ impl Surface {
     pub fn distance_tool_side(&self, p: P3) -> f64 {
         match &self.kind {
             SurfaceKind::Region(region) => region.distance_above(p),
-            SurfaceKind::Extrude(walls) => walls.distance_tool_side(p),
+            SurfaceKind::Extrude(walls) => match &self.point {
+                None => walls.distance_tool_side(p),
+                Some(point) => {
+                    // The hole and its cone in the plane of how far a
+                    // point is from the hole's axis and how high it is:
+                    // the wall, the high end, and the cone's flank from
+                    // the low end's rim to its tip. What the three hold
+                    // has no hollow, so the greatest of them is the
+                    // distance inside it and never more than the
+                    // distance outside.
+                    let (uv, height) = walls.locate(p);
+                    let off = (uv[0] - point.centre[0]).phypot(uv[1] - point.centre[1]);
+                    let (wall, length) = (off - point.radius, point.length());
+                    let flank = (wall * length + (walls.low() - height) * point.radius)
+                        / length.phypot(point.radius);
+                    flank.max(wall).max(height - walls.high())
+                }
+            },
         }
     }
 }
 
 /// What a run cuts, and how its path is planned.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Cut {
     /// A region cut down to, its edges open.
     Face {
@@ -304,6 +358,17 @@ pub enum Cut {
         /// With none it comes straight down onto the start.
         lead: Option<f64>,
     },
+    /// Round holes drilled down their axes, in the order they are named.
+    Drill {
+        /// Which of the project's curves, each a circle.
+        holes: Vec<usize>,
+        /// How far below its mouth each hole's full diameter goes, in
+        /// millimetres.
+        depth: f64,
+        /// How the drill comes out between bites. With none it feeds to
+        /// depth in one go.
+        peck: Option<Peck>,
+    },
 }
 
 impl Cut {
@@ -313,29 +378,42 @@ impl Cut {
             Cut::Face { .. } => "Face",
             Cut::Pocket { .. } => "Pocket",
             Cut::Side { .. } => "Side",
+            Cut::Drill { .. } => "Drill",
         }
     }
 
-    /// Which of the project's surfaces the run cuts.
-    pub fn surface(&self) -> usize {
+    /// Which of the project's surfaces the run cuts. None for a run that
+    /// is pointed at curves.
+    pub fn surface(&self) -> Option<usize> {
         match *self {
-            Cut::Face { on, .. } => on,
-            Cut::Pocket { floor, .. } => floor,
-            Cut::Side { walls, .. } => walls,
+            Cut::Face { on, .. } => Some(on),
+            Cut::Pocket { floor, .. } => Some(floor),
+            Cut::Side { walls, .. } => Some(walls),
+            Cut::Drill { .. } => None,
         }
     }
 
-    /// The kind word of the surfaces a run that cuts this way is pointed
-    /// at.
+    /// Which of the project's curves the run drills, in the order it
+    /// drills them. None for a run that is pointed at a surface.
+    pub fn holes(&self) -> &[usize] {
+        match self {
+            Cut::Drill { holes, .. } => holes,
+            _ => &[],
+        }
+    }
+
+    /// The kind word of what a run that cuts this way is pointed at: a
+    /// surface's, or a curve's.
     pub fn cuts(&self) -> &'static str {
         match self {
             Cut::Face { .. } | Cut::Pocket { .. } => "Region",
             Cut::Side { .. } => "Extrude",
+            Cut::Drill { .. } => "Circle",
         }
     }
 }
 
-/// A run pointed at a surface of a kind it does not cut.
+/// A run pointed at a surface, or a curve, of a kind it does not cut.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WrongKind {
     /// The run's kind word.
@@ -378,7 +456,9 @@ pub struct Run {
     pub tool: usize,
     pub cut: Cut,
     /// The feeds, the lift, the stepdown and the stock to leave the path
-    /// is cut with.
+    /// is cut with. A `Drill` run has a feed and a lift and no more of
+    /// these: its plunge and its stepdown are nothing, and how deep it
+    /// goes at a time is its cut's.
     pub how: Pass,
     /// The spindle's speed, in turns a minute.
     pub spindle: f64,
@@ -581,6 +661,19 @@ pub enum Fault {
         field: &'static str,
         entry: &'static str,
     },
+    /// A `Drill` run names a tool that is no drill. Holds the tool's name
+    /// and its kind word.
+    NotDrill { tool: String, kind: &'static str },
+    /// A `Drill` run names a curve that is not a `Circle`.
+    NotCircle(String),
+    /// A field that has a use only beside another is given without it.
+    Without {
+        field: &'static str,
+        beside: &'static str,
+    },
+    /// `point` is given on walls that are not a `Circle`'s with the tool
+    /// inside them.
+    Pointed,
     /// The stock's numbers do not describe a blank.
     Stock(StockError),
     /// A machine's file reads, and what it says is not a machine a
@@ -676,6 +769,22 @@ impl fmt::Display for ProjectError {
                 f,
                 "`{field}` is given, and a tool that comes down by `{entry}` has none"
             ),
+            Fault::NotDrill { tool, kind } => write!(
+                f,
+                "a `Drill` run is cut with a `Drill`, and `{tool}` is `{kind}`"
+            ),
+            Fault::NotCircle(name) => write!(
+                f,
+                "a `Drill` run drills curves that are `Circle`, and `{name}` is not one"
+            ),
+            Fault::Without { field, beside } => write!(
+                f,
+                "`{field}` is given without `{beside}`, and has no use without it"
+            ),
+            Fault::Pointed => write!(
+                f,
+                "`point` is the cone a drill leaves under a hole: it goes with walls whose loop is a `Circle` and whose `side` is `inside`"
+            ),
             Fault::Stock(e) => write!(f, "{e}"),
             Fault::Machine(e) => write!(f, "{e}"),
         }
@@ -702,6 +811,20 @@ pub enum Why {
     Plan(OpsError),
     /// The run is pointed at a surface of a kind it does not cut.
     WrongKind(WrongKind),
+    /// A hole is not as wide as the drill it is to be drilled with. Holds
+    /// the curve's name and its diameter, the tool's name and its
+    /// diameter, and how far apart the two may be, all in millimetres.
+    Diameter {
+        hole: String,
+        dia: f64,
+        tool: String,
+        drill: f64,
+        within: f64,
+    },
+    /// A hole of a `Drill` run is drawn in a frame whose normal is not
+    /// the normal of the frame the run's first hole is drawn in. Holds
+    /// the hole's name and the first's.
+    Normals { hole: String, first: String },
 }
 
 impl fmt::Display for PlanError {
@@ -711,6 +834,20 @@ impl fmt::Display for PlanError {
             Why::Stock(e) => write!(f, "{e}"),
             Why::Plan(e) => write!(f, "{e}"),
             Why::WrongKind(e) => write!(f, "{e}"),
+            Why::Diameter {
+                hole,
+                dia,
+                tool,
+                drill,
+                within,
+            } => write!(
+                f,
+                "`{hole}` is {dia} mm across and `{tool}` is {drill} mm: a drill makes a hole of its own diameter, to within {within} mm"
+            ),
+            Why::Normals { hole, first } => write!(
+                f,
+                "`{hole}` is drawn in a frame whose normal is not that of `{first}`'s frame, and one run drills along one direction"
+            ),
         }
     }
 }
@@ -811,6 +948,19 @@ impl Project {
                 leave: run.how.leave,
             };
             let made = match run.cut {
+                Cut::Drill { depth, peck, .. } => drill(
+                    &self.holes(&run.cut).map_err(wrong)?,
+                    &named.tool,
+                    &stock,
+                    &Drilling {
+                        depth,
+                        peck,
+                        feed: run.how.feed,
+                        lift: run.how.lift,
+                    },
+                    setup,
+                    named.id,
+                ),
                 Cut::Face { stepover, .. } => face(
                     self.region(&run.cut).map_err(wrong)?,
                     &named.tool,
@@ -853,7 +1003,25 @@ impl Project {
                     named.id,
                 ),
             };
-            let path = made.map_err(|e| fail(run.line, Why::Plan(e)))?;
+            // A hole a drill refuses is named, and so is the drill.
+            let curve = |hole: usize| self.curves[run.cut.holes()[hole]].name.clone();
+            let path = made.map_err(|e| {
+                let why = match e {
+                    OpsError::Diameter { hole, dia, drill } => Why::Diameter {
+                        hole: curve(hole),
+                        dia,
+                        tool: named.name.clone(),
+                        drill,
+                        within: DRILL_WITHIN,
+                    },
+                    OpsError::Axes { hole } => Why::Normals {
+                        hole: curve(hole),
+                        first: curve(0),
+                    },
+                    e => Why::Plan(e),
+                };
+                fail(run.line, why)
+            })?;
             stock = stock
                 .cut(&Silhouette::of(&named.tool), &path)
                 .map_err(|e| fail(run.line, Why::Stock(e)))?;
@@ -865,16 +1033,66 @@ impl Project {
         Ok(planned)
     }
 
+    /// The surface a run is pointed at, or what is wrong with a run that
+    /// is pointed at none.
+    fn aimed(&self, cut: &Cut) -> Result<&Surface, WrongKind> {
+        cut.surface()
+            .map(|at| &self.surfaces[at])
+            .ok_or_else(|| WrongKind {
+                run: cut.word(),
+                cuts: cut.cuts(),
+                surface: self.cut_names(cut),
+                kind: cut.cuts(),
+            })
+    }
+
     /// The region a run cuts down to.
     fn region(&self, cut: &Cut) -> Result<&Region, WrongKind> {
-        let surface = &self.surfaces[cut.surface()];
+        let surface = self.aimed(cut)?;
         surface.region().ok_or_else(|| wrong_kind(cut, surface))
     }
 
     /// The walls a run cuts.
     fn walls(&self, cut: &Cut) -> Result<&Extrude, WrongKind> {
-        let surface = &self.surfaces[cut.surface()];
+        let surface = self.aimed(cut)?;
         surface.extrude().ok_or_else(|| wrong_kind(cut, surface))
+    }
+
+    /// The curves a run drills as holes: each circle's centre on its
+    /// frame's plane, the frame's normal and the circle's diameter.
+    fn holes(&self, cut: &Cut) -> Result<Vec<Hole>, WrongKind> {
+        let hole = |&at: &usize| {
+            let curve = &self.curves[at];
+            let frame = &self.frames[curve.frame];
+            let (centre, dia) = curve.circle().ok_or_else(|| WrongKind {
+                run: cut.word(),
+                cuts: cut.cuts(),
+                surface: curve.name.clone(),
+                kind: "Loop",
+            })?;
+            Ok(Hole {
+                mouth: frame.at(centre),
+                axis: frame.normal,
+                dia,
+            })
+        };
+        cut.holes().iter().map(hole).collect()
+    }
+
+    /// The names of what a run is pointed at, with spaces between them:
+    /// its surface's, or its holes' in the order it drills them.
+    pub fn cut_names(&self, cut: &Cut) -> String {
+        match cut.surface() {
+            Some(at) => self.surfaces[at].name.clone(),
+            None => {
+                let names: Vec<&str> = cut
+                    .holes()
+                    .iter()
+                    .map(|&at| self.curves[at].name.as_str())
+                    .collect();
+                names.join(" ")
+            }
+        }
     }
 
     /// What checking each run's path finds, one list for each run:

@@ -1,0 +1,35 @@
+# drilled_plate: a plate 80 by 60 and 12 thick with a hole 3.4 across
+# through each corner and a hole 6 across and 8 deep in its middle, that
+# does not go through.
+#
+# The corner holes are drilled 13 deep, in pecks, so that the drill's full
+# diameter is 1 past the far side and its point is clear. The walls of
+# each run from the plate's top to its far side. The middle hole is
+# drilled in one go, and its walls say the cone the drill's point leaves
+# under them.
+units mm
+machine "mill.machine"
+
+stock Box(w=80, l=60, h=12, x=0, y=0, z=0)
+tool T3 Drill(dia=3.4, point=118, flute_len=39)
+tool T4 Drill(dia=6.0, point=118, flute_len=28)
+
+setup Top(offset=G54, sits=100 170 -220)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve H1 Circle(frame=Deck, centre=8 8, dia=3.4)
+curve H2 Circle(frame=Deck, centre=72 8, dia=3.4)
+curve H3 Circle(frame=Deck, centre=72 52, dia=3.4)
+curve H4 Circle(frame=Deck, centre=8 52, dia=3.4)
+curve Middle Circle(frame=Deck, centre=40 30, dia=6)
+
+surface Through1 Extrude(loop=H1, low=-12, high=0, side=inside)
+surface Through2 Extrude(loop=H2, low=-12, high=0, side=inside)
+surface Through3 Extrude(loop=H3, low=-12, high=0, side=inside)
+surface Through4 Extrude(loop=H4, low=-12, high=0, side=inside)
+surface Blind Extrude(loop=Middle, low=-8, high=0, side=inside, point=118)
+
+run Drill(setup=Top, tool=T3, holes=H1 H2 H3 H4, depth=13, peck=3.4,
+          back=0.5, feed=120, lift=5, spindle=4000, coolant=on)
+run Drill(setup=Top, tool=T4, holes=Middle, depth=8, feed=150, lift=5,
+          spindle=2500, coolant=on)

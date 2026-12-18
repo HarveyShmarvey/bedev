@@ -117,6 +117,14 @@ pub enum Silhouette {
     /// A ball-ended rod: below the ball's equator it is narrower than its
     /// radius. `body` as on `Flat`.
     Ball { r: f64, body: Option<BodyLadder> },
+    /// A drill: a rod whose end is a cone, `point_len` long from the tip
+    /// on the axis to where the rod's full radius begins. `body` as on
+    /// `Flat`.
+    Pointed {
+        r: f64,
+        point_len: f64,
+        body: Option<BodyLadder>,
+    },
     /// A drawn outline: points sorted by height with straight segments
     /// between them. `pts` is the part that cuts; above its top point the
     /// tool goes on at `shank_r`.
@@ -198,10 +206,10 @@ impl Silhouette {
             })
         });
         let body = (shank.is_some() || holder.is_some()).then_some(BodyLadder { shank, holder });
-        if tool.kind == Kind::Ballmill {
-            Silhouette::Ball { r, body }
-        } else {
-            Silhouette::Flat { r, body }
+        match (tool.kind, tool.point_len()) {
+            (Kind::Ballmill, _) => Silhouette::Ball { r, body },
+            (Kind::Drill, Some(point_len)) => Silhouette::Pointed { r, point_len, body },
+            _ => Silhouette::Flat { r, body },
         }
     }
 
@@ -211,6 +219,13 @@ impl Silhouette {
         match self {
             Silhouette::Flat { body, .. } | Silhouette::Ball { body, .. } => {
                 body.as_ref().map(|b| b.rung_heights()).unwrap_or_default()
+            }
+            Silhouette::Pointed {
+                point_len, body, ..
+            } => {
+                let mut hs = vec![*point_len];
+                hs.extend(body.iter().flat_map(|b| b.rung_heights()));
+                hs
             }
             Silhouette::Profile { pts, .. } => pts.iter().map(|p| p.h).collect(),
             Silhouette::Rounder { pts, cut_top, .. } | Silhouette::Chamfer { pts, cut_top, .. } => {
@@ -222,10 +237,10 @@ impl Silhouette {
     }
 
     /// The outline's points and the shank radius above them. `None` for the
-    /// two rods, which have a closed form instead.
+    /// rods, which have a closed form instead.
     pub fn body_pts(&self) -> Option<(&[Pt], f64)> {
         match self {
-            Silhouette::Flat { .. } | Silhouette::Ball { .. } => None,
+            Silhouette::Flat { .. } | Silhouette::Ball { .. } | Silhouette::Pointed { .. } => None,
             Silhouette::Profile { pts, shank_r }
             | Silhouette::Rounder { pts, shank_r, .. }
             | Silhouette::Chamfer { pts, shank_r, .. } => Some((pts, *shank_r)),
@@ -247,6 +262,15 @@ impl Silhouette {
                     *r
                 }
             }),
+            Silhouette::Pointed { r, point_len, body } => {
+                body.as_ref().and_then(|b| b.radius_at(h)).unwrap_or({
+                    if h < *point_len {
+                        r * h.max(0.0) / point_len
+                    } else {
+                        *r
+                    }
+                })
+            }
             Silhouette::Profile { pts, shank_r }
             | Silhouette::Rounder { pts, shank_r, .. }
             | Silhouette::Chamfer { pts, shank_r, .. } => outline_radius_at(pts, *shank_r, h),
@@ -256,9 +280,9 @@ impl Silhouette {
     /// The widest the tool gets.
     pub fn max_radius(&self) -> f64 {
         match self {
-            Silhouette::Flat { r, body } | Silhouette::Ball { r, body } => {
-                body.map_or(*r, |b| r.max(b.max_radius()))
-            }
+            Silhouette::Flat { r, body }
+            | Silhouette::Ball { r, body }
+            | Silhouette::Pointed { r, body, .. } => body.map_or(*r, |b| r.max(b.max_radius())),
             Silhouette::Profile { pts, shank_r }
             | Silhouette::Rounder { pts, shank_r, .. }
             | Silhouette::Chamfer { pts, shank_r, .. } => {
@@ -267,11 +291,14 @@ impl Silhouette {
         }
     }
 
-    /// Whether this is one of the two rods, which have a closed form, and
-    /// not an outline of points. A rod may still stop cutting at a declared
+    /// Whether this is a rod, flat, ball or pointed, which has a closed
+    /// form, and not an outline of points. A rod may still stop cutting at a declared
     /// height: `cutting_top` says so.
     pub fn is_rod(&self) -> bool {
-        matches!(self, Silhouette::Flat { .. } | Silhouette::Ball { .. })
+        matches!(
+            self,
+            Silhouette::Flat { .. } | Silhouette::Ball { .. } | Silhouette::Pointed { .. }
+        )
     }
 
     /// The height up to which the tool cuts. `None` for a rod with no
@@ -281,7 +308,9 @@ impl Silhouette {
     /// the tool removes nothing.
     pub fn cutting_top(&self) -> Option<f64> {
         match self {
-            Silhouette::Flat { body, .. } | Silhouette::Ball { body, .. } => {
+            Silhouette::Flat { body, .. }
+            | Silhouette::Ball { body, .. }
+            | Silhouette::Pointed { body, .. } => {
                 body.as_ref().and_then(|b| b.shank.map(|s| s.flute_top))
             }
             Silhouette::Profile { pts, .. } => Some(pts[pts.len() - 1].h),
@@ -489,6 +518,7 @@ mod tests {
             drawn_disc(),
             rounder(),
             chamfer_mill(),
+            drill(),
         ]
     }
 
@@ -517,6 +547,50 @@ mod tests {
         assert_eq!(sil.radius_at(3.0), 3.0);
         assert_eq!(sil.radius_at(30.0), 3.0);
         assert_eq!(sil.narrowing(), None);
+    }
+
+    /// A 6mm drill with a 90° point, so the point is 3 long, flutes to 30
+    /// and a holder from 40.
+    fn drill() -> Tool {
+        Tool {
+            point: Some(90.0),
+            flute_len: Some(30.0),
+            stickout: Some(40.0),
+            holder_nose_dia: Some(20.0),
+            ..Tool::new(Kind::Drill, 6.0)
+        }
+    }
+
+    #[test]
+    fn a_drill_is_a_cone_to_its_full_diameter_and_a_rod_above() {
+        let tool = drill();
+        assert_eq!(tool.check(), Ok(()));
+        near(tool.point_len().unwrap(), 3.0);
+        let sil = Silhouette::of(&tool);
+        assert!(sil.is_rod());
+        assert_eq!(sil.radius_at(0.0), 0.0);
+        near(sil.radius_at(1.0), 1.0);
+        near(sil.radius_at(3.0), 3.0);
+        assert_eq!(sil.radius_at(29.0), 3.0);
+        assert_eq!(sil.radius_at(45.0), 10.0);
+        assert_eq!(sil.cutting_top(), Some(30.0));
+        let rungs = sil.rung_heights();
+        near(rungs[0], 3.0);
+        assert_eq!(rungs[1..], [30.0, 40.0]);
+        assert_eq!(sil.max_radius(), 10.0);
+        assert_eq!(sil.narrowing(), None);
+        // A 118° point on the same drill is 3 / tan 59° long.
+        let common = Tool {
+            point: Some(118.0),
+            ..drill()
+        };
+        near(common.point_len().unwrap(), 3.0 / 59f64.to_radians().tan());
+    }
+
+    #[test]
+    fn a_drill_that_states_no_point_is_a_flat_rod() {
+        let sil = Silhouette::of(&Tool::new(Kind::Drill, 6.0));
+        assert_eq!(sil, Silhouette::Flat { r: 3.0, body: None });
     }
 
     #[test]

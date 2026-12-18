@@ -1,4 +1,5 @@
 mod arcs;
+mod drilled;
 mod edits;
 mod islands;
 mod round;
@@ -476,6 +477,8 @@ fn texts() -> Vec<String> {
         units::INCH.to_string(),
         units::DRESSED.to_string(),
         arcs::rounded(LEANING),
+        drilled::DRILLED.to_string(),
+        drilled::leaning(),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
@@ -1025,15 +1028,15 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
             coolant: true,
         }
     );
-    let cut = project.runs[1].cut;
+    let cut = &project.runs[1].cut;
     assert_eq!(
         (cut.word(), cut.surface(), cut.cuts()),
-        ("Side", 1, "Extrude")
+        ("Side", Some(1), "Extrude")
     );
-    let cut = project.runs[0].cut;
+    let cut = &project.runs[0].cut;
     assert_eq!(
         (cut.word(), cut.surface(), cut.cuts()),
-        ("Pocket", 0, "Region")
+        ("Pocket", Some(0), "Region")
     );
     // The tool outside the walls, and the chords it goes round them on.
     let outside = Project::read(&standing(FLAT, "outside")).expect("read");
@@ -1173,7 +1176,7 @@ fn a_pass_round_walls_is_planned_checked_and_written_as_a_program_that_reads_bac
         // The pass stands along the frame's normal, with its tip at the
         // walls' low end, and takes material.
         let last = project.runs.len() - 1;
-        let surface = &project.surfaces[project.runs[last].cut.surface()];
+        let surface = &project.surfaces[project.runs[last].cut.surface().expect("a surface")];
         let walls = surface.extrude().expect("walls");
         let path = &planned[last].path;
         assert!(path.steps.iter().all(|s| s.pose.axis == walls.axis()));
@@ -1771,8 +1774,8 @@ fn a_stepdown_set_anew_changes_only_its_own_bytes_and_the_runs_from_that_one_on(
 fn how_a_pocket_is_entered_is_read_with_the_fields_that_entry_has_and_no_others() {
     let entered = |to: &str| {
         Project::read(&POCKET.replace("entry=plunge", to))
-            .map(|project| match project.runs[0].cut {
-                Cut::Pocket { entry, chord, .. } => (entry, chord),
+            .map(|project| match &project.runs[0].cut {
+                Cut::Pocket { entry, chord, .. } => (*entry, *chord),
                 other => panic!("{other:?}"),
             })
             .map_err(|e| (e.line, e.fault))
@@ -1915,8 +1918,8 @@ fn a_ramp_and_a_helix_are_planned_from_the_text_and_one_that_does_not_fit_is_ref
 fn a_lead_is_read_on_a_pass_and_nowhere_else_and_the_pass_is_led_in_and_out() {
     let text = standing(FLAT, "inside");
     let led = text.replace("stepdown=20,", "stepdown=20, lead=4,");
-    let lead = |text: &str| match Project::read(text).expect("read").runs[0].cut {
-        Cut::Side { lead, .. } => lead,
+    let lead = |text: &str| match &Project::read(text).expect("read").runs[0].cut {
+        Cut::Side { lead, .. } => *lead,
         other => panic!("{other:?}"),
     };
     assert_eq!(lead(&text), None);

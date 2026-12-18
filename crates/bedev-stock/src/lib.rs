@@ -647,7 +647,12 @@ impl Stock {
     ///
     /// It is found by coming down from beyond the blank by the distance
     /// to material at each stop, so it is never lower than the true top.
+    /// The distance is from the blank and every sweep wherever the stop
+    /// is, in the cube the field is kept in or out of it: a way down that
+    /// meets the blank's side from outside goes on through what a cut has
+    /// taken behind it.
     pub fn top_above(&self, p: P3, axis: V3) -> f64 {
+        let all: Vec<usize> = (0..self.stamps.len()).collect();
         let (lo, hi) = self.blank.bounds();
         let mut h = 0.0_f64;
         for corner in 0..8 {
@@ -658,7 +663,7 @@ impl Stock {
             if h <= 0.0 {
                 return 0.0;
             }
-            let d = self.distance_at(p + axis * h);
+            let d = self.raw_value(p + axis * h, &all);
             if d <= TOP_EPS {
                 return h;
             }
@@ -868,6 +873,23 @@ mod tests {
         let under = P3::new(8.0, 6.0, -6.0);
         assert!((cut.top_above(under, V3::Z) - 3.0).abs() < 1e-6);
         assert!((cut.top_above(P3::new(8.0, 10.0, -6.0), V3::Z) - 6.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_top_is_found_through_a_side_of_the_blank_that_a_cut_has_opened() {
+        // A tool that leans out over the block's side and stands in it:
+        // straight up its axis the way leaves the block through that
+        // side, below the block's top, where the tool has taken what
+        // stood behind the side.
+        let stock = Stock::new(block(), Some(0.5)).unwrap();
+        let axis = V3::new(0.0, -0.6, 0.8);
+        let stands = pose([8.0, 1.0, -4.0], axis);
+        let cut = stock.cut(&flat(2.0), &path(&[stands])).unwrap();
+        let under = stands.tip + axis * -3.0;
+        assert!((cut.top_above(under, axis) - 3.0).abs() < 1e-6);
+        // Before the cut the top there is the block's side.
+        let side = 3.0 + 1.0 / 0.6;
+        assert!((stock.top_above(under, axis) - side).abs() < 1e-6);
     }
 
     #[test]
