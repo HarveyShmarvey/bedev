@@ -399,7 +399,7 @@ mod tests {
                     axis: Axis::Horizontal,
                     ratio: 0.7,
                     a: Box::new(tabs(&[Kind::View], 0)),
-                    b: Box::new(tabs(&[Kind::Text, Kind::Program], 1)),
+                    b: Box::new(tabs(&[Kind::Text, Kind::Program, Kind::Report], 1)),
                 }),
             }),
         }
@@ -420,7 +420,7 @@ split side-by-side 0.3125
 tabs outline look* properties
 split stacked 0.7000
 tabs view*
-tabs text program*
+tabs text program* report
 "
         );
     }
@@ -472,7 +472,8 @@ tabs text program*
                     Kind::Text,
                     Kind::Properties,
                     Kind::Program,
-                    Kind::Look
+                    Kind::Look,
+                    Kind::Report
                 ],
                 0
             )

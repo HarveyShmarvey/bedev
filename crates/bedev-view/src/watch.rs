@@ -1,7 +1,8 @@
 //! Watching a project's file off the drawing thread: when the file changes,
 //! the project is read, planned and checked again, keeping the paths of the
 //! runs above the first change, and the window is woken with the new part
-//! or the fault.
+//! or the fault. What of checking costs most is measured after the part is
+//! handed over, and handed over when it is known.
 
 use std::fmt;
 use std::io::ErrorKind;
@@ -11,15 +12,18 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use bedev_project::{kept_runs, PlanError, Planned, Project, ProjectError};
+use bedev_project::{
+    kept_findings, kept_runs, Checks, PlanError, Planned, Project, ProjectError, RunReport,
+};
 use bedev_stock::{Stock, StockError};
-use bedev_verify::VerifyError;
+use bedev_verify::{Leftover, VerifyError};
 
 use crate::edit::Done;
 use crate::ladder::Made;
 use crate::lines::Numbered;
 use crate::outline::{self, Entry};
 use crate::part::{Part, Prior};
+use crate::report::Checked;
 use crate::ViewError;
 
 /// How often the watcher checks the file's modification time and size.
@@ -42,13 +46,43 @@ pub enum LoadError {
     Stock(StockError),
     /// A run of the project could not be planned.
     Plan(PlanError),
-    /// The project's paths could not be checked.
-    Check(VerifyError),
 }
 
 /// How deep a gouge or a reposition through material must be to be found,
 /// in millimetres.
 const TOLERANCE: f64 = 0.01;
+
+/// One thing checking says of a run: what asks for it, and whether a
+/// report has it.
+type Piece = (Checks, fn(&RunReport) -> bool);
+
+/// What checking says of a run, in the order it is measured for every
+/// run in turn: what the run did that it should not have, then where its
+/// tool above the flutes went into material, then how much of the tool
+/// was in the cut. What is left standing is measured after the first.
+const PIECES: [Piece; 3] = [
+    (
+        Checks {
+            findings: true,
+            ..Checks::NONE
+        },
+        |run| run.findings.is_some(),
+    ),
+    (
+        Checks {
+            body: true,
+            ..Checks::NONE
+        },
+        |run| run.body.is_some(),
+    ),
+    (
+        Checks {
+            engagement: true,
+            ..Checks::NONE
+        },
+        |run| run.engagement.is_some(),
+    ),
+];
 
 impl LoadError {
     pub(crate) fn into_view(self, path: PathBuf) -> ViewError {
@@ -57,7 +91,6 @@ impl LoadError {
             LoadError::Project(e) => ViewError::Project(path, e),
             LoadError::Stock(e) => ViewError::Stock(path, e),
             LoadError::Plan(e) => ViewError::Plan(path, e),
-            LoadError::Check(e) => ViewError::Check(path, e),
         }
     }
 }
@@ -69,7 +102,6 @@ impl fmt::Display for LoadError {
             LoadError::Project(e) => write!(f, "{e}"),
             LoadError::Stock(e) => write!(f, "{e}"),
             LoadError::Plan(e) => write!(f, "{e}"),
-            LoadError::Check(e) => write!(f, "{e}"),
         }
     }
 }
@@ -84,6 +116,8 @@ pub(crate) enum Update {
     /// The file could not be read or planned; the last picture stays.
     /// With it comes the file's text when that reads.
     Fault(Arc<LoadError>, Option<Arc<Unplanned>>),
+    /// More of what checking says of the part last handed over is known.
+    Checked(Arc<Checked>),
     /// A change the window asked for was tried on the file.
     Done(Arc<Done>),
     /// A rung of a ladder the window asked for was made, or could not be.
@@ -132,6 +166,12 @@ pub(crate) struct Loaded {
     blank: Stock,
     planned: Vec<Planned>,
     part: Arc<Part>,
+    /// What checking says of each run, as far as it is known.
+    reports: Vec<RunReport>,
+    /// What is left standing after the last run, once it is measured.
+    leftover: Option<Leftover>,
+    /// Why what checking says could not be measured further, if so.
+    failed: Option<VerifyError>,
 }
 
 impl Loaded {
@@ -139,24 +179,68 @@ impl Loaded {
         let project = Project::read(text).map_err(LoadError::Project)?;
         let blank = project.stock().map_err(LoadError::Stock)?;
         let planned = project.plan().map_err(LoadError::Plan)?;
-        let found = project
-            .check(&planned, TOLERANCE)
-            .map_err(LoadError::Check)?;
-        let part = Arc::new(Part::of(
-            name.clone(),
-            text,
-            &project,
-            &blank,
-            &planned,
-            &found,
-        ));
+        let part = Arc::new(Part::of(name.clone(), text, &project, &blank, &planned));
+        let reports = vec![RunReport::default(); planned.len()];
         Ok(Self {
             name,
             project,
             blank,
             planned,
             part,
+            reports,
+            leftover: None,
+            failed: None,
         })
+    }
+
+    /// What checking says of the part, as far as it is known.
+    pub(crate) fn checked(&self) -> Checked {
+        Checked {
+            of: self.part.clone(),
+            runs: self.reports.clone(),
+            leftover: self.leftover.clone(),
+            failed: self.failed.clone(),
+        }
+    }
+
+    /// Measures one more thing checking has yet to say of the part, in
+    /// the order of [`PIECES`], one thing of one run at a time. True when
+    /// something was measured, and false when nothing is left to measure
+    /// or measuring has failed.
+    pub(crate) fn measure(&mut self) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        let (project, planned) = (&self.project, &self.planned);
+        for (at, (asked, known)) in PIECES.into_iter().enumerate() {
+            // What is left standing costs little, and is measured as soon
+            // as what was found is known.
+            if at == 1 && self.leftover.is_none() {
+                let asked = Checks {
+                    leftover: true,
+                    ..Checks::NONE
+                };
+                match project.report_from(planned, self.reports.clone(), asked, TOLERANCE) {
+                    Ok(report) => self.leftover = report.leftover,
+                    Err(why) => self.failed = Some(why),
+                }
+                return true;
+            }
+            let Some(run) = self.reports.iter().position(|run| !known(run)) else {
+                continue;
+            };
+            // A report goes as far as the paths it is given, and makes
+            // what it is asked for of every run it lacks it for: here the
+            // one run.
+            let upto = (run + 1).min(planned.len());
+            let kept = self.reports[..upto].to_vec();
+            match project.report_from(&planned[..upto], kept, asked, TOLERANCE) {
+                Ok(report) => self.reports[..upto].clone_from_slice(&report.runs),
+                Err(why) => self.failed = Some(why),
+            }
+            return true;
+        }
+        false
     }
 
     pub(crate) fn part(&self) -> Arc<Part> {
@@ -177,16 +261,17 @@ impl Loaded {
         let planned = project
             .plan_from(self.planned[..kept].to_vec())
             .map_err(LoadError::Plan)?;
-        let found = project
-            .check(&planned, TOLERANCE)
-            .map_err(LoadError::Check)?;
+        // What was said of the runs that are what they were is kept, how
+        // much of the tool was in the cut with the rest.
+        let checked = kept_findings(&self.project, &project).min(self.reports.len());
+        let mut reports = self.reports[..checked.min(planned.len())].to_vec();
+        reports.resize_with(planned.len(), RunReport::default);
         let part = Arc::new(Part::update(
             self.name.clone(),
             text,
             &project,
             &blank,
             &planned,
-            &found,
             Some(Prior {
                 part: &self.part,
                 same_stock,
@@ -197,6 +282,9 @@ impl Loaded {
         self.blank = blank;
         self.planned = planned;
         self.part = part.clone();
+        self.reports = reports;
+        self.leftover = None;
+        self.failed = None;
         Ok((part, kept))
     }
 }
@@ -251,9 +339,20 @@ impl Source {
             let mut seen_stamp = self.stamp;
             let mut seen_text = Some(self.text);
             let mut io_faulted = false;
+            // True while checking has more to say of the part handed over.
+            let mut owed = true;
 
             while !flag.load(Ordering::Relaxed) {
-                thread::park_timeout(poll);
+                // What is owed is measured a piece at a time, and the file
+                // is looked at between two pieces.
+                if owed {
+                    owed = self.loaded.measure();
+                    if owed && !send(Update::Checked(Arc::new(self.loaded.checked()))) {
+                        break;
+                    }
+                } else {
+                    thread::park_timeout(poll);
+                }
                 if flag.load(Ordering::Relaxed) {
                     break;
                 }
@@ -271,7 +370,16 @@ impl Source {
                         }
                         seen_text = Some(text.clone());
                         let update = match self.loaded.reload(&text) {
-                            Ok((part, _)) => Update::Part(part),
+                            Ok((part, _)) => {
+                                // What is known of the runs that are what
+                                // they were comes with the part.
+                                owed = true;
+                                let known = Arc::new(self.loaded.checked());
+                                if !send(Update::Part(part)) {
+                                    break;
+                                }
+                                Update::Checked(known)
+                            }
                             Err(err) => {
                                 let read = Unplanned::of(&text).map(Arc::new);
                                 Update::Fault(Arc::new(err), read)
@@ -418,6 +526,68 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
 
     #[test]
     #[ignore = "slow"]
+    fn what_checking_says_is_measured_after_the_part_and_kept_for_runs_that_are_what_they_were() {
+        let mut loaded = Loaded::open("two.part".to_string(), TWO_RUNS).unwrap();
+        // The part comes before anything checking says of it.
+        let first = loaded.checked();
+        assert!(Arc::ptr_eq(&first.of, &loaded.part()));
+        assert_eq!(first.runs, vec![RunReport::default(); 2]);
+        assert!(first.leftover.is_none() && first.failed.is_none());
+
+        // What each run did that it should not have is known first, a
+        // run at a time, and then what is left standing.
+        assert!(loaded.measure());
+        let one = loaded.checked();
+        assert!(one.runs[0].findings.is_some() && one.runs[1].findings.is_none());
+        assert!(loaded.measure());
+        assert!(loaded.checked().leftover.is_none());
+        assert!(loaded.measure());
+        let left = loaded.checked();
+        assert!(left.leftover.is_some());
+        assert!(left.runs.iter().all(|run| run.findings.is_some()));
+        assert!(left
+            .runs
+            .iter()
+            .all(|run| run.body.is_none() && run.engagement.is_none()));
+        // Then the tool above its flutes, and then how much of it was in
+        // the cut.
+        for _ in 0..2 {
+            assert!(loaded.measure());
+        }
+        assert!(loaded.checked().runs.iter().all(|run| run.body.is_some()));
+        assert!(loaded.checked().runs[0].engagement.is_none());
+        for _ in 0..2 {
+            assert!(loaded.measure());
+        }
+        let whole = loaded.checked();
+        assert!(!loaded.measure());
+        // It is what a report of everything says.
+        let all = loaded
+            .project
+            .report(&loaded.planned, Checks::ALL, TOLERANCE)
+            .unwrap();
+        assert_eq!(all.leftover, whole.leftover);
+        assert_eq!(all.runs, loaded.reports);
+
+        // With the second run changed, what was said of the first is
+        // kept, and the rest is measured again.
+        let edited = TWO_RUNS.replace("stepover=4.0", "stepover=6.0");
+        loaded.reload(&edited).unwrap();
+        let again = loaded.checked();
+        assert_eq!(again.runs[0], whole.runs[0]);
+        assert_eq!(again.runs[1], RunReport::default());
+        assert!(again.leftover.is_none());
+        while loaded.measure() {}
+        let all = loaded
+            .project
+            .report(&loaded.planned, Checks::ALL, TOLERANCE)
+            .unwrap();
+        assert_eq!(all.runs, loaded.checked().runs);
+        assert_eq!(all.leftover, loaded.checked().leftover);
+    }
+
+    #[test]
+    #[ignore = "slow"]
     fn watcher_reloads_on_save_reports_faults_and_recovers() {
         let dir = std::env::temp_dir().join(format!("bedev-watch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -427,7 +597,11 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         let source = Source::open(&path).unwrap();
         let initial = source.part();
         let (tx, rx) = mpsc::channel();
-        let guard = source.spawn_every(Duration::from_millis(20), move |u| tx.send(u).is_ok());
+        // What checking says further comes when it is known, between the
+        // parts and the faults this follows.
+        let guard = source.spawn_every(Duration::from_millis(20), move |update| {
+            matches!(update, Update::Checked(_)) || tx.send(update).is_ok()
+        });
 
         // Edit the second run's stepover (different byte length guarantees a
         // stamp change even on coarse filesystem timestamps).

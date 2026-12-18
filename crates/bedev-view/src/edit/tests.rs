@@ -66,13 +66,14 @@ fn part_of(text: &str) -> Arc<Part> {
         text: Numbered::of(text.to_string()),
         program: Err(NoProgram::Machine),
         shapes: Arc::new(Shapes(Vec::new())),
-        outline: outline::entries(&project, &stages, &[]),
+        outline: outline::entries(&project, &stages),
         stages,
         centre: [0.0; 3],
         reach: 1.0,
         hold: 1.0,
         tools: Vec::new(),
         segment: 0,
+        marker: 0,
         drawing: crate::drawing::Drawing::default(),
     })
 }

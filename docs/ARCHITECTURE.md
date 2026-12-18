@@ -76,7 +76,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   holds them in Iced's `pane_grid`, the 3D view among them, so each can be
   moved and resized. A new kind of pane is one more kind and one function
   that draws it. The kinds are the outline, the properties of the chosen
-  statement, the 3D view, the project's text, its program, and the look.
+  statement, the 3D view, the project's text, its program, the look, and
+  the report.
 - **Panes merge into tabs.** Each place in the grid holds tabs, one to a
   kind of pane, of which the one in front shows. A pane dropped on the
   middle of another is merged into it, a tab pressed comes to the front,
@@ -122,11 +123,27 @@ to one side: it may depend on any core crate and nothing depends on it.
   `Window::operations` gives Iced operations that scroll the chosen rows
   and lines into sight, and `host.rs` runs them on the widgets before the
   next frame.
-- **The program comes with the part.** Where the project is planned and
-  checked, off the thread that draws, the machine's file is read from
-  beside the project's and the program is written (`program.rs`). A
-  project with no program still shows, with the reason in the program's
-  pane.
+- **The program comes with the part.** Where the project is planned, off
+  the thread that draws, the machine's file is read from beside the
+  project's and the program is written (`program.rs`). A project with no
+  program still shows, with the reason in the program's pane.
+- **What checking says comes after the picture.** A part is handed to the
+  window as soon as it is planned. The thread that planned it then asks
+  for the report a piece at a time (`watch.rs`): what each run did that it
+  should not have, what is left standing, where each run's tool above its
+  flutes went into material, and how much of the tool each run put in the
+  cut. It hands over what is known after each piece (`report.rs`), and
+  looks at the file between two. What was said of the runs that a changed
+  text leaves as they were is kept and comes with the new part. A run's
+  row in the outline counts what was found on it, the properties of a run
+  say all of it, and the report pane and a row at the outline's foot say
+  what is left standing.
+- **A place is marked.** What checking found at a point is pressed to be
+  shown there: the 3D view draws a marker at the point, as large in the
+  picture wherever it stands and seen through everything, and what was
+  found at a step of a run moves the playhead to that step. What is
+  marked is how the window is looked at, and goes when the file is read
+  again.
 - **Colours are one palette.** `palette.rs` holds every colour the window
   draws, widgets and 3D view alike, as one value on `Window`. A shape says
   what it is, not what colour it has. Each colour has a role, which is the
@@ -186,8 +203,7 @@ to one side: it may depend on any core crate and nothing depends on it.
   graphics card a few at a time, kept while the run is what it was, and
   let go when a project read again has changed it.
 - **What flows in.** `Project::read`, `Project::statements`,
-  `Project::plan`, `Project::plan_from`, `Project::check`,
-  `Project::check_from`, `Project::report`, `Project::report_from`,
+  `Project::plan`, `Project::plan_from`, `Project::report_from`,
   `Project::program`, `Project::program_lines`,
   `bedev_project::machine`, `bedev_project::through` and
   `bedev_project::between`. The window calls nothing below `bedev-project` to
@@ -200,14 +216,16 @@ to one side: it may depend on any core crate and nothing depends on it.
   whatever kinds there are.
 - **What is kept.** When the text changes, `kept_runs` counts the leading
   runs that are still what they were, whose paths `Project::plan_from`
-  keeps, and `kept_findings` the ones whose findings `Project::check_from`
-  keeps, and whose reports `Project::report_from` keeps.
+  keeps, and `kept_findings` the ones whose reports
+  `Project::report_from` keeps.
 - **A report is asked for in parts.** `Project::report` gives, for each
   run, its findings, how much of the tool it put in the cut and where the
   tool above its flutes went into material, and for the project what is
   left standing. `Checks` says which of those to make, and
   `Project::report_from` makes the ones a report given back to it lacks,
-  so the parts that cost little can be shown first.
+  so each part can be shown as soon as it is known. A report of the
+  first paths alone goes no further than they do, which is how one run
+  is reported at a time.
 - **What flows out.** The project's text, to its file. `bedev_project::set`
   writes one value of one statement anew. `insert_field` and
   `remove_field` put a field into a statement's bracket and take one out,

@@ -1,14 +1,66 @@
 //! The properties: what one statement says, one row to a value, each as it
-//! is written. A value is pressed to type over it.
+//! is written. A value is pressed to type over it. Under them stands what
+//! checking says of a run, each thing pressed to be shown where it is.
 
+use bedev_math::P3;
+use bedev_project::RunReport;
+use bedev_verify::{Finding, Worst};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{button, column, row, scrollable, space, text, text_input};
 use iced::{Element, Fill};
 
 use crate::edit::{self, Act, Editing, Spot};
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
+use crate::report::{self, Mark};
 use crate::Message;
+
+/// What checking found, to press: it is shown where it is in the 3D view,
+/// and the run is looked at from the step it happened on.
+fn found<'a>(
+    said: String,
+    mark: Mark,
+    marked: Option<P3>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let is_marked = mark.at.is_some() && mark.at == marked;
+    button(text(said).wrapping(Wrapping::WordOrGlyph))
+        .on_press(Message::Mark(mark))
+        .padding([4, 8])
+        .width(Fill)
+        .style(move |_, status| palette.found(is_marked, status))
+        .into()
+}
+
+/// The most of something a run put in the cut, to press: the run is
+/// looked at from the step it happened on.
+fn worst<'a>(
+    name: &'a str,
+    worst: Worst,
+    statement: usize,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let mark = Mark {
+        statement: Some(statement),
+        step: Some(worst.step),
+        at: None,
+    };
+    let said = format!("{:.3} mm at step {}", worst.amount, worst.step);
+    row![
+        text(name)
+            .color(palette.quiet)
+            .width(NAMES)
+            .wrapping(Wrapping::None),
+        button(text(said).wrapping(Wrapping::Word))
+            .on_press(Message::Mark(mark))
+            .padding([0.0, INSET])
+            .width(Fill)
+            .clip(true)
+            .style(move |_, status| palette.value(status)),
+    ]
+    .spacing(BESIDE)
+    .into()
+}
 
 /// How wide the column of the values' names is.
 const NAMES: f32 = 84.0;
@@ -75,14 +127,21 @@ fn value<'a>(
 }
 
 /// What the chosen statement says: its word and what the outline calls it,
-/// its kind, each field, each row, and what checking found on it. The
-/// value `editing` names is the one being typed over.
+/// its kind, each field, each row, and what checking says of it: what was
+/// found, where the tool above its flutes went into material, and how
+/// much of the tool was in the cut. The value `editing` names is the one
+/// being typed over. `chosen` is the statement's place in the outline,
+/// with the statement, `checked` what checking says of its run as far as
+/// it is known, when it is a run that is planned, and `marked` the place
+/// marked in the 3D view.
 pub fn view<'a>(
-    entry: Option<&'a Entry>,
+    chosen: Option<(usize, &'a Entry)>,
     editing: Option<&'a Editing>,
+    checked: Option<&'a RunReport>,
+    marked: Option<P3>,
     palette: Palette,
 ) -> Element<'a, Message> {
-    let Some(entry) = entry else {
+    let Some((statement, entry)) = chosen else {
         return column![
             text("nothing chosen").color(palette.quiet),
             space::vertical()
@@ -126,13 +185,77 @@ pub fn view<'a>(
     for (at, written) in placed.rows.iter().enumerate() {
         rows = rows.push(value("", &written.text, Spot::Row(at), editing, palette));
     }
-    for finding in &entry.found {
-        rows = rows.push(
-            container(text(finding.to_string()).wrapping(Wrapping::WordOrGlyph))
-                .padding([4, 8])
-                .width(Fill)
-                .style(move |_| palette.faulted()),
-        );
+    let quiet = |said: &'static str| {
+        text(said)
+            .color(palette.quiet)
+            .wrapping(Wrapping::WordOrGlyph)
+    };
+    let findings = checked.and_then(|checked| checked.findings.as_ref());
+    for finding in findings.into_iter().flatten() {
+        let (step, at) = match *finding {
+            Finding::Gouge { step, at, .. } | Finding::RepositionInMaterial { step, at, .. } => {
+                (Some(step), at)
+            }
+            Finding::Grew { at } => (None, at),
+        };
+        let mark = Mark {
+            statement: Some(statement),
+            step,
+            at: Some(at),
+        };
+        rows = rows.push(found(finding.to_string(), mark, marked, palette));
+    }
+    let body = checked.and_then(|checked| checked.body.as_ref());
+    if let Some(body) = body {
+        for touch in &body.touches {
+            let mark = Mark {
+                statement: Some(statement),
+                step: Some(touch.step),
+                at: Some(touch.at),
+            };
+            rows = rows.push(found(touch.to_string(), mark, marked, palette));
+        }
+        if !body.unjudged.is_empty() {
+            rows = rows.push(
+                text(report::unjudged(&body.unjudged))
+                    .color(palette.quiet)
+                    .wrapping(Wrapping::WordOrGlyph),
+            );
+        }
+    }
+    if checked.is_some() && (findings.is_none() || body.is_none()) {
+        rows = rows.push(quiet(report::CHECKING));
+    }
+    match checked.map(|checked| checked.engagement.as_ref()) {
+        None => {}
+        Some(None) => {
+            rows = rows
+                .push(report::heading("in the cut", palette))
+                .push(quiet(report::MEASURING));
+        }
+        Some(Some(met)) => {
+            rows = rows.push(report::heading("in the cut", palette));
+            match (met.axial, met.radial) {
+                (Some(axial), Some(radial)) => {
+                    rows = rows
+                        .push(worst("deepest", axial, statement, palette))
+                        .push(worst("widest", radial, statement, palette));
+                }
+                _ => rows = rows.push(quiet("no cut meets material")),
+            }
+            if let Some(length) = met.flute_length {
+                rows = rows.push(
+                    row![
+                        text("flutes")
+                            .color(palette.quiet)
+                            .width(NAMES)
+                            .wrapping(Wrapping::None),
+                        text(format!("{length:.3} mm long")).wrapping(Wrapping::Word),
+                    ]
+                    .spacing(8),
+                );
+            }
+        }
     }
     scrollable(rows)
         .direction(scrollable::Direction::Vertical(outline::bar()))

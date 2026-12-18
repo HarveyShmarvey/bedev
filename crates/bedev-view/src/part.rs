@@ -8,7 +8,6 @@ use bedev_math::P3;
 use bedev_path::{Motion, Path};
 use bedev_project::{Planned, Project};
 use bedev_stock::Stock;
-use bedev_verify::Finding;
 use iced::widget::shader::{self, Action};
 use iced::{mouse, Event, Point, Rectangle};
 
@@ -37,6 +36,8 @@ pub enum Paint {
     Faces(Regard),
     /// A part of the tool that stands on a run's path.
     Tool(Of),
+    /// What marks a place.
+    Marker,
 }
 
 /// How much a frame, a curve or a surface is attended to.
@@ -56,6 +57,7 @@ impl Paint {
     fn width(self) -> f32 {
         match self {
             Paint::Cuts | Paint::Drawn(Regard::Hovered) => 2.0,
+            Paint::Marker => 1.6,
             Paint::Drawn(Regard::Chosen) => 2.75,
             Paint::Repositions | Paint::Drawn(Regard::Quiet) => 1.25,
             Paint::Stock | Paint::Faces(_) | Paint::Tool(_) => 1.0,
@@ -80,6 +82,7 @@ impl Paint {
             Paint::Tool(Of::Flutes) => palette.tool_flutes,
             Paint::Tool(Of::Body) => palette.tool_body,
             Paint::Tool(Of::Holder) => palette.tool_holder,
+            Paint::Marker => palette.marked,
         })
     }
 }
@@ -136,6 +139,8 @@ pub struct Part {
     /// Which of the part's shapes is the segment that is placed between
     /// two points.
     pub segment: usize,
+    /// Which of the part's shapes is what marks a place.
+    pub marker: usize,
 }
 
 fn at(p: P3) -> [f32; 3] {
@@ -203,8 +208,7 @@ impl Stage {
 
 impl Part {
     /// The view of a project whose runs are planned: `blank` is its stock
-    /// before any run, `planned` holds one path for each run and `found`
-    /// what checking found on each. `text` is what the project was read
+    /// before any run, `planned` holds one path for each run. `text` is what the project was read
     /// from.
     pub fn of(
         name: String,
@@ -212,9 +216,8 @@ impl Part {
         project: &Project,
         blank: &Stock,
         planned: &[Planned],
-        found: &[Vec<Finding>],
     ) -> Part {
-        Self::update(name, text, project, blank, planned, found, None)
+        Self::update(name, text, project, blank, planned, None)
     }
 
     /// Like [`Part::of`], reusing the shapes `prior` says are still what
@@ -226,7 +229,6 @@ impl Part {
         project: &Project,
         blank: &Stock,
         planned: &[Planned],
-        found: &[Vec<Finding>],
         prior: Option<Prior<'_>>,
     ) -> Part {
         let blank_shape = prior
@@ -358,15 +360,17 @@ impl Part {
             stage.tool = tools[run.tool].clone();
         }
         let segment = keep(revolved::segment(), prior.map(|p| p.part.segment));
+        let marker = keep(revolved::marker(), prior.map(|p| p.part.marker));
         Part {
             hold: drawing.reach.max(reach + tallest),
             tools,
             segment,
+            marker,
             program: Program::of(std::path::Path::new(&name), project, planned),
             text: Numbered::of(text.to_string()),
             name,
             shapes: Arc::new(Shapes(shapes)),
-            outline: outline::entries(project, &stages, found),
+            outline: outline::entries(project, &stages),
             stages,
             drawing,
             centre,
@@ -384,6 +388,9 @@ const DRAG: f32 = 0.008;
 /// How many pixels the cursor may move with the button down and still have
 /// pressed where it began. Farther, and it is dragging the eye.
 const STILL: f32 = 4.0;
+
+/// How far from the place it marks each end of a marker is, in pixels.
+const MARKER: f32 = 11.0;
 
 /// Where the eye is, about the part.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -503,6 +510,8 @@ pub struct Showing<'a, Message> {
     pub chosen: Option<usize>,
     /// True when the part's drawing is shown with the stock.
     pub drawing: bool,
+    /// The place that is marked, if one is.
+    pub marked: Option<P3>,
     pub palette: Palette,
     /// What a press on something of the drawing says: the statement of the
     /// outline it chooses.
@@ -661,6 +670,20 @@ impl<Message> Showing<'_, Message> {
             .collect()
     }
 
+    /// What marks a place, as a frame shows it from an eye: as large in
+    /// the picture wherever it stands, and seen through everything.
+    fn marker(&self, place: P3, eye: &Eye, bounds: Rectangle) -> Drawn {
+        let place = at(place);
+        let seen: f32 = (0..3).map(|k| eye.seen[k][2] * place[k]).sum::<f32>() + eye.seen[3][2];
+        // One pixel of the picture is this long where the place is.
+        let pixel = (-seen).max(eye.near) * (eye.fov / 2.0).tan() / (bounds.height / 2.0).max(1.0);
+        Drawn {
+            placed: revolved::marking(place, MARKER * pixel),
+            through: true,
+            ..self.one(self.part.marker, Paint::Marker)
+        }
+    }
+
     /// The drawing as a frame shows it, `hovered` being the item the cursor
     /// is on. Every item is drawn twice: first faintly whatever stands
     /// before it, so it shows through the stock, then in full where
@@ -782,11 +805,13 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
         }
         // The tool is seen through, so it is drawn over everything else.
         drawn.extend(tool);
+        let eye = self.eye(camera, bounds);
+        drawn.extend(self.marked.map(|place| self.marker(place, &eye, bounds)));
         Frame {
             shapes: self.shapes.clone(),
             blocks,
             drawn,
-            eye: self.eye(camera, bounds),
+            eye,
         }
     }
 
@@ -963,15 +988,7 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         let project = Project::read(TEXT).unwrap();
         let blank = project.stock().unwrap();
         let planned = project.plan().unwrap();
-        let found = project.check(&planned, 0.01).unwrap();
-        let part = Part::of(
-            "a.part".to_string(),
-            TEXT,
-            &project,
-            &blank,
-            &planned,
-            &found,
-        );
+        let part = Part::of("a.part".to_string(), TEXT, &project, &blank, &planned);
         assert_eq!(part.text.len(), TEXT.lines().count());
         assert!(matches!(part.program, Err(NoProgram::Machine)));
 
@@ -995,7 +1012,8 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         // After the drawing's stand the one tool's one part, a rod that is
         // all flutes, and the segment.
         assert_eq!(part.tools, [vec![(8, Paint::Tool(Of::Flutes))]]);
-        assert_eq!((part.segment, part.shapes.0.len()), (9, 10));
+        assert_eq!((part.segment, part.marker), (9, 10));
+        assert_eq!(part.shapes.0.len(), 11);
         assert_eq!(part.stages[1].tool, part.tools[0]);
         assert!(part.stages[0].played.is_none() && part.stages[0].tool.is_empty());
         let played = part.stages[1].played.as_ref().expect("the run is played");
@@ -1049,7 +1067,6 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
                 ("run", Some("Face Top"), Some(1)),
             ]
         );
-        assert_eq!(part.outline[7].found, found[0]);
         // The run's path both cuts and repositions, and the cut stock has a
         // surface of its own.
         assert!(part.shapes.0.iter().all(|s| !s.indices.is_empty()));
@@ -1062,10 +1079,10 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
             kept_runs: 1,
         };
         let name = "a.part".to_string();
-        let again = Part::update(name, TEXT, &project, &blank, &planned, &found, Some(prior));
+        let again = Part::update(name, TEXT, &project, &blank, &planned, Some(prior));
         let kept = again.stages[1].played.as_ref().expect("the run is played");
         assert!(Arc::ptr_eq(kept, played));
-        for shape in [8, 9] {
+        for shape in [8, 9, 10] {
             assert!(Arc::ptr_eq(&again.shapes.0[shape], &part.shapes.0[shape]));
         }
         assert_ne!(part.shapes.0[0], part.shapes.0[1]);

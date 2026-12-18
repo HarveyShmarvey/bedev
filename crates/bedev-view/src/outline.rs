@@ -1,7 +1,6 @@
 //! The outline: every statement of a project in one list, to choose from.
 
-use bedev_project::{Line, Placed, Project};
-use bedev_verify::Finding;
+use bedev_project::{Line, Placed, Project, RunReport};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, scrollable, text};
@@ -23,8 +22,14 @@ pub struct Entry {
     /// The stage that choosing the statement shows: the blank for the stock
     /// and its own for a run. Nothing for any other statement.
     pub stage: Option<usize>,
-    /// What checking found on the statement's run.
-    pub found: Vec<Finding>,
+}
+
+impl Entry {
+    /// Which of the project's runs the statement is, when it is a run
+    /// that is planned.
+    pub fn run(&self) -> Option<usize> {
+        (self.placed.line == Line::Run && self.stage.is_some()).then_some(self.placed.index)
+    }
 }
 
 /// The word a statement of each kind begins with.
@@ -43,9 +48,8 @@ pub fn word(line: Line) -> &'static str {
 }
 
 /// The outline of a project, in the order its statements are written.
-/// `stages` holds the blank and then a stage for each run, and `found` what
-/// checking found on each run.
-pub fn entries(project: &Project, stages: &[Stage], found: &[Vec<Finding>]) -> Vec<Entry> {
+/// `stages` holds the blank and then a stage for each run.
+pub fn entries(project: &Project, stages: &[Stage]) -> Vec<Entry> {
     let mut runs = 0;
     project
         .statements
@@ -55,7 +59,6 @@ pub fn entries(project: &Project, stages: &[Stage], found: &[Vec<Finding>]) -> V
                 placed: placed.clone(),
                 label: placed.name.clone(),
                 stage: None,
-                found: Vec::new(),
             };
             match placed.line {
                 Line::Stock => entry.stage = Some(0),
@@ -65,7 +68,6 @@ pub fn entries(project: &Project, stages: &[Stage], found: &[Vec<Finding>]) -> V
                     let stage = runs + 1;
                     entry.label = stages.get(stage).map(|s| s.label.clone());
                     entry.stage = Some(stage);
-                    entry.found = found.get(runs).cloned().unwrap_or_default();
                     runs += 1;
                 }
                 _ => {}
@@ -76,7 +78,7 @@ pub fn entries(project: &Project, stages: &[Stage], found: &[Vec<Finding>]) -> V
 }
 
 /// The outline of a project that is not planned: no statement has a stage
-/// to show or anything found on it, and a run is called what its stage
+/// to show, and a run is called what its stage
 /// would be.
 pub fn unplanned(project: &Project) -> Vec<Entry> {
     project
@@ -97,7 +99,6 @@ pub fn unplanned(project: &Project) -> Vec<Entry> {
                 placed: placed.clone(),
                 label,
                 stage: None,
-                found: Vec::new(),
             }
         })
         .collect()
@@ -173,12 +174,25 @@ pub fn bar() -> scrollable::Scrollbar {
         .spacing(6)
 }
 
-/// How many findings a run's row says it has.
-fn mark(found: usize) -> String {
-    match found {
-        1 => "1 finding".to_string(),
-        n => format!("{n} findings"),
-    }
+/// What a run's row says checking found on it: how many findings, and how
+/// many times the tool above its flutes went into material. Nothing when
+/// there is neither, and nothing of what is not checked yet.
+pub fn mark(report: &RunReport) -> Option<String> {
+    let found = report.findings.as_ref().map_or(0, Vec::len);
+    let touches = report.body.as_ref().map_or(0, |body| body.touches.len());
+    let counted = |count: usize, one: &str, many: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {many}")),
+    };
+    let said: Vec<String> = [
+        counted(found, "finding", "findings"),
+        counted(touches, "touch", "touches"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!said.is_empty()).then(|| said.join(", "))
 }
 
 /// A small button beside the chosen run that moves it one place among the
@@ -192,11 +206,14 @@ fn mover<'a>(word: &'a str, down: bool, can: bool, palette: Palette) -> Element<
 }
 
 /// The list of a project's statements, each a row that chooses it. The
-/// chosen run has beside it the buttons that move it among the runs. The
-/// list goes by `id` when it is scrolled.
+/// chosen run has beside it the buttons that move it among the runs. A
+/// run's row says what of `reports`, which holds what checking says of
+/// each run as far as it is known, was found on it. The list goes by `id`
+/// when it is scrolled.
 pub fn view<'a>(
     id: Id,
     entries: &'a [Entry],
+    reports: &[RunReport],
     chosen: Option<usize>,
     palette: Palette,
 ) -> Element<'a, Message> {
@@ -224,12 +241,9 @@ pub fn view<'a>(
             line = line.push(text(label.as_str()).wrapping(Wrapping::None));
         }
         line = line.push(iced::widget::space::horizontal());
-        if !entry.found.is_empty() {
-            line = line.push(
-                text(mark(entry.found.len()))
-                    .color(palette.fault)
-                    .wrapping(Wrapping::None),
-            );
+        let report = entry.run().and_then(|run| reports.get(run));
+        if let Some(mark) = report.and_then(mark) {
+            line = line.push(text(mark).color(palette.fault).wrapping(Wrapping::None));
         }
         line = line.push(
             text(entry.placed.first)
@@ -284,8 +298,41 @@ mod tests {
             },
             label: name.map(str::to_string),
             stage: None,
-            found: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_runs_mark_counts_its_findings_and_its_touches() {
+        use bedev_math::P3;
+        use bedev_verify::{BodyChecked, BodyPart, Finding, Touch, Touched};
+        let at = P3::new(1.0, 2.0, 3.0);
+        let touch = Touch {
+            step: 3,
+            part: BodyPart::Shank,
+            into: Touched::Stock,
+            at,
+            depth: 0.5,
+        };
+        let report = |found: Option<usize>, touches: Option<usize>| RunReport {
+            findings: found.map(|count| vec![Finding::Grew { at }; count]),
+            engagement: None,
+            body: touches.map(|count| BodyChecked {
+                touches: vec![touch; count],
+                unjudged: vec![BodyPart::Holder],
+            }),
+        };
+        let said = |found, touches| mark(&report(found, touches));
+        // What is not checked yet, and what was checked and found
+        // nothing, say nothing.
+        assert_eq!(said(None, None), None);
+        assert_eq!(said(Some(0), Some(0)), None);
+        assert_eq!(said(Some(1), None).as_deref(), Some("1 finding"));
+        assert_eq!(said(Some(3), Some(0)).as_deref(), Some("3 findings"));
+        assert_eq!(said(None, Some(1)).as_deref(), Some("1 touch"));
+        assert_eq!(
+            said(Some(2), Some(5)).as_deref(),
+            Some("2 findings, 5 touches")
+        );
     }
 
     fn standing(line: Line, first: usize, last: usize, index: usize) -> Entry {

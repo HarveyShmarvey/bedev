@@ -19,16 +19,20 @@ pub enum Kind {
     Program,
     /// How the window looks: its theme, its clouds and its colours.
     Look,
+    /// What checking says of the whole project, and what an import could
+    /// not say.
+    Report,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Outline,
         Kind::Properties,
         Kind::View,
         Kind::Text,
         Kind::Program,
         Kind::Look,
+        Kind::Report,
     ];
 
     /// What the pane is called at its top.
@@ -40,6 +44,7 @@ impl Kind {
             Kind::Text => "text",
             Kind::Program => "program",
             Kind::Look => "look",
+            Kind::Report => "report",
         }
     }
 
@@ -131,9 +136,9 @@ impl Arrangement {
     /// The panes as a window opens with them when nothing is remembered.
     /// On a project: the outline on the left, with the properties under it
     /// and the look behind them; the 3D view in the middle; and on the
-    /// right the text over the program. With no project there is nothing
-    /// for the others to show, and only the outline, the look and the 3D
-    /// view are opened.
+    /// right the text over the program, with the report behind that. With
+    /// no project there is nothing for the others to show, and only the
+    /// outline, the look and the 3D view are opened.
     pub fn first(project: bool) -> Self {
         let (left, right) = if project {
             (
@@ -151,7 +156,7 @@ impl Arrangement {
                         Axis::Horizontal,
                         0.5,
                         tabs(&[Kind::Text]),
-                        tabs(&[Kind::Program]),
+                        tabs(&[Kind::Program, Kind::Report]),
                     ),
                 ),
             )
@@ -256,6 +261,16 @@ pub fn merge(state: &mut State<Tabs>, pane: Pane, onto: Pane) {
     }
 }
 
+/// Brings a kind of pane to the front of the pane it is a tab of. True
+/// when another tab was in front there.
+pub fn front(state: &mut State<Tabs>, kind: Kind) -> bool {
+    let found = state.iter().find_map(|(pane, tabs)| {
+        let tab = tabs.kinds.iter().position(|has| *has == kind)?;
+        Some((*pane, tab))
+    });
+    found.is_some_and(|(pane, tab)| show(state, pane, tab))
+}
+
 /// Brings a tab of a pane to the front. True when another was in front.
 pub fn show(state: &mut State<Tabs>, pane: Pane, tab: usize) -> bool {
     match state.get_mut(pane) {
@@ -330,7 +345,7 @@ mod tests {
         assert_eq!(state.len(), 4);
         assert_eq!(
             kinds(&state, text),
-            (vec![Kind::Text, Kind::Program], Kind::Program)
+            (vec![Kind::Text, Kind::Program, Kind::Report], Kind::Program)
         );
         assert!(state.get(program).is_none());
 
@@ -341,7 +356,13 @@ mod tests {
         assert_eq!(
             kinds(&state, text),
             (
-                vec![Kind::Text, Kind::Program, Kind::Properties, Kind::Look],
+                vec![
+                    Kind::Text,
+                    Kind::Program,
+                    Kind::Report,
+                    Kind::Properties,
+                    Kind::Look
+                ],
                 Kind::Properties
             )
         );
@@ -383,6 +404,13 @@ mod tests {
         assert_eq!(kinds(&state, pane).1, Kind::Look);
         assert!(show(&mut state, pane, 0));
         assert_eq!(kinds(&state, pane).1, Kind::Properties);
+
+        // A kind of pane is brought to the front wherever it is a tab.
+        assert!(front(&mut state, Kind::Report));
+        let pane = holding(&state, Kind::Report);
+        assert_eq!(kinds(&state, pane).1, Kind::Report);
+        assert!(!front(&mut state, Kind::Report));
+        assert!(!front(&mut state, Kind::View));
     }
 
     #[test]
@@ -448,7 +476,8 @@ mod tests {
                     Kind::Text,
                     Kind::Properties,
                     Kind::Program,
-                    Kind::Look
+                    Kind::Look,
+                    Kind::Report
                 ],
                 front: 1,
             })

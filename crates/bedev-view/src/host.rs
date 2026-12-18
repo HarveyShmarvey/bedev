@@ -350,6 +350,7 @@ impl ApplicationHandler<Update> for Host {
                 }
                 standing.window.update(Message::Fault(fault));
             }
+            Update::Checked(checked) => standing.window.update(Message::Checked(checked)),
             Update::Done(done) => standing.window.update(Message::Edit(Act::Done(done))),
             Update::Made(made) => standing.window.update(Message::Made(made)),
         }

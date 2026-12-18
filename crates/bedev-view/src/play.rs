@@ -195,6 +195,8 @@ pub enum Act {
     Step { on: bool },
     /// To the first step, or the last.
     Jump { end: bool },
+    /// To this step, from nothing.
+    To(usize),
 }
 
 impl Playhead {
@@ -249,6 +251,10 @@ impl Playhead {
             Act::Jump { end: to_end } => {
                 self.playing = false;
                 self.at = if to_end { end } else { 0.0 };
+            }
+            Act::To(step) => {
+                self.playing = false;
+                self.at = (step as f64).min(end);
             }
         }
     }
