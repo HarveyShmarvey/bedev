@@ -5,6 +5,9 @@
 //! or a reason it cannot. Every pose stands along the surface's own axis:
 //! nothing here knows which way is up.
 //!
+//! A drill is given no surface. It is given holes, each a circle on a
+//! plane with the direction out of the material, and stands along that.
+//!
 //! Two things are read from the stock and never asked for: how much
 //! material stands where the tool goes, over a flat region or above the
 //! low end of walls, which says how deep the cut is, and where its top

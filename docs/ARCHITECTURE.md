@@ -260,7 +260,9 @@ to one side: it may depend on any core crate and nothing depends on it.
   finds the statement of a run or of anything else declared. `Line::word`
   is the word a kind of statement begins with. `Cut::word` and
   `Cut::surface` say what kind of run a run is and which surface it cuts,
-  whatever kinds there are.
+  whatever kinds there are. A run that drills cuts no surface:
+  `Cut::holes` says which curves it drills, and `Project::cut_names` the
+  names of what any run is pointed at.
 - **What is kept.** When the text changes, `kept_runs` counts the leading
   runs that are still what they were, whose paths `Project::plan_from`
   keeps, and `kept_findings` the ones whose reports
@@ -318,7 +320,9 @@ owner's to give.
 | Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |
 | Region | The flat surface inside a loop, less its islands. |
 | Island | A loop drawn inside a region's loop and left out of the region. What stands there is kept, and its sides are walls. |
-| Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. |
+| Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. The walls of a hole are those of its circle, with the tool inside. |
+| Hole | A circle drilled down its frame's normal. Its mouth is the circle, on the frame's plane. |
+| Point | The cone at a drill's end, and the cone it leaves under a hole that does not go through; and that cone's angle, between the drill's lips. |
 | Floor | A region whose edges are walls or open: what a pocket is cut down to. |
 | Open edge | An edge of a floor with no stock beyond it, anywhere along it, when the run starts. The tool crosses it, and comes in over it from the air. The stock says which edges are open, not the text. |
 | Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. An extrude is walls and nothing else. |
@@ -336,7 +340,10 @@ owner's to give.
 | Reposition | A move that does not cut. |
 | Contact | Which part of the tool meets the surface: tip, face or flank. |
 | Pass | One stretch of a path that cuts without lifting. |
-| Face, Pocket, Side | The kinds of run: a region cut down to past its edges, a region cleared between its walls and out to its open edges, and walls cut with the tool's flank in a pass round them at each level. |
+| Face, Pocket, Side, Drill | The kinds of run: a region cut down to past its edges, a region cleared between its walls and out to its open edges, walls cut with the tool's flank in a pass round them at each level, and holes drilled down their axes. |
+| Depth | How far below its mouth a hole is drilled at its full diameter, along its axis. The point goes deeper. |
+| Peck | The most a drill goes deeper at a time before it comes right out; and one such bite. The bites of a hole are evenly deep. |
+| Back | How far above where it left off a drill comes back down to, not at a feed, before it feeds again. |
 | Stepover | The most that neighbouring passes may lie apart. |
 | Stepdown | The most a run takes along the tool axis in one level. |
 | Level | One height a run cuts at, and all it cuts there. What stands is cut in levels from the top down, evenly deep, the last at the surface or the stock to leave short of it. |
@@ -346,7 +353,7 @@ owner's to give.
 | Ramp | An entry that goes down along the loop about to be cut, in whole laps; and the steepest an entry may go, in degrees from the surface's plane. |
 | Helix | An entry that goes down a circle beside a loop's start, in whole laps; and that circle's diameter. |
 | Lead | A straight cut that brings the tool to a pass's start from off the walls, and takes it away again; and its length. |
-| Lift | How far above the stock's top, along the tool axis, the tool travels between cuts. |
+| Lift | How far above the stock's top, along the tool axis, the tool travels between cuts. A drill comes out to it between pecks. |
 | Climb, conventional | Which way the cutting edge meets the material: entering at full chip and leaving at none, or the reverse. |
 | Stock to leave | Material deliberately left on a surface for a later path: how far short of the surface a run stops. |
 

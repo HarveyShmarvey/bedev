@@ -136,7 +136,9 @@ pub fn drill(
         if (at.axis - axis).length() > EPS || (axis.length() - 1.0).abs() > EPS {
             return Err(OpsError::Axes { hole });
         }
-        if !((at.dia - tool.dia).abs() <= DRILL_WITHIN) {
+        // A diameter that is no number is not the drill's either.
+        let fits = (at.dia - tool.dia).abs() <= DRILL_WITHIN;
+        if !fits {
             return Err(OpsError::Diameter {
                 hole,
                 dia: at.dia,
