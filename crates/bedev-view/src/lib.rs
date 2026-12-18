@@ -3,6 +3,7 @@
 mod clouds;
 mod drawing;
 mod edit;
+mod file;
 mod glass;
 mod host;
 mod ladder;
@@ -16,6 +17,7 @@ mod play;
 mod program;
 mod properties;
 mod remembered;
+mod report;
 mod revolved;
 mod scene;
 mod solid;
@@ -30,7 +32,6 @@ use std::time::{Duration, Instant};
 
 use bedev_project::{Line, PlanError, ProjectError};
 use bedev_stock::StockError;
-use bedev_verify::VerifyError;
 use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -46,6 +47,7 @@ use panes::{Arrangement, Kind, Tabs};
 use part::Part;
 use play::Playhead;
 use remembered::Remembered;
+use report::{Checked, Mark};
 use scene::Shapes;
 use watch::{LoadError, Source, Unplanned};
 
@@ -65,8 +67,6 @@ pub enum ViewError {
     Stock(PathBuf, StockError),
     /// A run of the project could not be planned.
     Plan(PathBuf, PlanError),
-    /// The project's paths could not be checked.
-    Check(PathBuf, VerifyError),
 }
 
 impl std::fmt::Display for ViewError {
@@ -77,7 +77,6 @@ impl std::fmt::Display for ViewError {
             ViewError::Project(path, e) => write!(f, "{}: {e}", path.display()),
             ViewError::Stock(path, e) => write!(f, "{}: {e}", path.display()),
             ViewError::Plan(path, e) => write!(f, "{}: {e}", path.display()),
-            ViewError::Check(path, e) => write!(f, "{}: {e}", path.display()),
         }
     }
 }
@@ -154,6 +153,21 @@ struct Window {
     asked: Option<ladder::Job>,
     /// The pane that was last pressed, if one has been.
     pressed: Option<pane_grid::Pane>,
+    /// What checking says of the part, as far as it is known.
+    checked: Option<Arc<Checked>>,
+    /// The place marked in the 3D view, if one is.
+    marked: Option<bedev_math::P3>,
+    /// The projects last opened, the latest first.
+    recent: Vec<PathBuf>,
+    /// What has yet to be asked for of a file.
+    want: Option<file::Want>,
+    /// What is being done of what was asked for of a file, while it is:
+    /// nothing said while the person is asked for a file.
+    filing: Option<String>,
+    /// Why what was last asked for of a file was not done.
+    unopened: Option<Arc<file::FileError>>,
+    /// What the import the project came from could not say of the model.
+    unsaid: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -194,6 +208,21 @@ enum Message {
     Made(Arc<ladder::Made>),
     /// A pane was pressed.
     Pressed(pane_grid::Pane),
+    /// More of what checking says of a part is known.
+    Checked(Arc<Checked>),
+    /// Show where something was found.
+    Mark(Mark),
+    /// Bring a kind of pane to the front of the pane it is a tab of.
+    Front(Kind),
+    /// Open a project, make one or import one.
+    File(file::Want),
+    /// What was asked for of a file is being done, or came to nothing.
+    Filing(Option<String>),
+    /// A project was opened: its part, its file, and what an import
+    /// could not say of it.
+    Opened(Arc<Part>, PathBuf, Arc<[String]>),
+    /// What was asked for of a file could not be done.
+    Unopened(Arc<file::FileError>),
 }
 
 impl Window {
@@ -212,11 +241,7 @@ impl Window {
             .unwrap_or_else(|| Arrangement::first(project));
         let (stage, chosen) = match &show {
             Show::Solids(_) => (0, None),
-            Show::Part(part) => {
-                let last = part.stages.len().saturating_sub(1);
-                let run = |e: &outline::Entry| e.placed.line == Line::Run && e.stage == Some(last);
-                (last, part.outline.iter().position(run))
-            }
+            Show::Part(part) => Self::last_of(part),
         };
         let head = match &show {
             Show::Solids(_) => None,
@@ -229,6 +254,13 @@ impl Window {
             shapes: None,
             asked: None,
             pressed: None,
+            checked: None,
+            marked: None,
+            recent: remembered.recent,
+            want: None,
+            filing: None,
+            unopened: None,
+            unsaid: Vec::new(),
             stage,
             chosen,
             unrevealed: true,
@@ -250,6 +282,73 @@ impl Window {
             unplanned: None,
             edits: edit::Edits::default(),
         }
+    }
+
+    /// A part's last stage, and the run that left it, if a run did.
+    fn last_of(part: &Part) -> (usize, Option<usize>) {
+        let last = part.stages.len().saturating_sub(1);
+        let run = |e: &outline::Entry| e.placed.line == Line::Run && e.stage == Some(last);
+        (last, part.outline.iter().position(run))
+    }
+
+    /// Shows a project that was opened in the place of what was shown.
+    /// What was chosen, played, changed and found is of the project that
+    /// is gone, and goes with it; how the window is looked at stays.
+    fn opened(&mut self, part: Arc<Part>, path: PathBuf, unsaid: &[String]) {
+        println!("opened: {}", part.name);
+        // A window that was on no project takes the panes of one that is.
+        if matches!(self.show, Show::Solids(_)) {
+            let arrangement = self.arranged.take();
+            self.panes = arrangement
+                .unwrap_or_else(|| Arrangement::first(true))
+                .state();
+            self.pressed = None;
+        }
+        (self.stage, self.chosen) = Self::last_of(&part);
+        self.head = Self::head_of(&part, self.stage);
+        self.show = Show::Part(part);
+        self.ladders.clear();
+        self.shapes = None;
+        self.asked = None;
+        self.checked = None;
+        self.marked = None;
+        self.fault = None;
+        self.unplanned = None;
+        self.edits = edit::Edits::default();
+        self.unrevealed = true;
+        self.filing = None;
+        self.unopened = None;
+        self.unsaid = unsaid.to_vec();
+        remembered::note(&mut self.recent, path);
+        self.changed = true;
+        // What an import could not say is what the person reads first.
+        if !self.unsaid.is_empty() {
+            panes::front(&mut self.panes, Kind::Report);
+        }
+    }
+
+    /// What the window is called by the system: the project's file by
+    /// its own name, and the program's.
+    pub(crate) fn title(&self) -> String {
+        match self.name() {
+            Some(name) => format!("{name} \u{2014} bedev"),
+            None => "bedev".to_string(),
+        }
+    }
+
+    /// The project's file by its own name, without the folders it is in.
+    fn name(&self) -> Option<String> {
+        let part = self.part()?;
+        let name = Path::new(&part.name).file_name();
+        Some(name.map_or_else(
+            || part.name.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        ))
+    }
+
+    /// What the window asked for of a file since this was last asked.
+    pub(crate) fn take_want(&mut self) -> Option<file::Want> {
+        self.want.take()
     }
 
     /// The part shown, if a project is.
@@ -374,6 +473,7 @@ impl Window {
                 Show::Part(_) => Arrangement::of(&self.panes),
                 Show::Solids(_) => self.arranged.clone(),
             },
+            recent: self.recent.clone(),
         }
     }
 
@@ -386,6 +486,58 @@ impl Window {
     /// The chosen statement, as the outline lists it.
     fn entry(&self) -> Option<&outline::Entry> {
         self.entries().get(self.chosen?)
+    }
+
+    /// What checking says of the part shown, if any of it is known.
+    /// Nothing while the text shown could not be planned.
+    fn checked(&self) -> Option<&Checked> {
+        let part = match &self.show {
+            Show::Part(part) if self.unplanned.is_none() => part,
+            _ => return None,
+        };
+        let checked = self.checked.as_deref()?;
+        Arc::ptr_eq(&checked.of, part).then_some(checked)
+    }
+
+    /// What checking says of each run of the part shown, as far as it is
+    /// known.
+    fn reports(&self) -> &[bedev_project::RunReport] {
+        self.checked().map_or(&[], |checked| &checked.runs)
+    }
+
+    /// What checking says of the chosen statement's run, as far as it is
+    /// known, when the statement is a run that is planned.
+    fn said_of(&self) -> Option<&bedev_project::RunReport> {
+        /// What is known of a run before anything is.
+        static UNKNOWN: bedev_project::RunReport = bedev_project::RunReport {
+            findings: None,
+            engagement: None,
+            body: None,
+        };
+        let run = self.entry()?.run()?;
+        Some(self.reports().get(run).unwrap_or(&UNKNOWN))
+    }
+
+    /// Shows where something was found: its run is chosen and looked at
+    /// from the step it happened on, and its place is marked. A place
+    /// marked already is marked no longer.
+    fn mark(&mut self, mark: Mark) {
+        if let Some(statement) = mark.statement {
+            if self.chosen != Some(statement) {
+                self.choose(statement);
+            }
+            let stage = self.entry().and_then(|entry| entry.stage);
+            if let Some(stage) = stage.filter(|stage| *stage != self.stage) {
+                self.stage = stage;
+                self.rewind();
+            }
+        }
+        if let Some(step) = mark.step {
+            self.play(play::Act::To(step));
+        }
+        if let Some(at) = mark.at {
+            self.marked = Some(at).filter(|at| self.marked != Some(*at));
+        }
     }
 
     /// Chooses a statement of the outline, and shows its stage if it has
@@ -518,6 +670,8 @@ impl Window {
                 self.fault = None;
                 if matches!(self.show, Show::Part(_)) {
                     self.stage = self.stage.min(part.stages.len().saturating_sub(1));
+                    // What was marked was found on the part that is gone.
+                    self.marked = None;
                     self.read_again(part.text.text(), &part.outline);
                     self.unplanned = None;
                     // The playhead stays on a run whose path is what it
@@ -542,6 +696,21 @@ impl Window {
                     self.unrevealed = true;
                 }
             }
+            Message::File(want) => {
+                // One thing is asked for of a file at a time.
+                if self.filing.is_none() && self.want.is_none() {
+                    self.want = Some(want);
+                    self.filing = Some(String::new());
+                    self.unopened = None;
+                }
+            }
+            Message::Filing(doing) => self.filing = doing,
+            Message::Opened(part, path, unsaid) => self.opened(part, path, &unsaid),
+            Message::Unopened(why) => {
+                println!("not opened: {why}");
+                self.filing = None;
+                self.unopened = Some(why);
+            }
             Message::Fault(fault) => {
                 println!("fault: {fault}");
                 if matches!(*fault, LoadError::Project(_)) {
@@ -563,6 +732,14 @@ impl Window {
                 }
             }
             Message::Pressed(pane) => self.pressed = Some(pane),
+            Message::Checked(checked) => self.checked = Some(checked),
+            Message::Mark(mark) => self.mark(mark),
+            Message::Front(kind) => {
+                if panes::front(&mut self.panes, kind) {
+                    self.unrevealed = true;
+                    self.changed = true;
+                }
+            }
             Message::Glass(glass) => {
                 println!("glass: {glass}");
                 self.glass = Some(glass);
@@ -604,6 +781,7 @@ impl Window {
             Show::Part(_) => lines.push(outline::view(
                 scrolled(Kind::Outline),
                 self.entries(),
+                self.reports(),
                 self.chosen,
                 self.palette,
             )),
@@ -615,7 +793,68 @@ impl Window {
         if let Some(said) = &self.edits.said {
             lines = lines.push(self.said(said.clone()));
         }
-        lines.into()
+        lines.push(self.adding()).push(self.left()).into()
+    }
+
+    /// What stands under the outline to put a statement in: what is
+    /// pressed to type one and to write the chosen run again, or the
+    /// statement being typed.
+    fn adding(&self) -> Option<Element<'_, Message>> {
+        let palette = self.palette;
+        self.part()?;
+        let typing = self.edits.editing.as_ref();
+        if let Some(editing) = typing.filter(|editing| editing.spot == edit::Spot::NewStatement) {
+            return Some(properties::typing(editing, "a statement", palette));
+        }
+        let small = |word: &'static str, act: Option<edit::Act>| {
+            let can = act.is_some();
+            button(text(word).size(STATUS).wrapping(Wrapping::None))
+                .on_press_maybe(act.map(Message::Edit))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(can, status))
+        };
+        let run = self.entry().is_some_and(|e| e.placed.line == Line::Run);
+        Some(
+            row![
+                small("add", Some(edit::Act::Open(edit::Spot::NewStatement))),
+                small("duplicate", run.then_some(edit::Act::Duplicate)),
+            ]
+            .spacing(4)
+            .into(),
+        )
+    }
+
+    /// The row at the outline's foot that says how much is left standing
+    /// after the last run, once that is known and when anything is. It is
+    /// pressed to bring the report to the front.
+    fn left(&self) -> Option<Element<'_, Message>> {
+        let palette = self.palette;
+        let left = self.checked()?.leftover.as_ref().filter(|l| l.cells > 0)?;
+        let line = row![
+            text("left standing")
+                .color(palette.quiet)
+                .wrapping(Wrapping::None),
+            text(report::volume(left)).wrapping(Wrapping::None),
+        ]
+        .spacing(8);
+        Some(
+            button(line)
+                .on_press(Message::Front(Kind::Report))
+                .padding([4, 10])
+                .width(Fill)
+                .clip(true)
+                .style(move |_, status| palette.row(false, status))
+                .into(),
+        )
+    }
+
+    /// The report pane: what is left standing, and what an import could
+    /// not say.
+    fn report(&self) -> Element<'_, Message> {
+        match self.part() {
+            Some(_) => report::view(self.checked(), &self.unsaid, self.marked, self.palette),
+            None => no_project(self.palette),
+        }
     }
 
     /// The strip along the window's bottom: the project's file, a mark
@@ -634,36 +873,79 @@ impl Window {
             None => "asking for the glass".to_string(),
         };
         let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
-        // The file goes by its own name here, without the folders it is in.
-        let name = match &self.show {
-            Show::Part(part) => Path::new(&part.name).file_name().map_or_else(
-                || part.name.clone(),
-                |name| name.to_string_lossy().into_owned(),
-            ),
-            Show::Solids(_) => "no project".to_string(),
-        };
+        let name = self.name().unwrap_or_else(|| "no project".to_string());
         let mut strip = row![small(name).font(Font::MONOSPACE).color(palette.text)]
             .spacing(14)
             .align_y(Center);
         if self.fault.is_some() {
             strip = strip.push(dot(palette.fault, true, palette));
         }
+        strip = strip.push(self.files());
+        if let Some(doing) = self.filing.as_ref().filter(|doing| !doing.is_empty()) {
+            strip = strip.push(small(doing.clone()));
+        }
         strip = strip
             .push(space::horizontal())
             .push(small(frames))
             .push(small(glass));
-        container(strip)
+        let strip = container(strip)
             .padding([4, 12])
             .width(Fill)
             .clip(true)
-            .style(move |_| palette.status())
-            .into()
+            .style(move |_| palette.status());
+        // Why a file was not opened is said in full, over the strip.
+        match &self.unopened {
+            Some(why) => column![self.said(why.to_string()), strip]
+                .spacing(GAP)
+                .into(),
+            None => strip.into(),
+        }
+    }
+
+    /// What is pressed to open a project, make one or import one, and
+    /// the projects last opened other than the one shown, each by its
+    /// file's own name.
+    fn files(&self) -> Element<'_, Message> {
+        let palette = self.palette;
+        // Nothing more is asked for while something is.
+        let free = self.filing.is_none();
+        let asks = |word: String, want: file::Want| {
+            button(text(word).size(STATUS).wrapping(Wrapping::None))
+                .on_press_maybe(free.then_some(Message::File(want)))
+                .padding([1, 8])
+                .style(move |_, status| palette.small(free, status))
+        };
+        let mut all = row![
+            asks("open\u{2026}".to_string(), file::Want::Open),
+            asks("new\u{2026}".to_string(), file::Want::New),
+            asks("import STEP\u{2026}".to_string(), file::Want::Import),
+        ]
+        .spacing(4)
+        .align_y(Center);
+        let shown = self.part().map(|part| file::whole(Path::new(&part.name)));
+        let others = self
+            .recent
+            .iter()
+            .filter(|path| Some(*path) != shown.as_ref());
+        for path in others.take(RECENT_SHOWN) {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let name = name.to_string_lossy().into_owned();
+            all = all.push(asks(name, file::Want::Recent(path.clone())));
+        }
+        all.into()
     }
 
     /// The properties pane: what the chosen statement says.
     fn properties(&self) -> Element<'_, Message> {
         match self.part() {
-            Some(_) => properties::view(self.entry(), self.edits.editing.as_ref(), self.palette),
+            Some(_) => properties::view(
+                self.chosen.zip(self.entry()),
+                self.edits.editing.as_ref(),
+                self.edits.kept.as_ref(),
+                self.said_of(),
+                self.marked,
+                self.palette,
+            ),
             None => no_project(self.palette),
         }
     }
@@ -738,6 +1020,7 @@ impl Window {
                     ladder: self.ladder(),
                     chosen: self.chosen,
                     drawing: self.drawing,
+                    marked: self.marked,
                     palette: self.palette,
                     choose: Message::Choose,
                 })
@@ -931,6 +1214,7 @@ impl Window {
             Kind::Text => self.text(),
             Kind::Program => self.program(),
             Kind::Look => self.look(),
+            Kind::Report => self.report(),
             Kind::View => self.view_3d(),
         };
         // A pane too narrow for both keeps its tabs and not what stands
@@ -1026,6 +1310,10 @@ pub(crate) const WORDS: f32 = 13.0;
 /// what stands at the right of a pane's top.
 const STATUS: f32 = 11.0;
 
+/// How many of the projects last opened the strip at the window's foot
+/// offers.
+const RECENT_SHOWN: usize = 3;
+
 /// The size of a tab's word, and the letters it is written in.
 const TAB: f32 = 11.0;
 pub(crate) const STRONG: Font = Font {
@@ -1070,10 +1358,15 @@ const SIZE: (f32, f32) = (1100.0, 720.0);
 ///
 /// The window looks as it is remembered to and its panes stand where they
 /// were left, unless `fresh`, when it opens as it first did.
-pub fn run(pace: Pace, project: Option<&Path>, fresh: bool) -> Result<(), ViewError> {
+pub fn run(
+    pace: Pace,
+    project: Option<&Path>,
+    fresh: bool,
+    sidecar: &Path,
+) -> Result<(), ViewError> {
     let (show, source) = match project {
         Some(path) => {
-            let source = Source::open(path)?;
+            let source = Source::open(&file::whole(path))?;
             (Show::Part(source.part()), Some(source))
         }
         None => (
@@ -1082,12 +1375,19 @@ pub fn run(pace: Pace, project: Option<&Path>, fresh: bool) -> Result<(), ViewEr
         ),
     };
     let place = remembered::place();
-    let remembered = match &place {
+    let mut remembered = match &place {
         Some(file) if !fresh => remembered::load(file),
         _ => Remembered::default(),
     };
     let saver = place.map(remembered::Saver::spawn);
-    host::run(pace, show, source, remembered, saver).map_err(ViewError::Host)
+    // A project opened with the window is one of the last opened.
+    if let Some(source) = &source {
+        remembered::note(&mut remembered.recent, source.path().to_path_buf());
+        if let Some(saver) = &saver {
+            saver.send(remembered::write(&remembered));
+        }
+    }
+    host::run(pace, show, source, remembered, saver, sidecar.to_path_buf()).map_err(ViewError::Host)
 }
 
 #[cfg(test)]
@@ -1116,7 +1416,6 @@ mod tests {
             },
             label: name.map(str::to_string),
             stage,
-            found: Vec::new(),
         }
     }
 
@@ -1158,6 +1457,7 @@ mod tests {
             hold: 1.0,
             tools: Vec::new(),
             segment: 0,
+            marker: 0,
         })
     }
 
@@ -1458,6 +1758,7 @@ mod tests {
                 Kind::Outline,
                 Kind::Program,
                 Kind::Properties,
+                Kind::Report,
                 Kind::Text
             ]
         );
@@ -1513,7 +1814,8 @@ mod tests {
             holding(&window, Kind::Text),
             holding(&window, Kind::Program)
         );
-        window.update(Message::SplitOut(text));
+        // A pane with one tab stays as it is.
+        window.update(Message::SplitOut(holding(&window, Kind::Text)));
         assert_eq!(window.panes.len(), 5);
 
         // Dropped on an edge, a pane stands beside the other.
@@ -1821,6 +2123,217 @@ mod tests {
         }
     }
 
+    fn checked(of: &Arc<Part>, runs: Vec<bedev_project::RunReport>) -> Message {
+        Message::Checked(Arc::new(Checked {
+            of: of.clone(),
+            runs,
+            leftover: None,
+            failed: None,
+        }))
+    }
+
+    #[test]
+    fn what_checking_says_is_shown_of_the_part_it_is_said_of() {
+        use bedev_project::RunReport;
+        let part = playable("a.part", 2);
+        let mut window = opened(Show::Part(part.clone()));
+        // Until anything is known, nothing is said of a run, and of what
+        // is no run there is nothing to say.
+        let unknown = RunReport::default();
+        assert!(window.checked().is_none() && window.reports().is_empty());
+        assert_eq!(window.said_of(), Some(&unknown));
+        window.update(Message::Choose(1));
+        assert_eq!(window.said_of(), None);
+
+        let found = RunReport {
+            findings: Some(vec![Finding::Grew {
+                at: P3::new(1.0, 2.0, 3.0),
+            }]),
+            ..RunReport::default()
+        };
+        window.update(checked(&part, vec![unknown.clone(), found.clone()]));
+        assert_eq!(window.reports().len(), 2);
+        window.update(Message::Choose(3));
+        assert_eq!(window.said_of(), Some(&found));
+        window.update(Message::Choose(2));
+        assert_eq!(window.said_of(), Some(&unknown));
+
+        // What is said of another part is not said of this one: not of a
+        // part that is not shown, and not once the file is read again.
+        let other = playable("b.part", 2);
+        window.update(checked(&other, vec![found.clone(), found.clone()]));
+        assert!(window.checked().is_none());
+        window.update(checked(&part, vec![found.clone(), found.clone()]));
+        assert_eq!(window.said_of(), Some(&found));
+        window.update(Message::Reloaded(playable("a.part", 2)));
+        assert!(window.checked().is_none());
+        assert_eq!(window.said_of(), Some(&unknown));
+
+        // Nor of a text that could not be planned, whose runs have no
+        // stage.
+        let part = shown(&window).clone();
+        window.update(checked(&part, vec![found.clone(), found.clone()]));
+        assert!(window.checked().is_some());
+        let text = "units mm\nstock Box(w=60, l=60, h=20, x=0, y=0, z=0)\n";
+        window.update(Message::Unplanned(Arc::new(
+            Unplanned::of(text).expect("the text reads"),
+        )));
+        assert!(window.checked().is_none());
+    }
+
+    #[test]
+    fn pressing_what_was_found_shows_its_run_its_step_and_its_place() {
+        let mut window = opened(Show::Part(playable("a.part", 2)));
+        let place = P3::new(1.0, 2.0, 3.0);
+        assert_eq!((window.stage, window.chosen), (2, Some(3)));
+
+        // Found on the first run at its third step: the run is chosen and
+        // looked at from that step, stopped, and the place is marked.
+        window.update(Message::Mark(Mark {
+            statement: Some(2),
+            step: Some(2),
+            at: Some(place),
+        }));
+        assert_eq!((window.stage, window.chosen), (1, Some(2)));
+        assert_eq!(head(&window), (2.0, false));
+        assert_eq!(window.marked, Some(place));
+        // Its ladder is asked for, since the stock there is not the one
+        // the run left.
+        assert!(window.take_asked().is_some());
+
+        // A step alone moves the playhead and leaves what is marked, and
+        // a step past the path's end is its end.
+        window.update(Message::Mark(Mark {
+            statement: Some(2),
+            step: Some(99),
+            at: None,
+        }));
+        assert_eq!(head(&window), (5.0, false));
+        assert_eq!(window.marked, Some(place));
+
+        // A place on no run is marked where the window is looking, and
+        // pressed again it is marked no longer.
+        let other = P3::new(7.0, 8.0, 9.0);
+        window.update(Message::Mark(Mark::place(other)));
+        assert_eq!(window.marked, Some(other));
+        assert_eq!((window.stage, window.chosen), (1, Some(2)));
+        window.update(Message::Mark(Mark::place(other)));
+        assert_eq!(window.marked, None);
+
+        // What is marked was found on the part that was read, so it goes
+        // when the file is read again.
+        window.update(Message::Mark(Mark::place(other)));
+        window.update(Message::Reloaded(playable("a.part", 2)));
+        assert_eq!(window.marked, None);
+
+        // A run whose stage is not the one shown is shown.
+        window.update(Message::Choose(3));
+        window.update(Message::Choose(1));
+        window.stage = 1;
+        window.chosen = Some(3);
+        window.update(Message::Mark(Mark {
+            statement: Some(3),
+            step: Some(1),
+            at: None,
+        }));
+        assert_eq!((window.stage, head(&window)), (2, (1.0, false)));
+    }
+
+    #[test]
+    fn a_project_opened_is_shown_in_the_place_of_the_one_that_was() {
+        let mut window = opened(Show::Part(fake_part("a.part", 2)));
+        window.operations();
+        let look = window.look.clone();
+        window.update(Message::Choose(1));
+        window.update(Message::Edit(edit::Act::Open(edit::Spot::NewStatement)));
+        window.update(Message::Mark(Mark::place(P3::new(1.0, 2.0, 3.0))));
+        window.update(Message::SplitOut(holding(&window, Kind::Text)));
+        let panes = Arrangement::of(&window.panes);
+        assert!(window.edits.editing.is_some() && window.marked.is_some());
+        let _ = window.take_remembered();
+
+        let path = PathBuf::from("/work/b.part");
+        let said: Arc<[String]> = Arc::new([]);
+        let part = fake_part("/work/b.part", 1);
+        window.update(Message::Opened(part.clone(), path.clone(), said));
+        assert!(Arc::ptr_eq(shown(&window), &part));
+        // Its last run is chosen, as when a window opens on it.
+        assert_eq!((window.stage, window.chosen), (1, Some(2)));
+        assert!(window.edits.editing.is_none() && window.marked.is_none());
+        assert!(window.checked.is_none() && window.head.is_none());
+        assert_eq!(window.title(), "b.part \u{2014} bedev");
+        // How the window is looked at stays, and the project is the
+        // first of the ones last opened.
+        assert_eq!(window.look, look);
+        assert_eq!(Arrangement::of(&window.panes), panes);
+        assert_eq!(window.recent, std::slice::from_ref(&path));
+        let text = window.take_remembered().unwrap();
+        assert!(text.contains("recent /work/b.part\n"), "{text}");
+
+        // What an import could not say brings the report to the front.
+        let said: Arc<[String]> = Arc::new(["a face is not flat".to_string()]);
+        let other = PathBuf::from("/work/c.part");
+        let part = fake_part("/work/c.part", 0);
+        window.update(Message::Opened(part, other.clone(), said));
+        let pane = holding(&window, Kind::Report);
+        assert_eq!(window.panes.get(pane).map(Tabs::shown), Some(Kind::Report));
+        assert_eq!(window.unsaid, ["a face is not flat"]);
+        assert_eq!(window.recent, [other, path]);
+    }
+
+    #[test]
+    fn a_window_on_no_project_takes_a_projects_panes_when_one_is_opened() {
+        let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+        assert_eq!(window.title(), "bedev");
+        let said: Arc<[String]> = Arc::new([]);
+        let path = PathBuf::from("/work/b.part");
+        window.update(Message::Opened(fake_part("/work/b.part", 1), path, said));
+        assert_eq!(
+            Arrangement::of(&window.panes),
+            Arrangement::first(true).whole()
+        );
+        assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    }
+
+    #[test]
+    fn one_thing_is_asked_for_of_a_file_at_a_time_and_what_went_wrong_is_kept() {
+        let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+        window.update(Message::File(file::Want::Open));
+        assert_eq!(window.take_want(), Some(file::Want::Open));
+        // While the person is asked, nothing more is.
+        window.update(Message::File(file::Want::New));
+        assert_eq!(window.take_want(), None);
+        window.update(Message::Filing(Some("opening a.part\u{2026}".to_string())));
+        assert_eq!(window.filing.as_deref(), Some("opening a.part\u{2026}"));
+
+        let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let why = file::FileError::Write(PathBuf::from("a.part"), gone);
+        window.update(Message::Unopened(Arc::new(why)));
+        assert!(window.filing.is_none() && window.unopened.is_some());
+        // What is asked for next takes what went wrong away, and a dialog
+        // closed without a file leaves the window free to ask again.
+        window.update(Message::File(file::Want::Import));
+        assert!(window.unopened.is_none());
+        assert_eq!(window.take_want(), Some(file::Want::Import));
+        window.update(Message::Filing(None));
+        window.update(Message::File(file::Want::New));
+        assert_eq!(window.take_want(), Some(file::Want::New));
+    }
+
+    #[test]
+    fn the_report_is_brought_to_the_front_of_the_pane_it_is_a_tab_of() {
+        let mut window = opened(Show::Part(fake_part("a.part", 1)));
+        window.operations();
+        let pane = holding(&window, Kind::Report);
+        assert_eq!(window.panes.get(pane).map(Tabs::shown), Some(Kind::Program));
+        window.update(Message::Front(Kind::Report));
+        assert_eq!(window.panes.get(pane).map(Tabs::shown), Some(Kind::Report));
+        assert!(window.take_remembered().is_some());
+        // In front already, nothing changes.
+        window.update(Message::Front(Kind::Report));
+        assert!(window.take_remembered().is_none());
+    }
+
     const TEXT: &str = "units mm
 run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=5,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
@@ -1842,7 +2355,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
 ";
 
     #[test]
-    fn findings_are_marked_on_the_run_they_were_found_on() {
+    fn a_run_is_listed_with_its_stage_and_what_its_stage_is_called() {
         let project = bedev_project::Project::read(TEXT).unwrap();
         let stage = |label: &str| Stage {
             label: label.to_string(),
@@ -1851,30 +2364,30 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
             tool: Vec::new(),
         };
         let stages = [stage("blank"), stage("Face Deck"), stage("Pocket Pit")];
-        let grew = Finding::Grew {
-            at: P3::new(1.0, 2.0, 3.0),
-        };
-        let found = [Vec::new(), vec![grew, grew]];
-        let outline = outline::entries(&project, &stages, &found);
+        let outline = outline::entries(&project, &stages);
 
         assert_eq!(outline.len(), project.statements.len());
         let runs: Vec<_> = outline
             .iter()
             .filter(|e| e.placed.line == Line::Run)
-            .map(|e| (e.placed.first, e.label.as_deref(), e.stage, e.found.len()))
+            .map(|e| (e.placed.first, e.label.as_deref(), e.stage, e.run()))
             .collect();
         assert_eq!(
             runs,
             [
-                (2, Some("Face Deck"), Some(1), 0),
-                (17, Some("Pocket Pit"), Some(2), 2),
+                (2, Some("Face Deck"), Some(1), Some(0)),
+                (17, Some("Pocket Pit"), Some(2), Some(1)),
             ]
         );
-        // Nothing is found on a statement that is not a run, and only the
-        // stock shows a stage besides.
+        // Only the stock shows a stage besides, and nothing else is a run.
         for entry in outline.iter().filter(|e| e.placed.line != Line::Run) {
-            assert!(entry.found.is_empty());
+            assert_eq!(entry.run(), None);
             assert_eq!(entry.stage.is_some(), entry.placed.line == Line::Stock);
+        }
+        // The runs of a text that is not planned have no stage, and
+        // nothing is said of them.
+        for entry in outline::unplanned(&project) {
+            assert_eq!((entry.stage, entry.run()), (None, None));
         }
     }
 }

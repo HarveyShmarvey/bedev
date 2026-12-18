@@ -432,7 +432,7 @@ curve Rim Loop(frame=Low
 )
 surface Floor Region(loop=Rim)
 run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, stepdown=5,
-           direction=climb, feed=800, plunge=300, lift=5, spindle=3000,
+           direction=climb, entry=plunge, feed=800, plunge=300, lift=5, spindle=3000,
            coolant=on)
 ";
 

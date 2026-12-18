@@ -31,6 +31,7 @@ pub enum Role {
     Drawn,
     DrawnChosen,
     DrawnHovered,
+    Marked,
     SolidLarge,
     SolidSmall,
     CloudFirst,
@@ -39,7 +40,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 25] = [
+    pub const ALL: [Role; 26] = [
         Role::Behind,
         Role::Pane,
         Role::Text,
@@ -60,6 +61,7 @@ impl Role {
         Role::Drawn,
         Role::DrawnChosen,
         Role::DrawnHovered,
+        Role::Marked,
         Role::SolidLarge,
         Role::SolidSmall,
         Role::CloudFirst,
@@ -90,6 +92,7 @@ impl Role {
             Role::Drawn => "drawing",
             Role::DrawnChosen => "drawing-chosen",
             Role::DrawnHovered => "drawing-hovered",
+            Role::Marked => "marked",
             Role::SolidLarge => "solid-large",
             Role::SolidSmall => "solid-small",
             Role::CloudFirst => "cloud-1",
@@ -241,6 +244,9 @@ pub struct Palette {
     /// How much of its cover a frame, a curve or a surface keeps where the
     /// stock hides it.
     pub hidden: f32,
+    /// What marks a place in the 3D view: where a check found something,
+    /// or where material is left standing.
+    pub marked: Color,
     /// The two solids that turn when there is no project.
     pub solids: [Color; 2],
     /// What the clouds behind the panes are tinted with.
@@ -258,6 +264,9 @@ pub const QUIET_APART: f32 = 4.0;
 
 /// The least a part of the tool stands apart from the stock.
 pub const TOOL_APART: f32 = 1.4;
+
+/// The least what marks a place stands apart from the stock.
+pub const MARK_APART: f32 = 1.4;
 
 /// How much of what is behind it the tool covers.
 const TOOL: f32 = 0.62;
@@ -309,6 +318,7 @@ impl Palette {
             face_hovered: 0.22,
             face: 0.10,
             hidden: 0.30,
+            marked: readable(theme.red, theme.text, stock, MARK_APART),
             solids: [theme.orange, theme.blue],
             clouds: [theme.accent, theme.purple, theme.green],
         };
@@ -341,6 +351,7 @@ impl Palette {
             Role::Drawn => &mut self.drawn,
             Role::DrawnChosen => &mut self.drawn_chosen,
             Role::DrawnHovered => &mut self.drawn_hovered,
+            Role::Marked => &mut self.marked,
             Role::SolidLarge => &mut self.solids[0],
             Role::SolidSmall => &mut self.solids[1],
             Role::CloudFirst => &mut self.clouds[0],
@@ -482,6 +493,34 @@ impl Palette {
         }
     }
 
+    /// A small mark beside a value that is pressed to put something in or
+    /// take the value out: quiet until the cursor is on it.
+    pub fn aside(&self, status: button::Status) -> button::Style {
+        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: over.then_some(self.hovered.into()),
+            text_color: if over { self.text } else { self.quiet },
+            border: iced::border::rounded(4),
+            ..button::Style::default()
+        }
+    }
+
+    /// What such marks stand on where they lie over a value: the pane,
+    /// covering what is under it.
+    pub fn over(&self) -> container::Style {
+        container::Style {
+            background: Some(
+                Color {
+                    a: 1.0,
+                    ..self.pane
+                }
+                .into(),
+            ),
+            border: iced::border::rounded(4),
+            ..container::Style::default()
+        }
+    }
+
     /// A value while it is typed over. `wrong` is true when what is typed
     /// cannot stand.
     pub fn input(&self, wrong: bool, status: text_input::Status) -> text_input::Style {
@@ -519,6 +558,54 @@ impl Palette {
                 })
                 .width(1),
             ..container::Style::default()
+        }
+    }
+
+    /// What says a fault and is pressed to be shown where it is: as
+    /// [`Palette::faulted`], and more of the fault's colour under the
+    /// cursor and when it is the one marked.
+    pub fn found(&self, marked: bool, status: button::Status) -> button::Style {
+        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let cover = match (marked, over) {
+            (true, _) => 0.26,
+            (false, true) => 0.18,
+            (false, false) => 0.12,
+        };
+        let line = if marked { 0.9 } else { 0.45 };
+        button::Style {
+            background: Some(
+                Color {
+                    a: cover,
+                    ..self.fault
+                }
+                .into(),
+            ),
+            text_color: self.fault,
+            border: iced::border::rounded(SMALL)
+                .color(Color {
+                    a: line,
+                    ..self.fault
+                })
+                .width(1),
+            ..button::Style::default()
+        }
+    }
+
+    /// A row that is pressed to be shown where it is, and is no fault:
+    /// as [`Palette::value`], with a line round it when it is the one
+    /// marked.
+    pub fn place(&self, marked: bool, status: button::Status) -> button::Style {
+        let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let line = if marked {
+            self.marked
+        } else {
+            Color::TRANSPARENT
+        };
+        button::Style {
+            background: lit.then_some(self.hovered.into()),
+            text_color: self.text,
+            border: iced::border::rounded(4).color(line).width(1),
+            ..button::Style::default()
         }
     }
 
@@ -673,6 +760,7 @@ mod tests {
                 ("tool flutes", palette.tool_flutes),
                 ("tool body", palette.tool_body),
                 ("tool holder", palette.tool_holder),
+                ("marked", palette.marked),
             ] {
                 let apart = contrast(colour, palette.stock);
                 if apart < 1.4 {

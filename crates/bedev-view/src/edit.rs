@@ -1,7 +1,9 @@
-//! Changing the project from the window. A change is asked of the
-//! project's text off the thread that draws, written to the project's file,
-//! and shown when the file is read again. What the window keeps is its own:
-//! the value half typed, and the texts it wrote over, to go back to.
+//! Changing the project from the window: a value written anew, a field, a
+//! row or a statement put in or taken out, a run moved. A change is asked
+//! of the project's text off the thread that draws, written to the
+//! project's file, and shown when the file is read again. What the window
+//! keeps is its own: what is half typed, and the texts it wrote over, to
+//! go back to.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +19,8 @@ use crate::outline::{self, Entry};
 use crate::watch::Unplanned;
 use crate::{play, Message, Window};
 
-/// Which value of the chosen statement.
+/// Where something is typed: over a value of the chosen statement, or
+/// where something new is to be put in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spot {
     /// The kind word before the bracket.
@@ -28,17 +31,34 @@ pub enum Spot {
     Field(String),
     /// The row at this place among the statement's rows, from nothing.
     Row(usize),
+    /// A field to be put into the chosen statement's bracket, typed as its
+    /// name, `=` and its value.
+    NewField,
+    /// A row to be put into the chosen statement's bracket, to be the row
+    /// at this place among its rows.
+    NewRow(usize),
+    /// A whole statement to be put in under the chosen one, or at the
+    /// text's end when none is chosen.
+    NewStatement,
 }
 
 impl Spot {
-    /// The spot as the project's text is asked for it.
-    fn of(&self) -> bedev_project::Spot<'_> {
+    /// The spot as the project's text is asked for it, when it is a value
+    /// that is there already.
+    fn of(&self) -> Option<bedev_project::Spot<'_>> {
         match self {
-            Spot::Kind => bedev_project::Spot::Kind,
-            Spot::Value => bedev_project::Spot::Value,
-            Spot::Field(name) => bedev_project::Spot::Field(name),
-            Spot::Row(at) => bedev_project::Spot::Row(*at),
+            Spot::Kind => Some(bedev_project::Spot::Kind),
+            Spot::Value => Some(bedev_project::Spot::Value),
+            Spot::Field(name) => Some(bedev_project::Spot::Field(name)),
+            Spot::Row(at) => Some(bedev_project::Spot::Row(*at)),
+            Spot::NewField | Spot::NewRow(_) | Spot::NewStatement => None,
         }
+    }
+
+    /// True when what is typed at the spot is new, and stands over
+    /// nothing.
+    pub fn puts_in(&self) -> bool {
+        self.of().is_none()
     }
 
     /// What the statement says at the spot, as it is written.
@@ -53,9 +73,19 @@ impl Spot {
                 .find(|f| f.name == *name)
                 .map(|f| &f.value),
             Spot::Row(at) => placed.rows.get(*at),
+            Spot::NewField | Spot::NewRow(_) | Spot::NewStatement => None,
         };
         value.map(|v| v.text.as_str())
     }
+}
+
+/// What is chosen once a text the window wrote is read again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Follow {
+    /// The run at this place among the runs.
+    Run(usize),
+    /// The statement at this place, or the last when there are fewer.
+    Statement(usize),
 }
 
 /// A text the window wrote over, and the run to choose once it is back.
@@ -74,6 +104,30 @@ pub enum Change {
         spot: Spot,
         value: String,
     },
+    /// A field put into the bracket of the statement at this place.
+    InsertField {
+        statement: usize,
+        name: String,
+        value: String,
+    },
+    /// A field taken out of it.
+    RemoveField { statement: usize, name: String },
+    /// A row put into the bracket of the statement at this place, to be
+    /// the row at `index` among its rows.
+    InsertRow {
+        statement: usize,
+        index: usize,
+        row: String,
+    },
+    /// The row at `index` taken out of it.
+    RemoveRow { statement: usize, index: usize },
+    /// A whole statement put in under the one at this place, or at the
+    /// text's end.
+    Insert { after: Option<usize>, new: String },
+    /// The statement at this place taken out.
+    Remove { statement: usize },
+    /// The statement at this place written again under itself.
+    Duplicate { statement: usize },
     /// The run at one place among the runs moved to stand at another.
     Move { run: usize, to: usize },
     /// The text the window last wrote over, put back.
@@ -124,34 +178,102 @@ pub struct Done {
     pub wrote: Result<String, Refused>,
 }
 
-impl Job {
-    /// The text the job's change makes of its base.
-    pub fn text(&self) -> Result<String, Refused> {
-        let base = self.base.as_str();
-        match &self.change {
-            Change::Set {
-                statement,
-                spot,
-                value,
-            } => bedev_project::set(base, *statement, spot.of(), value).map_err(Refused::Edit),
-            Change::Move { run, to } => {
-                let project = Project::read(base).map_err(|e| Refused::Edit(EditError::Read(e)))?;
-                let at = |run| project.statement(Line::Run, run).ok_or(Refused::NoRun);
-                let (moved, other) = (at(*run)?, at(*to)?);
-                // A run moved down stands just under the run it passes.
-                let before = if to > run {
-                    Some(other + 1).filter(|next| *next < project.statements.len())
-                } else {
-                    Some(other)
-                };
-                bedev_project::move_before(base, moved, before).map_err(Refused::Edit)
-            }
-            Change::Undo(step) | Change::Redo(step) => Ok(step.text.clone()),
+impl Change {
+    /// Where what the change puts in was typed, when it was typed.
+    fn typed_at(&self) -> Option<Spot> {
+        match self {
+            Change::Set { spot, .. } => Some(spot.clone()),
+            Change::InsertField { .. } => Some(Spot::NewField),
+            Change::InsertRow { index, .. } => Some(Spot::NewRow(*index)),
+            Change::Insert { .. } => Some(Spot::NewStatement),
+            _ => None,
+        }
+    }
+
+    /// The value of the chosen statement the change takes out, when it
+    /// takes one out.
+    fn taken_at(&self) -> Option<Spot> {
+        match self {
+            Change::RemoveField { name, .. } => Some(Spot::Field(name.clone())),
+            Change::RemoveRow { index, .. } => Some(Spot::Row(*index)),
+            _ => None,
         }
     }
 }
 
-/// A value being typed over one spot of the chosen statement.
+impl Job {
+    /// The text the job's change makes of its base.
+    pub fn text(&self) -> Result<String, Refused> {
+        let base = self.base.as_str();
+        let read = || Project::read(base).map_err(|e| Refused::Edit(EditError::Read(e)));
+        let changed = match &self.change {
+            Change::Set {
+                statement,
+                spot,
+                value,
+            } => match spot.of() {
+                Some(spot) => bedev_project::set(base, *statement, spot, value),
+                None => Err(EditError::NoSpot),
+            },
+            Change::InsertField {
+                statement,
+                name,
+                value,
+            } => bedev_project::insert_field(base, *statement, name, value),
+            Change::RemoveField { statement, name } => {
+                bedev_project::remove_field(base, *statement, name)
+            }
+            Change::InsertRow {
+                statement,
+                index,
+                row,
+            } => bedev_project::insert_row(base, *statement, *index, row),
+            Change::RemoveRow { statement, index } => {
+                bedev_project::remove_row(base, *statement, *index)
+            }
+            Change::Insert { after, new } => {
+                // With none to stand under, it stands under the last.
+                let after = match after {
+                    Some(after) => *after,
+                    None => read()?.statements.len().saturating_sub(1),
+                };
+                bedev_project::insert_after(base, after, new)
+            }
+            Change::Remove { statement } => bedev_project::remove_statement(base, *statement),
+            Change::Duplicate { statement } => {
+                let project = read()?;
+                let placed = project
+                    .statements
+                    .get(*statement)
+                    .ok_or(Refused::Edit(EditError::NoStatement(*statement)))?;
+                // The statement's own lines, as they are written.
+                let lines: Vec<&str> = base
+                    .lines()
+                    .skip(placed.first - 1)
+                    .take(placed.last + 1 - placed.first)
+                    .collect();
+                bedev_project::insert_after(base, *statement, &lines.join("\n"))
+            }
+            Change::Move { run, to } => {
+                let project = read()?;
+                let at = |run| project.statement(Line::Run, run).ok_or(Refused::NoRun);
+                let (moved, other) = (at(*run)?, at(*to)?);
+                // A run moved down stands just under the run it passes,
+                // and one moved up just over it.
+                if to > run {
+                    bedev_project::move_after(base, moved, other)
+                } else {
+                    bedev_project::move_before(base, moved, Some(other))
+                }
+            }
+            Change::Undo(step) | Change::Redo(step) => Ok(step.text.clone()),
+        };
+        changed.map_err(Refused::Edit)
+    }
+}
+
+/// What is being typed at one spot: over a value of the chosen statement,
+/// or something new.
 #[derive(Debug, Clone)]
 pub struct Editing {
     pub spot: Spot,
@@ -174,14 +296,16 @@ pub struct Edits {
     redo: Vec<Step>,
     /// The texts it wrote that have yet to be read back, the latest last.
     written: Vec<String>,
-    /// The run to choose when the file is next read.
-    follow: Option<usize>,
+    /// What to choose when the file is next read.
+    follow: Option<Follow>,
     /// A job that has yet to be handed over.
     asked: Option<Job>,
     /// True from when a job is asked until it is done.
     busy: bool,
     /// Why the last change that was no value's was not made.
     pub said: Option<String>,
+    /// Why a value of the chosen statement was not taken out, with which.
+    pub kept: Option<(Spot, String)>,
 }
 
 impl Edits {
@@ -191,6 +315,7 @@ impl Edits {
         self.editing = None;
         self.follow = None;
         self.said = None;
+        self.kept = None;
     }
 
     /// Forgets every text the window wrote: the file is not its own any more.
@@ -212,6 +337,14 @@ pub enum Act {
     Commit,
     /// Drop what is typed.
     Abandon,
+    /// Take a field out of the chosen statement.
+    RemoveField(String),
+    /// Take the row at this place out of the chosen statement.
+    RemoveRow(usize),
+    /// Take the chosen statement out.
+    Remove,
+    /// Write the chosen statement again under itself.
+    Duplicate,
     /// Move the chosen run one place among the runs.
     Move {
         down: bool,
@@ -221,6 +354,9 @@ pub enum Act {
     /// A job was tried.
     Done(Arc<Done>),
 }
+
+/// What is said of a field typed with no `=` in it.
+pub const NO_EQUALS: &str = "a field is written as its name, = and its value";
 
 /// The name the value being typed goes by among the widgets.
 pub fn input() -> Id {
@@ -351,6 +487,7 @@ impl Window {
         if let Some(base) = base {
             self.edits.asked = Some(Job { base, change });
             self.edits.busy = true;
+            self.edits.kept = None;
         }
     }
 
@@ -366,17 +503,77 @@ impl Window {
     /// The place among the runs of the chosen run, as the file has it.
     fn chosen_run(&self) -> Option<usize> {
         let placed = &self.entry()?.placed;
-        (placed.line == Line::Run).then_some(self.edits.follow.unwrap_or(placed.index))
+        let run = match self.edits.follow {
+            Some(Follow::Run(run)) => run,
+            _ => placed.index,
+        };
+        (placed.line == Line::Run).then_some(run)
+    }
+
+    /// Asks for what is typed to be written, as the spot it is typed at
+    /// says: over a value, or as something new.
+    fn commit(&mut self) {
+        let Some(editing) = &mut self.edits.editing else {
+            return;
+        };
+        let (spot, typed) = (editing.spot.clone(), editing.typed.clone());
+        // Something new with nothing typed is nothing new.
+        if spot.puts_in() && typed.trim().is_empty() {
+            self.edits.editing = None;
+            return;
+        }
+        let change = match (&spot, self.chosen) {
+            (Spot::NewStatement, after) => Change::Insert { after, new: typed },
+            (_, None) => return,
+            (Spot::NewField, Some(statement)) => match typed.split_once('=') {
+                Some((name, value)) => Change::InsertField {
+                    statement,
+                    name: name.trim().to_string(),
+                    value: value.trim().to_string(),
+                },
+                None => {
+                    editing.refused = Some(NO_EQUALS.to_string());
+                    return;
+                }
+            },
+            (Spot::NewRow(index), Some(statement)) => Change::InsertRow {
+                statement,
+                index: *index,
+                row: typed,
+            },
+            (_, Some(statement)) => {
+                let written = self.entry().and_then(|entry| spot.written(entry));
+                if written == Some(typed.as_str()) {
+                    self.edits.editing = None;
+                    return;
+                }
+                Change::Set {
+                    statement,
+                    spot,
+                    value: typed,
+                }
+            }
+        };
+        self.ask(self.held().map(str::to_string), change);
     }
 
     pub(crate) fn edit(&mut self, act: Act) {
         match act {
             Act::Open(spot) => {
-                let Some(typed) = self.entry().and_then(|entry| spot.written(entry)) else {
+                let entry = self.entry();
+                // Something new is typed from nothing, and a field or a
+                // row is put into the chosen statement.
+                let typed = match &spot {
+                    Spot::NewStatement => Some(""),
+                    Spot::NewField | Spot::NewRow(_) => entry.map(|_| ""),
+                    spot => entry.and_then(|entry| spot.written(entry)),
+                };
+                let Some(typed) = typed.map(str::to_string) else {
                     return;
                 };
+                self.edits.kept = None;
                 self.edits.editing = Some(Editing {
-                    typed: typed.to_string(),
+                    typed,
                     spot,
                     refused: None,
                     given: false,
@@ -389,24 +586,32 @@ impl Window {
                     editing.refused = None;
                 }
             }
-            Act::Commit => {
-                let (Some(editing), Some(statement)) = (&self.edits.editing, self.chosen) else {
-                    return;
-                };
-                let same = self.entry().and_then(|entry| editing.spot.written(entry))
-                    == Some(editing.typed.as_str());
-                if same {
-                    self.edits.editing = None;
-                    return;
-                }
-                let change = Change::Set {
-                    statement,
-                    spot: editing.spot.clone(),
-                    value: editing.typed.clone(),
-                };
-                self.ask(self.held().map(str::to_string), change);
-            }
+            Act::Commit => self.commit(),
             Act::Abandon => self.edits.editing = None,
+            Act::RemoveField(name) => {
+                if let Some(statement) = self.chosen {
+                    let change = Change::RemoveField { statement, name };
+                    self.ask(self.held().map(str::to_string), change);
+                }
+            }
+            Act::RemoveRow(index) => {
+                if let Some(statement) = self.chosen {
+                    let change = Change::RemoveRow { statement, index };
+                    self.ask(self.held().map(str::to_string), change);
+                }
+            }
+            Act::Remove => {
+                if let Some(statement) = self.chosen {
+                    let change = Change::Remove { statement };
+                    self.ask(self.held().map(str::to_string), change);
+                }
+            }
+            Act::Duplicate => {
+                if let Some(statement) = self.chosen {
+                    let change = Change::Duplicate { statement };
+                    self.ask(self.held().map(str::to_string), change);
+                }
+            }
             Act::Move { down } => {
                 let Some(run) = self.chosen_run() else {
                     return;
@@ -433,25 +638,35 @@ impl Window {
         }
     }
 
-    /// Takes in a job that was tried.
+    /// Takes in a job that was tried. One that was not asked for by this
+    /// window as it is now, such as one tried on a project it no longer
+    /// shows, is nothing to it.
     fn done(&mut self, done: &Done) {
-        self.edits.busy = false;
+        if !std::mem::take(&mut self.edits.busy) {
+            return;
+        }
         let Job { base, change } = &done.job;
         let text = match &done.wrote {
             Ok(text) => text,
             Err(refused) => {
-                let why = Some(refused.to_string());
-                match (change, &mut self.edits.editing) {
-                    (Change::Set { spot, .. }, Some(editing)) if editing.spot == *spot => {
-                        editing.refused = why;
-                    }
-                    _ => self.edits.said = why,
+                // Why is said where the change was asked for: where it
+                // was typed, on the value it would take out, or else at
+                // the outline's foot.
+                let why = refused.to_string();
+                let typed_at = change.typed_at();
+                let typing = self.edits.editing.as_mut();
+                match typing.filter(|editing| Some(&editing.spot) == typed_at.as_ref()) {
+                    Some(editing) => editing.refused = Some(why),
+                    None => match change.taken_at() {
+                        Some(spot) => self.edits.kept = Some((spot, why)),
+                        None => self.edits.said = Some(why),
+                    },
                 }
                 return;
             }
         };
         self.edits.said = None;
-        if matches!(change, Change::Set { .. }) {
+        if change.typed_at().is_some() {
             self.edits.editing = None;
         }
         if text == base {
@@ -464,24 +679,34 @@ impl Window {
         };
         let edits = &mut self.edits;
         match change {
-            Change::Set { .. } => {
-                edits.undo.push(back(None));
-                edits.redo.clear();
-            }
             Change::Move { run, to } => {
                 edits.undo.push(back(Some(*run)));
                 edits.redo.clear();
-                edits.follow = Some(*to);
+                edits.follow = Some(Follow::Run(*to));
             }
             Change::Undo(step) => {
                 edits.undo.pop();
                 edits.redo.push(back(step.run.and(chosen)));
-                edits.follow = step.run;
+                edits.follow = step.run.map(Follow::Run);
             }
             Change::Redo(step) => {
                 edits.redo.pop();
                 edits.undo.push(back(step.run.and(chosen)));
-                edits.follow = step.run;
+                edits.follow = step.run.map(Follow::Run);
+            }
+            other => {
+                edits.undo.push(back(None));
+                edits.redo.clear();
+                // A statement put in is chosen, and where one is taken
+                // out the one that stands in its place.
+                edits.follow = match other {
+                    Change::Insert { after, .. } => Some(Follow::Statement(
+                        after.map_or(usize::MAX, |after| after + 1),
+                    )),
+                    Change::Duplicate { statement } => Some(Follow::Statement(statement + 1)),
+                    Change::Remove { statement } => Some(Follow::Statement(*statement)),
+                    _ => None,
+                };
             }
         }
         edits.written.push(text.clone());
@@ -496,11 +721,10 @@ impl Window {
             Some(at) => drop(self.edits.written.drain(..=at)),
             None => self.edits.outside(),
         }
-        let followed = self
-            .edits
-            .follow
-            .take()
-            .and_then(|run| outline::run(outline, run));
+        let followed = self.edits.follow.take().and_then(|follow| match follow {
+            Follow::Run(run) => outline::run(outline, run),
+            Follow::Statement(at) => outline.len().checked_sub(1).map(|last| at.min(last)),
+        });
         self.chosen = followed.or_else(|| {
             self.chosen
                 .and_then(|chosen| outline::again(self.entries(), chosen, outline))

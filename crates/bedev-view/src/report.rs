@@ -1,0 +1,180 @@
+//! What checking says of a project: what each run did that it should not
+//! have, where its tool above the flutes went into material, how much of
+//! the tool it put in the cut, and what is left standing after the last.
+//! It is measured after the part is shown, and shown as it becomes known.
+//! A place it names is pressed to be marked in the 3D view.
+
+use std::sync::Arc;
+
+use bedev_math::P3;
+use bedev_project::RunReport;
+use bedev_verify::{BodyPart, Leftover, VerifyError};
+use iced::widget::text::Wrapping;
+use iced::widget::{button, column, scrollable, space, text};
+use iced::{Element, Fill};
+
+use crate::outline;
+use crate::palette::Palette;
+use crate::part::Part;
+use crate::Message;
+
+/// What checking says of a part, as far as it is known.
+#[derive(Debug)]
+pub struct Checked {
+    /// The part it is said of.
+    pub of: Arc<Part>,
+    /// What it says of each run, in the runs' order. A part of it that is
+    /// not known yet is nothing.
+    pub runs: Vec<RunReport>,
+    /// What the stock holds after the last run that the finished part
+    /// does not keep. Nothing until it is measured.
+    pub leftover: Option<Leftover>,
+    /// Why no more could be measured, if so.
+    pub failed: Option<VerifyError>,
+}
+
+/// A place something was found, to show: the statement of the run it was
+/// found on, the step of that run's path, and the point. Each only where
+/// what was found has one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    pub statement: Option<usize>,
+    pub step: Option<usize>,
+    pub at: Option<P3>,
+}
+
+impl Mark {
+    /// A point of the project, on no run.
+    pub fn place(at: P3) -> Mark {
+        Mark {
+            statement: None,
+            step: None,
+            at: Some(at),
+        }
+    }
+}
+
+/// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
+fn listed(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
+/// What is said of the parts of a tool that it does not state.
+pub fn unjudged(parts: &[BodyPart]) -> String {
+    let parts: Vec<String> = parts.iter().map(BodyPart::to_string).collect();
+    format!(
+        "the tool does not state its {}, so whether that touches anything is not judged",
+        listed(&parts)
+    )
+}
+
+/// How much is said to be left standing.
+pub fn volume(left: &Leftover) -> String {
+    format!("{:.1} cubic mm", left.volume)
+}
+
+/// What is said where nothing is left standing.
+pub const NOTHING_LEFT: &str = "nothing is left standing that the finished part does not keep";
+
+/// What is said while something is still being measured.
+pub const MEASURING: &str = "measuring\u{2026}";
+
+/// What is said while a run is still being checked.
+pub const CHECKING: &str = "checking\u{2026}";
+
+/// A heading over a part of a pane.
+pub fn heading<'a>(word: &'a str, palette: Palette) -> Element<'a, Message> {
+    text(word.to_uppercase())
+        .size(HEADING)
+        .color(palette.quiet)
+        .wrapping(Wrapping::None)
+        .into()
+}
+
+/// The size of a heading's letters.
+pub const HEADING: f32 = 11.0;
+
+fn quiet<'a>(said: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a, Message> {
+    text(said)
+        .color(palette.quiet)
+        .wrapping(Wrapping::WordOrGlyph)
+        .into()
+}
+
+/// The report pane: what is left standing after the last run, each place
+/// pressed to mark it in the 3D view, and under that what an import
+/// could not say of the model the project was made from.
+pub fn view<'a>(
+    checked: Option<&'a Checked>,
+    unsaid: &'a [String],
+    marked: Option<P3>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let mut rows = column![heading("left standing", palette)].spacing(6);
+    let failed = checked.and_then(|checked| checked.failed.as_ref());
+    match checked.and_then(|checked| checked.leftover.as_ref()) {
+        None if failed.is_some() => {}
+        None => rows = rows.push(quiet(MEASURING, palette)),
+        Some(left) if left.cells == 0 => rows = rows.push(quiet(NOTHING_LEFT, palette)),
+        Some(left) => {
+            rows = rows.push(text(volume(left)).wrapping(Wrapping::WordOrGlyph));
+            for place in &left.places {
+                let is_marked = marked == Some(place.at);
+                rows = rows.push(
+                    button(text(place.to_string()).wrapping(Wrapping::WordOrGlyph))
+                        .on_press(Message::Mark(Mark::place(place.at)))
+                        .padding([2, 6])
+                        .width(Fill)
+                        .style(move |_, status| palette.place(is_marked, status)),
+                );
+            }
+            if left.unprobed > 0 {
+                rows = rows.push(quiet(
+                    "it may be thicker where it was not measured",
+                    palette,
+                ));
+            }
+        }
+    }
+    if let Some(why) = failed {
+        rows = rows.push(
+            text(why.to_string())
+                .color(palette.fault)
+                .wrapping(Wrapping::WordOrGlyph),
+        );
+    }
+    if !unsaid.is_empty() {
+        rows = rows
+            .push(space::vertical().height(6))
+            .push(heading("not said", palette));
+        for line in unsaid {
+            rows = rows.push(text(line.as_str()).wrapping(Wrapping::WordOrGlyph));
+        }
+    }
+    scrollable(rows)
+        .direction(scrollable::Direction::Vertical(outline::bar()))
+        .style(move |_, status| palette.scroll(status))
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_parts_a_tool_does_not_state_are_said_as_a_list() {
+        assert_eq!(
+            unjudged(&[BodyPart::Shank]),
+            "the tool does not state its shank, so whether that touches anything is not judged"
+        );
+        assert!(unjudged(&[BodyPart::Shank, BodyPart::Holder]).contains("its shank and holder,"));
+        let all = [BodyPart::Neck, BodyPart::Shank, BodyPart::Holder];
+        assert!(unjudged(&all).contains("its neck, shank and holder,"));
+    }
+}

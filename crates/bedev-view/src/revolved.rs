@@ -241,6 +241,47 @@ pub fn segment() -> Shape {
     }
 }
 
+/// What marks a place: three lines through the origin, one along each
+/// direction, and round them the edges of the solid whose six corners are
+/// their ends. Each end is one from the origin.
+pub fn marker() -> Shape {
+    let ends = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let mut indices = vec![0, 1, 2, 3, 4, 5];
+    for a in 0..6_u32 {
+        // Every end is joined to the four that are not across from it.
+        for b in a + 1..6 {
+            if a / 2 != b / 2 {
+                indices.extend([a, b]);
+            }
+        }
+    }
+    Shape {
+        lines: true,
+        vertices: ends
+            .iter()
+            .map(|[x, y, z]| [*x, *y, *z, 0.0, 0.0, 0.0])
+            .collect(),
+        indices,
+    }
+}
+
+/// The matrix that stands the marker at a point, its ends `size` from it.
+pub fn marking(at: [f32; 3], size: f32) -> Matrix {
+    [
+        [size, 0.0, 0.0, 0.0],
+        [0.0, size, 0.0, 0.0],
+        [0.0, 0.0, size, 0.0],
+        [at[0], at[1], at[2], 1.0],
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

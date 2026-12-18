@@ -76,7 +76,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   holds them in Iced's `pane_grid`, the 3D view among them, so each can be
   moved and resized. A new kind of pane is one more kind and one function
   that draws it. The kinds are the outline, the properties of the chosen
-  statement, the 3D view, the project's text, its program, and the look.
+  statement, the 3D view, the project's text, its program, the look, and
+  the report.
 - **Panes merge into tabs.** Each place in the grid holds tabs, one to a
   kind of pane, of which the one in front shows. A pane dropped on the
   middle of another is merged into it, a tab pressed comes to the front,
@@ -85,8 +86,9 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **The look is the user's.** `look.rs` holds which theme the window has,
   which clouds, and the colours the user gave of their own, and the look
   pane changes each. None of it is the project's.
-- **What is looked at is remembered.** `remembered.rs` writes the look and
-  how the panes of a window on a project are arranged to a small text,
+- **What is looked at is remembered.** `remembered.rs` writes the look,
+  how the panes of a window on a project are arranged, and the projects
+  last opened, to a small text,
   `bedev/window.txt` among the user's settings or the file `BEDEV_WINDOW`
   names, off the thread that draws, whenever one of them changes. A window
   opens as that text says. A text that does not read is taken to say
@@ -97,14 +99,19 @@ to one side: it may depend on any core crate and nothing depends on it.
   program the lines it wrote and the 3D view its stage. Choosing in any
   pane chooses in all.
 - **A change is written to the file.** A value of the chosen statement is
-  typed over in the properties, and a run is moved among the runs from the
-  outline (`edit.rs`). Off the thread that draws, `write.rs` asks
+  typed over in the properties. A field or a row is put into it there,
+  typed as it is written in the text, and taken out by the mark that
+  shows beside it under the cursor. From the outline a statement is typed
+  whole and put in under the chosen one, the chosen one is taken out or
+  written again under itself, and a run is moved among the runs
+  (`edit.rs`). The window knows no name a statement may hold: what is
+  typed is asked of the text, which refuses what does not read. Off the thread that draws, `write.rs` asks
   `bedev-project` for the new text and puts it in the file's place whole,
   only if the file still holds the text the change was made to. The window
   shows the change when the watcher reads the file again, as it shows a
-  save from anywhere else. A change that is refused says why and writes
-  nothing.
-- **What the window keeps is its own.** The value half typed, and the
+  save from anywhere else. A change that is refused says why, where it
+  was asked for, and writes nothing.
+- **What the window keeps is its own.** What is half typed, and the
   texts it wrote over, which undo puts back and redo after it. A text that
   came from outside the window empties both.
 - **A text that reads is shown, planned or not.** When the file's text
@@ -112,6 +119,19 @@ to one side: it may depend on any core crate and nothing depends on it.
   show that text's statements with the fault, so the value that stops it
   can be changed from the window. The 3D view and the program stay those
   of the last text that planned.
+- **A project is opened from the window.** The strip at the window's
+  foot opens a project, makes a new one, imports one from a STEP file, and
+  opens again one of the last opened (`file.rs`). Each asks for its file
+  with the system's own dialog and does its work on a thread of its own,
+  so the window draws while a dialog is open and while the sidecar runs.
+  An import runs what `cargo bedev import` runs, writes the project where
+  the person says, and lists what the text could not say of the model in
+  the report pane. The project opened is shown in the place of the one
+  that was: the watch is changed to its file (`watch.rs`), what was
+  chosen, played, changed and found goes, and how the window is looked at
+  stays. What is still to come of the project that was is counted as its
+  own and dropped. `BEDEV_DIALOG` names the files the dialogs are to
+  give, in the place of the dialogs, for a test that must not show one.
 - **Keys are the window's after the widgets.** `host.rs` gives each key
   pressed to the widgets and then to `Window::key`, which answers the keys
   no widget took.
@@ -122,11 +142,27 @@ to one side: it may depend on any core crate and nothing depends on it.
   `Window::operations` gives Iced operations that scroll the chosen rows
   and lines into sight, and `host.rs` runs them on the widgets before the
   next frame.
-- **The program comes with the part.** Where the project is planned and
-  checked, off the thread that draws, the machine's file is read from
-  beside the project's and the program is written (`program.rs`). A
-  project with no program still shows, with the reason in the program's
-  pane.
+- **The program comes with the part.** Where the project is planned, off
+  the thread that draws, the machine's file is read from beside the
+  project's and the program is written (`program.rs`). A project with no
+  program still shows, with the reason in the program's pane.
+- **What checking says comes after the picture.** A part is handed to the
+  window as soon as it is planned. The thread that planned it then asks
+  for the report a piece at a time (`watch.rs`): what each run did that it
+  should not have, what is left standing, where each run's tool above its
+  flutes went into material, and how much of the tool each run put in the
+  cut. It hands over what is known after each piece (`report.rs`), and
+  looks at the file between two. What was said of the runs that a changed
+  text leaves as they were is kept and comes with the new part. A run's
+  row in the outline counts what was found on it, the properties of a run
+  say all of it, and the report pane and a row at the outline's foot say
+  what is left standing.
+- **A place is marked.** What checking found at a point is pressed to be
+  shown there: the 3D view draws a marker at the point, as large in the
+  picture wherever it stands and seen through everything, and what was
+  found at a step of a run moves the playhead to that step. What is
+  marked is how the window is looked at, and goes when the file is read
+  again.
 - **Colours are one palette.** `palette.rs` holds every colour the window
   draws, widgets and 3D view alike, as one value on `Window`. A shape says
   what it is, not what colour it has. Each colour has a role, which is the
@@ -149,7 +185,10 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **The drawing is shown with the stock.** `drawing.rs` makes shapes of
   the project's frames, curves and surfaces, as `Project::frames`,
   `Project::curves` and `Project::surfaces` give them, where the rest of
-  the part is made. The 3D view draws each faintly through the stock and
+  the part is made. A region's islands, the curves `Surface::less`
+  names, are drawn with its loop and left out of what is filled, so a
+  press inside one is not a press on the region and a press on its side
+  is one on its curve. The 3D view draws each faintly through the stock and
   in full where nothing hides it, the chosen statement's lit, and the
   view's top hides them all. A press on one chooses its statement:
   `Drawing::pick` finds what stands under the cursor from the same shapes
@@ -186,8 +225,7 @@ to one side: it may depend on any core crate and nothing depends on it.
   graphics card a few at a time, kept while the run is what it was, and
   let go when a project read again has changed it.
 - **What flows in.** `Project::read`, `Project::statements`,
-  `Project::plan`, `Project::plan_from`, `Project::check`,
-  `Project::check_from`, `Project::report`, `Project::report_from`,
+  `Project::plan`, `Project::plan_from`, `Project::report_from`,
   `Project::program`, `Project::program_lines`,
   `bedev_project::machine`, `bedev_project::through` and
   `bedev_project::between`. The window calls nothing below `bedev-project` to
@@ -200,14 +238,16 @@ to one side: it may depend on any core crate and nothing depends on it.
   whatever kinds there are.
 - **What is kept.** When the text changes, `kept_runs` counts the leading
   runs that are still what they were, whose paths `Project::plan_from`
-  keeps, and `kept_findings` the ones whose findings `Project::check_from`
-  keeps, and whose reports `Project::report_from` keeps.
+  keeps, and `kept_findings` the ones whose reports
+  `Project::report_from` keeps.
 - **A report is asked for in parts.** `Project::report` gives, for each
   run, its findings, how much of the tool it put in the cut and where the
   tool above its flutes went into material, and for the project what is
   left standing. `Checks` says which of those to make, and
   `Project::report_from` makes the ones a report given back to it lacks,
-  so the parts that cost little can be shown first.
+  so each part can be shown as soon as it is known. A report of the
+  first paths alone goes no further than they do, which is how one run
+  is reported at a time.
 - **What flows out.** The project's text, to its file. `bedev_project::set`
   writes one value of one statement anew. `insert_field` and
   `remove_field` put a field into a statement's bracket and take one out,

@@ -24,6 +24,19 @@ pub struct Remembered {
     /// How the panes of a window on a project are arranged. Nothing until
     /// one has been.
     pub arrangement: Option<Arrangement>,
+    /// The projects last opened, the latest first, each by its whole
+    /// path.
+    pub recent: Vec<PathBuf>,
+}
+
+/// How many of the projects last opened are remembered.
+pub const RECENT: usize = 6;
+
+/// Puts a project that was opened first among the ones last opened.
+pub fn note(recent: &mut Vec<PathBuf>, opened: PathBuf) {
+    recent.retain(|other| *other != opened);
+    recent.insert(0, opened);
+    recent.truncate(RECENT);
 }
 
 impl Default for Remembered {
@@ -32,6 +45,7 @@ impl Default for Remembered {
             look: Look::default(),
             drawing: true,
             arrangement: None,
+            recent: Vec::new(),
         }
     }
 }
@@ -158,6 +172,9 @@ pub fn write(remembered: &Remembered) -> String {
     for (role, colour) in look.own.iter() {
         out.push_str(&format!("colour {} {colour}\n", role.word()));
     }
+    for recent in &remembered.recent {
+        out.push_str(&format!("recent {}\n", recent.display()));
+    }
     if let Some(arrangement) = &remembered.arrangement {
         self::arrangement(&mut out, arrangement);
     }
@@ -242,7 +259,12 @@ pub fn read(text: &str) -> Result<Remembered, Unread> {
                 let colour = Hex::read(colour).ok_or(fault(Fault::Colour))?;
                 remembered.look.own.set(role, Some(colour));
             }
-            ["clouds" | "drifting" | "drawing" | "colour", ..] => {
+            ["recent", _, ..] => {
+                // A path may have spaces in it.
+                let path = written.trim().strip_prefix("recent").unwrap_or("").trim();
+                remembered.recent.push(PathBuf::from(path));
+            }
+            ["clouds" | "drifting" | "drawing" | "colour" | "recent", ..] => {
                 return Err(fault(Fault::Length));
             }
             ["split" | "tabs", ..] => arranged.push((line, words)),
@@ -399,9 +421,13 @@ mod tests {
                     axis: Axis::Horizontal,
                     ratio: 0.7,
                     a: Box::new(tabs(&[Kind::View], 0)),
-                    b: Box::new(tabs(&[Kind::Text, Kind::Program], 1)),
+                    b: Box::new(tabs(&[Kind::Text, Kind::Program, Kind::Report], 1)),
                 }),
             }),
+            recent: vec![
+                PathBuf::from("/work/my parts/plate.part"),
+                PathBuf::from("/work/bracket.part"),
+            ],
         }
     }
 
@@ -416,13 +442,29 @@ drawing off
 colour behind #10203040
 colour fault #ff8000
 colour drawing-chosen #abcdef
+recent /work/my parts/plate.part
+recent /work/bracket.part
 split side-by-side 0.3125
 tabs outline look* properties
 split stacked 0.7000
 tabs view*
-tabs text program*
+tabs text program* report
 "
         );
+    }
+
+    #[test]
+    fn a_project_opened_is_first_among_the_last_opened_and_there_once() {
+        let mut recent = Vec::new();
+        for name in ["a", "b", "c", "b"] {
+            note(&mut recent, PathBuf::from(name));
+        }
+        assert_eq!(recent, ["b", "c", "a"].map(PathBuf::from));
+        for at in 0..RECENT + 3 {
+            note(&mut recent, PathBuf::from(format!("more{at}")));
+        }
+        assert_eq!(recent.len(), RECENT);
+        assert_eq!(recent[0], PathBuf::from(format!("more{}", RECENT + 2)));
     }
 
     #[test]
@@ -472,7 +514,8 @@ tabs text program*
                     Kind::Text,
                     Kind::Properties,
                     Kind::Program,
-                    Kind::Look
+                    Kind::Look,
+                    Kind::Report
                 ],
                 0
             )

@@ -66,13 +66,14 @@ fn part_of(text: &str) -> Arc<Part> {
         text: Numbered::of(text.to_string()),
         program: Err(NoProgram::Machine),
         shapes: Arc::new(Shapes(Vec::new())),
-        outline: outline::entries(&project, &stages, &[]),
+        outline: outline::entries(&project, &stages),
         stages,
         centre: [0.0; 3],
         reach: 1.0,
         hold: 1.0,
         tools: Vec::new(),
         segment: 0,
+        marker: 0,
         drawing: crate::drawing::Drawing::default(),
     })
 }
@@ -603,4 +604,264 @@ fn keys_say_what_the_window_is_to_do() {
     assert_eq!(named(&bench, Named::Escape, none), edit(Act::Abandon));
     let taken = said(&bench, Key::Named(Named::Escape), none, true);
     assert_eq!(taken, edit(Act::Abandon));
+}
+
+/// The statements of [`HEAD`] the tests put things into and take them out
+/// of.
+const TOOL: usize = 2;
+const OUTER: usize = 5;
+
+/// What the chosen statement's fields are called, in the order written.
+fn fields(bench: &Bench) -> Vec<&str> {
+    let placed = &bench.window.entry().unwrap().placed;
+    placed.fields.iter().map(|f| f.name.as_str()).collect()
+}
+
+#[test]
+fn a_field_is_put_in_as_it_is_typed_and_taken_out_again() {
+    let mut bench = Bench::open("field", &two());
+    bench.window.update(Message::Choose(TOOL));
+
+    // What is new is typed from nothing, and nothing typed is nothing new.
+    bench.act(Act::Open(Spot::NewField));
+    assert_eq!(bench.typed(), Some(("", None)));
+    bench.act(Act::Commit);
+    assert_eq!(bench.typed(), None);
+    assert!(!bench.work());
+
+    bench.act(Act::Open(Spot::NewField));
+    bench.act(Act::Typed(" flute_len = 6".to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    let put = bedev_project::insert_field(&two(), TOOL, "flute_len", "6").unwrap();
+    assert_eq!(bench.disk(), put);
+    assert_eq!(bench.typed(), None);
+    bench.reload();
+    assert_eq!(bench.window.chosen, Some(TOOL));
+    assert_eq!(fields(&bench), ["dia", "flute_len"]);
+
+    bench.act(Act::RemoveField("flute_len".to_string()));
+    assert!(bench.work());
+    let taken = bedev_project::remove_field(&put, TOOL, "flute_len").unwrap();
+    assert_eq!(bench.disk(), taken);
+    bench.reload();
+    assert_eq!(fields(&bench), ["dia"]);
+
+    // Each is one step to go back from.
+    bench.act(Act::Undo);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), put);
+    bench.reload();
+    bench.act(Act::Undo);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), two());
+}
+
+#[test]
+fn a_field_refused_says_why_where_it_was_asked_for_and_writes_nothing() {
+    let mut bench = Bench::open("field-refused", &two());
+    bench.window.update(Message::Choose(TOOL));
+
+    // A field with no `=` is not asked of the text at all.
+    bench.act(Act::Open(Spot::NewField));
+    bench.act(Act::Typed("flute_len 6".to_string()));
+    bench.act(Act::Commit);
+    assert_eq!(bench.typed(), Some(("flute_len 6", Some(NO_EQUALS))));
+    assert!(!bench.work());
+
+    // One the text does not take is refused in the text's words.
+    bench.act(Act::Typed("nonsense=6".to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    let why = bedev_project::insert_field(&two(), TOOL, "nonsense", "6").unwrap_err();
+    assert_eq!(
+        bench.typed(),
+        Some(("nonsense=6", Some(why.to_string().as_str())))
+    );
+    assert_eq!(bench.disk(), two());
+    bench.act(Act::Abandon);
+
+    // A field the statement cannot lose is kept, and why is said on it.
+    bench.act(Act::RemoveField("dia".to_string()));
+    assert!(bench.work());
+    let why = bedev_project::remove_field(&two(), TOOL, "dia").unwrap_err();
+    assert_eq!(
+        bench.window.edits.kept,
+        Some((Spot::Field("dia".to_string()), why.to_string()))
+    );
+    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(bench.disk(), two());
+
+    // Asking for something else takes what was said away.
+    bench.act(Act::Open(Spot::NewField));
+    assert_eq!(bench.window.edits.kept, None);
+}
+
+#[test]
+fn a_row_is_put_in_under_another_and_taken_out_again() {
+    let mut bench = Bench::open("row", &two());
+    bench.window.update(Message::Choose(OUTER));
+    let rows = |bench: &Bench| bench.window.entry().unwrap().placed.rows.len();
+    assert_eq!(rows(&bench), 4);
+
+    bench.act(Act::Open(Spot::NewRow(2)));
+    bench.act(Act::Typed("60 30".to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    let put = bedev_project::insert_row(&two(), OUTER, 2, "60 30").unwrap();
+    assert_eq!(bench.disk(), put);
+    bench.reload();
+    assert_eq!(rows(&bench), 5);
+    bench.act(Act::Open(Spot::Row(2)));
+    assert_eq!(bench.typed(), Some(("60 30", None)));
+    bench.act(Act::Abandon);
+
+    bench.act(Act::RemoveRow(2));
+    assert!(bench.work());
+    assert_eq!(
+        bench.disk(),
+        bedev_project::remove_row(&put, OUTER, 2).unwrap()
+    );
+    bench.reload();
+    assert_eq!(rows(&bench), 4);
+
+    // A row that is not there is not taken out, and that is said on it.
+    bench.act(Act::RemoveRow(9));
+    assert!(bench.work());
+    let (spot, _) = bench.window.edits.kept.clone().unwrap();
+    assert_eq!(spot, Spot::Row(9));
+
+    // A statement with no bracket has nothing put into it.
+    bench.window.update(Message::Choose(0));
+    bench.act(Act::Open(Spot::NewField));
+    bench.act(Act::Typed("a=1".to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    assert_eq!(
+        bench.typed(),
+        Some(("a=1", Some("the statement has no bracket")))
+    );
+}
+
+/// A run written on one line, as it is typed.
+const TYPED: &str = "run Face(setup=Top, tool=T1, on=Deck, stepover=5.0, stepdown=5, \
+                     feed=700, plunge=300, lift=5, spindle=3000, coolant=on)";
+
+#[test]
+fn a_statement_typed_is_put_in_under_the_chosen_one_and_chosen() {
+    let mut bench = Bench::open("statement", &two());
+    bench.window.update(Message::Choose(FIRST_RUN));
+
+    bench.act(Act::Open(Spot::NewStatement));
+    assert_eq!(bench.typed(), Some(("", None)));
+    bench.act(Act::Typed(TYPED.to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    let put = bedev_project::insert_after(&two(), FIRST_RUN, TYPED).unwrap();
+    assert_eq!(bench.disk(), put);
+    assert_eq!(bench.typed(), None);
+    bench.reload();
+    assert_eq!(
+        (bench.window.chosen, bench.window.stage),
+        (Some(FIRST_RUN + 1), 2)
+    );
+
+    // With nothing chosen it is put in at the text's end.
+    bench.window.chosen = None;
+    bench.act(Act::Open(Spot::NewStatement));
+    bench.act(Act::Typed(TYPED.to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    assert_eq!(
+        bench.disk(),
+        bedev_project::insert_after(&put, FIRST_RUN + 2, TYPED).unwrap()
+    );
+    bench.reload();
+    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 3));
+
+    // What does not read as a statement stays typed, with why.
+    bench.act(Act::Open(Spot::NewStatement));
+    bench.act(Act::Typed("run Nothing(".to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    let (typed, why) = bench.typed().unwrap();
+    assert_eq!(typed, "run Nothing(");
+    assert!(why.is_some());
+}
+
+#[test]
+fn a_statement_is_taken_out_and_the_one_in_its_place_is_chosen() {
+    let mut bench = Bench::open("remove", &three());
+    bench.window.update(Message::Choose(FIRST_RUN));
+
+    bench.act(Act::Remove);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), [HEAD, CLEAR, AGAIN].concat());
+    bench.reload();
+    assert_eq!(bench.window.chosen, Some(FIRST_RUN));
+
+    // Where the last is taken out, the one before it is.
+    bench.window.update(Message::Choose(FIRST_RUN + 1));
+    bench.act(Act::Remove);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), [HEAD, CLEAR].concat());
+    bench.reload();
+    assert_eq!(bench.window.chosen, Some(FIRST_RUN));
+
+    // One that others name is not taken out, and why is said.
+    bench.window.update(Message::Choose(TOOL));
+    bench.act(Act::Remove);
+    assert!(bench.work());
+    let why = bedev_project::remove_statement(&[HEAD, CLEAR].concat(), TOOL).unwrap_err();
+    assert_eq!(bench.window.edits.said, Some(why.to_string()));
+    assert_eq!(bench.disk(), [HEAD, CLEAR].concat());
+
+    // Taking out is gone back from.
+    bench.act(Act::Undo);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), [HEAD, CLEAR, AGAIN].concat());
+}
+
+#[test]
+fn a_statement_is_written_again_under_itself_and_the_new_one_chosen() {
+    let mut bench = Bench::open("duplicate", &two());
+    bench.window.update(Message::Choose(FIRST_RUN + 1));
+    bench.act(Act::Duplicate);
+    assert!(bench.work());
+    bench.reload();
+    assert_eq!(
+        (bench.window.chosen, bench.window.stage),
+        (Some(FIRST_RUN + 2), 3)
+    );
+    // Both say the same, field for field, and the text before is as it
+    // was.
+    let project = Project::read(&bench.disk()).unwrap();
+    let said = |at: usize| {
+        let placed = &project.statements[at];
+        let fields = placed.fields.iter();
+        fields
+            .map(|f| (f.name.clone(), f.value.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(said(FIRST_RUN + 1), said(FIRST_RUN + 2));
+    assert!(bench.disk().starts_with(&two()));
+}
+
+#[test]
+fn a_job_the_window_did_not_ask_for_is_nothing_to_it() {
+    let mut bench = Bench::open("stray", &two());
+    let job = Job {
+        base: two(),
+        change: Change::Remove {
+            statement: FIRST_RUN,
+        },
+    };
+    let done = Done {
+        job,
+        wrote: Ok([HEAD, CLEAR].concat()),
+    };
+    bench.act(Act::Done(Arc::new(done)));
+    bench.act(Act::Undo);
+    assert!(!bench.work());
+    assert_eq!(bench.window.edits.said.as_deref(), Some("nothing to undo"));
 }
