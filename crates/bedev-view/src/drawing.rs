@@ -16,7 +16,8 @@ pub struct Item {
     /// Which of the part's shapes its lines are.
     pub lines: usize,
     /// Which of the part's shapes its faces are, for a surface: the flat
-    /// inside a region's loop, or the walls of an extrude.
+    /// inside a region's loop less its islands, or the walls of an
+    /// extrude.
     pub faces: Option<usize>,
 }
 
@@ -112,9 +113,115 @@ fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
+/// True when the two points are one place.
+fn same(a: [f64; 2], b: [f64; 2]) -> bool {
+    a[0] == b[0] && a[1] == b[1]
+}
+
+/// True when `p`, in line with `a` and `b`, lies between them.
+fn between(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
+    let within = |k: usize| p[k] >= a[k].min(b[k]) && p[k] <= a[k].max(b[k]);
+    within(0) && within(1)
+}
+
+/// True when the stretch from `p` to `q` and the side from `a` to `b` have
+/// a point in common.
+fn meet(p: [f64; 2], q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> bool {
+    let (da, db) = (turn(p, q, a), turn(p, q, b));
+    let (dp, dq) = (turn(a, b, p), turn(a, b, q));
+    let apart = |x: f64, y: f64| (x > 0.0 && y < 0.0) || (x < 0.0 && y > 0.0);
+    (apart(da, db) && apart(dp, dq))
+        || (da == 0.0 && between(p, q, a))
+        || (db == 0.0 && between(p, q, b))
+        || (dp == 0.0 && between(a, b, p))
+        || (dq == 0.0 && between(a, b, q))
+}
+
+/// True when the stretch from `p` to `q` meets a side of the loop, the
+/// sides that begin or end at `p` or at `q` aside.
+fn barred(p: [f64; 2], q: [f64; 2], corners: &[[f64; 2]]) -> bool {
+    (0..corners.len()).any(|i| {
+        let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+        let ends = [a, b];
+        !ends.iter().any(|end| same(*end, p) || same(*end, q)) && meet(p, q, a, b)
+    })
+}
+
+/// True when `q` is seen from the corner at `at` of a loop that runs
+/// anticlockwise through what the loop holds: on the inner side of both
+/// sides of a corner that turns outward, and of either side of one that
+/// turns inward.
+fn within(corners: &[[f64; 2]], at: usize, q: [f64; 2]) -> bool {
+    let count = corners.len();
+    let (a, p, c) = (
+        corners[(at + count - 1) % count],
+        corners[at],
+        corners[(at + 1) % count],
+    );
+    let (first, second) = (turn(a, p, q) > 0.0, turn(p, c, q) > 0.0);
+    if turn(a, p, c) > 0.0 {
+        first && second
+    } else {
+        first || second
+    }
+}
+
+/// A loop and its islands as one loop that holds what the loop does less
+/// the islands: each island is joined to it along the shortest stretch
+/// from one of its corners to one of the loop's that meets nothing, which
+/// the one loop runs both ways. An island that cannot be joined so is not
+/// left out.
+fn joined(outer: &[[f64; 2]], islands: &[&[[f64; 2]]]) -> Vec<[f64; 2]> {
+    let mut all = outer.to_vec();
+    if twice_area(&all) < 0.0 {
+        all.reverse();
+    }
+    // The islands run the other way to the loop.
+    let mut left: Vec<Vec<[f64; 2]>> = islands
+        .iter()
+        .map(|island| {
+            let mut island = island.to_vec();
+            if twice_area(&island) > 0.0 {
+                island.reverse();
+            }
+            island
+        })
+        .collect();
+    while !left.is_empty() {
+        let mut best: Option<(f64, usize, usize, usize)> = None;
+        for (which, island) in left.iter().enumerate() {
+            for (from, p) in island.iter().enumerate() {
+                for (to, q) in all.iter().enumerate() {
+                    let far = (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2);
+                    if best.is_some_and(|(nearest, ..)| far >= nearest) {
+                        continue;
+                    }
+                    let free = within(&all, to, *p)
+                        && !barred(*p, *q, &all)
+                        && !left.iter().any(|other| barred(*p, *q, other));
+                    if free {
+                        best = Some((far, which, from, to));
+                    }
+                }
+            }
+        }
+        let Some((_, which, from, to)) = best else {
+            break;
+        };
+        let island = left.remove(which);
+        // Out along the stretch, round the island, and back.
+        let mut round: Vec<[f64; 2]> = island[from..].to_vec();
+        round.extend_from_slice(&island[..=from]);
+        round.push(all[to]);
+        all.splice(to + 1..to + 1, round);
+    }
+    all
+}
+
 /// The inside of a loop as triangles, each naming three of its corners.
 /// Corners are cut off one at a time, a corner being cut when it turns
-/// the way the loop runs and no other corner lies in its triangle.
+/// the way the loop runs and no other corner lies in its triangle. A
+/// corner at the place of one of the triangle's own is not another.
 fn triangles(corners: &[[f64; 2]]) -> Vec<[usize; 3]> {
     let way = if twice_area(corners) < 0.0 { -1.0 } else { 1.0 };
     let mut left: Vec<usize> = (0..corners.len()).collect();
@@ -135,6 +242,7 @@ fn triangles(corners: &[[f64; 2]]) -> Vec<[usize; 3]> {
                 && !left.iter().any(|other| {
                     let p = corners[*other];
                     ![a, b, c].contains(other)
+                        && ![pa, pb, pc].iter().any(|own| same(*own, p))
                         && turn(pa, pb, p) * way >= 0.0
                         && turn(pb, pc, p) * way >= 0.0
                         && turn(pc, pa, p) * way >= 0.0
@@ -152,8 +260,10 @@ fn triangles(corners: &[[f64; 2]]) -> Vec<[usize; 3]> {
     made
 }
 
-/// The flat inside a loop drawn in a frame.
-fn flat(frame: &Frame, corners: &[[f64; 2]]) -> Shape {
+/// The flat inside a loop drawn in a frame, less the islands drawn in it.
+fn flat(frame: &Frame, corners: &[[f64; 2]], islands: &[&[[f64; 2]]]) -> Shape {
+    let joined = joined(corners, islands);
+    let corners = &joined[..];
     Shape {
         lines: false,
         vertices: corners.iter().map(|c| spot(frame.at(*c))).collect(),
@@ -220,8 +330,17 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
         let mut lines = empty(true);
         let faces = match &surface.kind {
             SurfaceKind::Region(_) => {
+                // An island is drawn in the region's own frame.
+                let islands: Vec<&[[f64; 2]]> = surface
+                    .less
+                    .iter()
+                    .map(|island| &project.curves[*island].corners[..])
+                    .collect();
                 ring(&mut lines, plane, corners, 0.0);
-                flat(plane, corners)
+                for island in &islands {
+                    ring(&mut lines, plane, island, 0.0);
+                }
+                flat(plane, corners, &islands)
             }
             SurfaceKind::Extrude(extrude) => {
                 let (low, high) = (extrude.low(), extrude.high());
@@ -588,6 +707,145 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=5,
             .map(|[a, b, c]| turn(back[*a], back[*b], back[*c]) / 2.0)
             .sum();
         assert!((covered + 180.0).abs() < 1e-9, "{covered}");
+    }
+
+    /// A plate with a floor that has two posts standing in it, one of
+    /// them written the other way round.
+    const POSTS: &str = "units mm
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+frame Deep(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    5 5
+    55 5
+    55 55
+    5 55
+)
+curve Post Loop(frame=Deep
+    10 10
+    20 10
+    20 20
+    10 20
+)
+curve Pin Loop(frame=Deep
+    30 30
+    30 40
+    45 40
+    45 30
+)
+surface Floor Region(loop=Rim, less=Post Pin)
+";
+
+    /// The triangles of a shape of faces, in the two directions of a
+    /// frame that lies along x and y.
+    fn faces(shape: &Shape) -> Vec<[[f64; 2]; 3]> {
+        let at = |index: u32| {
+            let vertex = shape.vertices[index as usize];
+            [f64::from(vertex[0]), f64::from(vertex[1])]
+        };
+        let corners = shape.indices.chunks(3);
+        corners.map(|c| [at(c[0]), at(c[1]), at(c[2])]).collect()
+    }
+
+    #[test]
+    fn a_region_is_filled_between_its_loop_and_its_islands_and_each_is_drawn() {
+        let project = Project::read(POSTS).unwrap();
+        let made = made(&project, 50.0);
+        let floor = made.last().unwrap();
+        assert_eq!((floor.line, floor.index), (Line::Surface, 0));
+        let filled = floor.faces.as_ref().unwrap();
+        well_formed(filled);
+        well_formed(&floor.lines);
+
+        // The triangles all run one way and cover the loop less the
+        // islands: 50 by 50, less 10 by 10 and 15 by 10.
+        let faces = faces(filled);
+        let mut covered = 0.0;
+        for [a, b, c] in &faces {
+            let area = turn(*a, *b, *c);
+            assert!(area > 0.0);
+            covered += area / 2.0;
+        }
+        assert!((covered - 2250.0).abs() < 1e-9, "{covered}");
+
+        // No triangle holds a point inside an island, and one holds each
+        // point between them.
+        let holds = |p: [f64; 2]| {
+            faces.iter().any(|[a, b, c]| {
+                turn(*a, *b, p) >= 0.0 && turn(*b, *c, p) >= 0.0 && turn(*c, *a, p) >= 0.0
+            })
+        };
+        for inside in [[15.0, 15.0], [11.0, 19.0], [37.0, 35.0], [44.0, 31.0]] {
+            assert!(!holds(inside), "{inside:?}");
+        }
+        for between in [
+            [7.0, 7.0],
+            [25.0, 25.0],
+            [15.0, 25.0],
+            [50.0, 35.0],
+            [25.0, 12.0],
+        ] {
+            assert!(holds(between), "{between:?}");
+        }
+
+        // The region's lines are its loop's sides and every island's.
+        assert_eq!(floor.lines.indices.len(), (4 + 4 + 4) * 2);
+        let drawn = |curve: usize| {
+            let corners = &project.curves[curve].corners;
+            corners.iter().all(|corner| {
+                let spot = spot(project.frames[0].at(*corner));
+                floor.lines.vertices.contains(&spot)
+            })
+        };
+        assert!(drawn(0) && drawn(1) && drawn(2));
+    }
+
+    #[test]
+    fn an_island_is_picked_as_its_curve_and_nothing_of_the_region_inside_it() {
+        let project = Project::read(POSTS).unwrap();
+        let made = made(&project, 50.0);
+        let mut shapes = Vec::new();
+        let mut items = Vec::new();
+        for (statement, made) in made.iter().enumerate() {
+            shapes.push(Arc::new(made.lines.clone()));
+            let lines = shapes.len() - 1;
+            let faces = made.faces.as_ref().map(|faces| {
+                shapes.push(Arc::new(faces.clone()));
+                shapes.len() - 1
+            });
+            items.push(Item {
+                statement,
+                lines,
+                faces,
+            });
+        }
+        let drawing = Drawing {
+            items,
+            lit: Vec::new(),
+            reach: 50.0,
+        };
+        // The eye is 100 over the middle of the floor and looks straight
+        // down, so one unit of the floor is three pixels of the picture.
+        let eye = Eye {
+            seen: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [-30.0, -30.0, -95.0, 1.0],
+            ],
+            fov: std::f32::consts::FRAC_PI_2,
+            near: 1.0,
+            far: 1000.0,
+        };
+        let press = |x: f32, y: f32| {
+            let at = [300.0 + (x - 30.0) * 3.0, 300.0 - (y - 30.0) * 3.0];
+            drawing.pick(&shapes, &eye, [600.0, 600.0], at)
+        };
+        // made: the frame, the three curves, the surface.
+        assert_eq!(press(25.0, 25.0), Some(4));
+        assert_eq!(press(15.0, 15.0), None);
+        assert_eq!(press(37.0, 35.0), None);
+        assert_eq!(press(20.0, 15.0), Some(2));
+        assert_eq!(press(37.0, 40.0), Some(3));
     }
 
     #[test]

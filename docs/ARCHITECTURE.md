@@ -171,7 +171,10 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **The drawing is shown with the stock.** `drawing.rs` makes shapes of
   the project's frames, curves and surfaces, as `Project::frames`,
   `Project::curves` and `Project::surfaces` give them, where the rest of
-  the part is made. The 3D view draws each faintly through the stock and
+  the part is made. A region's islands, the curves `Surface::less`
+  names, are drawn with its loop and left out of what is filled, so a
+  press inside one is not a press on the region and a press on its side
+  is one on its curve. The 3D view draws each faintly through the stock and
   in full where nothing hides it, the chosen statement's lit, and the
   view's top hides them all. A press on one chooses its statement:
   `Drawing::pick` finds what stands under the cursor from the same shapes
