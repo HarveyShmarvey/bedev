@@ -27,6 +27,8 @@ pub enum NoProgram {
     Reads(PathBuf, ProjectError),
     /// The paths could not be written for the machine.
     Written(ProgramError),
+    /// The project's runs are not planned.
+    Unplanned,
 }
 
 impl fmt::Display for NoProgram {
@@ -36,6 +38,7 @@ impl fmt::Display for NoProgram {
             NoProgram::File(path, e) => write!(f, "{}: {e}", path.display()),
             NoProgram::Reads(path, e) => write!(f, "{}: {e}", path.display()),
             NoProgram::Written(e) => write!(f, "{e}"),
+            NoProgram::Unplanned => write!(f, "the project's runs are not planned"),
         }
     }
 }

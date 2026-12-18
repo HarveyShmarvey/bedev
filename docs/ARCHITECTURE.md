@@ -126,13 +126,25 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **A text that reads is shown, planned or not.** When the file's text
   reads and cannot be planned, the outline, the properties and the text
   show that text's statements with the fault, so the value that stops it
-  can be changed from the window. The 3D view and the program stay those
-  of the last text that planned.
+  can be changed from the window. The 3D view, the program and the report
+  stay those of the last text that planned. A project whose text reads is
+  opened whether or not it can be planned: with nothing planned yet the
+  view has the blank and the drawing, and no run has a stage or a program.
+- **What is not the file's says so.** While the file has a fault, every
+  pane that shows something of the text before it says so over what it
+  shows (`Window::stale`): over the 3D view and under what any other pane
+  shows, and a pane is built alike with that said and without, so that
+  what it shows keeps its place. A text that does not read is shown in the text
+  pane as the file holds it, with the line of the fault lit; the
+  statements listed beside it are those of the last text that read.
 - **A project is opened from the window.** The strip at the window's
   foot opens a project, makes a new one, imports one from a STEP file, and
   opens again one of the last opened (`file.rs`). Each asks for its file
   with the system's own dialog and does its work on a thread of its own,
   so the window draws while a dialog is open and while the sidecar runs.
+  A dialog stands over the window: the window names itself to the system
+  only on the thread that draws, so its name is taken there and carried
+  to the dialog's thread.
   An import runs what `cargo bedev import` runs, writes the project where
   the person says, and lists what the text could not say of the model in
   the report pane. The project opened is shown in the place of the one
@@ -143,7 +155,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   give, in the place of the dialogs, for a test that must not show one.
 - **Keys are the window's after the widgets.** `host.rs` gives each key
   pressed to the widgets and then to `Window::key`, which answers the keys
-  no widget took.
+  no widget took. While a widget that is typed in has the keyboard no key
+  is the window's, whether or not the widget took it.
 - **A text draws the lines in sight.** `lines.rs` shows the project's text
   and the program line by line with numbers, and draws only the lines in
   sight, so a long program costs a frame no more than a short one.
@@ -154,7 +167,10 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **The program comes with the part.** Where the project is planned, off
   the thread that draws, the machine's file is read from beside the
   project's and the program is written (`program.rs`). A project with no
-  program still shows, with the reason in the program's pane.
+  program still shows, with the reason in the program's pane. The watcher
+  looks at the machine's file as it looks at the project's, and when it
+  changes, is made or goes, the program is written again for the same
+  part.
 - **What checking says comes after the picture.** A part is handed to the
   window as soon as it is planned. The thread that planned it then asks
   for the report a piece at a time (`watch.rs`): what each run did that it

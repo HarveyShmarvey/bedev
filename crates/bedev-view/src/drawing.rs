@@ -68,6 +68,9 @@ fn stroke(shape: &mut Shape, a: P3, b: P3) {
     }
 }
 
+/// How near the lines an arc is drawn as lie to it, in millimetres.
+const ROUND: f64 = 0.02;
+
 /// Adds a loop's sides, the loop standing `height` above its frame's plane.
 fn ring(shape: &mut Shape, frame: &Frame, corners: &[[f64; 2]], height: f64) {
     let lifted = |corner: [f64; 2]| frame.at(corner) + frame.normal * height;
@@ -309,14 +312,12 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
             faces: None,
         });
     }
+    // A curve is drawn as its corners with each arc as lines that lie
+    // within this of it, in millimetres.
+    let round: Vec<Vec<[f64; 2]>> = project.curves.iter().map(|c| c.chords(ROUND)).collect();
     for (index, curve) in project.curves.iter().enumerate() {
         let mut lines = empty(true);
-        ring(
-            &mut lines,
-            &project.frames[curve.frame],
-            &curve.corners,
-            0.0,
-        );
+        ring(&mut lines, &project.frames[curve.frame], &round[index], 0.0);
         all.push(Made {
             line: Line::Curve,
             index,
@@ -326,7 +327,7 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
     }
     for (index, surface) in project.surfaces.iter().enumerate() {
         let curve = &project.curves[surface.curve];
-        let (plane, corners) = (&project.frames[curve.frame], &curve.corners);
+        let (plane, corners) = (&project.frames[curve.frame], &round[surface.curve]);
         let mut lines = empty(true);
         let faces = match &surface.kind {
             SurfaceKind::Region(_) => {
@@ -334,7 +335,7 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
                 let islands: Vec<&[[f64; 2]]> = surface
                     .less
                     .iter()
-                    .map(|island| &project.curves[*island].corners[..])
+                    .map(|island| &round[*island][..])
                     .collect();
                 ring(&mut lines, plane, corners, 0.0);
                 for island in &islands {

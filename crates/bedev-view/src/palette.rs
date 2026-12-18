@@ -262,6 +262,9 @@ impl Default for Palette {
 /// The least a pane's quiet text stands apart from the pane.
 pub const QUIET_APART: f32 = 4.0;
 
+/// The least what says a fault stands apart from the ground it is on.
+pub const FAULT_APART: f32 = 3.0;
+
 /// The least a part of the tool stands apart from the stock.
 pub const TOOL_APART: f32 = 1.4;
 
@@ -540,6 +543,25 @@ impl Palette {
         }
     }
 
+    /// The colour a fault is said in on a ground that has `cover` of the
+    /// fault's colour over the pane: the fault's colour, or the nearest to
+    /// it on the way to the text's that is read there.
+    fn fault_said(&self, cover: f32) -> Color {
+        let pane = Color {
+            a: 1.0,
+            ..self.pane
+        };
+        let ground = mix(
+            pane,
+            Color {
+                a: 1.0,
+                ..self.fault
+            },
+            cover,
+        );
+        readable(self.fault, self.text, ground, FAULT_APART)
+    }
+
     /// What says a fault stands on: the fault's colour, faintly.
     pub fn faulted(&self) -> container::Style {
         container::Style {
@@ -550,7 +572,7 @@ impl Palette {
                 }
                 .into(),
             ),
-            text_color: Some(self.fault),
+            text_color: Some(self.fault_said(0.12)),
             border: iced::border::rounded(SMALL)
                 .color(Color {
                     a: 0.45,
@@ -580,7 +602,7 @@ impl Palette {
                 }
                 .into(),
             ),
-            text_color: self.fault,
+            text_color: self.fault_said(cover),
             border: iced::border::rounded(SMALL)
                 .color(Color {
                     a: line,
@@ -732,6 +754,21 @@ mod tests {
             least("text", palette.text, pane, 4.5);
             least("quiet", palette.quiet, pane, QUIET_APART);
             least("fault", palette.fault, pane, 3.0);
+            // A fault is read on its own ground too.
+            let faulted = palette.faulted();
+            if let (Some(iced::Background::Color(ground)), Some(said)) =
+                (faulted.background, faulted.text_color)
+            {
+                least("fault on its ground", said, ground, FAULT_APART);
+            }
+            for status in [button::Status::Active, button::Status::Hovered] {
+                for marked in [false, true] {
+                    let found = palette.found(marked, status);
+                    if let Some(iced::Background::Color(ground)) = found.background {
+                        least("what was found", found.text_color, ground, FAULT_APART);
+                    }
+                }
+            }
             // Text is read on a row that is chosen or under the cursor,
             // and on the lit lines of a text, nearly as well as on the
             // pane.

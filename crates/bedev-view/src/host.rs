@@ -19,11 +19,11 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
-use crate::edit::Act;
+use crate::edit::{Act, Typing};
 use crate::file::{self, Dialogs};
 use crate::ladder::Maker;
 use crate::remembered::{Remembered, Saver};
-use crate::watch::{Source, Update, Watching};
+use crate::watch::{Faulted, Source, Update, Watching};
 use crate::write::Writer;
 use crate::{glass, Message, Pace, Show, Window, SIZE, WORDS};
 
@@ -95,6 +95,8 @@ struct Host {
     watching: Watching,
     /// How many projects were opened before the one shown.
     count: usize,
+    /// The fault of the project shown, until there is a window to say it.
+    faulted: Option<Faulted>,
     /// The folder the sidecar is installed in.
     sidecar: std::path::PathBuf,
     /// How the window is remembered to look, until it stands.
@@ -257,6 +259,10 @@ impl Standing {
         for mut operation in operations {
             interface.operate(&self.renderer, operation.as_mut());
         }
+        // Whether something is typed in is asked before the widgets hear
+        // what happened, for a key goes to whatever had the keyboard.
+        let mut typing = Typing::default();
+        interface.operate(&self.renderer, &mut typing);
         let (state, statuses) = interface.update(
             &self.events,
             self.cursor,
@@ -267,7 +273,7 @@ impl Standing {
         // A key is the window's own to answer, after the widgets.
         for (event, status) in self.events.iter().zip(&statuses) {
             if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event {
-                let captured = *status == iced::event::Status::Captured;
+                let captured = typing.any || *status == iced::event::Status::Captured;
                 messages.extend(self.window.key(key, *modifiers, captured));
             }
         }
@@ -352,6 +358,8 @@ impl Host {
         self.count += 1;
         self.watch(opened.source.path().to_path_buf());
         let (part, path) = (opened.source.part(), opened.source.path().to_path_buf());
+        // A project that reads and is not planned is opened with its fault.
+        let faulted = opened.source.faulted();
         let (count, proxy) = (self.count, self.proxy.clone());
         self.watching.switch(opened.source, move |update| {
             let of = Update::Of(count, Box::new(update));
@@ -361,10 +369,16 @@ impl Host {
             Some(standing) => {
                 let unsaid = opened.unsaid.into();
                 standing.window.update(Message::Opened(part, path, unsaid));
+                if let Some(faulted) = faulted {
+                    standing.window.faulted(faulted);
+                }
                 standing.shown.set_title(&standing.window.title());
                 standing.shown.request_redraw();
             }
-            None => self.show = Show::Part(part),
+            None => {
+                self.show = Show::Part(part);
+                self.faulted = faulted;
+            }
         }
     }
 
@@ -390,7 +404,10 @@ impl ApplicationHandler<Update> for Host {
             self.show.clone(),
             self.remembered.clone(),
         ) {
-            Ok(standing) => {
+            Ok(mut standing) => {
+                if let Some(faulted) = self.faulted.take() {
+                    standing.window.faulted(faulted);
+                }
                 standing.shown.request_redraw();
                 self.standing = Some(standing);
             }
@@ -413,8 +430,18 @@ impl ApplicationHandler<Update> for Host {
             return;
         }
         let Some(standing) = &mut self.standing else {
-            if let (Update::Part(part), Show::Part(shown)) = (event, &mut self.show) {
-                *shown = part;
+            match (event, &mut self.show) {
+                (Update::Part(part), Show::Part(shown)) => {
+                    *shown = part;
+                    self.faulted = None;
+                }
+                (Update::Fault(faulted), Show::Part(shown)) => {
+                    if let Some(bare) = &faulted.bare {
+                        *shown = bare.clone();
+                    }
+                    self.faulted = Some(faulted);
+                }
+                _ => {}
             }
             return;
         };
@@ -424,12 +451,7 @@ impl ApplicationHandler<Update> for Host {
             Update::Filing(doing) => standing.window.update(Message::Filing(doing)),
             Update::Unopened(why) => standing.window.update(Message::Unopened(why)),
             Update::Part(part) => standing.window.update(Message::Reloaded(part)),
-            Update::Fault(fault, read) => {
-                if let Some(unplanned) = read {
-                    standing.window.update(Message::Unplanned(unplanned));
-                }
-                standing.window.update(Message::Fault(fault));
-            }
+            Update::Fault(faulted) => standing.window.faulted(faulted),
             Update::Checked(checked) => standing.window.update(Message::Checked(checked)),
             Update::Done(done) => standing.window.update(Message::Edit(Act::Done(done))),
             Update::Made(made) => standing.window.update(Message::Made(made)),
@@ -472,8 +494,9 @@ impl ApplicationHandler<Update> for Host {
                     self.maker.send(job);
                 }
                 if let Some(want) = standing.window.take_want() {
+                    // The window names itself only on this thread.
                     let dialogs = Dialogs {
-                        over: Some(standing.shown.clone()),
+                        over: file::Over::of(&*standing.shown),
                     };
                     file_work(want, dialogs, self.sidecar.clone(), self.proxy.clone());
                 }
@@ -525,6 +548,7 @@ pub(crate) fn run(
         maker,
         watching: Watching::default(),
         count: 0,
+        faulted: None,
         sidecar,
         remembered,
         saver,

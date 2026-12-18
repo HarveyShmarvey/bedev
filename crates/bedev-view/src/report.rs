@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use bedev_math::P3;
 use bedev_project::RunReport;
-use bedev_verify::{BodyPart, Leftover, VerifyError};
+use bedev_verify::{BodyPart, Finding, Leftover, Touch, VerifyError, Worst};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, scrollable, space, text};
 use iced::{Element, Fill};
@@ -52,6 +52,52 @@ impl Mark {
             at: Some(at),
         }
     }
+}
+
+/// A step of a path as the window says it: counted from one, as the
+/// transport counts. The core counts from zero, and so does [`Mark`].
+pub fn step(from_zero: usize) -> usize {
+    from_zero + 1
+}
+
+/// A finding in the core's words, with its step as the window says it.
+pub fn finding(finding: &Finding) -> String {
+    match *finding {
+        Finding::Gouge {
+            step: at_step,
+            at,
+            depth,
+        } => Finding::Gouge {
+            step: step(at_step),
+            at,
+            depth,
+        },
+        Finding::RepositionInMaterial {
+            step: at_step,
+            at,
+            depth,
+        } => Finding::RepositionInMaterial {
+            step: step(at_step),
+            at,
+            depth,
+        },
+        Finding::Grew { at } => Finding::Grew { at },
+    }
+    .to_string()
+}
+
+/// A touch in the core's words, with its step as the window says it.
+pub fn touch(touch: &Touch) -> String {
+    Touch {
+        step: step(touch.step),
+        ..*touch
+    }
+    .to_string()
+}
+
+/// The most of something a run put in the cut, and the step it was at.
+pub fn worst(worst: &Worst) -> String {
+    format!("{:.3} mm at step {}", worst.amount, step(worst.step))
 }
 
 /// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
@@ -107,17 +153,19 @@ fn quiet<'a>(said: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a,
 
 /// The report pane: what is left standing after the last run, each place
 /// pressed to mark it in the 3D view, and under that what an import
-/// could not say of the model the project was made from.
+/// could not say of the model the project was made from. `measuring` is
+/// true while what is not known yet is still to come.
 pub fn view<'a>(
     checked: Option<&'a Checked>,
     unsaid: &'a [String],
     marked: Option<P3>,
+    measuring: bool,
     palette: Palette,
 ) -> Element<'a, Message> {
     let mut rows = column![heading("left standing", palette)].spacing(6);
     let failed = checked.and_then(|checked| checked.failed.as_ref());
     match checked.and_then(|checked| checked.leftover.as_ref()) {
-        None if failed.is_some() => {}
+        None if failed.is_some() || !measuring => {}
         None => rows = rows.push(quiet(MEASURING, palette)),
         Some(left) if left.cells == 0 => rows = rows.push(quiet(NOTHING_LEFT, palette)),
         Some(left) => {
@@ -166,6 +214,45 @@ pub fn view<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_is_said_from_one_wherever_it_is_said() {
+        use bedev_verify::Touched;
+        let at = P3::new(1.0, 2.0, 3.0);
+        let said = [
+            finding(&Finding::Gouge {
+                step: 41,
+                at,
+                depth: 0.5,
+            }),
+            finding(&Finding::RepositionInMaterial {
+                step: 41,
+                at,
+                depth: 0.5,
+            }),
+            touch(&Touch {
+                step: 41,
+                part: BodyPart::Shank,
+                into: Touched::Stock,
+                at,
+                depth: 0.5,
+            }),
+            worst(&Worst {
+                step: 41,
+                amount: 2.0,
+            }),
+        ];
+        for said in said {
+            assert!(said.contains("step 42"), "{said}");
+            assert!(!said.contains("41"), "{said}");
+        }
+        // The playhead sent to the step shows the same number: it counts
+        // the step it stands at from one.
+        assert_eq!(step(41), 41.0_f64.floor() as usize + 1);
+        // What has no step is said as the core says it.
+        let grew = Finding::Grew { at };
+        assert_eq!(finding(&grew), grew.to_string());
+    }
 
     #[test]
     fn the_parts_a_tool_does_not_state_are_said_as_a_list() {

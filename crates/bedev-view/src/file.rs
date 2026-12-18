@@ -6,10 +6,13 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use bedev_import::{ImportError, Setup, Sidecar};
-use iced_winit::winit::window::Window as Shown;
+use iced::window::raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
+    RawWindowHandle, WindowHandle,
+};
 
 use crate::watch::Source;
 use crate::ViewError;
@@ -103,17 +106,58 @@ fn answers() -> Option<&'static Mutex<VecDeque<PathBuf>>> {
         .as_ref()
 }
 
+/// The window a dialog stands over, as the system names it. A window
+/// gives its name only on the thread that draws it, so it is asked for
+/// there and carried to the thread that shows the dialog.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Over {
+    window: RawWindowHandle,
+    display: RawDisplayHandle,
+}
+
+// SAFETY: the two are the system's names for a window and its display,
+// plain numbers and addresses that are not read through here. They are
+// only handed to the system, as the window a dialog is to stand over,
+// which it takes from any thread.
+unsafe impl Send for Over {}
+
+impl Over {
+    /// The names of `shown`, asked on the thread that draws it. Nothing
+    /// when it gives none.
+    pub fn of(shown: &(impl HasWindowHandle + HasDisplayHandle)) -> Option<Over> {
+        Some(Over {
+            window: shown.window_handle().ok()?.as_raw(),
+            display: shown.display_handle().ok()?.as_raw(),
+        })
+    }
+}
+
+impl HasWindowHandle for Over {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        // SAFETY: the name was the window's own when it was taken, and a
+        // dialog that outlives the window is closed with it by the system.
+        Ok(unsafe { WindowHandle::borrow_raw(self.window) })
+    }
+}
+
+impl HasDisplayHandle for Over {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        // SAFETY: as for the window's name.
+        Ok(unsafe { DisplayHandle::borrow_raw(self.display) })
+    }
+}
+
 /// The system's own dialogs, over the window when it is given, or the
 /// environment's answers in their place.
 pub struct Dialogs {
-    pub over: Option<Arc<Shown>>,
+    pub over: Option<Over>,
 }
 
 impl Dialogs {
     fn dialog(&self) -> rfd::FileDialog {
         let dialog = rfd::FileDialog::new();
         match &self.over {
-            Some(window) => dialog.set_parent(&**window),
+            Some(window) => dialog.set_parent(window),
             None => dialog,
         }
     }
@@ -234,6 +278,44 @@ pub fn carry_out(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window that names itself only on the thread it was made on, as
+    /// the system's do.
+    struct Homebody(std::thread::ThreadId);
+
+    impl HasWindowHandle for Homebody {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            use iced::window::raw_window_handle::WebWindowHandle;
+            if std::thread::current().id() != self.0 {
+                return Err(HandleError::Unavailable);
+            }
+            let raw = RawWindowHandle::Web(WebWindowHandle::new(7));
+            // SAFETY: the name is of no window and is never used as one.
+            Ok(unsafe { WindowHandle::borrow_raw(raw) })
+        }
+    }
+
+    impl HasDisplayHandle for Homebody {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            Ok(DisplayHandle::web())
+        }
+    }
+
+    #[test]
+    fn a_dialog_on_another_thread_still_has_the_window_to_stand_over() {
+        let window = std::sync::Arc::new(Homebody(std::thread::current().id()));
+        let here = window.window_handle().unwrap().as_raw();
+        let over = Over::of(&*window).expect("the window names itself here");
+        let there = std::thread::spawn(move || {
+            // Asked there, the window itself gives nothing.
+            assert!(window.window_handle().is_err());
+            assert!(Over::of(&*window).is_none());
+            over.window_handle()
+                .is_ok_and(|handle| handle.as_raw() == over.window)
+        });
+        assert!(there.join().unwrap());
+        assert_eq!(over.window, here);
+    }
 
     /// Answers each question with the next of its files, and keeps what
     /// was asked.

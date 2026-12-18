@@ -24,6 +24,7 @@ use crate::ladder::Made;
 use crate::lines::Numbered;
 use crate::outline::{self, Entry};
 use crate::part::{Part, Prior};
+use crate::program::Program;
 use crate::report::Checked;
 use crate::ViewError;
 
@@ -99,7 +100,7 @@ impl LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LoadError::File(e) => write!(f, "{e}"),
+            LoadError::File(e) => write!(f, "the project's file could not be read: {e}"),
             LoadError::Project(e) => write!(f, "{e}"),
             LoadError::Stock(e) => write!(f, "{e}"),
             LoadError::Plan(e) => write!(f, "{e}"),
@@ -115,8 +116,7 @@ pub(crate) enum Update {
     /// The file read and planned cleanly.
     Part(Arc<Part>),
     /// The file could not be read or planned; the last picture stays.
-    /// With it comes the file's text when that reads.
-    Fault(Arc<LoadError>, Option<Arc<Unplanned>>),
+    Fault(Faulted),
     /// More of what checking says of the part last handed over is known.
     Checked(Arc<Checked>),
     /// A change the window asked for was tried on the file.
@@ -135,6 +135,20 @@ pub(crate) enum Update {
     Opened(Box<Opened>),
     /// What the window asked for of a file could not be done.
     Unopened(Arc<FileError>),
+}
+
+/// A fault in a project's file, with what of the file there still is to
+/// show.
+#[derive(Debug, Clone)]
+pub(crate) struct Faulted {
+    pub why: Arc<LoadError>,
+    /// The file's text, when the file was read and its text does not.
+    pub unread: Option<Arc<Numbered>>,
+    /// The file's text and statements, when the text reads.
+    pub read: Option<Arc<Unplanned>>,
+    /// The part of that text with nothing planned, when no text of the
+    /// project has been planned yet and there is no picture to stay.
+    pub bare: Option<Arc<Part>>,
 }
 
 /// A project's text that reads and could not be planned, with its
@@ -163,6 +177,19 @@ struct Stamp {
     len: u64,
 }
 
+/// The machine's file a project names, beside the project's file `name`,
+/// and what it is stamped: what tells when either changes.
+type Machine = (Option<PathBuf>, Option<Stamp>);
+
+fn machine_stamp(name: &str, project: &Project) -> Machine {
+    let machine = project
+        .machine
+        .as_ref()
+        .map(|machine| Path::new(name).with_file_name(machine));
+    let stamped = machine.as_deref().and_then(stamp);
+    (machine, stamped)
+}
+
 fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
     Some(Stamp {
@@ -176,7 +203,15 @@ fn stamp(path: &Path) -> Option<Stamp> {
 pub(crate) struct Loaded {
     name: String,
     project: Project,
-    blank: Stock,
+    /// The project's blank. Nothing when it could not be made, which is
+    /// only so while nothing is planned.
+    blank: Option<Stock>,
+    /// True while no text of the project has been planned: the project
+    /// held is the one last read, and the part is bare.
+    unplanned: bool,
+    /// The machine's file as it was just before the program of the part
+    /// was written from it, so that no change to it since goes unseen.
+    machine: Machine,
     planned: Vec<Planned>,
     part: Arc<Part>,
     /// What checking says of each run, as far as it is known.
@@ -188,22 +223,63 @@ pub(crate) struct Loaded {
 }
 
 impl Loaded {
+    /// A text read and planned. One that cannot be planned is refused.
+    #[cfg(test)]
     pub(crate) fn open(name: String, text: &str) -> Result<Self, LoadError> {
+        match Self::read(name, text)? {
+            (loaded, None) => Ok(loaded),
+            (_, Some(why)) => Err(why),
+        }
+    }
+
+    /// A text read, and planned if it can be. One that reads and cannot
+    /// be planned is held with nothing planned, and comes with why. Only a
+    /// text that does not read is refused.
+    pub(crate) fn read(name: String, text: &str) -> Result<(Self, Option<LoadError>), LoadError> {
         let project = Project::read(text).map_err(LoadError::Project)?;
-        let blank = project.stock().map_err(LoadError::Stock)?;
-        let planned = project.plan().map_err(LoadError::Plan)?;
-        let part = Arc::new(Part::of(name.clone(), text, &project, &blank, &planned));
+        let machine = machine_stamp(&name, &project);
+        let (blank, planned, why) = match project.stock() {
+            Err(why) => (None, Vec::new(), Some(LoadError::Stock(why))),
+            Ok(blank) => match project.plan() {
+                Ok(planned) => (Some(blank), planned, None),
+                Err(why) => (Some(blank), Vec::new(), Some(LoadError::Plan(why))),
+            },
+        };
+        let part = match (&blank, &why) {
+            (Some(blank), None) => Part::of(name.clone(), text, &project, blank, &planned),
+            _ => Part::bare(name.clone(), text, &project, blank.as_ref()),
+        };
         let reports = vec![RunReport::default(); planned.len()];
-        Ok(Self {
+        let loaded = Self {
             name,
             project,
             blank,
+            unplanned: why.is_some(),
+            machine,
             planned,
-            part,
+            part: Arc::new(part),
             reports,
             leftover: None,
             failed: None,
-        })
+        };
+        Ok((loaded, why))
+    }
+
+    /// Holds a text that reads and could not be planned in the place of
+    /// one that was not planned either, and gives its bare part. Nothing
+    /// once a text has been planned, whose picture stays, or when the text
+    /// does not read.
+    pub(crate) fn rebare(&mut self, text: &str) -> Option<Arc<Part>> {
+        if !self.unplanned {
+            return None;
+        }
+        let project = Project::read(text).ok()?;
+        let blank = project.stock().ok();
+        let part = Part::bare(self.name.clone(), text, &project, blank.as_ref());
+        self.project = project;
+        self.blank = blank;
+        self.part = Arc::new(part);
+        Some(self.part.clone())
     }
 
     /// What checking says of the part, as far as it is known.
@@ -221,7 +297,7 @@ impl Loaded {
     /// something was measured, and false when nothing is left to measure
     /// or measuring has failed.
     pub(crate) fn measure(&mut self) -> bool {
-        if self.failed.is_some() {
+        if self.failed.is_some() || self.unplanned {
             return false;
         }
         let (project, planned) = (&self.project, &self.planned);
@@ -260,39 +336,84 @@ impl Loaded {
         self.part.clone()
     }
 
+    /// True when the machine's file is no longer what it was when the
+    /// program was written from it: it changed, was made or went.
+    pub(crate) fn machine_changed(&self) -> bool {
+        machine_stamp(&self.name, &self.project) != self.machine
+    }
+
+    /// Writes the program again from the machine's file as it now is,
+    /// and gives the part with it: the same stages and paths, so nothing
+    /// played or found is lost. Nothing while no run is planned.
+    pub(crate) fn reprogram(&mut self) -> Option<Arc<Part>> {
+        self.machine = machine_stamp(&self.name, &self.project);
+        if self.unplanned {
+            return None;
+        }
+        let program = Program::of(Path::new(&self.name), &self.project, &self.planned);
+        self.part = Arc::new(self.part.with_program(program));
+        Some(self.part.clone())
+    }
+
+    /// The fault of a text that was read from the file and refused by
+    /// [`Loaded::reload`], with what of the text there is to show.
+    pub(crate) fn faulted(&mut self, why: LoadError, text: &str) -> Faulted {
+        let read = Unplanned::of(text).map(Arc::new);
+        let unread = match read {
+            Some(_) => None,
+            None => Some(Arc::new(Numbered::of(text.to_string()))),
+        };
+        Faulted {
+            why: Arc::new(why),
+            unread,
+            bare: self.rebare(text),
+            read,
+        }
+    }
+
     /// Reads and plans `text`, keeping the runs above the first change. On a
     /// fault, the previous valid project and part remain untouched.
     pub(crate) fn reload(&mut self, text: &str) -> Result<(Arc<Part>, usize), LoadError> {
         let project = Project::read(text).map_err(LoadError::Project)?;
-        let same_stock = self.project.stock == project.stock;
-        let blank = if same_stock {
-            self.blank.clone()
-        } else {
-            project.stock().map_err(LoadError::Stock)?
+        // Nothing of a project that was never planned is kept.
+        let held = self.blank.as_ref().filter(|_| !self.unplanned);
+        let same_stock = held.is_some() && self.project.stock == project.stock;
+        let blank = match held {
+            Some(blank) if same_stock => blank.clone(),
+            _ => project.stock().map_err(LoadError::Stock)?,
         };
-        let kept = kept_runs(&self.project, &project);
+        let (kept, checked) = if self.unplanned {
+            (0, 0)
+        } else {
+            let kept = kept_runs(&self.project, &project).min(self.planned.len());
+            (kept, kept_findings(&self.project, &project))
+        };
         let planned = project
             .plan_from(self.planned[..kept].to_vec())
             .map_err(LoadError::Plan)?;
         // What was said of the runs that are what they were is kept, how
         // much of the tool was in the cut with the rest.
-        let checked = kept_findings(&self.project, &project).min(self.reports.len());
+        let checked = checked.min(self.reports.len());
         let mut reports = self.reports[..checked.min(planned.len())].to_vec();
         reports.resize_with(planned.len(), RunReport::default);
+        let machine = machine_stamp(&self.name, &project);
+        let prior = (!self.unplanned).then_some(Prior {
+            part: &self.part,
+            same_stock,
+            kept_runs: kept,
+        });
         let part = Arc::new(Part::update(
             self.name.clone(),
             text,
             &project,
             &blank,
             &planned,
-            Some(Prior {
-                part: &self.part,
-                same_stock,
-                kept_runs: kept,
-            }),
+            prior,
         ));
         self.project = project;
-        self.blank = blank;
+        self.blank = Some(blank);
+        self.machine = machine;
+        self.unplanned = false;
         self.planned = planned;
         self.part = part.clone();
         self.reports = reports;
@@ -308,20 +429,39 @@ pub(crate) struct Source {
     text: String,
     stamp: Option<Stamp>,
     loaded: Loaded,
+    /// Why the text could not be planned, when it reads and could not.
+    why: Option<Arc<LoadError>>,
 }
 
 impl Source {
+    /// Reads a project's file. A text that reads is opened whether or not
+    /// it can be planned, so that what stops it can be mended; a file
+    /// that cannot be read, and a text that does not read, are refused.
     pub(crate) fn open(path: &Path) -> Result<Self, ViewError> {
         let at = || path.to_path_buf();
         let stamp = stamp(path);
         let text = std::fs::read_to_string(path).map_err(|e| ViewError::File(at(), e))?;
-        let loaded =
-            Loaded::open(path.display().to_string(), &text).map_err(|e| e.into_view(at()))?;
+        let (loaded, why) =
+            Loaded::read(path.display().to_string(), &text).map_err(|e| e.into_view(at()))?;
         Ok(Self {
             path: at(),
             text,
             stamp,
             loaded,
+            why: why.map(Arc::new),
+        })
+    }
+
+    /// The fault the project was opened with, when its text reads and
+    /// could not be planned: why, and the text with its statements.
+    pub(crate) fn faulted(&self) -> Option<Faulted> {
+        let why = self.why.clone()?;
+        let read = Unplanned::of(&self.text).map(Arc::new);
+        Some(Faulted {
+            why,
+            unread: None,
+            read,
+            bare: None,
         })
     }
 
@@ -357,6 +497,8 @@ impl Source {
             let mut io_faulted = false;
             // True while checking has more to say of the part handed over.
             let mut owed = true;
+            // True while the part handed over is of the text the file holds.
+            let mut current = self.why.is_none();
 
             while !flag.load(Ordering::Relaxed) {
                 // What is owed is measured a piece at a time, and the file
@@ -372,8 +514,18 @@ impl Source {
                 if flag.load(Ordering::Relaxed) {
                     break;
                 }
-                let current = stamp(&self.path);
-                if current == seen_stamp && !io_faulted {
+                // The machine's file is no part of the project's text, and
+                // the program is written from it: when it changes, is made
+                // or goes, the program is written again.
+                if self.loaded.machine_changed() {
+                    if let Some(part) = self.loaded.reprogram().filter(|_| current) {
+                        let known = Arc::new(self.loaded.checked());
+                        if !send(Update::Part(part)) || !send(Update::Checked(known)) {
+                            break;
+                        }
+                    }
+                }
+                if stamp(&self.path) == seen_stamp && !io_faulted {
                     continue;
                 }
                 match read_settled(&self.path, &flag) {
@@ -385,7 +537,9 @@ impl Source {
                             continue;
                         }
                         seen_text = Some(text.clone());
-                        let update = match self.loaded.reload(&text) {
+                        let reloaded = self.loaded.reload(&text);
+                        current = reloaded.is_ok();
+                        let update = match reloaded {
                             Ok((part, _)) => {
                                 // What is known of the runs that are what
                                 // they were comes with the part.
@@ -396,10 +550,7 @@ impl Source {
                                 }
                                 Update::Checked(known)
                             }
-                            Err(err) => {
-                                let read = Unplanned::of(&text).map(Arc::new);
-                                Update::Fault(Arc::new(err), read)
-                            }
+                            Err(err) => Update::Fault(self.loaded.faulted(err, &text)),
                         };
                         if !send(update) {
                             break;
@@ -409,8 +560,15 @@ impl Source {
                         seen_stamp = read_stamp;
                         if !io_faulted {
                             io_faulted = true;
+                            current = false;
                             seen_text = None;
-                            if !send(Update::Fault(Arc::new(LoadError::File(err)), None)) {
+                            let gone = Faulted {
+                                why: Arc::new(LoadError::File(err)),
+                                unread: None,
+                                read: None,
+                                bare: None,
+                            };
+                            if !send(Update::Fault(gone)) {
                                 break;
                             }
                         }
@@ -507,6 +665,7 @@ impl Drop for Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::program::NoProgram;
 
     #[test]
     #[ignore = "slow"]
@@ -556,6 +715,90 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     use std::sync::mpsc;
+
+    /// A pocket whose stepover is `stepover`, of a tool 10 across.
+    fn pocket(stepover: &str) -> String {
+        format!(
+            "units mm
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+frame Floor(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+curve Inner Loop(frame=Floor
+    15 15
+    45 15
+    45 45
+    15 45
+)
+surface Pit Region(loop=Inner)
+run Pocket(setup=Top, tool=T1, floor=Pit, stepover={stepover}, direction=climb, entry=plunge,
+           stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+"
+        )
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn a_text_that_reads_and_is_not_planned_is_opened_bare_with_its_fault() {
+        let wide = pocket("60");
+        // Opened strictly it is refused, as a text that does not read is.
+        let refused = Loaded::open("p.part".to_string(), &wide);
+        assert!(matches!(refused, Err(LoadError::Plan(_))));
+        let unread = Loaded::read("p.part".to_string(), "units furlongs\n");
+        assert!(matches!(unread, Err(LoadError::Project(_))));
+
+        let (mut loaded, why) = Loaded::read("p.part".to_string(), &wide).unwrap();
+        assert!(matches!(why, Some(LoadError::Plan(_))), "{why:?}");
+        let part = loaded.part();
+        // The blank and the drawing are there to show, and every statement
+        // is listed; no run has a stage or a program.
+        assert!(part.bare && part.stages.len() == 1);
+        assert!(!part.drawing.items.is_empty());
+        assert!(matches!(part.program, Err(NoProgram::Unplanned)));
+        let project = Project::read(&wide).unwrap();
+        assert_eq!(part.outline.len(), project.statements.len());
+        for entry in &part.outline {
+            let stock = entry.placed.line == bedev_project::Line::Stock;
+            assert_eq!(entry.stage, stock.then_some(0), "{:?}", entry.placed.line);
+        }
+        // Nothing of it is measured.
+        assert!(!loaded.measure());
+
+        // Another text that cannot be planned is held in its place, and
+        // one that does not read leaves it.
+        let wider = pocket("70").replace("w=60", "w=90");
+        let fault = loaded.faulted(LoadError::File(ErrorKind::Other.into()), &wider);
+        let bare = fault.bare.expect("nothing was planned yet");
+        assert!(bare.bare && Arc::ptr_eq(&bare, &loaded.part()));
+        assert_eq!(bare.text.text(), wider);
+        assert!(fault.read.is_some() && fault.unread.is_none());
+        let broken = wider.replace("stepover=70", "stepover=");
+        let fault = loaded.faulted(LoadError::File(ErrorKind::Other.into()), &broken);
+        assert!(fault.bare.is_none() && fault.read.is_none());
+        assert_eq!(
+            fault.unread.map(|text| text.text().to_string()),
+            Some(broken)
+        );
+        assert!(Arc::ptr_eq(&bare, &loaded.part()));
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn a_text_opened_bare_is_planned_once_it_is_mended() {
+        let (mut loaded, why) = Loaded::read("p.part".to_string(), &pocket("60")).unwrap();
+        assert!(why.is_some());
+        let bare = loaded.part();
+        let (part, kept) = loaded.reload(&pocket("4.0")).unwrap();
+        assert_eq!(kept, 0);
+        assert!(!part.bare && part.stages.len() == 2);
+        // Nothing of the bare part's shapes is taken for the stock's.
+        assert!(!Arc::ptr_eq(&bare.shapes.0[0], &part.shapes.0[0]));
+        assert!(loaded.measure());
+        // Broken again, the picture that planned stays.
+        let fault = loaded.faulted(LoadError::File(ErrorKind::Other.into()), &pocket("60"));
+        assert!(fault.bare.is_none() && fault.read.is_some());
+        assert!(Arc::ptr_eq(&part, &loaded.part()));
+    }
 
     const TWO_RUNS: &str = "units mm
 stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
@@ -686,6 +929,59 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
 
     #[test]
     #[ignore = "slow"]
+    fn the_program_is_written_again_when_the_machines_file_changes() {
+        let dir = std::env::temp_dir().join(format!("bedev-machine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("case.part");
+        let named = pocket("4.0").replace("units mm\n", "units mm\nmachine \"m.machine\"\n");
+        std::fs::write(&path, &named).unwrap();
+
+        // The machine's file is not there when the project is opened.
+        let source = Source::open(&path).unwrap();
+        let initial = source.part();
+        assert!(matches!(initial.program, Err(NoProgram::File(..))));
+        let (tx, rx) = mpsc::channel();
+        let guard = source.spawn_every(Duration::from_millis(20), move |update| {
+            matches!(update, Update::Checked(_)) || tx.send(update).is_ok()
+        });
+        let next = || match rx.recv_timeout(Duration::from_secs(10)).expect("a part") {
+            Update::Part(part) => part,
+            other => panic!("expected Part, got {other:?}"),
+        };
+
+        // Made, it is read, with the project's file as it was: the part
+        // is the same in all but its program.
+        std::fs::write(dir.join("m.machine"), "units furlongs\n").unwrap();
+        let made = next();
+        assert!(
+            matches!(made.program, Err(NoProgram::Reads(..))),
+            "{:?}",
+            made.program
+        );
+        assert!(Arc::ptr_eq(&initial.shapes, &made.shapes));
+        assert_eq!(initial.text, made.text);
+
+        // Gone again, the program says so.
+        std::fs::remove_file(dir.join("m.machine")).unwrap();
+        let gone = next();
+        assert!(matches!(gone.program, Err(NoProgram::File(..))));
+
+        // While the project's text has a fault, the picture that stays is
+        // not handed over again as if it were the file's.
+        let broken = named.replace("stepover=4.0", "stepover=");
+        std::fs::write(&path, &broken).unwrap();
+        let fault = rx.recv_timeout(Duration::from_secs(10)).expect("a fault");
+        assert!(matches!(fault, Update::Fault(_)), "{fault:?}");
+        std::fs::write(dir.join("m.machine"), "units furlongs\n").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "slow"]
     fn watcher_reloads_on_save_reports_faults_and_recovers() {
         let dir = std::env::temp_dir().join(format!("bedev-watch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -717,11 +1013,16 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         let broken = edited.replace("stepover=6.25", "stepover=bad");
         std::fs::write(&path, &broken).unwrap();
         let second = rx.recv_timeout(Duration::from_secs(10)).expect("fault");
-        let Update::Fault(err, read) = second else {
+        let Update::Fault(fault) = second else {
             panic!("expected Fault, got {second:?}");
         };
-        assert!(err.to_string().contains("line "), "{err}");
-        assert!(read.is_none());
+        assert!(fault.why.to_string().contains("line "), "{}", fault.why);
+        assert!(fault.read.is_none() && fault.bare.is_none());
+        // The file's own text comes with it, to be shown as it is.
+        assert_eq!(
+            fault.unread.as_ref().map(|text| text.text()),
+            Some(&*broken)
+        );
 
         // Restore the valid text and check the watcher clears the fault.
         std::fs::write(&path, &edited).unwrap();
@@ -732,12 +1033,15 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         let wide = edited.replace("stepover=6.25", "stepover=60");
         std::fs::write(&path, &wide).unwrap();
         let fourth = rx.recv_timeout(Duration::from_secs(10)).expect("fault");
-        let Update::Fault(err, Some(read)) = fourth else {
-            panic!("expected Fault with the text, got {fourth:?}");
+        let Update::Fault(fault) = fourth else {
+            panic!("expected Fault, got {fourth:?}");
         };
-        assert!(matches!(*err, LoadError::Plan(_)), "{err}");
+        assert!(matches!(*fault.why, LoadError::Plan(_)), "{}", fault.why);
+        let read = fault.read.expect("the text reads");
         assert_eq!(read.text.text(), wide);
         assert_eq!(read.outline.len(), initial.outline.len());
+        // The picture of the text that planned stays.
+        assert!(fault.unread.is_none() && fault.bare.is_none());
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
