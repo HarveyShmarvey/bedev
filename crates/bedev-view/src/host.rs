@@ -20,6 +20,7 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
 use crate::edit::Act;
+use crate::ladder::Maker;
 use crate::remembered::{Remembered, Saver};
 use crate::watch::{Source, Update};
 use crate::write::Writer;
@@ -85,6 +86,9 @@ struct Host {
     failed: Option<HostError>,
     /// What writes the project's file, when a project is shown.
     writer: Option<Writer>,
+    /// What makes the ladders of the runs that are played, when a project
+    /// is shown.
+    maker: Option<Maker>,
     /// How the window is remembered to look, until it stands.
     remembered: Remembered,
     /// What writes the file the window remembers in, when there is one.
@@ -347,6 +351,7 @@ impl ApplicationHandler<Update> for Host {
                 standing.window.update(Message::Fault(fault));
             }
             Update::Done(done) => standing.window.update(Message::Edit(Act::Done(done))),
+            Update::Made(made) => standing.window.update(Message::Made(made)),
         }
         standing.shown.request_redraw();
     }
@@ -381,6 +386,9 @@ impl ApplicationHandler<Update> for Host {
                 }
                 if let (Some(job), Some(writer)) = (standing.window.take_job(), &self.writer) {
                     writer.send(job);
+                }
+                if let (Some(job), Some(maker)) = (standing.window.take_asked(), &self.maker) {
+                    maker.send(job);
                 }
                 if let (Some(text), Some(saver)) = (standing.window.take_remembered(), &self.saver)
                 {
@@ -421,6 +429,10 @@ pub(crate) fn run(
             let _ = proxy.send_event(Update::Done(Arc::new(done)));
         })
     });
+    let maker = source.as_ref().map(|_| {
+        let proxy = proxy.clone();
+        Maker::spawn(move |made| proxy.send_event(Update::Made(Arc::new(made))).is_ok())
+    });
     let _guard = source.map(|source| source.spawn(move |update| proxy.send_event(update).is_ok()));
     let mut host = Host {
         pace,
@@ -428,6 +440,7 @@ pub(crate) fn run(
         standing: None,
         failed: None,
         writer,
+        maker,
         remembered,
         saver,
     };

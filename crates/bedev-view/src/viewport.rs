@@ -1,13 +1,14 @@
 //! The 3D view inside the window: drawn into a multisampled, depth-tested
 //! picture of its own, which is then laid over what the window has drawn.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::{mouse, Rectangle};
 
-use crate::scene::{Drawn, Eye, Matrix, Shape, Shapes, FLOATS};
+use crate::scene::{Blocks, Drawn, Eye, Matrix, Shape, Shapes, FLOATS};
 
 /// Samples to a pixel of the 3D view.
 const SAMPLES: u32 = 4;
@@ -179,9 +180,11 @@ impl<Message> shader::Program<Message> for Turning {
             colour,
             through: false,
             width: 1.0,
+            some: None,
         };
         Frame {
             shapes: self.shapes.clone(),
+            blocks: None,
             drawn: vec![drawn(large, self.colours[0]), drawn(small, self.colours[1])],
             eye: Eye {
                 seen: translation([0.0, 0.0, -7.0]),
@@ -197,7 +200,9 @@ impl<Message> shader::Program<Message> for Turning {
 #[derive(Debug)]
 pub struct Frame {
     pub shapes: Arc<Shapes>,
-    /// What of them is shown, and where.
+    /// A stock shown in blocks, drawn before everything else.
+    pub blocks: Option<Blocks>,
+    /// What of the shapes is shown, and where.
     pub drawn: Vec<Drawn>,
     pub eye: Eye,
 }
@@ -221,6 +226,8 @@ struct Held {
     indices: Option<wgpu::Buffer>,
     /// How many indices there are, or how many segments.
     count: u32,
+    /// True when the shape is triangles lit by their normals.
+    lit: bool,
 }
 
 /// The shapes last handed over, each paired with its buffers on the card.
@@ -240,6 +247,9 @@ pub struct Kept {
     faces_through: wgpu::RenderPipeline,
     /// Lines drawn whatever stands before them.
     lines_through: wgpu::RenderPipeline,
+    /// Lit triangles that are seen through, behind what hides them and
+    /// from outside only.
+    glass: wgpu::RenderPipeline,
     solid_layout: wgpu::BindGroupLayout,
     over: wgpu::RenderPipeline,
     over_layout: wgpu::BindGroupLayout,
@@ -401,7 +411,7 @@ impl shader::Pipeline for Kept {
         );
         // What is seen through is drawn over the picture and hides nothing
         // that comes after it.
-        let seen_through = |label, module, buffers, compare| {
+        let seen_through = |label, module, buffers, compare, cull_mode| {
             pipeline(
                 label,
                 &solid_layout,
@@ -410,22 +420,21 @@ impl shader::Pipeline for Kept {
                 wgpu::PrimitiveTopology::TriangleList,
                 Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 depth(false, compare),
-                None,
+                cull_mode,
                 SAMPLES,
             )
         };
-        let faces = seen_through("bedev faces", &shaded, &vertex, wgpu::CompareFunction::Less);
-        let faces_through = seen_through(
-            "bedev faces through",
+        let behind = wgpu::CompareFunction::Less;
+        let always = wgpu::CompareFunction::Always;
+        let faces = seen_through("bedev faces", &shaded, &vertex, behind, None);
+        let faces_through = seen_through("bedev faces through", &shaded, &vertex, always, None);
+        let lines_through = seen_through("bedev lines through", &strips, &segment, always, None);
+        let glass = seen_through(
+            "bedev glass",
             &shaded,
             &vertex,
-            wgpu::CompareFunction::Always,
-        );
-        let lines_through = seen_through(
-            "bedev lines through",
-            &strips,
-            &segment,
-            wgpu::CompareFunction::Always,
+            behind,
+            Some(wgpu::Face::Back),
         );
         // The picture holds colour already multiplied by its cover, so it is
         // laid over the window without multiplying again.
@@ -448,6 +457,7 @@ impl shader::Pipeline for Kept {
             faces,
             faces_through,
             lines_through,
+            glass,
             solid_layout,
             over,
             over_layout,
@@ -509,6 +519,7 @@ fn segments(device: &wgpu::Device, shape: &Shape) -> Held {
         vertices,
         indices: None,
         count: pairs.len() as u32,
+        lit: false,
     }
 }
 
@@ -551,6 +562,10 @@ fn held(device: &wgpu::Device, shape: &Shape) -> Held {
         vertices,
         indices: Some(indices),
         count: shape.indices.len() as u32,
+        lit: shape
+            .vertices
+            .first()
+            .is_some_and(|v| v[3..].iter().any(|n| *n != 0.0)),
     }
 }
 
@@ -653,11 +668,18 @@ impl shader::Primitive for Frame {
 
         let same = |uploaded: &Uploaded| Arc::ptr_eq(&uploaded.shapes, &self.shapes);
         if !kept.held.as_ref().is_some_and(same) {
-            let mut prior = kept.held.take().map_or_else(Vec::new, |u| u.entries);
+            // A shape the card holds already is found by where it is kept,
+            // so a long list that grows by a few costs no more than its
+            // length.
+            let prior = kept.held.take().map_or_else(Vec::new, |u| u.entries);
+            let mut prior: HashMap<*const Shape, (Arc<Shape>, Held)> = prior
+                .into_iter()
+                .map(|entry| (Arc::as_ptr(&entry.0), entry))
+                .collect();
             let mut entries = Vec::with_capacity(self.shapes.0.len());
             for shape in &self.shapes.0 {
-                let entry = match prior.iter().position(|(old, _)| Arc::ptr_eq(old, shape)) {
-                    Some(index) => prior.swap_remove(index),
+                let entry = match prior.remove(&Arc::as_ptr(shape)) {
+                    Some(entry) => entry,
                     None => (shape.clone(), held(device, shape)),
                 };
                 entries.push(entry);
@@ -667,7 +689,16 @@ impl shader::Primitive for Frame {
                 entries,
             });
         }
-        while kept.uniforms.len() < self.drawn.len() {
+        // The blocks have one set of uniforms between them, after the rest.
+        let blocks = self.blocks.as_ref().map(|blocks| Drawn {
+            shape: blocks.first,
+            placed: scaling(1.0),
+            colour: blocks.colour,
+            through: false,
+            width: 1.0,
+            some: None,
+        });
+        while kept.uniforms.len() < self.drawn.len() + 1 {
             let more = kept.uniforms(device);
             kept.uniforms.push(more);
         }
@@ -682,7 +713,7 @@ impl shader::Primitive for Frame {
             perspective(fov, width as f32 / height as f32, near, far),
             seen,
         );
-        for ((buffer, _), drawn) in kept.uniforms.iter().zip(&self.drawn) {
+        for ((buffer, _), drawn) in kept.uniforms.iter().zip(self.drawn.iter().chain(&blocks)) {
             let lines = [drawn.width * scale, width as f32, height as f32, 0.0];
             let floats = multiply(clip, drawn.placed)
                 .into_iter()
@@ -728,6 +759,20 @@ impl shader::Primitive for Frame {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+            if let (Some(blocks), Some((_, group))) = (&self.blocks, kept.uniforms.get(self.drawn.len()))
+            {
+                pass.set_pipeline(&kept.solid);
+                pass.set_bind_group(0, group, &[]);
+                for block in blocks.shown.iter() {
+                    let held = uploaded.entries.get(blocks.first + *block as usize);
+                    let Some((_, Held { vertices, indices: Some(indices), count, .. })) = held else {
+                        continue;
+                    };
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, 0..1);
+                }
+            }
             for (drawn, (_, group)) in self.drawn.iter().zip(&kept.uniforms) {
                 let Some((_, shape)) = uploaded
                     .entries
@@ -740,6 +785,7 @@ impl shader::Primitive for Frame {
                     (true, true) => &kept.lines_through,
                     (true, false) => &kept.faces_through,
                     (false, true) => &kept.lines,
+                    (false, false) if drawn.colour[3] < 1.0 && shape.lit => &kept.glass,
                     (false, false) if drawn.colour[3] < 1.0 => &kept.faces,
                     (false, false) => &kept.solid,
                 });
@@ -751,7 +797,11 @@ impl shader::Primitive for Frame {
                         pass.draw_indexed(0..shape.count, 0, 0..1);
                     }
                     // A segment is two triangles, drawn once for each.
-                    None => pass.draw(0..6, 0..shape.count),
+                    None => {
+                        let [from, to] = drawn.some.unwrap_or([0, shape.count]);
+                        let to = to.min(shape.count);
+                        pass.draw(0..6, from.min(to)..to);
+                    }
                 }
             }
         }

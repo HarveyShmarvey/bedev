@@ -20,6 +20,7 @@ mod report;
 #[cfg(test)]
 mod tests;
 mod text;
+mod through;
 
 use std::fmt;
 use std::ops::Range;
@@ -41,6 +42,7 @@ pub use edit::{
 pub use kept::{kept_findings, kept_runs};
 pub use machine::machine;
 pub use report::{Checks, Report, RunReport};
+pub use through::{between, through};
 
 /// A tool a project declares.
 #[derive(Debug, Clone, PartialEq)]

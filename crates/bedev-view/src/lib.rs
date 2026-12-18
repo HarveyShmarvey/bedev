@@ -5,15 +5,20 @@ mod drawing;
 mod edit;
 mod glass;
 mod host;
+mod ladder;
 mod lines;
 mod look;
+#[cfg(test)]
+mod measure_tmp;
 mod outline;
 mod palette;
 mod panes;
 mod part;
+mod play;
 mod program;
 mod properties;
 mod remembered;
+mod revolved;
 mod scene;
 mod solid;
 mod theme;
@@ -31,15 +36,17 @@ use bedev_verify::VerifyError;
 use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, pane_grid, row, scrollable, shader, space, stack, text,
+    button, column, container, pane_grid, row, scrollable, shader, slider, space, stack, text,
 };
 use iced::{Center, Element, Fill, Font};
 
 use clouds::Clouds;
+use ladder::Ladder;
 use look::Look;
 use palette::Palette;
 use panes::{Arrangement, Kind, Tabs};
 use part::Part;
+use play::Playhead;
 use remembered::Remembered;
 use scene::Shapes;
 use watch::{LoadError, Source, Unplanned};
@@ -134,6 +141,21 @@ struct Window {
     unplanned: Option<Arc<Unplanned>>,
     /// What is kept while the project is changed from the window.
     edits: edit::Edits,
+    /// Where along the run of the stage shown the 3D view is looking. A
+    /// stage that is no run's has none.
+    head: Option<Playhead>,
+    /// Which of the speeds a run is played at.
+    speed: usize,
+    /// The ladders of the runs that have been played, the latest last.
+    ladders: Vec<Ladder>,
+    /// The part's shapes, and after them the blocks of the shown run's
+    /// ladder that are handed to the graphics card. Nothing while the
+    /// part's shapes are all there is to draw from.
+    shapes: Option<Arc<Shapes>>,
+    /// A ladder that has yet to be asked for.
+    asked: Option<ladder::Job>,
+    /// The pane that was last pressed, if one has been.
+    pressed: Option<pane_grid::Pane>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +188,14 @@ enum Message {
     Unplanned(Arc<Unplanned>),
     /// Change the project, or take in a change that was tried.
     Edit(edit::Act),
+    /// Move the playhead, or play.
+    Play(play::Act),
+    /// Play at the next of the speeds.
+    Faster,
+    /// A rung of a run's ladder was made, or could not be.
+    Made(Arc<ladder::Made>),
+    /// A pane was pressed.
+    Pressed(pane_grid::Pane),
 }
 
 impl Window {
@@ -190,7 +220,17 @@ impl Window {
                 (last, part.outline.iter().position(run))
             }
         };
+        let head = match &show {
+            Show::Solids(_) => None,
+            Show::Part(part) => Self::head_of(part, stage),
+        };
         Self {
+            head,
+            speed: play::FIRST_SPEED,
+            ladders: Vec::new(),
+            shapes: None,
+            asked: None,
+            pressed: None,
             stage,
             chosen,
             unrevealed: true,
@@ -219,6 +259,109 @@ impl Window {
         match &self.show {
             Show::Part(part) => Some(part),
             Show::Solids(_) => None,
+        }
+    }
+
+    /// A playhead at the end of a stage's run, if the stage is a run's.
+    fn head_of(part: &Part, stage: usize) -> Option<Playhead> {
+        let played = part.stages.get(stage)?.played.clone()?;
+        Some(Playhead::at_end(played))
+    }
+
+    /// The ladder of the run the playhead is on, if any of it is asked
+    /// for.
+    fn ladder(&self) -> Option<&Ladder> {
+        let of = &self.head.as_ref()?.of;
+        self.ladders.iter().find(|ladder| Arc::ptr_eq(&ladder.of, of))
+    }
+
+    /// How many of the shown ladder's blocks are handed to the graphics
+    /// card.
+    fn handed(&self) -> usize {
+        match (&self.shapes, self.part()) {
+            (Some(shapes), Some(part)) => shapes.0.len().saturating_sub(part.shapes.0.len()),
+            _ => 0,
+        }
+    }
+
+    /// Hands the graphics card the part's shapes and the first `held`
+    /// blocks of the shown run's ladder.
+    fn hand(&mut self, held: usize) {
+        let blocks = self.ladder().map_or(&[][..], |ladder| &ladder.blocks);
+        let blocks = &blocks[..held.min(blocks.len())];
+        self.shapes = match self.part() {
+            Some(part) if !blocks.is_empty() => {
+                let all = part.shapes.0.iter().chain(blocks).cloned();
+                Some(Arc::new(Shapes(all.collect())))
+            }
+            _ => None,
+        };
+    }
+
+    /// Looks at the stage's run from its end, as it was left, which is
+    /// how a run is first looked at.
+    fn rewind(&mut self) {
+        self.head = self.part().and_then(|part| Self::head_of(part, self.stage));
+        self.hand(0);
+    }
+
+    /// Moves the playhead of the stage's run. The first time a run is
+    /// played its ladder is asked for.
+    fn play(&mut self, act: play::Act) {
+        let Some(head) = &mut self.head else {
+            return;
+        };
+        head.act(act);
+        self.want();
+    }
+
+    /// Asks for the ladder of the run the playhead is on, once the
+    /// playhead is anywhere but the run's end, where the stock is the one
+    /// the run left.
+    fn want(&mut self) {
+        let Some(head) = self.head.as_ref().filter(|head| !head.ended()) else {
+            return;
+        };
+        let of = head.of.clone();
+        if self.ladders.iter().any(|l| Arc::ptr_eq(&l.of, &of)) {
+            return;
+        }
+        // The ladders of a few runs are kept, and the oldest let go.
+        if self.ladders.len() >= LADDERS {
+            self.ladders.remove(0);
+        }
+        let ladder = Ladder::of(of);
+        self.asked = Some(ladder.job());
+        self.ladders.push(ladder);
+    }
+
+    /// The ladder that has been asked for since this was last taken.
+    pub(crate) fn take_asked(&mut self) -> Option<ladder::Job> {
+        self.asked.take()
+    }
+
+    /// A frame has come `waited` seconds after the one before: what is
+    /// playing moves on, and a few more of the shown ladder's blocks are
+    /// handed to the graphics card.
+    fn played(&mut self, waited: f64) {
+        if let Some(head) = &mut self.head {
+            // A frame that was long in coming does not throw the tool
+            // ahead.
+            head.pass(waited.min(LONGEST) * play::SPEEDS[self.speed]);
+        }
+        let held = self.handed();
+        let more = self.ladder().map_or(0, |ladder| ladder.admit(held, HANDED));
+        if more > 0 {
+            self.hand(held + more);
+        }
+    }
+
+    /// True when the 3D view is the pane that was last pressed, or none
+    /// has been yet.
+    pub(crate) fn view_pressed(&self) -> bool {
+        match self.pressed {
+            Some(pane) => self.panes.get(pane).map(Tabs::shown) == Some(Kind::View),
+            None => true,
         }
     }
 
@@ -251,8 +394,11 @@ impl Window {
         let Some(entry) = self.entries().get(statement) else {
             return;
         };
-        if let Some(stage) = entry.stage {
+        // Another run is looked at from its end, as it was left.
+        let stage = entry.stage.filter(|stage| *stage != self.stage);
+        if let Some(stage) = stage {
             self.stage = stage;
+            self.rewind();
         }
         self.edits.chose();
         self.chosen = Some(statement);
@@ -374,7 +520,25 @@ impl Window {
                     self.stage = self.stage.min(part.stages.len().saturating_sub(1));
                     self.read_again(part.text.text(), &part.outline);
                     self.unplanned = None;
+                    // The playhead stays on a run whose path is what it
+                    // was, and the ladders of the runs that are what they
+                    // were are kept.
+                    let played = part.stages.get(self.stage).and_then(|s| s.played.as_ref());
+                    self.head = match (&self.head, played) {
+                        (Some(head), Some(played)) => Some(head.again(played)),
+                        (None, Some(played)) => Some(Playhead::at_end(played.clone())),
+                        (_, None) => None,
+                    };
+                    self.ladders.retain(|ladder| {
+                        let mut runs = part.stages.iter().filter_map(|s| s.played.as_ref());
+                        runs.any(|played| Arc::ptr_eq(played, &ladder.of))
+                    });
+                    let held = self.handed();
                     self.show = Show::Part(part);
+                    self.hand(held);
+                    // A playhead that stays where it was, on a run whose
+                    // stock is no longer what it was, has no ladder yet.
+                    self.want();
                     self.unrevealed = true;
                 }
             }
@@ -387,6 +551,15 @@ impl Window {
             }
             Message::Unplanned(unplanned) => self.unplanned(unplanned),
             Message::Edit(act) => self.edit(act),
+            Message::Play(act) => self.play(act),
+            Message::Faster => self.speed = (self.speed + 1) % play::SPEEDS.len(),
+            Message::Made(made) => {
+                if let Some(ladder) = self.ladders.iter_mut().find(|l| Arc::ptr_eq(&l.of, &made.of))
+                {
+                    ladder.take(&made);
+                }
+            }
+            Message::Pressed(pane) => self.pressed = Some(pane),
             Message::Glass(glass) => {
                 println!("glass: {glass}");
                 self.glass = Some(glass);
@@ -394,6 +567,8 @@ impl Window {
             Message::Frame(now) => {
                 let waited = now.duration_since(self.last).as_secs_f32() * 1000.0;
                 self.last = now;
+                if waited > 10.0 { eprintln!("TMP long {waited:.1} handed {} rungs {:?}", self.handed(), self.ladder().map(|l| (l.rungs.len(), l.blocks.len()))); }
+                self.played(f64::from(waited) / 1000.0);
                 self.counting.frames += 1;
                 self.counting.longest = self.counting.longest.max(waited);
                 if now.duration_since(self.began) >= Duration::from_secs(1) {
@@ -552,18 +727,111 @@ impl Window {
             .width(Fill)
             .height(Fill)
             .into(),
-            Show::Part(part) => shader(part::Showing {
-                part,
-                stage: self.stage,
-                chosen: self.chosen,
-                drawing: self.drawing,
-                palette: self.palette,
-                choose: Message::Choose,
-            })
-            .width(Fill)
-            .height(Fill)
-            .into(),
+            Show::Part(part) => {
+                let view = shader(part::Showing {
+                    part,
+                    shapes: self.shapes.as_ref().unwrap_or(&part.shapes),
+                    stage: self.stage,
+                    head: self.head.as_ref(),
+                    ladder: self.ladder(),
+                    chosen: self.chosen,
+                    drawing: self.drawing,
+                    palette: self.palette,
+                    choose: Message::Choose,
+                })
+                .width(Fill)
+                .height(Fill);
+                // The view is the first of the two whether there is a
+                // transport or not, so the eye stays where it is.
+                column![view].push(self.transport()).into()
+            }
         }
+    }
+
+    /// What plays the stage's run, under the 3D view: nothing for a stage
+    /// that is no run's.
+    fn transport(&self) -> Option<Element<'_, Message>> {
+        let head = self.head.as_ref()?;
+        let palette = self.palette;
+        let small = |word: &'static str, act: play::Act| {
+            button(text(word).size(STATUS).font(Font::MONOSPACE).wrapping(Wrapping::None))
+                .on_press(Message::Play(act))
+                .padding([2, 7])
+                .style(move |_, status| palette.small(true, status))
+        };
+        let toggle = if head.playing { "pause" } else { "play" };
+        let toggle = button(
+            text(toggle)
+                .size(STATUS)
+                .width(38)
+                .align_x(Center)
+                .wrapping(Wrapping::None),
+        )
+        .on_press(Message::Play(play::Act::Toggle))
+        .padding([2, 7])
+        .style(move |_, status| palette.switch(head.playing, status));
+        let whole = head.of.whole();
+        let bar = slider(0.0..=whole, head.of.seconds(head.at), |seconds| {
+            Message::Play(play::Act::Seek(seconds))
+        })
+        .step((whole / 2000.0).max(1e-6))
+        .height(14)
+        .style(move |_, status| palette.bar(status));
+        let speed = button(
+            text(format!("{}\u{d7}", play::SPEEDS[self.speed]))
+                .size(STATUS)
+                .width(24)
+                .align_x(Center)
+                .wrapping(Wrapping::None),
+        )
+        .on_press(Message::Faster)
+        .padding([2, 7])
+        .style(move |_, status| palette.small(true, status));
+        let keys = row![
+            small("|<", play::Act::Jump { end: false }),
+            small("<", play::Act::Step { on: false }),
+            toggle,
+            small(">", play::Act::Step { on: true }),
+            small(">|", play::Act::Jump { end: true }),
+        ]
+        .spacing(3);
+
+        // The step the tool is at or has last passed, counted from one,
+        // and the time gone of the run's whole time.
+        let steps = head.of.path.steps.len();
+        let said = format!(
+            "step {} of {}    {} of {}",
+            (head.at.floor() as usize + 1).min(steps),
+            steps,
+            play::clock(head.of.seconds(head.at)),
+            play::clock(whole),
+        );
+        // While the ladder is being made the stock may stand behind the
+        // tool, and the transport says so.
+        let making = match self.ladder() {
+            Some(ladder) if ladder.failed.is_some() => "the stock could not be cut through",
+            Some(ladder) if ladder.left > 0 => "cutting the stock\u{2026}",
+            _ => "",
+        };
+        let quiet = |said: String| {
+            text(said)
+                .size(STATUS)
+                .color(palette.quiet)
+                .wrapping(Wrapping::None)
+        };
+        let strip = column![
+            row![keys, bar, speed].spacing(8).align_y(Center),
+            row![quiet(said), space::horizontal(), quiet(making.to_string())].spacing(8),
+        ]
+        .spacing(3);
+        Some(
+            container(strip)
+                .padding([5, 8])
+                .width(Fill)
+                .clip(true)
+                .style(move |_| palette.status())
+                .into(),
+        )
     }
 
     /// The tabs at a pane's top, one to each kind of pane merged into it.
@@ -707,6 +975,7 @@ impl Window {
         let grid = pane_grid(&self.panes, |pane, tabs, _| self.pane(pane, tabs))
             .spacing(GAP)
             .min_size(SMALLEST)
+            .on_click(Message::Pressed)
             .on_drag(Message::Dragged)
             .on_resize(GAP, Message::Resized)
             .style(move |_| palette.grid());
@@ -765,6 +1034,17 @@ const INSIDE: f32 = 10.0;
 
 /// The least width and height a pane is resized to.
 const SMALLEST: f32 = 120.0;
+
+/// How many runs' ladders are kept at once.
+const LADDERS: usize = 4;
+
+/// The most bytes of a ladder's blocks handed to the graphics card in one
+/// frame.
+const HANDED: usize = 2 << 20;
+
+/// The longest a frame is taken to have waited, in seconds, when what is
+/// playing is moved on by it.
+const LONGEST: f64 = 0.1;
 
 /// What a new frame waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -860,12 +1140,17 @@ mod tests {
                 .map(|i| Stage {
                     label: format!("stage {i}"),
                     drawn: Vec::new(),
+                    played: None,
+                    tool: Vec::new(),
                 })
                 .collect(),
             drawing: drawing::Drawing::default(),
             outline,
             centre: [0.0; 3],
             reach: 1.0,
+            hold: 1.0,
+            tools: Vec::new(),
+            segment: 0,
         })
     }
 
@@ -1285,6 +1570,241 @@ mod tests {
         assert!(!kept.look.drifting);
     }
 
+    /// A part like [`fake_part`]'s whose runs can be played, each the
+    /// run [`play::tests::run`] gives, with one shape of its own.
+    fn playable(name: &str, runs: usize) -> Arc<Part> {
+        let mut part = unshared(fake_part(name, runs));
+        for stage in part.stages.iter_mut().skip(1) {
+            stage.played = Some(play::tests::run());
+        }
+        part.shapes = Arc::new(Shapes(vec![Arc::new(solid::shape())]));
+        Arc::new(part)
+    }
+
+    fn head(window: &Window) -> (f64, bool) {
+        let head = window.head.as_ref().expect("the stage is a run's");
+        (head.at, head.playing)
+    }
+
+    /// A rung of the ladder of the run a window's playhead is on, with
+    /// one block of its own.
+    fn rung(window: &Window, at: f64, block: u32, left: usize) -> Message {
+        let of = window.head.as_ref().expect("the stage is a run's").of.clone();
+        Message::Made(Arc::new(ladder::Made {
+            of,
+            rung: Ok(ladder::Rung {
+                at,
+                new: vec![Arc::new(solid::shape())],
+                blocks: vec![block],
+                left,
+            }),
+        }))
+    }
+
+    #[test]
+    fn a_run_is_looked_at_from_its_end_until_it_is_played() {
+        let mut window = opened(Show::Part(playable("a.part", 2)));
+        // As it opens, the last run is as it was left, and nothing is
+        // asked for.
+        assert_eq!(head(&window), (5.0, false));
+        assert!(window.take_asked().is_none());
+
+        // Played, it begins again, and its ladder is asked for once.
+        window.update(Message::Play(play::Act::Toggle));
+        assert_eq!(head(&window), (0.0, true));
+        assert!(window.take_asked().is_some());
+        window.played(0.25);
+        let (at, playing) = head(&window);
+        assert!(at > 0.0 && at < 5.0 && playing);
+        window.update(Message::Play(play::Act::Toggle));
+        window.update(Message::Play(play::Act::Toggle));
+        assert!(window.take_asked().is_none());
+
+        // The speed it plays at is the next of a few, round and round.
+        let first = window.speed;
+        window.update(Message::Faster);
+        assert_eq!(window.speed, first + 1);
+        for _ in 1..play::SPEEDS.len() {
+            window.update(Message::Faster);
+        }
+        assert_eq!(window.speed, first);
+        let before = head(&window).0;
+        window.played(0.01);
+        let slow = head(&window).0 - before;
+        window.update(Message::Faster);
+        window.played(0.01);
+        assert!(head(&window).0 - before - slow > slow * 1.5);
+
+        // A frame that was long in coming moves it no more than a short
+        // wait would.
+        window.update(Message::Play(play::Act::Jump { end: false }));
+        window.update(Message::Play(play::Act::Toggle));
+        window.played(30.0);
+        assert!(head(&window).0 < 5.0 && head(&window).1);
+
+        // Past the end it stops at the end, and stays on its run.
+        for _ in 0..200 {
+            window.played(0.1);
+        }
+        assert_eq!(head(&window), (5.0, false));
+        assert_eq!((window.stage, window.chosen), (2, Some(3)));
+
+        // Another run chosen is looked at from its end, stopped. Choosing
+        // what has no stage leaves the playhead, and the blank has none.
+        window.update(Message::Play(play::Act::Seek(3.0)));
+        window.update(Message::Play(play::Act::Toggle));
+        window.update(Message::Choose(1));
+        assert!(head(&window).0 < 5.0 && head(&window).1);
+        window.update(Message::Choose(3));
+        assert!(head(&window).1);
+        window.update(Message::Choose(2));
+        assert_eq!(head(&window), (5.0, false));
+        assert!(shown(&window).stages[1].plays(window.head.as_ref().unwrap()));
+        window.update(Message::Choose(0));
+        assert!(window.head.is_none());
+        window.update(Message::Play(play::Act::Toggle));
+        assert!(window.head.is_none() && window.take_asked().is_none());
+
+        let mut none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+        none.update(Message::Play(play::Act::Toggle));
+        none.played(1.0);
+        assert!(none.head.is_none());
+    }
+
+    #[test]
+    fn a_ladder_is_handed_to_the_graphics_card_as_it_is_made() {
+        let mut window = opened(Show::Part(playable("a.part", 1)));
+        let part = shown(&window).clone();
+        // A rung of a ladder that was not asked for is nobody's.
+        window.update(rung(&window, 1.0, 0, 3));
+        assert!(window.ladders.is_empty() && window.shapes.is_none());
+
+        window.update(Message::Play(play::Act::Seek(5.0)));
+        assert!(window.ladder().is_some_and(|ladder| ladder.rungs.is_empty()));
+        window.update(rung(&window, 1.0, 0, 3));
+        window.update(rung(&window, 2.0, 1, 2));
+        // Its blocks stand after the part's shapes once a frame has come.
+        assert_eq!(window.handed(), 0);
+        window.played(0.0);
+        assert_eq!(window.handed(), 2);
+        let shapes = window.shapes.clone().expect("the ladder's blocks are held");
+        assert_eq!(shapes.0.len(), part.shapes.0.len() + 2);
+        assert!(Arc::ptr_eq(&shapes.0[0], &part.shapes.0[0]));
+        // With nothing new, the shapes are the ones they were.
+        window.played(0.0);
+        assert!(Arc::ptr_eq(&shapes, window.shapes.as_ref().unwrap()));
+
+        // The blank has no ladder to show, and the run's is there again
+        // when the run is.
+        window.update(Message::Choose(0));
+        assert!(window.shapes.is_none());
+        window.update(Message::Choose(2));
+        window.update(Message::Play(play::Act::Seek(5.0)));
+        assert!(window.take_asked().is_some() && window.take_asked().is_none());
+        window.played(0.0);
+        assert_eq!((window.handed(), window.ladders.len()), (2, 1));
+    }
+
+    #[test]
+    fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
+        let first = playable("a.part", 2);
+        let mut window = opened(Show::Part(first.clone()));
+        window.update(Message::Play(play::Act::Seek(5.0)));
+        window.update(Message::Play(play::Act::Toggle));
+        let job = window.take_asked().expect("the run's ladder is asked for");
+        window.update(rung(&window, 1.0, 0, 3));
+        window.played(0.0);
+        let was = head(&window);
+        assert_eq!(window.handed(), 1);
+
+        // The second run is the run it was: the playhead stays, playing,
+        // and so does what is made of the ladder.
+        let mut same = unshared(playable("a.part", 2));
+        same.stages[2].played = first.stages[2].played.clone();
+        window.update(Message::Reloaded(Arc::new(same)));
+        assert_eq!(head(&window), was);
+        assert_eq!((window.ladders.len(), window.handed()), (1, 1));
+        assert!(window.take_asked().is_none());
+        assert!(!job.dropped.load(std::sync::atomic::Ordering::Relaxed));
+
+        // A run of the same path over another stock keeps the playhead
+        // where it is, and its ladder is made anew.
+        window.update(Message::Reloaded(playable("a.part", 2)));
+        assert_eq!(head(&window), was);
+        assert!(job.dropped.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!((window.ladders.len(), window.handed()), (1, 0));
+        assert!(window.take_asked().is_some());
+
+        // A run whose path changed is looked at from its end, stopped.
+        let mut other = unshared(playable("a.part", 2));
+        let mut steps = play::tests::run().path.steps.clone();
+        steps.truncate(4);
+        other.stages[2].played = Some(play::tests::played(steps));
+        window.update(Message::Reloaded(Arc::new(other)));
+        assert_eq!(head(&window), (3.0, false));
+        assert!(window.ladders.is_empty() && window.shapes.is_none());
+
+        // With the run gone, the stage shown is the run before's, from
+        // where it was looked at... which is nowhere yet: its end.
+        window.update(Message::Play(play::Act::Jump { end: false }));
+        window.update(Message::Reloaded(playable("a.part", 1)));
+        assert_eq!(window.stage, 1);
+        assert_eq!(head(&window), (5.0, false));
+    }
+
+    #[test]
+    fn the_keys_that_play_are_heard_when_the_3d_view_was_last_pressed() {
+        use iced::keyboard::{key::Named, Key, Modifiers};
+        let mut window = opened(Show::Part(playable("a.part", 2)));
+        let plays = |window: &Window, named: Named| {
+            match window.key(&Key::Named(named), Modifiers::empty(), false) {
+                Some(Message::Play(act)) => Some(act),
+                _ => None,
+            }
+        };
+        let all = [
+            (Named::Space, play::Act::Toggle),
+            (Named::ArrowLeft, play::Act::Step { on: false }),
+            (Named::ArrowRight, play::Act::Step { on: true }),
+            (Named::Home, play::Act::Jump { end: false }),
+            (Named::End, play::Act::Jump { end: true }),
+        ];
+        // Before any pane is pressed, and once the 3D view is.
+        for pressed in [None, Some(holding(&window, Kind::View))] {
+            window.pressed = pressed;
+            for (named, act) in all {
+                assert_eq!(plays(&window, named), Some(act));
+            }
+        }
+        // The keys that choose are still the keys that choose.
+        let up = window.key(&Key::Named(Named::ArrowUp), Modifiers::empty(), false);
+        assert!(matches!(up, Some(Message::Choose(2))));
+        // With a modifier held they are not the keys that play.
+        for held in [Modifiers::ALT, Modifiers::CTRL, Modifiers::SHIFT] {
+            let key = window.key(&Key::Named(Named::Space), held, false);
+            assert!(key.is_none(), "{held:?}");
+        }
+        // A key a widget took is the widget's.
+        assert!(window
+            .key(&Key::Named(Named::Space), Modifiers::empty(), true)
+            .is_none());
+
+        // Another pane pressed, they say nothing, until the view is
+        // pressed again.
+        window.update(Message::Pressed(holding(&window, Kind::Text)));
+        for (named, _) in all {
+            assert_eq!(plays(&window, named), None);
+        }
+        window.update(Message::Pressed(holding(&window, Kind::View)));
+        assert_eq!(plays(&window, Named::Space), Some(play::Act::Toggle));
+
+        // A stage that is no run's has nothing to play.
+        window.update(Message::Choose(0));
+        for (named, _) in all {
+            assert_eq!(plays(&window, named), None);
+        }
+    }
+
     const TEXT: &str = "units mm
 run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=5,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
@@ -1311,6 +1831,8 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, stepdow
         let stage = |label: &str| Stage {
             label: label.to_string(),
             drawn: Vec::new(),
+            played: None,
+            tool: Vec::new(),
         };
         let stages = [stage("blank"), stage("Face Deck"), stage("Pocket Pit")];
         let grew = Finding::Grew {
