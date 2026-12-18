@@ -84,6 +84,22 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                     .zip(hb)
                     .all(|(&x, &y)| hole(old, x) == hole(new, y))
         }
+        // The tool is set on an edge where it keeps out of the finished
+        // part, which every surface shapes.
+        (
+            Cut::Edge {
+                direction: da,
+                chord: ca,
+                lead: la,
+                ..
+            },
+            Cut::Edge {
+                direction: db,
+                chord: cb,
+                lead: lb,
+                ..
+            },
+        ) => da == db && ca == cb && la == lb && old.surfaces == new.surfaces,
         _ => false,
     }
 }

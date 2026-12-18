@@ -30,12 +30,12 @@ use bedev_machine::{emit_lines_in, EmitError, Machine, MachineError};
 pub use bedev_machine::{Lines, Unit};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
-    drill, face, pocket_entered, side_led, Cutting, Direction, Drilling, Entry, Hole, OpsError,
-    Pass, Peck, DRILL_WITHIN,
+    drill, edge, face, pocket_entered, side_led, Cutting, Direction, Drilling, Entry, Feeds, Hole,
+    OpsError, Pass, Peck, DRILL_WITHIN,
 };
 use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
-pub use bedev_surface::Edge;
+pub use bedev_surface::{Break, Edge};
 use bedev_surface::{Extrude, ExtrudeError, Outline, OutlineError, Region, RegionError};
 use bedev_tool::{Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
@@ -369,6 +369,24 @@ pub enum Cut {
         /// depth in one go.
         peck: Option<Peck>,
     },
+    /// The edge at the high end of walls broken, as the walls state it,
+    /// in one pass along it with a chamfer mill or a corner rounder. Such
+    /// a run has no stepdown and leaves no stock: its `how` holds a
+    /// stepdown without end, which is one level whatever stands, and no
+    /// stock to leave.
+    Edge {
+        /// Which of the project's surfaces.
+        walls: usize,
+        direction: Direction,
+        /// How far the chords an arc of the pass is written as may lie
+        /// from it, in millimetres. Stated when a `Side` run round the
+        /// same walls states one, and only then.
+        chord: Option<f64>,
+        /// How far from the pass's start the tool comes down and feeds
+        /// in from, and feeds out to after the pass, in millimetres.
+        /// With none it comes straight down onto the start.
+        lead: Option<f64>,
+    },
 }
 
 impl Cut {
@@ -379,6 +397,7 @@ impl Cut {
             Cut::Pocket { .. } => "Pocket",
             Cut::Side { .. } => "Side",
             Cut::Drill { .. } => "Drill",
+            Cut::Edge { .. } => "Edge",
         }
     }
 
@@ -388,7 +407,7 @@ impl Cut {
         match *self {
             Cut::Face { on, .. } => Some(on),
             Cut::Pocket { floor, .. } => Some(floor),
-            Cut::Side { walls, .. } => Some(walls),
+            Cut::Side { walls, .. } | Cut::Edge { walls, .. } => Some(walls),
             Cut::Drill { .. } => None,
         }
     }
@@ -407,7 +426,7 @@ impl Cut {
     pub fn cuts(&self) -> &'static str {
         match self {
             Cut::Face { .. } | Cut::Pocket { .. } => "Region",
-            Cut::Side { .. } => "Extrude",
+            Cut::Side { .. } | Cut::Edge { .. } => "Extrude",
             Cut::Drill { .. } => "Circle",
         }
     }
@@ -651,6 +670,15 @@ pub enum Fault {
     Extrude(ExtrudeError),
     /// A run is pointed at a surface of a kind it does not cut.
     WrongKind(WrongKind),
+    /// A surface states both of two things it may state one of. Holds
+    /// the two fields.
+    NotBoth {
+        one: &'static str,
+        other: &'static str,
+    },
+    /// A run that breaks an edge is pointed at walls that state no
+    /// chamfer and no round. Holds the walls' name.
+    NoBreak(String),
     /// A run states a chord tolerance and its path holds no arc: its
     /// tool is inside an outline with straight sides that never turns
     /// inward, with no island in it, and comes down no helix.
@@ -761,6 +789,14 @@ impl fmt::Display for ProjectError {
             },
             Fault::Extrude(e) => write!(f, "{e}"),
             Fault::WrongKind(e) => write!(f, "{e}"),
+            Fault::NotBoth { one, other } => write!(
+                f,
+                "`{one}` and `{other}` are both given, and an edge is broken one way"
+            ),
+            Fault::NoBreak(name) => write!(
+                f,
+                "an `Edge` run breaks an edge, and `{name}` states no `chamfer` and no `round`"
+            ),
             Fault::NoCorner => write!(
                 f,
                 "`chord` is given, and nothing in the path is an arc: the tool is inside an outline with straight sides that never turns inward, and comes down no helix"
@@ -996,6 +1032,27 @@ impl Project {
                     &named.tool,
                     &stock,
                     &run.how,
+                    chord,
+                    lead,
+                    direction,
+                    setup,
+                    named.id,
+                ),
+                Cut::Edge {
+                    direction,
+                    chord,
+                    lead,
+                    ..
+                } => edge(
+                    self.walls(&run.cut).map_err(wrong)?,
+                    &named.tool,
+                    &stock,
+                    &|p| self.finished(p),
+                    &Feeds {
+                        feed: run.how.feed,
+                        plunge: run.how.plunge,
+                        lift: run.how.lift,
+                    },
                     chord,
                     lead,
                     direction,

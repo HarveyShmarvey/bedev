@@ -15,7 +15,7 @@ Each stage is a pure function of the stages before it.
 | Import | `bedev-import` (+ `sidecar/`) | STEP file | exact surfaces, face graph, the statements that say the model's surfaces (`docs/IMPORT.md`) |
 | Surfaces | `bedev-project`, `bedev-surface` | project text | the part's surfaces, each with the side the tool is on |
 | Tool | `bedev-tool` | tool text | revolved profile, flutes, limits |
-| Plan | `bedev-ops` | surface, tool, the run's choices, stock | `Path` |
+| Plan | `bedev-ops` | surface, tool, the run's choices, stock, and for a pass along an edge the finished part | `Path` |
 | Simulate | `bedev-stock` | stock, tool, `Path` | new stock |
 | Verify | `bedev-verify` | target, stock, tool, `Path` | findings |
 | Emit | `bedev-machine` | `Path`, machine data | G-code, read back and compared |
@@ -323,6 +323,8 @@ owner's to give.
 | Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. The walls of a hole are those of its circle, with the tool inside. |
 | Hole | A circle drilled down its frame's normal. Its mouth is the circle, on the frame's plane. |
 | Point | The cone at a drill's end, and the cone it leaves under a hole that does not go through; and that cone's angle, between the drill's lips. |
+| Chamfer | A flat at 45 degrees in place of the sharp edge at the high end of walls; and its width. |
+| Round | A convex quarter-round in place of the sharp edge at the high end of walls; and its radius. |
 | Floor | A region whose edges are walls or open: what a pocket is cut down to. |
 | Open edge | An edge of a floor with no stock beyond it, anywhere along it, when the run starts. The tool crosses it, and comes in over it from the air. The stock says which edges are open, not the text. |
 | Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. An extrude is walls and nothing else. |
@@ -340,7 +342,7 @@ owner's to give.
 | Reposition | A move that does not cut. |
 | Contact | Which part of the tool meets the surface: tip, face or flank. |
 | Pass | One stretch of a path that cuts without lifting. |
-| Face, Pocket, Side, Drill | The kinds of run: a region cut down to past its edges, a region cleared between its walls and out to its open edges, walls cut with the tool's flank in a pass round them at each level, and holes drilled down their axes. |
+| Face, Pocket, Side, Edge, Drill | The kinds of run: a region cut down to past its edges, a region cleared between its walls and out to its open edges, walls cut with the tool's flank in a pass round them at each level, the edge at the high end of walls broken by a chamfer or a round in one pass along it, and holes drilled down their axes. |
 | Depth | How far below its mouth a hole is drilled at its full diameter, along its axis. The point goes deeper. |
 | Peck | The most a drill goes deeper at a time before it comes right out; and one such bite. The bites of a hole are evenly deep. |
 | Back | How far above where it left off a drill comes back down to, not at a feed, before it feeds again. |

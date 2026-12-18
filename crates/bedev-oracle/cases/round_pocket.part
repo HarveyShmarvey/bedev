@@ -1,0 +1,51 @@
+# round_pocket: a pocket 40 by 30 and 5 deep whose corners are rounded to
+# 6, in a 60 by 50 block, with the top edge of its walls rounded to 1. A
+# 10 mm end mill clears it in one level and a corner rounder of radius 1
+# goes once round the edge. No project of the previous engine's.
+units mm
+machine "mill.machine"
+
+stock Box(w=60, l=50, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+tool T6 CornerRounder(radius=1.0, effective_dia=4.0, gauge_z=2.0, dia=6.0, pilot=3.9)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Deep(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+curve Mouth Loop(frame=Deck
+    16 10
+    44 10
+    arc 44 16 ccw
+    50 16
+    50 34
+    arc 44 34 ccw
+    44 40
+    16 40
+    arc 16 34 ccw
+    10 34
+    10 16
+    arc 16 16 ccw
+)
+curve Rim Loop(frame=Deep
+    16 10
+    44 10
+    arc 44 16 ccw
+    50 16
+    50 34
+    arc 44 34 ccw
+    44 40
+    16 40
+    arc 16 34 ccw
+    10 34
+    10 16
+    arc 16 16 ccw
+)
+surface Floor Region(loop=Rim)
+surface Wall Extrude(loop=Mouth, low=-5, high=0, side=inside, round=1)
+
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
+           chord=0.01, direction=climb, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on, entry=plunge)
+run Edge(setup=Top, tool=T6, walls=Wall, direction=climb, chord=0.001,
+         feed=400, plunge=150, lift=5, spindle=6000, coolant=on)

@@ -1,0 +1,28 @@
+# chamfer: a round bore 40 across and 12 deep in a 120 by 100 block, with
+# its mouth chamfered 1 wide. A 10 mm end mill clears the bore in one
+# level and a chamfer mill of 90 degrees goes once round the mouth. The
+# old project clears the bore in rings and goes round its wall; here the
+# one run clears it to the wall. Its boss, whose lip the old program
+# leaves to the control, is not written again: what is outside a boss's
+# walls is no part of the finished part, and the bore stands there.
+units mm
+machine "mill.machine"
+
+stock Box(w=120, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+tool T3 ChamferMill(angle=90.0, gauge_dia=8.0, gauge_z=3.75, dia=12.0, tip_dia=0.5)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Deep(origin=0 0 -12, normal=0 0 1, u=1 0 0)
+curve Mouth Circle(frame=Deck, centre=30 50, dia=40)
+curve Hole Circle(frame=Deep, centre=30 50, dia=40)
+surface Floor Region(loop=Hole)
+surface Bore Extrude(loop=Mouth, low=-12, high=0, side=inside, chamfer=1)
+
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=12,
+           chord=0.01, direction=climb, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on, entry=plunge)
+run Edge(setup=Top, tool=T3, walls=Bore, direction=climb, chord=0.001,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

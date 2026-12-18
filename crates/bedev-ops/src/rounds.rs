@@ -28,7 +28,7 @@ fn ccw(centre: [f64; 2]) -> Edge {
 }
 
 /// A circle of radius 12 about the origin.
-fn circle() -> Outline {
+pub(crate) fn circle() -> Outline {
     Outline::circle([0.0, 0.0], 12.0)
 }
 
@@ -43,7 +43,7 @@ fn slot() -> Outline {
 
 /// A rectangle 30 by 20 about the origin whose corners are rounded to
 /// this radius.
-fn filleted(r: f64) -> Outline {
+pub(crate) fn filleted(r: f64) -> Outline {
     let (x, y) = (15.0, 10.0);
     Outline::new(
         vec![
@@ -339,7 +339,7 @@ fn a_floor_with_an_arc_needs_a_chord_and_room_for_the_tool() {
 
 /// The walls of an outline on a leaning frame, from 2 to 6 above its
 /// plane, and a round blank whose top is the walls' high end.
-fn walls(outline: Outline, tool_side: ToolSide, reach: f64) -> (Extrude, Stock) {
+pub(crate) fn walls(outline: Outline, tool_side: ToolSide, reach: f64) -> (Extrude, Stock) {
     let (origin, u, v) = leaning();
     let walls = Extrude::of(origin, u, v, outline.clone(), 2.0, 6.0, tool_side).expect("walls");
     let floor = Region::of(walls.at([0.0, 0.0], 2.0), u, v, outline).expect("floor");

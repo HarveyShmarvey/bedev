@@ -33,6 +33,10 @@ fn spare(placed: &Placed) -> Option<(&'static str, &'static str)> {
         // A run that drills leaves no stock, and has no field that may
         // stand alone.
         Line::Run if placed.kind.as_ref().is_some_and(|k| k.text == "Drill") => None,
+        // A run along an edge leaves none either, and may be led in.
+        Line::Run if placed.kind.as_ref().is_some_and(|k| k.text == "Edge") => {
+            lacks("lead").then_some(("lead", "0.5"))
+        }
         Line::Run if lacks("leave") => Some(("leave", "0.25")),
         _ => None,
     }
