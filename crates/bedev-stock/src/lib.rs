@@ -13,7 +13,9 @@
 //! of the surface. Subtrees are shared between a stock and the stocks cut
 //! from it, so keeping every state of a program costs what changed.
 //!
-//! The stock and the paths that cut it are in one frame.
+//! The stock and the paths that cut it are in one frame, the part's,
+//! however the part is held on a machine. So the stock one setup leaves
+//! is the stock the next starts from, as it is.
 //!
 //! A check that has to know what a path met on its way asks for the
 //! path's sweeps, one solid for each step, and for the cells of material

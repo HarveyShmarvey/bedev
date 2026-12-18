@@ -1,0 +1,49 @@
+# side_slot_setups: a block held two ways. From the top a 6 mm end mill
+# cuts a step down one end, 20 long and 10 deep, drawn to the block's
+# edges so that three of its edges are found open. The block is then
+# stood on its side, the face at x=0 up, and a 3 mm end mill cuts a slot
+# 3 deep in that face, out through the step's edge, which the stock the
+# first run left shows to be open.
+#
+# The previous engine cut this as two projects, `side_slot` and
+# `side_slot_side`, the second told what the first had cut. Here it is
+# one part in one frame, the first project's, with a setup for each way
+# it is held. The slot is drawn in a frame that lies in the face at x=0,
+# whose two directions are the second project's x and y.
+#
+# Each old project's pass round its walls is not written again: the
+# pocket's own loops leave nothing standing for it.
+units mm
+machine "mill.machine"
+
+stock Box(w=61, l=42, h=30, x=0, y=-1, z=0)
+tool T6 Endmill(dia=6.0)
+tool T3 Endmill(dia=3.0)
+
+setup Top(offset=G54, sits=0 0 0)
+setup Side(offset=G55, sits=0 0 0, x=0 0 -1, z=1 0 0)
+
+frame Deep(origin=0 0 -10, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    0 -1
+    20 -1
+    20 41
+    0 41
+)
+surface Step Region(loop=Rim)
+
+frame Face(origin=3 0 -30, normal=-1 0 0, u=0 0 1)
+curve Mouth Loop(frame=Face
+    8 18
+    20 18
+    20 22
+    8 22
+)
+surface Slot Region(loop=Mouth)
+
+run Pocket(setup=Top, tool=T6, floor=Step, stepover=3.0, stepdown=5.0,
+           direction=climb, entry=plunge, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on)
+run Pocket(setup=Side, tool=T3, floor=Slot, stepover=1.0, stepdown=1.5,
+           direction=climb, entry=plunge, feed=400, plunge=150, lift=5,
+           spindle=6000, coolant=on)

@@ -60,7 +60,7 @@ that, in one level.
 | `machine "file"` | The machine's data file, looked for beside the project's. `docs/MACHINE.md` says what one holds. A project with none still reads, and no program is written for it. |
 | `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. |
-| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. One setup is read. |
+| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` `)` | A closed curve with straight sides, a row for each corner, measured along the frame's two directions. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
@@ -221,6 +221,51 @@ between square to the two moves that meet there. A lead the tool cannot
 come in from without cutting the walls is refused. With no `lead` the tool
 comes down onto the pass's start.
 
+## Holding the part more than one way
+
+```
+setup Top(offset=G54, sits=0 0 0)
+setup Back(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)
+
+frame Lower(origin=0 0 -15, normal=0 0 -1, u=1 0 0)
+```
+
+A part cut from its top, then turned over and cut from its back.
+
+Everything a project draws is in one frame, the part's: the stock, every
+frame, curve and surface, and every path, whichever setup its run names.
+A setup does not move any of it. It says how the part is held on the
+machine while its runs are cut.
+
+`x` and `z` are the directions the part's x and z axes point along on the
+machine, in the machine's frame with every joint at nothing. Both may be
+of any length, and `z` is square to `x`. They are given together or not
+at all, and with neither the part's axes are the machine's. The part's y
+is `z` crossed with `x`. A setup's origin is the part's, so `sits` is
+where the part's origin is on the machine in that setup, and the work
+offset is set there.
+
+So a surface on the back of the part is drawn where it is, in a frame
+whose normal points out of the back, and the run that cuts it names a
+setup that turns the back toward the spindle. The run is planned and
+checked in the part's frame, against the stock the runs before it left,
+whatever setups those were in: the stock is the part's and is carried
+from one setup to the next as it is. The finished part is one, and every
+run is checked against it.
+
+When the program is written, each path's poses are turned into its
+setup's frame, as the machine sees them. A tool the machine cannot hold
+along its axis there is refused, as it is in any setup. The runs are
+written in the order of the text. Where a run names another setup than
+the run before it, the program stops for the part to be moved, with the
+lines the machine's file gives as `setup_change`. A machine that gives
+none is refused such a project, with the line of the run that moves the
+part.
+
+A setup hides nothing. What holds the part, a vice or clamps, is not
+said, so no path is kept clear of it and no check finds a tool that
+meets it.
+
 ## Starting from a model
 
 `cargo bedev import model.step` prints the `units`, `stock`, `frame`,
@@ -264,5 +309,5 @@ their two heights.
 ## Not read yet
 
 `units inch`; `stock Cylinder` and `Profile`; the tools `FormTool`,
-`CornerRounder` and `ChamferMill`; a second `setup`; the curves `Arc` and
+`CornerRounder` and `ChamferMill`; the curves `Arc` and
 `Spline`; the surfaces `Revolve`, `Patch` and `Face`.

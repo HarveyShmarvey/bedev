@@ -71,6 +71,22 @@ cargo xtask oracle tilted_face           # the path, the check and the program
 cargo xtask oracle tilted_face --gcode   # the program
 ```
 
+## A part held more than one way
+
+The previous engine cut a part held two ways as two projects, the second
+told what the first had cut and how the part was turned. Here that is one
+project with a setup for each way. `side_slot_setups` is `side_slot` and
+`side_slot_side` written so: a step cut from the top, and a slot cut in
+the block's side once it is stood on that side.
+
+```
+cargo xtask oracle side_slot_setups
+```
+
+compares each setup's paths with the old program that cut the part held
+that way. The new poses are turned as the setup turns the part, which is
+how the machine sees them, and measured from the old program's zero.
+
 ## Reading a difference
 
 A difference is a question, not a bug. The previous engine's choice may be

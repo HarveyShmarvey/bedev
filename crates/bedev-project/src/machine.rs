@@ -165,6 +165,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let (mut clockwise, mut counter, mut helix) = (None, None, None);
     let (mut within, mut largest) = (None, None);
     let mut planes: Vec<(usize, ArcPlane)> = Vec::new();
+    let mut setup_change = Vec::new();
     for mut s in statements(text)? {
         let twice = |s: &Statement| fail(s.line, Fault::Twice(s.word.clone()));
         match s.word.as_str() {
@@ -209,6 +210,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             "start" => program_line(&mut start, &s, "start \"line\"")?,
             "ready" => program_line(&mut ready, &s, "ready \"line\"")?,
             "coolant" => program_line(&mut coolant, &s, "coolant \"line\"")?,
+            "setup_change" => program_line(&mut setup_change, &s, "setup_change \"line\"")?,
             "stop" => program_line(&mut stop, &s, "stop \"line\"")?,
             "end" => program_line(&mut end, &s, "end \"line\"")?,
             "arc_clockwise" => once(&mut clockwise, &s, "arc_clockwise Word")?,
@@ -284,6 +286,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             start,
             ready,
             coolant,
+            setup_change,
             stop,
             end,
             arcs,
@@ -397,6 +400,7 @@ end \"M30\"
             vec!["M06 T{tool} (change)", "{offset}", "M03 S{speed}"]
         );
         assert_eq!(m.words.coolant, vec!["M08"]);
+        assert!(m.words.setup_change.is_empty());
         assert_eq!((m.words.stop.len(), m.words.end.len()), (1, 1));
         assert_eq!(m.words.arcs, None);
     }
@@ -551,6 +555,24 @@ arc_plane Z X Centre(words=K I, select=G18)
         assert_eq!(
             arc_fault("words=K I", "words=K X"),
             Some((31, words("X", "X")))
+        );
+    }
+
+    #[test]
+    fn the_lines_that_stop_for_the_part_to_be_moved_are_read_in_their_order() {
+        let stops = "stop \"M05\"\nsetup_change \"M00 (move the part)\"\nsetup_change \"M01\"";
+        let m = machine(&MILL.replacen("stop \"M05\"", stops, 1)).expect("read");
+        assert_eq!(m.words.setup_change, vec!["M00 (move the part)", "M01"]);
+        assert!(matches!(
+            fault("stop \"M05\"", "stop \"M05\"\nsetup_change M00"),
+            Some((24, Fault::Written(_)))
+        ));
+        assert_eq!(
+            fault("stop \"M05\"", "stop \"M05\"\nsetup_change \"M30\""),
+            Some((
+                25,
+                Fault::Machine(MachineError::SetupChange("M30".to_string()))
+            ))
         );
     }
 

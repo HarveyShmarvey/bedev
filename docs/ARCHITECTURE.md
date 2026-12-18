@@ -36,8 +36,14 @@ to one side: it may depend on any core crate and nothing depends on it.
 ## Fixed decisions
 
 - **The path is poses.** A `Path` is a list of tool poses, each with a tip
-  point and a tool axis, in a setup frame. Three-axis work is the case where
-  the axis never changes. G-code is an output, never an intermediate form.
+  point and a tool axis, in the part's frame. Three-axis work is the case
+  where the axis never changes. G-code is an output, never an intermediate
+  form.
+- **One frame for the part.** Everything a project draws, its stock and
+  every path are in the part's frame, whichever setup a run is cut in. A
+  setup says where that frame is on the machine, and only emit uses it:
+  poses are turned into the setup's frame as they are written. So the
+  stock one setup leaves is the stock the next starts from.
 - **No Z level.** Depth is distance along the tool axis. It comes from the
   surface being cut and the incoming stock, plus at most one named offset,
   stock to leave.
@@ -287,7 +293,7 @@ owner's to give.
 | Statement | One thing a project's text says, on a line or in a bracket that runs over several. |
 | Blank | The stock before any path. |
 | Stock | The material that remains. It starts as the blank and each path leaves a new one. |
-| Setup | A frame fixed to the part: how it is held for a group of paths. |
+| Setup | How the part is held on the machine for a group of paths: its work offset, where its origin sits, and how it is turned. Its frame has the part's origin and the machine's directions. |
 | Frame | A plane to draw in: a point, the normal a tool stands along, and one direction across. |
 | Loop | A closed curve with straight sides, drawn in a frame. |
 | Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |
@@ -304,8 +310,8 @@ owner's to give.
 | Term | Meaning |
 |---|---|
 | Run | One path a project asks for, with every choice it is cut with. |
-| Path | The poses a tool goes through for one run, in a setup's frame. |
-| Pose | Tool tip point plus tool axis, in a setup frame. |
+| Path | The poses a tool goes through for one run, in the part's frame. |
+| Pose | Tool tip point plus tool axis, in the part's frame. |
 | Step | One pose of a path and the motion that arrives at it. |
 | Cut | A step that moves at a feed and is meant to remove material. |
 | Reposition | A move that does not cut. |

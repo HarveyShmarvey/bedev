@@ -28,6 +28,11 @@
 //! `pocket_post` holds its post as an island of the pocket's floor: a loop
 //! of straight sides round the old project's circle.
 //!
+//! `side_slot_setups` holds its part two ways, as two setups of one
+//! project. The previous engine cut it as two projects, one for each way
+//! the part is held. [`held`] says which project's old program each
+//! setup's paths are compared with, as the machine sees them.
+//!
 //! The finished part of a case is its blank less everything on the tool's
 //! side of its surfaces, which is what the paths are checked against.
 //!
@@ -43,6 +48,7 @@ use std::fmt;
 
 use bedev_machine::Machine;
 
+use bedev_math::V3;
 use bedev_path::Path;
 use bedev_project::{PlanError, Planned, ProgramError, Project, ProjectError};
 use bedev_verify::{Finding, VerifyError};
@@ -110,6 +116,27 @@ impl Case {
         self.planned.iter().map(|cut| &cut.path)
     }
 
+    /// The paths of the setup with this name, in the order they run, as
+    /// the machine sees them: each pose turned as the setup turns the
+    /// part, and measured from `zero`, a point of the setup's frame.
+    pub fn seen(&self, setup: &str, zero: [f64; 3]) -> Vec<Path> {
+        let zero = V3::new(zero[0], zero[1], zero[2]);
+        let mut seen = Vec::new();
+        for (run, cut) in self.project.runs.iter().zip(&self.planned) {
+            let held = &self.project.setups[run.setup];
+            if held.name != setup {
+                continue;
+            }
+            let mut path = cut.path.clone();
+            for step in &mut path.steps {
+                step.pose = held.on_machine(&step.pose);
+                step.pose.tip = step.pose.tip + zero * -1.0;
+            }
+            seen.push(path);
+        }
+        seen
+    }
+
     /// The program that runs the paths on the case's machine.
     pub fn program(&self) -> Result<String, ProgramError> {
         self.project.program(&self.machine, &self.planned)
@@ -141,6 +168,29 @@ pub fn against(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(case, _)| *case == name)
         .map(|(_, project)| *project)
+}
+
+/// One way a case holds its part: the setup's name, the project whose
+/// old program cut the part held that way, and where that program's zero
+/// is in the setup's frame.
+pub type Held = (&'static str, &'static str, [f64; 3]);
+
+/// The cases that hold their part more than one way, each with its
+/// setups.
+pub const SETUPS: [(&str, &[Held]); 1] = [(
+    "side_slot_setups",
+    &[
+        ("Top", "side_slot", [0.0, 0.0, 0.0]),
+        ("Side", "side_slot_side", [-30.0, 0.0, 0.0]),
+    ],
+)];
+
+/// The ways a case holds its part, when it holds it more than one way.
+pub fn held(name: &str) -> Option<&'static [Held]> {
+    SETUPS
+        .iter()
+        .find(|(case, _)| *case == name)
+        .map(|(_, setups)| *setups)
 }
 
 /// The new pipeline's case for a project, by its name. `None` for a
@@ -179,6 +229,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             include_str!("../cases/profile_pocket_rough_lead.part"),
             machine(),
         ),
+        "side_slot_setups" => (include_str!("../cases/side_slot_setups.part"), machine()),
         "step" => (include_str!("../cases/step.part"), machine()),
         "tilted_face" => (include_str!("../cases/tilted_face.part"), tilting_machine()),
         _ => return None,
@@ -193,7 +244,7 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 17] = [
+    const FROM_OLD: [&str; 18] = [
         "chamfer_profile",
         "floor_derive",
         "floor_work_offset",
@@ -210,6 +261,7 @@ mod tests {
         "profile_pocket_lead",
         "profile_pocket_rough",
         "profile_pocket_rough_lead",
+        "side_slot_setups",
         "step",
     ];
 
@@ -273,6 +325,7 @@ mod tests {
             let case = case(name).expect("a case").expect("plans");
             let text = case.program().expect("written");
             assert!(text.contains(&format!("\n{offset}\n")), "{name}");
+            assert_eq!(text.contains("\nM00\n"), held(name).is_some(), "{name}");
             let sections = bedev_machine::read(&machine(), &text).expect("read");
             let steps: usize = case.paths().map(|p| p.steps.len()).sum();
             let moves: usize = sections.iter().map(|s| s.moves.len()).sum();
@@ -334,6 +387,52 @@ mod tests {
             sections[0].moves.iter().filter(|m| m.arc.is_some()).count(),
             4
         );
+    }
+
+    #[test]
+    fn the_block_stood_on_its_side_is_cut_as_the_machine_sees_it() {
+        let case = case("side_slot_setups").expect("a case").expect("plans");
+        let (top, side) = (&case.planned[0], &case.planned[1]);
+        // In the part's frame the slot's tool lies along -x, and it
+        // comes in over the step the first run cut.
+        let out = V3::new(-1.0, 0.0, 0.0);
+        assert!(side.path.steps.iter().all(|s| s.pose.axis == out));
+        assert!(!top.after.material_at(P3::new(1.5, 20.0, -9.0)));
+        assert!(top.after.material_at(P3::new(1.5, 20.0, -11.0)));
+        assert!(!side.after.material_at(P3::new(1.5, 20.0, -11.0)));
+        // The program stops once, between the two setups, and reads back
+        // to each setup's poses as the machine sees them: the tool along
+        // the spindle, and the slot 3 below the face that is up.
+        let text = case.program().expect("written");
+        assert_eq!(text.lines().filter(|l| *l == "M00").count(), 1);
+        let sections = bedev_machine::read(&case.machine, &text).expect("read");
+        assert_eq!((sections[0].moved, sections[1].moved), (false, true));
+        assert_eq!((sections[0].offset, sections[1].offset), (0, 1));
+        for (name, section) in ["Top", "Side"].into_iter().zip(&sections) {
+            let seen = case.seen(name, [0.0; 3]);
+            assert_eq!(seen.len(), 1);
+            assert_eq!(section.moves.len(), seen[0].steps.len());
+            for (m, s) in section.moves.iter().zip(&seen[0].steps) {
+                let pose = case.machine.pose(&m.values, P3::ORIGIN);
+                assert!((pose.tip - s.pose.tip).length() < 2e-3);
+                assert_eq!(s.pose.axis, case.machine.spindle);
+            }
+        }
+        let lowest = sections[1].moves.iter().map(|m| m.values[2]);
+        assert_eq!(lowest.fold(f64::INFINITY, f64::min), -3.0);
+        // Measured from the old program's zero, the slot is where the
+        // old project drew it.
+        let seen = case.seen("Side", [-30.0, 0.0, 0.0]);
+        let cuts = seen[0]
+            .steps
+            .iter()
+            .filter(|s| s.motion != Motion::Reposition);
+        assert!(cuts.clone().count() > 4);
+        for cut in cuts {
+            let tip = cut.pose.tip;
+            assert!((9.5 - 1e-9..=21.5 + 1e-9).contains(&tip.x), "{tip:?}");
+            assert!((19.5 - 1e-9..=20.5 + 1e-9).contains(&tip.y), "{tip:?}");
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 mod edits;
 mod islands;
+mod setups;
 
 use super::*;
 use bedev_machine::{Carried, Joint, Words};
@@ -61,6 +62,7 @@ fn mill() -> Machine {
             start: lines(&["%"]),
             ready: lines(&["T{tool} M06", "{offset}", "S{speed} M03"]),
             coolant: lines(&["M08"]),
+            setup_change: Vec::new(),
             stop: lines(&["M05"]),
             end: lines(&["M30"]),
             arcs: None,
@@ -89,7 +91,8 @@ fn a_project_is_read_into_what_it_says() {
         vec![Setup {
             name: "Top".to_string(),
             offset: "G54".to_string(),
-            sits: P3::new(1.0, 2.0, 3.0)
+            sits: P3::new(1.0, 2.0, 3.0),
+            turned: None,
         }]
     );
     // Directions of any length are a frame of unit ones.
@@ -263,12 +266,6 @@ fn a_word_nothing_reads_yet_is_refused_by_name() {
     not_read("T5 Endmill", "T5 ChamferMill", 6, "ChamferMill");
     not_read("Rim Loop", "Rim Spline", 11, "Spline");
     not_read("Floor Region", "Floor Revolve", 17, "Revolve");
-    not_read(
-        "setup Top(offset=G54, sits=1 2 3)",
-        "setup Top(offset=G54, sits=1 2 3)\nsetup Side(offset=G55, sits=0 0 0)",
-        9,
-        "a second setup",
-    );
 }
 
 #[test]
@@ -470,6 +467,7 @@ fn texts() -> Vec<String> {
         ODD.to_string(),
         WALLS.to_string(),
         standing(LEANING, "outside"),
+        setups::FLIPPED.to_string(),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();

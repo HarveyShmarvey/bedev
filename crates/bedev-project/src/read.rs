@@ -10,7 +10,7 @@ use bedev_tool::{Kind, Tool};
 use crate::text::{numbers, statements, Body, Statement};
 use crate::{
     wrong_kind, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed, Project,
-    ProjectError, Run, Setup, Surface, SurfaceKind, Value,
+    ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
 };
 
 /// How far a frame's direction may be from square to its normal, as the
@@ -211,12 +211,10 @@ impl Reading {
     }
 
     fn setup(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
-        const WAY: &str = "setup Name(offset=, sits=x y z)";
+        const WAY: &str =
+            "setup Name(offset=, sits=x y z) or setup Name(offset=, sits=x y z, x=x y z, z=x y z)";
         let [name] = words(s, WAY)?;
         fresh(s.line, name, &self.setups, |t| &t.name)?;
-        if !self.setups.is_empty() {
-            return fail(s.line, Fault::NotRead("a second setup".to_string()));
-        }
         let name = name.to_string();
         let mut body = bracket(s, WAY)?;
         let (at, offset) = body.need(s.line, "offset")?;
@@ -225,11 +223,36 @@ impl Reading {
         }
         let offset = offset.to_string();
         let [x, y, z] = body.need_triple(s.line, "sits")?;
+        // Where the part's x and z point on the machine: both, or
+        // neither.
+        let turned = if body.field_at("x").is_some() || body.field_at("z").is_some() {
+            let direction = |[x, y, z]: [f64; 3]| V3::new(x, y, z).unit();
+            let along_x = direction(body.need_triple(s.line, "x")?);
+            let along_z = direction(body.need_triple(s.line, "z")?);
+            let (Some(along_x), Some(along_z)) = (along_x, along_z) else {
+                return fail(s.line, Fault::Turned);
+            };
+            if along_z.dot(along_x).abs() > SQUARE_EPS {
+                return fail(s.line, Fault::Turned);
+            }
+            // What is left of x once it is square to z.
+            let Some(along_x) = (along_x - along_z * along_z.dot(along_x)).unit() else {
+                return fail(s.line, Fault::Turned);
+            };
+            Some(Turned {
+                x: along_x,
+                y: along_z.cross(along_x),
+                z: along_z,
+            })
+        } else {
+            None
+        };
         body.done(false)?;
         self.setups.push(Setup {
             name,
             offset,
             sits: P3::new(x, y, z),
+            turned,
         });
         Ok(())
     }

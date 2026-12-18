@@ -34,6 +34,10 @@ pub struct Words {
     /// The lines that turn the coolant on, after a tool is readied.
     /// Empty on a machine with none.
     pub coolant: Vec<String>,
+    /// The lines that stop a program for the part to be moved, written
+    /// between two paths of different setups. Empty on a machine that
+    /// states none, whose programs each hold one setup.
+    pub setup_change: Vec<String>,
     /// The lines that stop the spindle and the coolant and take the tool
     /// clear, after each path.
     pub stop: Vec<String>,
@@ -219,11 +223,19 @@ impl Words {
         {
             return Err(MachineError::Offsets);
         }
+        // A stop for the part to be moved is told from what may follow a
+        // path by its first line.
+        if let Some(first) = self.setup_change.first() {
+            if self.ready.first() == Some(first) || self.end.first() == Some(first) {
+                return Err(MachineError::SetupChange(first.clone()));
+            }
+        }
         let mut said = Vec::new();
         for (lines, blanks) in [
             (&self.start, false),
             (&self.ready, true),
             (&self.coolant, false),
+            (&self.setup_change, false),
             (&self.stop, false),
             (&self.end, false),
         ] {
@@ -407,6 +419,23 @@ mod tests {
         assert_eq!(
             with(|w| w.ready[3] = "M03".to_string()),
             Err(MachineError::Missing("speed"))
+        );
+        assert_eq!(with(|w| w.setup_change = vec!["M00".to_string()]), Ok(()));
+        assert_eq!(
+            with(|w| w.setup_change = vec!["M30".to_string()]),
+            Err(MachineError::SetupChange("M30".to_string()))
+        );
+        assert_eq!(
+            with(|w| w.setup_change = vec!["G53 G00 Z0".to_string()]),
+            Err(MachineError::SetupChange("G53 G00 Z0".to_string()))
+        );
+        assert_eq!(
+            with(|w| w.setup_change = vec!["G00 X0".to_string()]),
+            Err(MachineError::LineMoves("G00 X0".to_string()))
+        );
+        assert_eq!(
+            with(|w| w.setup_change = vec!["M00 T{tool}".to_string()]),
+            Err(MachineError::Blank("M00 T{tool}".to_string()))
         );
     }
 
