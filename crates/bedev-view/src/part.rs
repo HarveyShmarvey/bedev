@@ -13,11 +13,14 @@ use iced::widget::shader::{self, Action};
 use iced::{mouse, Event, Point, Rectangle};
 
 use crate::drawing::{self, Drawing, Item};
+use crate::ladder::Ladder;
 use crate::lines::Numbered;
 use crate::outline::{self, Entry};
 use crate::palette::{floats, Palette};
+use crate::play::{Played, Playhead};
 use crate::program::{NoProgram, Program};
-use crate::scene::{Drawn, Eye, Matrix, Shape, Shapes};
+use crate::revolved::{self, Of};
+use crate::scene::{Blocks, Drawn, Eye, Matrix, Shape, Shapes};
 use crate::viewport::{multiply, translation, turn, Frame};
 
 /// What a shape of a stage is, which says the colour it is drawn in.
@@ -32,6 +35,8 @@ pub enum Paint {
     Drawn(Regard),
     /// The faces of a surface.
     Faces(Regard),
+    /// A part of the tool that stands on a run's path.
+    Tool(Of),
 }
 
 /// How much a frame, a curve or a surface is attended to.
@@ -53,7 +58,7 @@ impl Paint {
             Paint::Cuts | Paint::Drawn(Regard::Hovered) => 2.0,
             Paint::Drawn(Regard::Chosen) => 2.75,
             Paint::Repositions | Paint::Drawn(Regard::Quiet) => 1.25,
-            Paint::Stock | Paint::Faces(_) => 1.0,
+            Paint::Stock | Paint::Faces(_) | Paint::Tool(_) => 1.0,
         }
     }
 
@@ -72,6 +77,9 @@ impl Paint {
                 let (colour, cover) = drawn(regard);
                 colour.scale_alpha(cover)
             }
+            Paint::Tool(Of::Flutes) => palette.tool_flutes,
+            Paint::Tool(Of::Body) => palette.tool_body,
+            Paint::Tool(Of::Holder) => palette.tool_holder,
         })
     }
 }
@@ -84,13 +92,18 @@ const PLACED: Matrix = [
 ];
 
 /// The stock at one moment: before any run, or once a run has cut it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Stage {
     /// What the window calls the moment.
     pub label: String,
     /// The stock, and the path of the run that left it so: which of the
     /// part's shapes each is, and what it is.
     pub drawn: Vec<(usize, Paint)>,
+    /// The run that left the stock so, as it is played. The blank has
+    /// none.
+    pub played: Option<Arc<Played>>,
+    /// The run's tool: which of the part's shapes each part of it is.
+    pub tool: Vec<(usize, Paint)>,
 }
 
 /// Everything the window shows of a project.
@@ -114,6 +127,15 @@ pub struct Part {
     /// radius.
     pub centre: [f32; 3],
     pub reach: f32,
+    /// The radius of a ball about the same centre that holds the drawing
+    /// too, and a tool standing anywhere on a path.
+    pub hold: f32,
+    /// Each of the project's tools: which of the part's shapes each part
+    /// of it is.
+    pub tools: Vec<Vec<(usize, Paint)>>,
+    /// Which of the part's shapes is the segment that is placed between
+    /// two points.
+    pub segment: usize,
 }
 
 fn at(p: P3) -> [f32; 3] {
@@ -171,6 +193,14 @@ pub struct Prior<'a> {
     pub kept_runs: usize,
 }
 
+impl Stage {
+    /// True when a playhead is on the stage's run.
+    pub fn plays(&self, head: &Playhead) -> bool {
+        let played = self.played.as_ref();
+        played.is_some_and(|played| Arc::ptr_eq(played, &head.of))
+    }
+}
+
 impl Part {
     /// The view of a project whose runs are planned: `blank` is its stock
     /// before any run, `planned` holds one path for each run and `found`
@@ -207,13 +237,15 @@ impl Part {
         let mut stages = vec![Stage {
             label: "blank".to_string(),
             drawn: vec![(0, Paint::Stock)],
+            played: None,
+            tool: Vec::new(),
         }];
+        let mut before = blank;
         for (index, (run, planned)) in project.runs.iter().zip(planned).enumerate() {
             let (word, surface_at) = (run.cut.word(), run.cut.surface());
             let first = shapes.len();
-            let reused = prior
-                .filter(|p| index < p.kept_runs)
-                .and_then(|p| p.part.shapes.0.get(first..first + 3));
+            let kept = prior.filter(|p| index < p.kept_runs);
+            let reused = kept.and_then(|p| p.part.shapes.0.get(first..first + 3));
             if let Some(kept) = reused {
                 shapes.extend(kept.iter().cloned());
             } else {
@@ -221,6 +253,10 @@ impl Part {
                 shapes.push(Arc::new(moves(&planned.path, true)));
                 shapes.push(Arc::new(moves(&planned.path, false)));
             }
+            // A run that is what it was is played as it was, so what was
+            // made to play it is kept.
+            let was = kept.and_then(|p| p.part.stages.get(index + 1)?.played.clone());
+            let tool = &project.tools[run.tool].tool;
             stages.push(Stage {
                 label: format!("{word} {}", project.surfaces[surface_at].name),
                 drawn: vec![
@@ -228,7 +264,13 @@ impl Part {
                     (first + 1, Paint::Cuts),
                     (first + 2, Paint::Repositions),
                 ],
+                played: Some(
+                    was.unwrap_or_else(|| Arc::new(Played::of(&planned.path, tool, before))),
+                ),
+                // The tools' shapes are made after the drawing's.
+                tool: Vec::new(),
             });
+            before = &planned.after;
         }
 
         let stocks = shapes.len();
@@ -256,7 +298,7 @@ impl Part {
                 let part = prior?.part;
                 part.shapes.0.get(shape?)
             };
-            let before = prior.and_then(|p| p.part.drawing.items.get(at));
+            let drew = prior.and_then(|p| p.part.drawing.items.get(at));
             let mut keep = |shape: Shape, was: Option<&Arc<Shape>>| {
                 shapes.push(match was {
                     Some(was) if **was == shape => was.clone(),
@@ -264,10 +306,10 @@ impl Part {
                 });
                 shapes.len() - 1
             };
-            let lines = keep(made.lines, was(before.map(|item| item.lines)));
+            let lines = keep(made.lines, was(drew.map(|item| item.lines)));
             let faces = made
                 .faces
-                .map(|faces| keep(faces, was(before.and_then(|item| item.faces))));
+                .map(|faces| keep(faces, was(drew.and_then(|item| item.faces))));
             if let Some(statement) = project.statement(made.line, made.index) {
                 items.push(Item {
                     statement,
@@ -286,7 +328,40 @@ impl Part {
                 .sqrt(),
             items,
         };
+
+        // The tools' shapes stand after the drawing's, and then the one
+        // segment. Each that is what it was is the shape it was.
+        let mut keep = |shape: Shape, was: Option<usize>| {
+            let was = was.and_then(|was| prior?.part.shapes.0.get(was));
+            shapes.push(match was {
+                Some(was) if **was == shape => was.clone(),
+                _ => Arc::new(shape),
+            });
+            shapes.len() - 1
+        };
+        let mut tallest: f32 = 0.0;
+        let mut tools = Vec::new();
+        for (at, named) in project.tools.iter().enumerate() {
+            let was = prior.and_then(|p| p.part.tools.get(at));
+            let mut parts = Vec::new();
+            for (of, shape) in Of::ALL.into_iter().zip(revolved::shapes(&named.tool)) {
+                let Some(shape) = shape else { continue };
+                let far = |v: &[f32; 6]| v[..3].iter().map(|c| c * c).sum::<f32>().sqrt();
+                tallest = shape.vertices.iter().map(far).fold(tallest, f32::max);
+                let paint = Paint::Tool(of);
+                let was = was.and_then(|was| was.iter().find(|(_, part)| *part == paint));
+                parts.push((keep(shape, was.map(|(shape, _)| *shape)), paint));
+            }
+            tools.push(parts);
+        }
+        for (run, stage) in project.runs.iter().zip(stages.iter_mut().skip(1)) {
+            stage.tool = tools[run.tool].clone();
+        }
+        let segment = keep(revolved::segment(), prior.map(|p| p.part.segment));
         Part {
+            hold: drawing.reach.max(reach + tallest),
+            tools,
+            segment,
             program: Program::of(std::path::Path::new(&name), project, planned),
             text: Numbered::of(text.to_string()),
             name,
@@ -415,8 +490,15 @@ impl Camera {
 /// The shader program of a view showing one stage of a part.
 pub struct Showing<'a, Message> {
     pub part: &'a Part,
+    /// The part's shapes, and after them the blocks of `ladder` that are
+    /// handed to the graphics card.
+    pub shapes: &'a Arc<Shapes>,
     /// Which of the part's stages.
     pub stage: usize,
+    /// Where along the stage's run the view is looking.
+    pub head: Option<&'a Playhead>,
+    /// The rungs made of that run's ladder.
+    pub ladder: Option<&'a Ladder>,
     /// Which statement of the part's outline is chosen, if one is.
     pub chosen: Option<usize>,
     /// True when the part's drawing is shown with the stock.
@@ -436,7 +518,7 @@ impl<Message> Showing<'_, Message> {
             1.0
         };
         let part = self.part;
-        camera.eye(part.centre, part.reach, part.drawing.reach, wide)
+        camera.eye(part.centre, part.reach, part.hold, wide)
     }
 
     /// Which item of the drawing stands at a point of the window, the view
@@ -462,6 +544,123 @@ impl<Message> Showing<'_, Message> {
         self.at(camera, bounds, cursor.position_over(bounds)?)
     }
 
+    /// A shape of a stage as a frame shows it, all of it and where it is.
+    fn one(&self, shape: usize, paint: Paint) -> Drawn {
+        Drawn {
+            shape,
+            placed: PLACED,
+            colour: paint.colour(&self.palette),
+            through: false,
+            width: paint.width(),
+            some: None,
+        }
+    }
+
+    /// A stage as a frame shows it with the playhead on its run: the
+    /// stock as it is where the playhead is, and the run's path in two
+    /// parts, the moves the tool has made and, faintly and through the
+    /// stock, the ones to come.
+    /// The frame's other shapes are added to `drawn`, and the stock is
+    /// given when it is shown in blocks.
+    fn played(&self, stage: &Stage, head: &Playhead, drawn: &mut Vec<Drawn>) -> Option<Blocks> {
+        let done = head.of.done(head.at);
+        // What is to come is mostly inside the stock still, so it is
+        // drawn whatever stands before it.
+        let faint = |mut one: Drawn| {
+            one.colour[3] *= self.palette.to_come;
+            one.through = true;
+            one
+        };
+        let mut blocks = None;
+        for (shape, paint) in &stage.drawn {
+            let (shape, paint) = (*shape, *paint);
+            let moves = match paint {
+                Paint::Cuts => done.cuts,
+                Paint::Repositions => done.repositions,
+                Paint::Stock if head.ended() => {
+                    drawn.push(self.one(shape, paint));
+                    continue;
+                }
+                // The stock is the last rung at or before the playhead,
+                // and before the first rung, or while none is made, the
+                // stock the run began with.
+                Paint::Stock => {
+                    let rung = self
+                        .ladder
+                        .filter(|ladder| Arc::ptr_eq(&ladder.of, &head.of));
+                    let held = self.shapes.0.len().saturating_sub(self.part.shapes.0.len());
+                    match rung.and_then(|ladder| ladder.shown(head.at, held)) {
+                        Some(rung) => {
+                            blocks = Some(Blocks {
+                                first: self.part.shapes.0.len(),
+                                shown: rung.blocks.clone(),
+                                colour: paint.colour(&self.palette),
+                            });
+                        }
+                        None => drawn.extend(self.before().map(|shape| self.one(shape, paint))),
+                    }
+                    continue;
+                }
+                _ => {
+                    drawn.push(self.one(shape, paint));
+                    continue;
+                }
+            };
+            let one = self.one(shape, paint);
+            drawn.push(Drawn {
+                some: Some([0, moves[0]]),
+                ..one
+            });
+            drawn.push(faint(Drawn {
+                some: Some([moves[1], u32::MAX]),
+                ..one
+            }));
+        }
+        // The move the tool is in the middle of is done as far as the
+        // tool, and to come from there.
+        if let (Some(([from, to], cuts)), Some(pose)) = (done.moving, head.of.pose(head.at)) {
+            let paint = if cuts {
+                Paint::Cuts
+            } else {
+                Paint::Repositions
+            };
+            let part = |from, to| Drawn {
+                placed: revolved::between(at(from), at(to)),
+                ..self.one(self.part.segment, paint)
+            };
+            drawn.push(part(from, pose.tip));
+            drawn.push(faint(part(pose.tip, to)));
+        }
+        blocks
+    }
+
+    /// The shape of the stock the stage's run began with: the stage
+    /// before's.
+    fn before(&self) -> Option<usize> {
+        let before = self.part.stages.get(self.stage.checked_sub(1)?)?;
+        let stock = before
+            .drawn
+            .iter()
+            .find(|(_, paint)| *paint == Paint::Stock);
+        stock.map(|(shape, _)| *shape)
+    }
+
+    /// The tool of a stage's run, standing where the playhead is.
+    fn tool(&self, stage: &Stage, head: &Playhead) -> Vec<Drawn> {
+        let Some(pose) = head.of.pose(head.at) else {
+            return Vec::new();
+        };
+        let axis = [pose.axis.x as f32, pose.axis.y as f32, pose.axis.z as f32];
+        let placed = revolved::standing(at(pose.tip), axis);
+        let parts = stage.tool.iter();
+        parts
+            .map(|(shape, paint)| Drawn {
+                placed,
+                ..self.one(*shape, *paint)
+            })
+            .collect()
+    }
+
     /// The drawing as a frame shows it, `hovered` being the item the cursor
     /// is on. Every item is drawn twice: first faintly whatever stands
     /// before it, so it shows through the stock, then in full where
@@ -485,6 +684,7 @@ impl<Message> Showing<'_, Message> {
                 colour,
                 through,
                 width: paint.width(),
+                some: None,
             }
         };
         let lines = |item: usize, through: bool| {
@@ -562,28 +762,29 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
     }
 
     fn draw(&self, camera: &Camera, cursor: mouse::Cursor, bounds: Rectangle) -> Frame {
-        let mut drawn: Vec<Drawn> =
-            self.part
-                .stages
-                .get(self.stage)
-                .map_or_else(Vec::new, |stage| {
-                    stage
-                        .drawn
-                        .iter()
-                        .map(|(shape, paint)| Drawn {
-                            shape: *shape,
-                            placed: PLACED,
-                            colour: paint.colour(&self.palette),
-                            through: false,
-                            width: paint.width(),
-                        })
-                        .collect()
-                });
+        let mut blocks = None;
+        let mut drawn = Vec::new();
+        let mut tool = Vec::new();
+        if let Some(stage) = self.part.stages.get(self.stage) {
+            match self.head.filter(|head| stage.plays(head)) {
+                Some(head) => {
+                    blocks = self.played(stage, head, &mut drawn);
+                    tool = self.tool(stage, head);
+                }
+                None => {
+                    let whole = stage.drawn.iter();
+                    drawn.extend(whole.map(|(shape, paint)| self.one(*shape, *paint)));
+                }
+            }
+        }
         if self.drawing {
             drawn.extend(self.drawn(self.hovered(camera, bounds, cursor)));
         }
+        // The tool is seen through, so it is drawn over everything else.
+        drawn.extend(tool);
         Frame {
-            shapes: self.part.shapes.clone(),
+            shapes: self.shapes.clone(),
+            blocks,
             drawn,
             eye: self.eye(camera, bounds),
         }
@@ -791,10 +992,18 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
             .map(|i| (i.statement, i.lines, i.faces))
             .collect();
         assert_eq!(drawn, [(4, 4, None), (5, 5, None), (6, 6, Some(7))]);
-        assert_eq!(part.shapes.0.len(), 8);
+        // After the drawing's stand the one tool's one part, a rod that is
+        // all flutes, and the segment.
+        assert_eq!(part.tools, [vec![(8, Paint::Tool(Of::Flutes))]]);
+        assert_eq!((part.segment, part.shapes.0.len()), (9, 10));
+        assert_eq!(part.stages[1].tool, part.tools[0]);
+        assert!(part.stages[0].played.is_none() && part.stages[0].tool.is_empty());
+        let played = part.stages[1].played.as_ref().expect("the run is played");
+        assert_eq!(played.path, planned[0].path);
+        assert!(part.hold >= part.drawing.reach && part.hold >= part.reach + 30.0);
         assert_eq!(part.drawing.lit[7], Some(2));
         assert!(part.drawing.reach >= part.reach);
-        for (at, shape) in part.shapes.0.iter().enumerate() {
+        for (at, shape) in part.shapes.0.iter().enumerate().take(8) {
             let corners = if shape.lines { 2 } else { 3 };
             assert_eq!(shape.indices.len() % corners, 0);
             assert!(shape
@@ -844,6 +1053,21 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         // The run's path both cuts and repositions, and the cut stock has a
         // surface of its own.
         assert!(part.shapes.0.iter().all(|s| !s.indices.is_empty()));
+
+        // Read again unchanged, the run is played as it was and the
+        // tool's shapes are the ones they were.
+        let prior = Prior {
+            part: &part,
+            same_stock: true,
+            kept_runs: 1,
+        };
+        let name = "a.part".to_string();
+        let again = Part::update(name, TEXT, &project, &blank, &planned, &found, Some(prior));
+        let kept = again.stages[1].played.as_ref().expect("the run is played");
+        assert!(Arc::ptr_eq(kept, played));
+        for shape in [8, 9] {
+            assert!(Arc::ptr_eq(&again.shapes.0[shape], &part.shapes.0[shape]));
+        }
         assert_ne!(part.shapes.0[0], part.shapes.0[1]);
     }
 }

@@ -2,7 +2,7 @@
 //! It is made from a theme, and then from the colours the user gave of
 //! their own.
 
-use iced::widget::{button, container, pane_grid, scrollable, text_input};
+use iced::widget::{button, container, pane_grid, scrollable, slider, text_input};
 use iced::{Border, Color, Shadow};
 
 use crate::theme::{mix, readable, Theme};
@@ -25,6 +25,9 @@ pub enum Role {
     Stock,
     Cuts,
     Repositions,
+    ToolFlutes,
+    ToolBody,
+    ToolHolder,
     Drawn,
     DrawnChosen,
     DrawnHovered,
@@ -36,7 +39,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 22] = [
+    pub const ALL: [Role; 25] = [
         Role::Behind,
         Role::Pane,
         Role::Text,
@@ -51,6 +54,9 @@ impl Role {
         Role::Stock,
         Role::Cuts,
         Role::Repositions,
+        Role::ToolFlutes,
+        Role::ToolBody,
+        Role::ToolHolder,
         Role::Drawn,
         Role::DrawnChosen,
         Role::DrawnHovered,
@@ -78,6 +84,9 @@ impl Role {
             Role::Stock => "stock",
             Role::Cuts => "cuts",
             Role::Repositions => "repositions",
+            Role::ToolFlutes => "tool-flutes",
+            Role::ToolBody => "tool-body",
+            Role::ToolHolder => "tool-holder",
             Role::Drawn => "drawing",
             Role::DrawnChosen => "drawing-chosen",
             Role::DrawnHovered => "drawing-hovered",
@@ -210,6 +219,15 @@ pub struct Palette {
     pub cuts: Color,
     /// The moves of a path that reposition.
     pub repositions: Color,
+    /// How much of its cover a move keeps that the tool has yet to make,
+    /// while a run is played. It shows through the stock.
+    pub to_come: f32,
+    /// The tool that stands on a run's path: what of it cuts, its neck
+    /// and shank, and what holds it. Each covers less than all of what is
+    /// behind it, so the path under the tool shows.
+    pub tool_flutes: Color,
+    pub tool_body: Color,
+    pub tool_holder: Color,
     /// The lines of a frame, a curve or a surface in the 3D view: when it
     /// is the chosen statement's, when the cursor is on it, and otherwise.
     pub drawn_chosen: Color,
@@ -238,6 +256,12 @@ impl Default for Palette {
 /// The least a pane's quiet text stands apart from the pane.
 pub const QUIET_APART: f32 = 4.0;
 
+/// The least a part of the tool stands apart from the stock.
+pub const TOOL_APART: f32 = 1.4;
+
+/// How much of what is behind it the tool covers.
+const TOOL: f32 = 0.62;
+
 /// A colour as the 3D view's shaders read it: as light adds up, which is
 /// how the graphics card keeps the window's picture.
 pub fn floats(colour: Color) -> [f32; 4] {
@@ -255,6 +279,10 @@ impl Palette {
             (0.60, 0.92)
         };
         let soft = |colour: Color, cover: f32| Color { a: cover, ..colour };
+        let stock = mix(theme.pane, theme.text, if theme.dark { 0.42 } else { 0.25 });
+        // A part of the tool is its own colour, or the nearest to it on
+        // the way to the text's that stands apart from the stock.
+        let tool = |colour: Color| soft(readable(colour, theme.text, stock, TOOL_APART), TOOL);
         let mut palette = Self {
             behind: soft(theme.behind, behind),
             text: theme.text,
@@ -267,9 +295,13 @@ impl Palette {
             row: soft(theme.text, 0.04),
             lit: soft(theme.accent, 0.12),
             fault: theme.red,
-            stock: mix(theme.pane, theme.text, if theme.dark { 0.42 } else { 0.25 }),
+            stock,
             cuts: theme.yellow,
             repositions: theme.blue,
+            to_come: 0.35,
+            tool_flutes: tool(theme.orange),
+            tool_body: tool(mix(theme.pane, theme.text, 0.9)),
+            tool_holder: tool(mix(theme.pane, theme.text, 0.68)),
             drawn_chosen: theme.purple,
             drawn_hovered: theme.cyan,
             drawn: theme.green,
@@ -303,6 +335,9 @@ impl Palette {
             Role::Stock => &mut self.stock,
             Role::Cuts => &mut self.cuts,
             Role::Repositions => &mut self.repositions,
+            Role::ToolFlutes => &mut self.tool_flutes,
+            Role::ToolBody => &mut self.tool_body,
+            Role::ToolHolder => &mut self.tool_holder,
             Role::Drawn => &mut self.drawn,
             Role::DrawnChosen => &mut self.drawn_chosen,
             Role::DrawnHovered => &mut self.drawn_hovered,
@@ -414,6 +449,25 @@ impl Palette {
                 .color(if on { self.accent } else { self.edge })
                 .width(1),
             ..button::Style::default()
+        }
+    }
+
+    /// The bar a run is scrubbed along: what of it is done up to the
+    /// playhead, and the rest.
+    pub fn bar(&self, status: slider::Status) -> slider::Style {
+        let held = matches!(status, slider::Status::Hovered | slider::Status::Dragged);
+        slider::Style {
+            rail: slider::Rail {
+                backgrounds: (self.accent.into(), self.edge.into()),
+                width: 4.0,
+                border: iced::border::rounded(2),
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle { radius: 6.0 },
+                background: if held { self.text } else { self.accent }.into(),
+                border_width: 1.0,
+                border_color: self.edge,
+            },
         }
     }
 
@@ -616,6 +670,9 @@ mod tests {
                 ("repositions", palette.repositions),
                 ("drawing", palette.drawn),
                 ("drawing chosen", palette.drawn_chosen),
+                ("tool flutes", palette.tool_flutes),
+                ("tool body", palette.tool_body),
+                ("tool holder", palette.tool_holder),
             ] {
                 let apart = contrast(colour, palette.stock);
                 if apart < 1.4 {

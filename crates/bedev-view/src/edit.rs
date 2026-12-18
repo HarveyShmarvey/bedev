@@ -15,7 +15,7 @@ use iced::Rectangle;
 
 use crate::outline::{self, Entry};
 use crate::watch::Unplanned;
-use crate::{Message, Window};
+use crate::{play, Message, Window};
 
 /// Which value of the chosen statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +305,21 @@ impl Window {
             return None;
         }
         let alone = modifiers.is_empty();
+        // The keys that play a run are the 3D view's: they are heard when
+        // it is the pane that was last pressed.
+        if alone && self.head.is_some() && self.view_pressed() {
+            let play = match key.as_ref() {
+                Key::Named(Named::Space) => Some(play::Act::Toggle),
+                Key::Named(Named::ArrowLeft) => Some(play::Act::Step { on: false }),
+                Key::Named(Named::ArrowRight) => Some(play::Act::Step { on: true }),
+                Key::Named(Named::Home) => Some(play::Act::Jump { end: false }),
+                Key::Named(Named::End) => Some(play::Act::Jump { end: true }),
+                _ => None,
+            };
+            if let Some(act) = play {
+                return Some(Message::Play(act));
+            }
+        }
         match key.as_ref() {
             Key::Named(Named::ArrowUp) if modifiers.alt() => act(Act::Move { down: false }),
             Key::Named(Named::ArrowDown) if modifiers.alt() => act(Act::Move { down: true }),

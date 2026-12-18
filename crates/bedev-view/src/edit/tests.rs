@@ -57,6 +57,8 @@ fn part_of(text: &str) -> Arc<Part> {
         .map(|at| Stage {
             label: format!("stage {at}"),
             drawn: Vec::new(),
+            played: None,
+            tool: Vec::new(),
         })
         .collect();
     Arc::new(Part {
@@ -68,6 +70,9 @@ fn part_of(text: &str) -> Arc<Part> {
         stages,
         centre: [0.0; 3],
         reach: 1.0,
+        hold: 1.0,
+        tools: Vec::new(),
+        segment: 0,
         drawing: crate::drawing::Drawing::default(),
     })
 }

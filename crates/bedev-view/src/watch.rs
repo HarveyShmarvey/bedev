@@ -16,6 +16,7 @@ use bedev_stock::{Stock, StockError};
 use bedev_verify::VerifyError;
 
 use crate::edit::Done;
+use crate::ladder::Made;
 use crate::lines::Numbered;
 use crate::outline::{self, Entry};
 use crate::part::{Part, Prior};
@@ -85,6 +86,8 @@ pub(crate) enum Update {
     Fault(Arc<LoadError>, Option<Arc<Unplanned>>),
     /// A change the window asked for was tried on the file.
     Done(Arc<Done>),
+    /// A rung of a ladder the window asked for was made, or could not be.
+    Made(Arc<Made>),
 }
 
 /// A project's text that reads and could not be planned, with its

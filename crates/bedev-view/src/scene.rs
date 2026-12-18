@@ -43,6 +43,22 @@ pub struct Drawn {
     /// How wide the shape's lines are drawn, in the window's own pixels.
     /// Triangles have no use for it.
     pub width: f32,
+    /// Which of the shape's line segments are drawn, from the first of
+    /// these up to the second, or all of them. Triangles have no use for
+    /// it.
+    pub some: Option<[u32; 2]>,
+}
+
+/// Several shapes a frame shows as one thing in one colour, where they
+/// stand: a stock's surface in blocks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blocks {
+    /// Where among the view's shapes the first block that can be named
+    /// is.
+    pub first: usize,
+    /// The blocks shown, each by how far after the first it is.
+    pub shown: Arc<[u32]>,
+    pub colour: [f32; 4],
 }
 
 /// Where a frame is seen from.
