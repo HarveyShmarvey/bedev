@@ -87,7 +87,8 @@ fn across(axis: V3) -> (V3, V3) {
 /// is taken in bites, evenly deep and as few as leaves none deeper than
 /// the peck. After each bite but the last the drill comes out to the
 /// height it travels at and back down to `back` above where it left off,
-/// neither move a cut.
+/// neither move a cut. Where that is no lower than the height it travels
+/// at, it feeds on from there.
 ///
 /// A hole is refused when nothing stands where the drill would go, and
 /// when what stands there is deeper than the drill's flutes are long:
@@ -250,8 +251,10 @@ pub fn drill(
                 },
             });
             go(&mut steps, travel);
-            if let (Some(peck), true) = (how.peck, k < bites) {
-                go(&mut steps, travel.min(to + peck.back));
+            // Back down, unless `back` above where it left off is no
+            // lower than where it travels.
+            if let Some(peck) = how.peck.filter(|p| k < bites && to + p.back < travel) {
+                go(&mut steps, to + peck.back);
             }
         }
     }
@@ -452,6 +455,38 @@ mod tests {
         let last = path.steps.last().expect("steps");
         assert_eq!(last.motion, Motion::Reposition);
         assert!((plate.height(last.pose.tip) - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_drill_that_would_come_back_above_where_it_travels_feeds_on_from_there() {
+        let plate = Plate::new(20.0, 0.0);
+        let hole = plate.hole(2.0, 1.0, 6.0);
+        let (setup, id) = ids();
+        let how = Drilling {
+            peck: Some(Peck {
+                takes: 3.0,
+                back: 9.0,
+            }),
+            ..HOW
+        };
+        let path = drill(&[hole], &bit(6.0), &plate.stock, &how, setup, id).expect("path");
+        for pair in path.steps.windows(2) {
+            assert_ne!(pair[0].pose, pair[1].pose, "no move of no length");
+            let up = plate.height(pair[1].pose.tip);
+            assert!(up <= 5.0 + 1e-6, "{up}");
+        }
+        // The second bite starts from where the drill travels: nine
+        // above the first bite's end is above that.
+        let second = path
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.motion != Motion::Reposition)
+            .nth(1)
+            .expect("a second bite")
+            .0;
+        let from = plate.height(path.steps[second - 1].pose.tip);
+        assert!((from - 5.0).abs() < 1e-6, "{from}");
     }
 
     #[test]

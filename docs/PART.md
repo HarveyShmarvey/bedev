@@ -326,8 +326,9 @@ Without `peck` the drill feeds from where it travels to its depth in one
 go, and comes out. With `peck` it takes what stands in the hole in bites,
 evenly deep, as few as leaves none deeper than the peck. After each bite
 it comes right out, to where it travels, and goes back down to `back`
-above where it left off, neither at a feed, and feeds again. `back` goes
-with `peck` and is refused without it.
+above where it left off, neither at a feed, and feeds again. Where that
+is no lower than where it travels, it feeds on from where it travels.
+`back` goes with `peck` and is refused without it.
 
 `feed` is the feed going down. `lift` is how far above the stock's top
 the drill travels between holes and comes out to between bites: the top
