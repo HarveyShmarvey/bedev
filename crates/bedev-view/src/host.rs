@@ -494,8 +494,9 @@ impl ApplicationHandler<Update> for Host {
                     self.maker.send(job);
                 }
                 if let Some(want) = standing.window.take_want() {
+                    // The window names itself only on this thread.
                     let dialogs = Dialogs {
-                        over: Some(standing.shown.clone()),
+                        over: file::Over::of(&*standing.shown),
                     };
                     file_work(want, dialogs, self.sidecar.clone(), self.proxy.clone());
                 }
