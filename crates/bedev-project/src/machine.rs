@@ -4,11 +4,15 @@
 //! joints from the base outward, and the control's words. A line of a
 //! program is written one to a statement, in quotes, in the order the
 //! program has them.
+//!
+//! A machine that takes arcs says so in the lines that begin `arc_`. A
+//! file with none of them is a machine that is given every move as a
+//! straight one.
 
-use bedev_machine::{Carried, Joint, Machine, MachineError, Words};
+use bedev_machine::{ArcPlane, Arcs, Carried, Centre, Joint, Machine, MachineError, Words};
 use bedev_math::{P3, V3};
 
-use crate::text::{numbers, statements, Statement};
+use crate::text::{number, numbers, statements, Statement};
 use crate::{Fault, ProjectError};
 
 fn fail<T>(line: usize, fault: Fault) -> Result<T, ProjectError> {
@@ -101,6 +105,54 @@ fn joint(s: &mut Statement) -> Result<Joint, ProjectError> {
     Ok(joint)
 }
 
+/// One plane arcs lie in, with the line it is written on.
+fn arc_plane(s: &mut Statement) -> Result<ArcPlane, ProjectError> {
+    const WAY: &str = "arc_plane Word Word Centre(words=Word Word, select=Word)";
+    let line = s.line;
+    let found: Vec<&str> = s.rest.split_whitespace().collect();
+    let [first, second, "Centre"] = found[..] else {
+        return fail(line, Fault::Written(WAY));
+    };
+    let slides = [first.to_string(), second.to_string()];
+    let Some(mut body) = s.body.take() else {
+        return fail(line, Fault::Written(WAY));
+    };
+    let (at, words) = body.need(line, "words")?;
+    let words: Vec<&str> = words.split_whitespace().collect();
+    let [along_first, along_second] = words[..] else {
+        return fail(at, Fault::Value("words"));
+    };
+    let centre = Centre::FromStart([along_first.to_string(), along_second.to_string()]);
+    let select = match body.take("select") {
+        None => None,
+        Some((at, word)) if word.is_empty() || word.contains(char::is_whitespace) => {
+            return fail(at, Fault::Value("select"))
+        }
+        Some((_, word)) => Some(word.to_string()),
+    };
+    body.done(false)?;
+    Ok(ArcPlane {
+        slides,
+        select,
+        centre,
+    })
+}
+
+/// A statement that is one word and one number, kept once with its line.
+fn once_number(
+    slot: &mut Option<(usize, f64)>,
+    s: &Statement,
+    way: &'static str,
+) -> Result<(), ProjectError> {
+    let Some(v) = number(&s.rest).filter(|_| s.body.is_none()) else {
+        return fail(s.line, Fault::Written(way));
+    };
+    if slot.replace((s.line, v)).is_some() {
+        return fail(s.line, Fault::Twice(s.word.clone()));
+    }
+    Ok(())
+}
+
 /// Reads a machine's text.
 pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let mut units = false;
@@ -110,6 +162,9 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let mut offsets: Option<Vec<String>> = None;
     let (mut start, mut ready, mut coolant, mut stop, mut end) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut clockwise, mut counter, mut helix) = (None, None, None);
+    let (mut within, mut largest) = (None, None);
+    let mut planes: Vec<(usize, ArcPlane)> = Vec::new();
     for mut s in statements(text)? {
         let twice = |s: &Statement| fail(s.line, Fault::Twice(s.word.clone()));
         match s.word.as_str() {
@@ -156,6 +211,18 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             "coolant" => program_line(&mut coolant, &s, "coolant \"line\"")?,
             "stop" => program_line(&mut stop, &s, "stop \"line\"")?,
             "end" => program_line(&mut end, &s, "end \"line\"")?,
+            "arc_clockwise" => once(&mut clockwise, &s, "arc_clockwise Word")?,
+            "arc_counter" => once(&mut counter, &s, "arc_counter Word")?,
+            "arc_within" => once_number(&mut within, &s, "arc_within 0.002")?,
+            "arc_largest" => once_number(&mut largest, &s, "arc_largest 360")?,
+            "arc_helix" => {
+                const WAY: &str = "arc_helix yes or arc_helix no";
+                once(&mut helix, &s, WAY)?;
+                if !matches!(s.rest.as_str(), "yes" | "no") {
+                    return fail(s.line, Fault::Written(WAY));
+                }
+            }
+            "arc_plane" => planes.push((s.line, arc_plane(&mut s)?)),
             other => return fail(s.line, Fault::Line(other.to_string())),
         }
     }
@@ -175,6 +242,36 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
         });
     };
     let lines: Vec<usize> = joints.iter().map(|(line, _)| *line).collect();
+    // A file that says anything of arcs says all a machine needs to take
+    // them. Whether it takes a helix it may leave unsaid, and then it
+    // takes none.
+    let says_arcs = clockwise.is_some()
+        || counter.is_some()
+        || helix.is_some()
+        || within.is_some()
+        || largest.is_some()
+        || !planes.is_empty();
+    let (mut within_line, mut largest_line) = (last, last);
+    let plane_lines: Vec<usize> = planes.iter().map(|(line, _)| *line).collect();
+    let arcs = if says_arcs {
+        let (at, within) = within.ok_or_else(|| lacks("arc_within"))?;
+        within_line = at;
+        let (at, largest) = largest.ok_or_else(|| lacks("arc_largest"))?;
+        largest_line = at;
+        if planes.is_empty() {
+            return Err(lacks("arc_plane"));
+        }
+        Some(Arcs {
+            clockwise: clockwise.ok_or_else(|| lacks("arc_clockwise"))?,
+            counter: counter.ok_or_else(|| lacks("arc_counter"))?,
+            within,
+            largest,
+            helix: helix.as_deref() == Some("yes"),
+            planes: planes.into_iter().map(|(_, plane)| plane).collect(),
+        })
+    } else {
+        None
+    };
     let machine = Machine {
         joints: joints.into_iter().map(|(_, joint)| joint).collect(),
         spindle: spindle.ok_or_else(|| lacks("spindle"))?,
@@ -189,16 +286,30 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             coolant,
             stop,
             end,
+            arcs,
         },
     };
     if let Err(e) = machine.check() {
-        // A fault of one joint is on that joint's line.
+        // A fault of one joint, or of one line about arcs, is on its
+        // line.
+        let planes = machine.words.arcs.iter().flat_map(|a| &a.planes);
         let line = match &e {
             MachineError::Joint(word) | MachineError::Rotary(word) => machine
                 .joints
                 .iter()
                 .position(|j| j.word() == word)
                 .map_or(last, |at| lines[at]),
+            MachineError::ArcWithin => within_line,
+            MachineError::ArcLargest => largest_line,
+            MachineError::ArcPlane(a, b) => planes
+                .enumerate()
+                .filter(|(_, p)| p.slides == [a.clone(), b.clone()])
+                .last()
+                .map_or(last, |(at, _)| plane_lines[at]),
+            MachineError::ArcPlanes => planes
+                .enumerate()
+                .find(|(_, p)| p.select.is_none())
+                .map_or(last, |(at, _)| plane_lines[at]),
             _ => last,
         };
         return fail(line, Fault::Machine(e));
@@ -287,6 +398,160 @@ end \"M30\"
         );
         assert_eq!(m.words.coolant, vec!["M08"]);
         assert_eq!((m.words.stop.len(), m.words.end.len()), (1, 1));
+        assert_eq!(m.words.arcs, None);
+    }
+
+    /// The lines that say a machine takes arcs.
+    const ARCS: &str = "\
+arc_clockwise G02
+arc_counter G03
+arc_within 0.002
+arc_largest 180
+arc_helix yes
+arc_plane X Y Centre(words=I J, select=G17)
+arc_plane Z X Centre(words=K I, select=G18)
+";
+
+    fn arc_fault(from: &str, to: &str) -> Option<(usize, Fault)> {
+        assert!(ARCS.contains(from), "{from}");
+        machine(&format!("{MILL}{}", ARCS.replacen(from, to, 1)))
+            .err()
+            .map(|e| (e.line, e.fault))
+    }
+
+    #[test]
+    fn a_machine_that_takes_arcs_is_read_into_how_it_takes_them() {
+        let m = machine(&format!("{MILL}{ARCS}")).expect("read");
+        let arcs = m.words.arcs.expect("arcs");
+        assert_eq!(
+            (arcs.clockwise.as_str(), arcs.counter.as_str()),
+            ("G02", "G03")
+        );
+        assert_eq!(
+            (arcs.within, arcs.largest, arcs.helix),
+            (0.002, 180.0, true)
+        );
+        let word = |w: &str| w.to_string();
+        assert_eq!(
+            arcs.planes,
+            vec![
+                ArcPlane {
+                    slides: [word("X"), word("Y")],
+                    select: Some(word("G17")),
+                    centre: Centre::FromStart([word("I"), word("J")]),
+                },
+                ArcPlane {
+                    slides: [word("Z"), word("X")],
+                    select: Some(word("G18")),
+                    centre: Centre::FromStart([word("K"), word("I")]),
+                },
+            ]
+        );
+        // A helix is taken only where the file says so, and one plane
+        // needs no line to choose it.
+        let one = ARCS
+            .replace("arc_helix yes\n", "")
+            .replace("arc_plane Z X Centre(words=K I, select=G18)\n", "")
+            .replace(", select=G17", "");
+        let arcs = machine(&format!("{MILL}{one}"))
+            .expect("read")
+            .words
+            .arcs
+            .expect("arcs");
+        assert!(!arcs.helix);
+        assert_eq!(arcs.planes[0].select, None);
+    }
+
+    #[test]
+    fn what_is_said_of_arcs_and_is_not_how_a_machine_takes_them_is_refused_with_its_line() {
+        assert_eq!(arc_fault("arc_within", "arc_within"), None);
+        // What a machine needs to take arcs is all there or none of it.
+        for word in ["arc_clockwise", "arc_counter", "arc_within", "arc_largest"] {
+            let line = ARCS.lines().find(|l| l.starts_with(word)).expect("a line");
+            assert_eq!(
+                arc_fault(&format!("{line}\n"), ""),
+                Some((30, Fault::Lacks(word))),
+            );
+        }
+        assert_eq!(
+            arc_fault(
+                "arc_plane X Y Centre(words=I J, select=G17)\narc_plane Z X Centre(words=K I, select=G18)\n",
+                ""
+            ),
+            Some((29, Fault::Lacks("arc_plane")))
+        );
+        assert_eq!(
+            arc_fault("arc_counter G03", "arc_counter G03\narc_counter G3"),
+            Some((27, Fault::Twice("arc_counter".to_string())))
+        );
+        assert!(matches!(
+            arc_fault("arc_clockwise G02", "arc_clockwise G02 G2"),
+            Some((25, Fault::Written(_)))
+        ));
+        assert!(matches!(
+            arc_fault("arc_within 0.002", "arc_within tight"),
+            Some((27, Fault::Written(_)))
+        ));
+        assert!(matches!(
+            arc_fault("arc_largest 180", "arc_largest"),
+            Some((28, Fault::Written(_)))
+        ));
+        assert!(matches!(
+            arc_fault("arc_helix yes", "arc_helix maybe"),
+            Some((29, Fault::Written(_)))
+        ));
+        assert!(matches!(
+            arc_fault("arc_plane X Y Centre", "arc_plane X Y Radius"),
+            Some((30, Fault::Written(_)))
+        ));
+        assert!(matches!(
+            arc_fault("arc_plane X Y Centre", "arc_plane X Centre"),
+            Some((30, Fault::Written(_)))
+        ));
+        assert_eq!(
+            arc_fault("words=I J, select=G17", "select=G17"),
+            Some((30, Fault::Missing("words")))
+        );
+        assert_eq!(
+            arc_fault("words=I J,", "words=I,"),
+            Some((30, Fault::Value("words")))
+        );
+        assert_eq!(
+            arc_fault("select=G18", "select=G18, radius=R"),
+            Some((31, Fault::Field("radius".to_string())))
+        );
+        // What reads and is no way to take arcs is on its own line.
+        let no = |e: MachineError| Fault::Machine(e);
+        assert_eq!(
+            arc_fault("arc_within 0.002", "arc_within 0"),
+            Some((27, no(MachineError::ArcWithin)))
+        );
+        assert_eq!(
+            arc_fault("arc_largest 180", "arc_largest 400"),
+            Some((28, no(MachineError::ArcLargest)))
+        );
+        let plane = |a: &str, b: &str| no(MachineError::ArcPlane(a.to_string(), b.to_string()));
+        assert_eq!(
+            arc_fault("arc_plane Z X", "arc_plane A X"),
+            Some((31, plane("A", "X")))
+        );
+        assert_eq!(
+            arc_fault("arc_plane Z X", "arc_plane Y X"),
+            Some((31, plane("Y", "X")))
+        );
+        assert_eq!(
+            arc_fault(", select=G17", ""),
+            Some((30, no(MachineError::ArcPlanes)))
+        );
+        let words = |a: &str, b: &str| no(MachineError::Words(a.to_string(), b.to_string()));
+        assert_eq!(
+            arc_fault("arc_counter G03", "arc_counter G02"),
+            Some((31, words("G02", "G02")))
+        );
+        assert_eq!(
+            arc_fault("words=K I", "words=K X"),
+            Some((31, words("X", "X")))
+        );
     }
 
     #[test]

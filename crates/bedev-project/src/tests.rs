@@ -63,6 +63,7 @@ fn mill() -> Machine {
             coolant: lines(&["M08"]),
             stop: lines(&["M05"]),
             end: lines(&["M30"]),
+            arcs: None,
         },
     }
 }

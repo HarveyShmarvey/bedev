@@ -39,6 +39,60 @@ pub struct Words {
     pub stop: Vec<String>,
     /// The lines every program ends with.
     pub end: Vec<String>,
+    /// How the machine takes arcs. `None` on a machine that is given
+    /// every move as a straight one.
+    pub arcs: Option<Arcs>,
+}
+
+/// How a machine takes arcs: the words for one, the planes it goes round
+/// in, and how near the poses an arc must lie to be written for them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arcs {
+    /// The word that begins an arc the tool goes round clockwise, seen
+    /// from the side the rising values of the plane's third slide take
+    /// the tool to.
+    pub clockwise: String,
+    /// The word that begins an arc the other way round.
+    pub counter: String,
+    /// How far an arc may lie from the poses it is written for and from
+    /// the straight moves between them, in millimetres.
+    pub within: f64,
+    /// The most one line goes round, in degrees: a full circle or less.
+    pub largest: f64,
+    /// Whether the plane's third slide may move, evenly, as the tool
+    /// goes round.
+    pub helix: bool,
+    /// The planes an arc may lie in.
+    pub planes: Vec<ArcPlane>,
+}
+
+/// One plane a machine goes round in: the plane two of its slides span.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArcPlane {
+    /// The words of the two slides.
+    pub slides: [String; 2],
+    /// The line that makes this the plane arcs lie in. `None` on a
+    /// machine that needs none, which then has one plane.
+    pub select: Option<String>,
+    /// How a line says where the arc's centre is.
+    pub centre: Centre,
+}
+
+/// How a line that goes round says where its centre is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Centre {
+    /// By how far the centre is from the arc's start along each of the
+    /// plane's two slides, in their order, each with its own word.
+    FromStart([String; 2]),
+}
+
+impl ArcPlane {
+    /// The words that say where the centre is, in the slides' order.
+    pub(crate) fn centre_words(&self) -> &[String; 2] {
+        match &self.centre {
+            Centre::FromStart(words) => words,
+        }
+    }
 }
 
 /// A blank in a line that readies a tool.
@@ -107,13 +161,28 @@ fn is_word(word: &str) -> bool {
 impl Words {
     /// Whether the table can be written with and read back, on a machine
     /// whose joints have these words.
-    pub(crate) fn check(&self, joints: &[&str]) -> Result<(), MachineError> {
+    ///
+    /// `joints` are the words of every joint and `slides` those of the
+    /// joints that slide.
+    pub(crate) fn check(&self, joints: &[&str], slides: &[&str]) -> Result<(), MachineError> {
         if self.decimals > MAX_DECIMALS {
             return Err(MachineError::Decimals);
         }
         // The words that are followed by a number on a line that moves.
         let mut valued: Vec<&str> = joints.to_vec();
         valued.push(&self.feed_rate);
+        for plane in self.arcs.iter().flat_map(|a| &a.planes) {
+            let [first, second] = plane.centre_words();
+            if first == second {
+                return Err(MachineError::Words(first.clone(), second.clone()));
+            }
+            // Two planes may say their centres with the same word.
+            for word in [first, second] {
+                if !valued[joints.len() + 1..].contains(&word.as_str()) {
+                    valued.push(word);
+                }
+            }
+        }
         for word in &valued {
             if !is_word(word) {
                 return Err(MachineError::Word(word.to_string()));
@@ -126,14 +195,23 @@ impl Words {
                 }
             }
         }
-        // The words that begin a line that moves are told apart whole.
-        for word in [&self.rapid, &self.feed] {
+        // The words that begin a line that moves, and the lines that
+        // choose a plane, are told apart whole.
+        let mut whole = vec![&self.rapid, &self.feed];
+        if let Some(arcs) = &self.arcs {
+            whole.extend([&arcs.clockwise, &arcs.counter]);
+            whole.extend(arcs.planes.iter().filter_map(|p| p.select.as_ref()));
+        }
+        for (i, word) in whole.iter().enumerate() {
             if word.is_empty() || word.contains(char::is_whitespace) {
-                return Err(MachineError::Word(word.clone()));
+                return Err(MachineError::Word(word.to_string()));
+            }
+            if let Some(same) = whole[..i].iter().find(|w| w == &word) {
+                return Err(MachineError::Words(same.to_string(), word.to_string()));
             }
         }
-        if self.rapid == self.feed {
-            return Err(MachineError::Words(self.rapid.clone(), self.feed.clone()));
+        if let Some(arcs) = &self.arcs {
+            arcs.check(slides)?;
         }
         let distinct = |i: usize| !self.offsets[..i].contains(&self.offsets[i]);
         if self.offsets.is_empty()
@@ -171,10 +249,41 @@ impl Words {
         }
     }
 
-    /// Whether a line begins with a word that moves the tool.
+    /// Whether a line begins with a word that moves the tool, or chooses
+    /// the plane arcs lie in.
     pub(crate) fn moves(&self, line: &str) -> bool {
         let first = line.split(' ').next().unwrap_or("");
-        first == self.rapid || first == self.feed
+        first == self.rapid
+            || first == self.feed
+            || self.round(first).is_some()
+            || self.selects(line).is_some()
+    }
+
+    /// Whether a word begins an arc, and if so whether a clockwise one.
+    pub(crate) fn round(&self, word: &str) -> Option<bool> {
+        let arcs = self.arcs.as_ref()?;
+        if word == arcs.clockwise {
+            Some(true)
+        } else if word == arcs.counter {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Which plane a line makes the one arcs lie in, if it is such a
+    /// line.
+    pub(crate) fn selects(&self, line: &str) -> Option<usize> {
+        let planes = &self.arcs.as_ref()?.planes;
+        planes
+            .iter()
+            .position(|p| p.select.as_deref() == Some(line))
+    }
+
+    /// A number as it reads once written: the nearest the table's
+    /// decimal places show.
+    pub(crate) fn written(&self, v: f64) -> f64 {
+        self.number(v).parse().unwrap_or(v)
     }
 
     /// A number as it is written: snapped, then cut to the table's
@@ -193,10 +302,40 @@ impl Words {
     }
 }
 
+impl Arcs {
+    /// Whether arcs can be written this way and read back, on a machine
+    /// whose slides have these words.
+    fn check(&self, slides: &[&str]) -> Result<(), MachineError> {
+        if !(self.within.is_finite() && self.within > 0.0) {
+            return Err(MachineError::ArcWithin);
+        }
+        if !(self.largest > 0.0 && self.largest <= 360.0) {
+            return Err(MachineError::ArcLargest);
+        }
+        for (i, plane) in self.planes.iter().enumerate() {
+            let [a, b] = &plane.slides;
+            let is_slide = |word: &String| slides.contains(&word.as_str());
+            let same = |other: &ArcPlane| {
+                let [c, d] = &other.slides;
+                (a == c && b == d) || (a == d && b == c)
+            };
+            if a == b || !is_slide(a) || !is_slide(b) || self.planes[..i].iter().any(same) {
+                return Err(MachineError::ArcPlane(a.clone(), b.clone()));
+            }
+        }
+        // With no line to choose it, a plane is the only one.
+        let unchosen = self.planes.iter().any(|p| p.select.is_none());
+        if self.planes.is_empty() || (unchosen && self.planes.len() > 1) {
+            return Err(MachineError::ArcPlanes);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::words;
+    use crate::tests::{arc_words, words};
 
     #[test]
     fn a_number_is_cut_to_the_tables_places_and_nothing_has_no_sign() {
@@ -236,7 +375,7 @@ mod tests {
         let with = |change: fn(&mut Words)| {
             let mut w = words();
             change(&mut w);
-            w.check(&["X", "Y", "Z"])
+            w.check(&["X", "Y", "Z"], &["X", "Y", "Z"])
         };
         assert_eq!(with(|_| {}), Ok(()));
         assert_eq!(with(|w| w.decimals = 10), Err(MachineError::Decimals));
@@ -268,6 +407,75 @@ mod tests {
         assert_eq!(
             with(|w| w.ready[3] = "M03".to_string()),
             Err(MachineError::Missing("speed"))
+        );
+    }
+
+    #[test]
+    fn words_for_arcs_that_could_not_be_read_back_are_refused() {
+        let with = |change: fn(&mut Arcs)| {
+            let mut w = arc_words();
+            if let Some(arcs) = &mut w.arcs {
+                change(arcs);
+            }
+            w.check(&["X", "Y", "Z", "A"], &["X", "Y", "Z"])
+        };
+        let words = |a: &str, b: &str| Err(MachineError::Words(a.to_string(), b.to_string()));
+        assert_eq!(with(|_| {}), Ok(()));
+        assert_eq!(with(|a| a.within = 0.0), Err(MachineError::ArcWithin));
+        assert_eq!(with(|a| a.within = f64::NAN), Err(MachineError::ArcWithin));
+        assert_eq!(with(|a| a.largest = 0.0), Err(MachineError::ArcLargest));
+        assert_eq!(with(|a| a.largest = 360.5), Err(MachineError::ArcLargest));
+        assert_eq!(with(|a| a.counter = "G02".to_string()), words("G02", "G02"));
+        assert_eq!(
+            with(|a| a.clockwise = "G01".to_string()),
+            words("G01", "G01")
+        );
+        assert_eq!(
+            with(|a| a.clockwise = String::new()),
+            Err(MachineError::Word(String::new()))
+        );
+        assert_eq!(
+            with(|a| a.planes[1].select = Some("G17".to_string())),
+            words("G17", "G17")
+        );
+        assert_eq!(
+            with(|a| a.planes[1].select = Some("G03".to_string())),
+            words("G03", "G03")
+        );
+        assert_eq!(
+            with(|a| a.planes[2].select = None),
+            Err(MachineError::ArcPlanes)
+        );
+        assert_eq!(with(|a| a.planes.clear()), Err(MachineError::ArcPlanes));
+        let plane = |a: &str, b: &str| Err(MachineError::ArcPlane(a.to_string(), b.to_string()));
+        assert_eq!(
+            with(|a| a.planes[0].slides[1] = "A".to_string()),
+            plane("X", "A")
+        );
+        assert_eq!(
+            with(|a| a.planes[0].slides[1] = "X".to_string()),
+            plane("X", "X")
+        );
+        assert_eq!(
+            with(|a| a.planes[1].slides = ["Y".to_string(), "X".to_string()]),
+            plane("Y", "X")
+        );
+        fn centre(a: &mut Arcs, words: [&str; 2]) {
+            a.planes[0].centre = Centre::FromStart(words.map(str::to_string));
+        }
+        assert_eq!(with(|a| centre(a, ["I", "I"])), words("I", "I"));
+        assert_eq!(with(|a| centre(a, ["I", "X"])), words("X", "X"));
+        assert_eq!(with(|a| centre(a, ["I", "FJ"])), words("F", "FJ"));
+        assert_eq!(
+            with(|a| centre(a, ["I", "J2"])),
+            Err(MachineError::Word("J2".to_string()))
+        );
+        // A line of the table may not be one that chooses a plane.
+        let mut w = arc_words();
+        w.start[2] = "G17".to_string();
+        assert_eq!(
+            w.check(&["X", "Y", "Z"], &["X", "Y", "Z"]),
+            Err(MachineError::LineMoves("G17".to_string()))
         );
     }
 }

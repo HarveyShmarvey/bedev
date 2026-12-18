@@ -47,7 +47,9 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **A machine is a data file.** A kinematic chain, axis limits, and a table
   of words. Emit turns poses into axis values by inverse kinematics, then
   reads its own output back through forward kinematics and compares. Nothing
-  upstream is ever corrected in emit.
+  upstream is ever corrected in emit. Where the machine's words have an arc,
+  the chords that lie on one are written as that arc, which is read back
+  and held against the poses it stands for.
 - **Stock is a distance field.** The display mesh is extracted from it and
   is never the source of truth.
 - **OpenCascade stays in the sidecar.** A Python process that exchanges
@@ -299,6 +301,8 @@ owner's to give.
 | Joint | One thing of a machine that moves: a slide along a line, or a turn about one. It carries the tool or the part. |
 | Work offset | The machine's word for where a setup's origin is. |
 | Program | The G-code written for a project's runs on one machine. |
+| Arc | A move round part of a circle, written in a program in place of the chords that lie on it, on a machine whose words have one. |
+| Helix | An arc during which the slide that is not of its plane moves evenly. |
 | Spindle swap | Putting a different tool in the spindle during a program. |
 | Tool replacement | Retiring a worn tool for a fresh one of the same kind. |
 | Tool substitution | Using a different tool definition for the same job. |
