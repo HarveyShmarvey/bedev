@@ -5,6 +5,8 @@ use bedev_stock::Stock;
 use bedev_surface::Region;
 use bedev_tool::Tool;
 
+use crate::entry::{Descent, Entry};
+use crate::open::opened;
 use crate::outline::{
     bounds, deepest, depth_inside, depth_within, from_nearest, grid, inset, offset_within,
 };
@@ -164,12 +166,98 @@ pub fn pocket_round(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
+    pocket_entered(
+        flat,
+        tool,
+        stock,
+        how,
+        direction,
+        chord,
+        Entry::Plunge,
+        setup,
+        id,
+    )
+}
+
+/// A path that clears a pocket as `pocket_round` does, with the way the
+/// tool comes down into material stated.
+///
+/// With `Entry::Plunge` in a floor walled all round, the path is
+/// `pocket_round`'s: the tool comes straight down onto every loop and
+/// lifts after it.
+///
+/// An edge of the floor's outline with no material beyond it is an open
+/// edge and not a wall. Which edges are open is read from the stock: an
+/// edge is open when nothing stands above the height the path cuts down
+/// to anywhere in the strip a tool's diameter wide beyond it, along all
+/// of its length. Only an outline that never turns inward, with no
+/// island in it, has open edges. The loops are then set in from an outline whose open edges
+/// stand a tool's diameter, and the stock to leave, beyond where the
+/// material begins, however far past it the edge is drawn: the loop
+/// along an open edge runs the tool a radius clear of the material, and
+/// the whole floor is cleared out to its open edges.
+///
+/// With any other entry, or with an open edge, the tool reaches each
+/// loop's start the first of these ways that can be done:
+///
+/// 1. It stays down and feeds straight across from the loop it has just
+///    cut, where that way keeps its radius and the stock to leave from
+///    the walls.
+/// 2. It comes straight down onto the start, where that is in air.
+/// 3. It comes straight down onto the start of an earlier loop of the
+///    level, which that loop cut clear, and feeds across from there.
+/// 4. It comes straight down in air beyond an open edge, on the loop
+///    along that edge, and feeds in square across the edge.
+/// 5. It comes down by the entry.
+///
+/// It lifts only before the last three, and after the level's last loop.
+///
+/// A descent is in air when no material stands in the way of any of the
+/// tool's end, from the height it travels at down to the height it cuts
+/// at. That is read from the stock as it is when the path starts, at
+/// points of the end no farther apart than the stock's cell and by the
+/// stock's exact distance down each. Material the tool's side only
+/// touches is not in its way.
+///
+/// By a ramp the tool comes straight down onto the loop's start as far
+/// as the level's top, which is in air, and then goes down along the
+/// loop at the plunge feed in whole laps, as many as keep every move no
+/// steeper than the angle. The loop is then cut at its height like any
+/// other, so no slope is left. A loop shorter round than the tool is
+/// wide is no way down: it is cut after the next loop that is one, and
+/// reached from that. A floor with no loop long enough is refused.
+///
+/// By a helix it comes straight down as far as the level's top onto a
+/// circle, goes down the circle at the plunge feed in whole laps no
+/// steeper than the angle, and feeds across to the loop's start. The
+/// circle is centred on the start where it fits there, and otherwise as
+/// near the start as it fits, on the line midway between the two moves
+/// that meet at the start, away from the walls. It is written as chords within
+/// `chord` of it, which a helix therefore needs. A circle that would
+/// bring the tool nearer the walls than its radius and the stock to
+/// leave wherever it is put on that line is refused.
+#[allow(clippy::too_many_arguments)]
+pub fn pocket_entered(
+    flat: &Region,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Cutting,
+    direction: Direction,
+    chord: Option<f64>,
+    entry: Entry,
+    setup: SetupId,
+    id: ToolId,
+) -> Result<Path, OpsError> {
     let (r, leave) = flat_radius(tool, how)?;
     // A tolerance too small to change the radius it is added to is none.
     if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
         return Err(OpsError::Chord);
     }
-    let outline = flat.outline();
+    entry.check(chord)?;
+    let opened = opened(flat, stock, r, leave);
+    let outline = opened
+        .as_ref()
+        .map_or(flat.outline(), |open| open.outline.as_slice());
     // How far inside the walls the loops along them run.
     let first = r + leave;
 
@@ -227,7 +315,7 @@ pub fn pocket_round(
     let mut cuts: Vec<(Vec<[f64; 2]>, Contact)> = Vec::new();
     for (by, at) in rings {
         for ring in at {
-            let mut ring = from_nearest(ring, outline[0]);
+            let mut ring = from_nearest(ring, flat.outline()[0]);
             // Counter-clockwise seen from the tool puts the material on
             // the right of a cutter turning clockwise: a climb cut inside
             // a wall.
@@ -242,16 +330,56 @@ pub fn pocket_round(
             cuts.push((ring, contact));
         }
     }
+    let descent = Descent {
+        on: flat,
+        stock,
+        entry,
+        walls: std::iter::once(outline)
+            .chain(flat.islands().iter().map(Vec::as_slice))
+            .collect(),
+        first,
+        r,
+        chord,
+        travel,
+        feed: how.feed,
+        plunge: how.plunge,
+        open: opened.as_ref(),
+    };
+    // The height each level cuts down from.
+    let mut top = leave + stands;
     for above in levels {
         let height = leave + above;
-        for (ring, contact) in &cuts {
-            path.go(ring[0], travel);
-            path.cut(ring[0], height, Contact::Face, how.plunge);
-            for &corner in ring[1..].iter().chain(&ring[..1]) {
-                path.cut(corner, height, *contact, how.feed);
+        // The starts of the loops cut at this height, and the loops that
+        // wait for a later one to be cut before the tool can reach them.
+        let mut before: Vec<[f64; 2]> = Vec::new();
+        let mut waiting: Vec<usize> = Vec::new();
+        for k in 0..cuts.len() {
+            // The loops to cut now, the next of them last.
+            let mut next = vec![k];
+            while let Some(i) = next.pop() {
+                let (ring, contact) = &cuts[i];
+                if !descent.arrive(&mut path, &before, ring, top, height)? {
+                    waiting.push(i);
+                    continue;
+                }
+                for &corner in ring[1..].iter().chain(&ring[..1]) {
+                    path.cut(corner, height, *contact, how.feed);
+                }
+                if descent.each_alone() {
+                    path.go(ring[0], travel);
+                } else {
+                    before.push(ring[0]);
+                    next.extend(waiting.drain(..).rev());
+                }
             }
-            path.go(ring[0], travel);
         }
+        if !waiting.is_empty() {
+            return Err(OpsError::NoRamp);
+        }
+        if let Some(&last) = before.last() {
+            path.go(last, travel);
+        }
+        top = height;
     }
     Ok(Path {
         setup,

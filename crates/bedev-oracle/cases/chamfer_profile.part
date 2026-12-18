@@ -23,4 +23,4 @@ surface Cavity Region(loop=Rim)
 
 run Pocket(setup=Top, tool=T5, floor=Cavity, stepover=4.0, stepdown=12,
            chord=0.001, direction=climb, feed=800, plunge=300, lift=5,
-           spindle=3000, coolant=on)
+           spindle=3000, coolant=on, entry=plunge)

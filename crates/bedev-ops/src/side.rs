@@ -6,7 +6,10 @@ use bedev_stock::Stock;
 use bedev_surface::{Extrude, ToolSide};
 use bedev_tool::Tool;
 
-use crate::outline::{bounds, deepest, depth_inside, distance_outside, from_nearest, grid, offset};
+use crate::entry::clear_between;
+use crate::outline::{
+    bounds, deepest, depth_inside, distance_outside, from_nearest, grid, off_edge, offset,
+};
 use crate::{flat_end, levels, moves, positive, stands, Direction, OpsError, Pass, Steps, EPS};
 
 /// A path that cuts a loop's walls with the tool's flank.
@@ -56,6 +59,68 @@ pub fn side(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
+    side_led(walls, tool, stock, how, chord, None, direction, setup, id)
+}
+
+/// Where a pass's lead stands: `lead` from the pass's start, square to
+/// the pass and away from the walls. `left` says whether away from the
+/// walls is to the left of the way the pass is cut.
+///
+/// Where the pass starts at a corner of its own, square to it is midway
+/// between square to the move that arrives and square to the move that
+/// leaves.
+fn lead_from(pass: &[[f64; 2]], lead: f64, left: bool) -> [f64; 2] {
+    let n = pass.len();
+    // The unit direction square to the move between two points, away
+    // from the walls.
+    let square = |a: [f64; 2], b: [f64; 2]| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        let way = if left { 1.0 } else { -1.0 };
+        [-dy / len * way, dx / len * way]
+    };
+    let (arrives, leaves) = (square(pass[n - 1], pass[0]), square(pass[0], pass[1]));
+    let mid = [arrives[0] + leaves[0], arrives[1] + leaves[1]];
+    let len = (mid[0] * mid[0] + mid[1] * mid[1]).sqrt();
+    let away = if len > EPS {
+        [mid[0] / len, mid[1] / len]
+    } else {
+        leaves
+    };
+    [pass[0][0] + away[0] * lead, pass[0][1] + away[1] * lead]
+}
+
+/// A path that cuts a loop's walls with the tool's flank as `side` does,
+/// led in and out.
+///
+/// With no `lead` the path is `side`'s. With one, in millimetres, the
+/// tool does not come down onto the pass's start. At each level it comes
+/// straight down that far from the start, square to the pass and on the
+/// side away from the walls, feeds straight in to the start, cuts the
+/// pass, feeds straight back out to where it came down, and lifts from
+/// there. Where the pass starts at a corner of its own, the lead lies
+/// midway between square to the move that arrives and square to the move
+/// that leaves.
+///
+/// The way in must keep the tool's centre its radius and the stock to
+/// leave from the walls. A lead that does not, as inside walls nearer
+/// each other than the lead is long, is refused.
+///
+/// What stands where the tool comes down and along the way in is cut in
+/// the same levels as the pass, and is counted with what stands along
+/// the pass.
+#[allow(clippy::too_many_arguments)]
+pub fn side_led(
+    walls: &Extrude,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Pass,
+    chord: Option<f64>,
+    lead: Option<f64>,
+    direction: Direction,
+    setup: SetupId,
+    id: ToolId,
+) -> Result<Path, OpsError> {
     let r = flat_end(tool)?;
     let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
     // How far from the walls the tool's centre goes.
@@ -63,6 +128,9 @@ pub fn side(
     // A tolerance too small to change the radius it is added to is none.
     if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
         return Err(OpsError::Chord);
+    }
+    if lead.is_some_and(|lead| !positive(lead)) {
+        return Err(OpsError::Lead);
     }
     let outline = walls.outline();
     let (lo, hi) = bounds(outline);
@@ -87,27 +155,6 @@ pub fn side(
     }
     let reach = leave + 2.0 * r + if sharp { 0.0 } else { chord.unwrap_or(0.0) };
 
-    // Everywhere the tool's end goes: the band from its near side, on
-    // the walls or the stock to leave off them, to its far side.
-    let swept: Box<dyn Iterator<Item = [f64; 2]>> = match walls.tool_side() {
-        ToolSide::Inside => Box::new(
-            grid(lo, hi, stock.cell())
-                .filter(move |&uv| (leave..=reach).contains(&depth_inside(outline, uv))),
-        ),
-        ToolSide::Outside => Box::new(
-            grid(
-                [lo[0] - reach, lo[1] - reach],
-                [hi[0] + reach, hi[1] + reach],
-                stock.cell(),
-            )
-            .filter(move |&uv| (leave..=reach).contains(&distance_outside(outline, uv))),
-        ),
-    };
-    let low = walls.low();
-    let stands = stands(walls, low, stock, swept)?;
-    let levels = levels(stands, how.stepdown, tool)?;
-    let travel = low + stands + how.lift;
-
     // A cutter turning clockwise climbs with the material on its right:
     // counter-clockwise inside walls, clockwise outside them.
     let counter_clockwise =
@@ -116,18 +163,69 @@ pub fn side(
         pass[1..].reverse();
     }
 
+    // Where the tool comes down, when it is led in. A climb cut keeps
+    // the walls on the tool's right, so away from them is to its left.
+    let led = match lead {
+        None => None,
+        Some(lead) => {
+            let from = lead_from(&pass, lead, direction == Direction::Climb);
+            if !clear_between(&[outline], from, pass[0], off) {
+                return Err(OpsError::NoLead);
+            }
+            Some(from)
+        }
+    };
+    // How far from the walls the tool's end reaches on the way in.
+    let led_reach = lead.map_or(0.0, |lead| off + lead + r);
+    let start = pass[0];
+    let on_the_way_in = move |uv: [f64; 2]| led.is_some_and(|from| off_edge(uv, from, start) <= r);
+
+    // Everywhere the tool's end goes: the band from its near side, on
+    // the walls or the stock to leave off them, to its far side, and
+    // within a radius of the way in.
+    let swept: Box<dyn Iterator<Item = [f64; 2]>> = match walls.tool_side() {
+        ToolSide::Inside => Box::new(grid(lo, hi, stock.cell()).filter(move |&uv| {
+            (leave..=reach).contains(&depth_inside(outline, uv)) || on_the_way_in(uv)
+        })),
+        ToolSide::Outside => {
+            let out = reach.max(led_reach);
+            Box::new(
+                grid(
+                    [lo[0] - out, lo[1] - out],
+                    [hi[0] + out, hi[1] + out],
+                    stock.cell(),
+                )
+                .filter(move |&uv| {
+                    (leave..=reach).contains(&distance_outside(outline, uv)) || on_the_way_in(uv)
+                }),
+            )
+        }
+    };
+    let low = walls.low();
+    let stands = stands(walls, low, stock, swept)?;
+    let levels = levels(stands, how.stepdown, tool)?;
+    let travel = low + stands + how.lift;
+
     let mut path = Steps {
         on: walls,
         steps: Vec::new(),
     };
     for above in levels {
         let height = low + above;
-        path.go(pass[0], travel);
-        path.cut(pass[0], height, Contact::Face, how.plunge);
+        // Where the tool comes down and lifts.
+        let down = led.unwrap_or(pass[0]);
+        path.go(down, travel);
+        path.cut(down, height, Contact::Face, how.plunge);
+        if led.is_some() {
+            path.cut(pass[0], height, Contact::Flank, how.feed);
+        }
         for &corner in pass[1..].iter().chain(&pass[..1]) {
             path.cut(corner, height, Contact::Flank, how.feed);
         }
-        path.go(pass[0], travel);
+        if led.is_some() {
+            path.cut(down, height, Contact::Flank, how.feed);
+        }
+        path.go(down, travel);
     }
     Ok(Path {
         setup,
@@ -1026,6 +1124,164 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn led(walls: &Extrude, stock: &Stock, how: &Pass, lead: f64) -> Result<Path, OpsError> {
+        let (setup, id) = ids();
+        side_led(
+            walls,
+            &endmill(6.0),
+            stock,
+            how,
+            Some(CHORD),
+            Some(lead),
+            Direction::Climb,
+            setup,
+            id,
+        )
+    }
+
+    #[test]
+    fn a_led_pass_comes_down_a_lead_off_its_start_feeds_in_and_leaves_the_way_it_came() {
+        for (walls, stock) in talls() {
+            let lead = 2.0;
+            let plain = plan(&walls, &endmill(6.0), &stock, &PASS).expect("path");
+            let path = led(&walls, &stock, &PASS, lead).expect("path");
+            let n = path.steps.len();
+            // The pass itself is the one with no lead.
+            assert_eq!(n, plain.steps.len() + 2);
+            assert_eq!(path.steps[2].pose, plain.steps[1].pose);
+            assert_eq!(path.steps[3..n - 2], plain.steps[2..plain.steps.len() - 1]);
+            let at: Vec<([f64; 2], f64)> = path
+                .steps
+                .iter()
+                .map(|s| walls.locate(s.pose.tip))
+                .collect();
+            let (down, start) = (at[1].0, at[2].0);
+            // Down and up are over one place, the lead from the start,
+            // and farther from the walls than the pass by all of it at
+            // a start between corners, and by less at a corner.
+            for i in [0, 1, n - 2, n - 1] {
+                assert!((at[i].0[0] - down[0]).abs() < 1e-9 && (at[i].0[1] - down[1]).abs() < 1e-9);
+            }
+            let long = (down[0] - start[0]).phypot(down[1] - start[1]);
+            assert!((long - lead).abs() < 1e-9, "{long}");
+            let farther = off_the_walls(&walls, down) - off_the_walls(&walls, start);
+            match walls.tool_side() {
+                // Midway between square to the two walls that meet at
+                // the corner the pass starts in.
+                ToolSide::Inside => {
+                    assert!((farther - lead * 0.5_f64.sqrt()).abs() < 1e-9, "{farther}");
+                    assert!((down[0] - start[0] - (down[1] - start[1])).abs() < 1e-9);
+                }
+                ToolSide::Outside => assert!((farther - lead).abs() < 1e-9, "{farther}"),
+            }
+            assert_eq!(path.steps[0].motion, Motion::Reposition);
+            assert_eq!(path.steps[n - 1].motion, Motion::Reposition);
+            assert_eq!(
+                path.steps[1].motion,
+                Motion::Cut {
+                    contact: Contact::Face,
+                    feed: PASS.plunge
+                }
+            );
+            for i in [2, n - 2] {
+                assert_eq!(
+                    path.steps[i].motion,
+                    Motion::Cut {
+                        contact: Contact::Flank,
+                        feed: PASS.feed
+                    }
+                );
+            }
+            // The tool's centre is never nearer the walls than on the
+            // pass, and nothing the part keeps is cut.
+            for (uv, _) in &at {
+                assert!(off_the_walls(&walls, *uv) >= 3.0 - 1e-9);
+            }
+            let blank = stock.blank().clone();
+            let part = |p: P3| blank.distance(p).max(-walls.distance_tool_side(p));
+            assert_eq!(findings(&part, &endmill(6.0), &stock, &path), vec![]);
+            // Every level is led in and out.
+            let how = Pass {
+                stepdown: 3.0,
+                ..PASS
+            };
+            let deep = led(&walls, &stock, &how, lead).expect("path");
+            assert_eq!(deep.steps.len(), 3 * n);
+            let levels = by_level(&deep, |p| walls.locate(p).1);
+            assert_eq!(levels.len(), 3);
+            for (at, level) in &levels {
+                assert!(raised(level, &path, at - 2.0, |p| walls.locate(p)));
+            }
+            assert_eq!(findings(&part, &endmill(6.0), &stock, &deep), vec![]);
+        }
+    }
+
+    #[test]
+    fn a_lead_that_is_no_length_or_cannot_be_come_in_from_without_cutting_the_walls_is_refused() {
+        for (walls, stock) in talls() {
+            for lead in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+                assert_eq!(
+                    led(&walls, &stock, &PASS, lead).err(),
+                    Some(OpsError::Lead),
+                    "{lead}"
+                );
+            }
+            // Inside walls 16 apart the pass starts in a corner, and a
+            // lead from it has 10 to the far wall along its own way,
+            // across the corner: 14.1 less nothing. Outside there is
+            // always room.
+            let longest = 10.0 * 2.0_f64.sqrt();
+            match walls.tool_side() {
+                ToolSide::Inside => {
+                    assert!(led(&walls, &stock, &PASS, longest - 0.01).is_ok());
+                    assert_eq!(
+                        led(&walls, &stock, &PASS, longest + 0.01).err(),
+                        Some(OpsError::NoLead)
+                    );
+                }
+                ToolSide::Outside => assert!(led(&walls, &stock, &PASS, 40.0).is_ok()),
+            }
+        }
+    }
+
+    #[test]
+    fn what_stands_where_a_lead_comes_down_is_counted_with_what_stands_along_the_pass() {
+        // A boss 4 high whose top is 5 below the top of a wide blank
+        // that has been cut down to it only beside the boss.
+        let (walls, floor) = leaning_walls(ToolSide::Outside);
+        let blank = round_blank(&floor, 40.0, 8.0, 9.0);
+        let (origin, u, v) = leaning();
+        let moat: Vec<[f64; 2]> = outline().iter().map(|p| [p[0] * 1.6, p[1] * 2.5]).collect();
+        let top = Region::new(walls.at([0.0, 0.0], 6.0), u, v, moat).expect("top");
+        assert_eq!(origin, walls.at([0.0, 0.0], 0.0));
+        let tool = endmill(6.0);
+        let (setup, id) = ids();
+        let how = Cutting {
+            stepover: HOW.stepover,
+            feed: PASS.feed,
+            plunge: PASS.plunge,
+            lift: PASS.lift,
+            stepdown: PASS.stepdown,
+            leave: None,
+        };
+        let path = pocket(&top, &tool, &blank, &how, Direction::Climb, setup, id).expect("top");
+        let stock = blank.cut(&Silhouette::of(&tool), &path).expect("cut");
+        // The pass stays where the blank was cut down, and 4 stands
+        // along it. A lead of 12 comes down where 9 does.
+        let height = |path: &Path| walls.locate(path.steps[0].pose.tip).1;
+        let near = led(&walls, &stock, &PASS, 2.0).expect("path");
+        assert!((height(&near) - 11.0).abs() < 1e-6, "{}", height(&near));
+        let far = led(&walls, &stock, &PASS, 12.0).expect("path");
+        assert!((height(&far) - 16.0).abs() < 1e-6, "{}", height(&far));
+        // So it travels over all that stands, and never through it.
+        let whole = stock.blank().clone();
+        let part = |p: P3| whole.distance(p).max(-walls.distance_tool_side(p));
+        let found = findings(&part, &tool, &stock, &far);
+        assert!(found
+            .iter()
+            .all(|f| !matches!(f, bedev_verify::Finding::RepositionInMaterial { .. })));
     }
 
     #[test]

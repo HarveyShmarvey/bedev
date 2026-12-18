@@ -1,0 +1,26 @@
+# pocket_levels_helix: pocket_levels with the tool brought down each of
+# its three levels by a helix 8 across at 3 degrees, about the start of
+# the level's first loop. After the first loop the tool stays down and
+# feeds across to the next. It is compared with pocket_levels's old
+# program, which ramps.
+units mm
+machine "mill.machine"
+
+stock Box(w=80, l=60, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deep(origin=0 0 -12, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    15 10
+    65 10
+    65 50
+    15 50
+)
+surface Floor Region(loop=Rim)
+
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
+           direction=climb, feed=800, plunge=300, lift=5, spindle=3000,
+           coolant=on, entry=helix, ramp=3,
+           helix=8, chord=0.01)

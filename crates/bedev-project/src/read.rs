@@ -1,7 +1,7 @@
 //! Reading a project's statements into a [`Project`].
 
 use bedev_math::{P3, V3};
-use bedev_ops::{Direction, Pass};
+use bedev_ops::{Direction, Entry, Pass};
 use bedev_path::ToolId;
 use bedev_stock::Blank;
 use bedev_surface::{Extrude, IslandError, Region, RegionError, ToolSide};
@@ -425,6 +425,32 @@ impl Reading {
             (_, "conventional") => Ok(Direction::Conventional),
             (at, _) => fail(at, Fault::Value("direction")),
         };
+        // How the tool comes down into material, with the fields that
+        // way of coming down has and no others.
+        let entry = |body: &mut Body| {
+            let (at, word) = match body.need(line, "entry")? {
+                (at, "plunge") => (at, "plunge"),
+                (at, "ramp") => (at, "ramp"),
+                (at, "helix") => (at, "helix"),
+                (at, _) => return fail(at, Fault::Value("entry")),
+            };
+            let mut stated = |field: &'static str, has: bool| {
+                if has {
+                    return body.need_number(at, field).map(Some);
+                }
+                match body.take(field) {
+                    Some((at, _)) => fail(at, Fault::NotWith { field, entry: word }),
+                    None => Ok(None),
+                }
+            };
+            let angle = stated("ramp", word != "plunge")?;
+            let diameter = stated("helix", word == "helix")?;
+            Ok(match (angle, diameter) {
+                (Some(angle), Some(diameter)) => Entry::Helix { angle, diameter },
+                (Some(angle), None) => Entry::Ramp { angle },
+                _ => Entry::Plunge,
+            })
+        };
         let cut = match kind {
             "Face" => Cut::Face {
                 on: surface,
@@ -435,11 +461,13 @@ impl Reading {
                 stepover: body.need_number(line, "stepover")?,
                 direction: direction(&mut body)?,
                 chord: body.number("chord")?,
+                entry: entry(&mut body)?,
             },
             _ => Cut::Side {
                 walls: surface,
                 direction: direction(&mut body)?,
                 chord: body.number("chord")?,
+                lead: body.number("lead")?,
             },
         };
         let how = Pass {
@@ -462,11 +490,13 @@ impl Reading {
         }
         // A tool goes round a corner that points at it on an arc written
         // as chords: every corner for a tool outside walls, and for a
-        // tool inside an outline the corners where it turns inward.
+        // tool inside an outline the corners where it turns inward. A
+        // helix is written as chords too.
         let stated = match (&cut, &cuts.kind) {
-            (Cut::Pocket { chord, .. }, SurfaceKind::Region(floor)) => {
-                Some((chord, !floor.is_convex()))
-            }
+            (Cut::Pocket { chord, entry, .. }, SurfaceKind::Region(floor)) => Some((
+                chord,
+                !floor.is_convex() || matches!(entry, Entry::Helix { .. }),
+            )),
             (Cut::Side { chord, .. }, SurfaceKind::Extrude(walls)) => Some((
                 chord,
                 walls.tool_side() == ToolSide::Outside || !walls.is_convex(),

@@ -29,7 +29,7 @@ use bedev_machine::{emit_lines, EmitError, Machine, MachineError};
 
 pub use bedev_machine::Lines;
 use bedev_math::{P3, V3};
-use bedev_ops::{face, pocket_round, side, Cutting, Direction, OpsError, Pass};
+use bedev_ops::{face, pocket_entered, side_led, Cutting, Direction, Entry, OpsError, Pass};
 use bedev_path::{Path, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{Extrude, ExtrudeError, Region, RegionError};
@@ -181,7 +181,8 @@ pub enum Cut {
         /// millimetres.
         stepover: f64,
     },
-    /// A region cut down to, its edges walls.
+    /// A region cut down to, its edges walls, but for those with no
+    /// material beyond them.
     Pocket {
         /// Which of the project's surfaces.
         floor: usize,
@@ -189,10 +190,12 @@ pub enum Cut {
         /// millimetres.
         stepover: f64,
         direction: Direction,
-        /// How far the chords a corner's arc is written as may lie from
-        /// it, in millimetres. Stated when the floor's outline turns
-        /// inward, and only then.
+        /// How far the chords an arc is written as may lie from it, in
+        /// millimetres. Stated when the floor's outline turns inward or
+        /// the tool comes down a helix, and only then.
         chord: Option<f64>,
+        /// How the tool comes down into material.
+        entry: Entry,
     },
     /// Walls cut with the tool's flank, in a pass round them at each
     /// level.
@@ -205,6 +208,10 @@ pub enum Cut {
         /// when it is outside the walls, or inside walls whose outline
         /// turns inward. Only then.
         chord: Option<f64>,
+        /// How far from the pass's start the tool comes down and feeds
+        /// in from, and feeds out to after the pass, in millimetres.
+        /// With none it comes straight down onto the start.
+        lead: Option<f64>,
     },
 }
 
@@ -457,9 +464,16 @@ pub enum Fault {
     Extrude(ExtrudeError),
     /// A run is pointed at a surface of a kind it does not cut.
     WrongKind(WrongKind),
-    /// A run states a chord tolerance and its tool goes round no corner:
-    /// it is inside an outline that never turns inward.
+    /// A run states a chord tolerance and its path holds no arc: its
+    /// tool is inside an outline that never turns inward and comes down
+    /// no helix.
     NoCorner,
+    /// A run states a field that belongs to another way of coming down
+    /// than the one it states. Holds the field and the run's entry.
+    NotWith {
+        field: &'static str,
+        entry: &'static str,
+    },
     /// The stock's numbers do not describe a blank.
     Stock(StockError),
     /// A machine's file reads, and what it says is not a machine a
@@ -537,7 +551,11 @@ impl fmt::Display for ProjectError {
             Fault::WrongKind(e) => write!(f, "{e}"),
             Fault::NoCorner => write!(
                 f,
-                "`chord` is given, and a tool inside an outline that never turns inward goes round no corner"
+                "`chord` is given, and nothing in the path is an arc: the tool is inside an outline that never turns inward, and comes down no helix"
+            ),
+            Fault::NotWith { field, entry } => write!(
+                f,
+                "`{field}` is given, and a tool that comes down by `{entry}` has none"
             ),
             Fault::Stock(e) => write!(f, "{e}"),
             Fault::Machine(e) => write!(f, "{e}"),
@@ -675,25 +693,31 @@ impl Project {
                     stepover,
                     direction,
                     chord,
+                    entry,
                     ..
-                } => pocket_round(
+                } => pocket_entered(
                     self.region(&run.cut).map_err(wrong)?,
                     &named.tool,
                     &stock,
                     &several(stepover),
                     direction,
                     chord,
+                    entry,
                     setup,
                     named.id,
                 ),
                 Cut::Side {
-                    direction, chord, ..
-                } => side(
+                    direction,
+                    chord,
+                    lead,
+                    ..
+                } => side_led(
                     self.walls(&run.cut).map_err(wrong)?,
                     &named.tool,
                     &stock,
                     &run.how,
                     chord,
+                    lead,
                     direction,
                     setup,
                     named.id,

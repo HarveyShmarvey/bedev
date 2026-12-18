@@ -26,13 +26,15 @@ enum Outcome {
     },
 }
 
-fn outcome(project: &Project) -> Outcome {
+/// What became of a project, with the new pipeline's case of this name
+/// set beside its old program.
+fn outcome(project: &Project, case: &str) -> Outcome {
     match project.old() {
         Ok(None) => Outcome::NoProgram,
         Err(e) => Outcome::Unreadable(e.to_string()),
         Ok(Some(program)) => Outcome::Read {
             program,
-            new: cases::case(&project.name).map(|planned| {
+            new: cases::case(case).map(|planned| {
                 planned
                     .map(|case| case.paths().flat_map(legs).collect())
                     .map_err(|e| e.to_string())
@@ -94,7 +96,7 @@ fn all(found: &[Project]) -> bool {
     );
     let (mut read, mut none, mut bad, mut compared, mut agreed) = (0, 0, 0, 0, 0);
     for project in found {
-        match outcome(project) {
+        match outcome(project, &project.name) {
             Outcome::NoProgram => {
                 none += 1;
                 println!(
@@ -138,6 +140,11 @@ fn all(found: &[Project]) -> bool {
         "Cases of the new pipeline's own, with no old program: {}.",
         cases::OWN.join(", ")
     );
+    let other: Vec<&str> = cases::OTHER_WAYS.iter().map(|(case, _)| *case).collect();
+    println!(
+        "Cases that cut a project another way, each compared with that project's old program when named: {}.",
+        other.join(", ")
+    );
     bad == 0
 }
 
@@ -173,9 +180,18 @@ fn checks(name: &str) {
     }
 }
 
-fn one(project: &Project) -> bool {
-    println!("{} (oracle/{}.cam)", project.name, project.name);
-    let (program, new) = match outcome(project) {
+/// Reports on a project, with the new pipeline's case of this name set
+/// beside its old program.
+fn one(project: &Project, case: &str) -> bool {
+    if case == project.name {
+        println!("{} (oracle/{}.cam)", project.name, project.name);
+    } else {
+        println!(
+            "{case} (compared with the old program of oracle/{}.cam)",
+            project.name
+        );
+    }
+    let (program, new) = match outcome(project, case) {
         Outcome::NoProgram => {
             println!("  the previous engine wrote no program for it");
             return true;
@@ -246,7 +262,7 @@ fn one(project: &Project) -> bool {
                     "they differ: a question to look into, not a fault"
                 }
             );
-            checks(&project.name);
+            checks(case);
         }
     }
     true
@@ -323,8 +339,9 @@ fn main() -> ExitCode {
         [] => all(&found),
         [name] if !name.starts_with('-') => {
             let name = name.strip_suffix(".cam").unwrap_or(name);
-            match found.iter().find(|p| p.name == name) {
-                Some(project) => one(project),
+            let of = cases::against(name).unwrap_or(name);
+            match found.iter().find(|p| p.name == of) {
+                Some(project) => one(project, name),
                 None if cases::OWN.contains(&name) => {
                     own(name);
                     true

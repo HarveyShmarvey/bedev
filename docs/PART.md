@@ -29,15 +29,16 @@ curve Rim Loop(frame=Deep
 surface Floor Region(loop=Rim)
 
 run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=2.5,
-           leave=0.3, direction=climb, feed=800, plunge=300, lift=5,
-           spindle=3000, coolant=on)
+           leave=0.3, direction=climb, entry=ramp, ramp=3, feed=800,
+           plunge=300, lift=5, spindle=3000, coolant=on)
 run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
-           direction=climb, feed=600, plunge=300, lift=5, spindle=3000,
-           coolant=on)
+           direction=climb, entry=plunge, feed=600, plunge=300, lift=5,
+           spindle=3000, coolant=on)
 ```
 
-The first run clears the pocket in two levels and leaves 0.3 on its floor
-and its walls. The second takes that, in one level.
+The first run clears the pocket in two levels, coming down each by a ramp
+of 3 degrees, and leaves 0.3 on its floor and its walls. The second takes
+that, in one level.
 
 ## How it is written
 
@@ -65,8 +66,8 @@ and its walls. The second takes that, in one level.
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
 | `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
-| `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls. It may have `leave=` as well, and where the floor's outline turns inward or the floor has an island it has `chord=`. |
-| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` as well, and where the tool goes round a corner it has `chord=`. |
+| `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward, the floor has an island or the tool comes down a helix it has `chord=`. |
+| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner it has `chord=`. |
 
 `lift` is how far above the stock's top the tool travels between cuts,
 along its own axis. `direction` is `climb` or `conventional`. `coolant` is
@@ -103,8 +104,10 @@ turns inward, its corner there points at a tool inside it. So `chord`
 must be given on a `Side` run when the walls' `side` is `outside` or
 their loop turns inward, and on a `Pocket` run when its floor's loop turns
 inward or its floor has an island, whose every corner points at the tool.
-A tool inside a loop that never turns inward, with no island in it, goes
-round no corner, and `chord` is refused there.
+A helix is an arc too, so `chord` must be given on a `Pocket` run whose
+`entry` is `helix`. A tool inside a loop that never turns inward, with no
+island in it, goes round no corner, and `chord` is refused there unless
+it comes down a helix.
 
 Whatever its `stepover`, a `Pocket` leaves nothing standing that its tool
 can reach inside a loop that never turns inward. Nor does it inside one
@@ -112,6 +115,43 @@ that does, or round an island: there its loops lie no farther apart than
 the tool's radius. Where two loops a
 stepover apart would leave material between their corners, the inner one
 runs a radius from the outer instead.
+
+## Coming down into a pocket
+
+`entry` says how a `Pocket` run's tool comes down into material, at each
+level from that level's top:
+
+| `entry=` | The tool | With it |
+|---|---|---|
+| `plunge` | comes straight down, at the plunge feed. | |
+| `ramp` | goes down along the loop it is about to cut, in whole laps, and then cuts the loop. | `ramp=`, the steepest it may go, in degrees from the floor's plane. |
+| `helix` | goes down a circle beside the loop's start, in whole laps, and feeds across to the start. | `ramp=` as for a ramp; `helix=`, the diameter of the circle the tool's centre goes round, in millimetres; `chord=`. |
+
+`ramp=` and `helix=` are refused on an entry that has no use for them. A
+ramp or a helix goes down at the plunge feed, and no move of it is steeper
+than `ramp`. Where the tool can come straight down in air, it does, by any
+entry: the stock is what says, and air is nothing in the way of the whole
+end of the tool. With a ramp or a helix the tool stays down between the
+loops of a level wherever the straight way from one to the next keeps
+clear of the walls and of every island. A helix that would
+cut a wall, and a floor with no loop long enough to ramp along, are
+refused.
+
+## Open edges
+
+An edge of a `Pocket` run's floor is a wall unless nothing stands beyond
+it: no stock above the height the run cuts to, anywhere along the edge,
+within the tool's diameter beyond it. Such an edge is open. Nothing in the
+text says so; the stock does, as it is when the run starts. An edge with
+material beyond any part of it is a wall along all of it, and every edge
+of a floor whose loop turns inward, or that has an island, is a wall.
+
+The tool's centre stays a radius inside a wall. At an open edge it goes a
+radius beyond where the material ends, so the floor is cleared out to that
+edge, and it comes down in the air there and feeds in, by any entry. An
+open edge may be drawn any distance past the stock: the path is the same.
+The finished part is the same too, since what an open edge is drawn
+through is air.
 
 ## Islands
 
@@ -131,8 +171,8 @@ curve Post Loop(frame=Deep
 surface Floor Region(loop=Rim, less=Post)
 
 run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
-           chord=0.001, direction=climb, feed=800, plunge=300, lift=5,
-           spindle=3000, coolant=on)
+           chord=0.001, direction=climb, entry=plunge, feed=800,
+           plunge=300, lift=5, spindle=3000, coolant=on)
 ```
 
 A floor round a post. `less` names one or more curves, with spaces
@@ -172,6 +212,14 @@ run Side(setup=Top, tool=T5, walls=Outline, stepdown=1, direction=climb,
 
 The walls of a boss 2 high whose top is the block's, and a pass round the
 outside of them at each of two levels.
+
+`lead` is a length in millimetres. With it the tool comes down that far
+from where the pass starts, on its own side of the walls, feeds in to the
+start, and after the pass feeds back out the same way before it lifts, at
+every level. The lead leaves the pass square to it, or at a corner midway
+between square to the two moves that meet there. A lead the tool cannot
+come in from without cutting the walls is refused. With no `lead` the tool
+comes down onto the pass's start.
 
 ## Starting from a model
 

@@ -25,27 +25,31 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                 stepover: sa,
                 direction: da,
                 chord: ca,
+                entry: ea,
                 ..
             },
             Cut::Pocket {
                 stepover: sb,
                 direction: db,
                 chord: cb,
+                entry: eb,
                 ..
             },
-        ) => sa == sb && da == db && ca == cb,
+        ) => sa == sb && da == db && ca == cb && ea == eb,
         (
             Cut::Side {
                 direction: da,
                 chord: ca,
+                lead: la,
                 ..
             },
             Cut::Side {
                 direction: db,
                 chord: cb,
+                lead: lb,
                 ..
             },
-        ) => da == db && ca == cb,
+        ) => da == db && ca == cb && la == lb,
         _ => false,
     }
 }
@@ -111,7 +115,7 @@ surface Wall Extrude(loop=Edge, low=0, high=3, side=inside)
 run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=2,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb,
-           stepdown=3, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+           entry=plunge, stepdown=3, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 run Side(setup=Top, tool=T1, walls=Wall, stepdown=3, direction=climb,
          feed=700, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
