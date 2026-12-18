@@ -141,6 +141,9 @@ pub struct Part {
     pub segment: usize,
     /// Which of the part's shapes is what marks a place.
     pub marker: usize,
+    /// True when none of the project's runs is planned, because its text
+    /// could not be: the part is the blank and the drawing, and no more.
+    pub bare: bool,
 }
 
 fn at(p: P3) -> [f32; 3] {
@@ -375,7 +378,49 @@ impl Part {
             drawing,
             centre,
             reach,
+            bare: false,
         }
+    }
+
+    /// The view of a project whose text reads and whose runs could not be
+    /// planned: the blank, when it could be made, and the drawing. No run
+    /// has a stage or a program, and with no blank there is nothing to
+    /// draw.
+    pub fn bare(name: String, text: &str, project: &Project, blank: Option<&Stock>) -> Part {
+        let mut part = match blank {
+            Some(blank) => Self::update(name, text, project, blank, &[], None),
+            None => Part {
+                name,
+                text: Numbered::of(text.to_string()),
+                program: Err(NoProgram::Unplanned),
+                shapes: Arc::new(Shapes(vec![
+                    Arc::new(revolved::segment()),
+                    Arc::new(revolved::marker()),
+                ])),
+                stages: Vec::new(),
+                outline: Vec::new(),
+                drawing: Drawing::default(),
+                centre: [0.0; 3],
+                reach: 1.0,
+                hold: 1.0,
+                tools: Vec::new(),
+                segment: 0,
+                marker: 1,
+                bare: true,
+            },
+        };
+        part.outline = outline::unplanned(project);
+        // The stock still shows the blank, where there is one.
+        if blank.is_some() {
+            for entry in &mut part.outline {
+                if entry.placed.line == bedev_project::Line::Stock {
+                    entry.stage = Some(0);
+                }
+            }
+        }
+        part.program = Err(NoProgram::Unplanned);
+        part.bare = true;
+        part
     }
 }
 

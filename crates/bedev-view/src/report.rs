@@ -107,17 +107,19 @@ fn quiet<'a>(said: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a,
 
 /// The report pane: what is left standing after the last run, each place
 /// pressed to mark it in the 3D view, and under that what an import
-/// could not say of the model the project was made from.
+/// could not say of the model the project was made from. `measuring` is
+/// true while what is not known yet is still to come.
 pub fn view<'a>(
     checked: Option<&'a Checked>,
     unsaid: &'a [String],
     marked: Option<P3>,
+    measuring: bool,
     palette: Palette,
 ) -> Element<'a, Message> {
     let mut rows = column![heading("left standing", palette)].spacing(6);
     let failed = checked.and_then(|checked| checked.failed.as_ref());
     match checked.and_then(|checked| checked.leftover.as_ref()) {
-        None if failed.is_some() => {}
+        None if failed.is_some() || !measuring => {}
         None => rows = rows.push(quiet(MEASURING, palette)),
         Some(left) if left.cells == 0 => rows = rows.push(quiet(NOTHING_LEFT, palette)),
         Some(left) => {

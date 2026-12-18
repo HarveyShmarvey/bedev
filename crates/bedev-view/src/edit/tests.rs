@@ -74,6 +74,7 @@ fn part_of(text: &str) -> Arc<Part> {
         tools: Vec::new(),
         segment: 0,
         marker: 0,
+        bare: false,
         drawing: crate::drawing::Drawing::default(),
     })
 }
@@ -892,4 +893,116 @@ fn something_is_typed_in_when_a_widget_has_the_keyboard() {
     // Whichever has it, and whether it goes by a name or not.
     assert!(asked(&mut [Entry(false), Entry(true)]));
     assert!(asked(&mut [Entry(true), Entry(false)]));
+}
+
+/// The fault of a line that does not read.
+fn unread_fault(line: usize) -> Arc<LoadError> {
+    Arc::new(LoadError::Project(ProjectError {
+        line,
+        fault: Fault::Missing("lift"),
+    }))
+}
+
+#[test]
+fn what_is_not_what_the_file_holds_says_so() {
+    use crate::panes::Kind;
+    use crate::watch::Faulted;
+    const ALL: [Kind; 7] = [
+        Kind::Outline,
+        Kind::Properties,
+        Kind::View,
+        Kind::Text,
+        Kind::Program,
+        Kind::Look,
+        Kind::Report,
+    ];
+    let stale = |bench: &Bench| -> Vec<Kind> {
+        let said = |kind: &Kind| bench.window.stale(*kind).is_some();
+        ALL.into_iter().filter(said).collect()
+    };
+    let mut bench = Bench::open("notes", &three());
+    assert_eq!(stale(&bench), []);
+
+    // A text that reads and is not planned: its statements and its text
+    // are the file's, and what was planned is of the text before.
+    let moved = [HEAD, CLEAR, AGAIN, SKIM].concat();
+    bench.window.faulted(Faulted {
+        why: Arc::new(LoadError::File(std::io::ErrorKind::Other.into())),
+        unread: None,
+        read: Some(Arc::new(Unplanned::of(&moved).unwrap())),
+        bare: None,
+    });
+    bench.window.fault = Some(Arc::new(LoadError::Stock(
+        bedev_stock::StockError::NoVolume,
+    )));
+    assert_eq!(stale(&bench), [Kind::View, Kind::Program, Kind::Report]);
+
+    // A text that does not read is shown as the file holds it, with the
+    // line of the fault lit and none of its lines a statement's; all else
+    // is of the text before.
+    let broken = moved.replace("lift=5", "lift=");
+    bench.window.faulted(Faulted {
+        why: unread_fault(3),
+        unread: Some(Arc::new(Numbered::of(broken.clone()))),
+        read: None,
+        bare: None,
+    });
+    assert_eq!(
+        stale(&bench),
+        [
+            Kind::Outline,
+            Kind::Properties,
+            Kind::View,
+            Kind::Program,
+            Kind::Report
+        ]
+    );
+    assert_eq!(bench.window.lit_text(), Some((3, 3)));
+    let chosen = bench.window.chosen;
+    bench.window.update(Message::Line(1));
+    assert_eq!(bench.window.chosen, chosen);
+
+    // A file that is gone leaves the text of the part, and says so.
+    bench.window.faulted(Faulted {
+        why: Arc::new(LoadError::File(std::io::ErrorKind::NotFound.into())),
+        unread: None,
+        read: None,
+        bare: None,
+    });
+    assert!(bench.window.faulty.is_none());
+    assert!(stale(&bench).contains(&Kind::Text));
+
+    // Mended, nothing says anything.
+    bench.window.update(Message::Reloaded(part_of(&three())));
+    assert_eq!(stale(&bench), []);
+    assert!(bench.window.faulty.is_none());
+}
+
+#[test]
+fn a_press_in_the_view_chooses_the_statement_as_the_outline_lists_it() {
+    let mut bench = Bench::open("pick", &three());
+    bench.window.update(Message::Pick(FIRST_RUN));
+    assert_eq!(bench.label(), Some("stage 1"));
+    assert_eq!(bench.window.chosen_drawn(), Some(FIRST_RUN));
+
+    // The text listed has a frame the part shown has not, so every run
+    // stands one further down in it.
+    let more = [
+        HEAD,
+        "frame Extra(origin=0 0 -1, normal=0 0 1, u=1 0 0)\n",
+        SKIM,
+        CLEAR,
+        AGAIN,
+    ]
+    .concat();
+    bench
+        .window
+        .update(Message::Unplanned(Arc::new(Unplanned::of(&more).unwrap())));
+    bench.window.update(Message::Pick(FIRST_RUN + 1));
+    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 2));
+    assert_eq!(bench.label(), Some("Pocket Pit"));
+    assert_eq!(bench.window.chosen_drawn(), Some(FIRST_RUN + 1));
+    // The frame the part has not lights nothing in the view.
+    bench.window.update(Message::Choose(FIRST_RUN));
+    assert_eq!(bench.window.chosen_drawn(), None);
 }

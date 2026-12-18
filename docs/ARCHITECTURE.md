@@ -126,8 +126,15 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **A text that reads is shown, planned or not.** When the file's text
   reads and cannot be planned, the outline, the properties and the text
   show that text's statements with the fault, so the value that stops it
-  can be changed from the window. The 3D view and the program stay those
-  of the last text that planned.
+  can be changed from the window. The 3D view, the program and the report
+  stay those of the last text that planned. A project whose text reads is
+  opened whether or not it can be planned: with nothing planned yet the
+  view has the blank and the drawing, and no run has a stage or a program.
+- **What is not the file's says so.** While the file has a fault, every
+  pane that shows something of the text before it says so over what it
+  shows (`Window::stale`). A text that does not read is shown in the text
+  pane as the file holds it, with the line of the fault lit; the
+  statements listed beside it are those of the last text that read.
 - **A project is opened from the window.** The strip at the window's
   foot opens a project, makes a new one, imports one from a STEP file, and
   opens again one of the last opened (`file.rs`). Each asks for its file
@@ -143,7 +150,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   give, in the place of the dialogs, for a test that must not show one.
 - **Keys are the window's after the widgets.** `host.rs` gives each key
   pressed to the widgets and then to `Window::key`, which answers the keys
-  no widget took.
+  no widget took. While a widget that is typed in has the keyboard no key
+  is the window's, whether or not the widget took it.
 - **A text draws the lines in sight.** `lines.rs` shows the project's text
   and the program line by line with numbers, and draws only the lines in
   sight, so a long program costs a frame no more than a short one.

@@ -49,7 +49,7 @@ use play::Playhead;
 use remembered::Remembered;
 use report::{Checked, Mark};
 use scene::Shapes;
-use watch::{LoadError, Source, Unplanned};
+use watch::{Faulted, LoadError, Source, Unplanned};
 
 pub use glass::Glass;
 pub use host::HostError;
@@ -136,6 +136,8 @@ struct Window {
     glass: Option<Glass>,
     /// The text the file holds, when it reads and could not be planned.
     unplanned: Option<Arc<Unplanned>>,
+    /// The text the file holds, when it does not read.
+    faulty: Option<Arc<lines::Numbered>>,
     /// What is kept while the project is changed from the window.
     edits: edit::Edits,
     /// Where along the run of the stage shown the 3D view is looking. A
@@ -198,6 +200,14 @@ enum Message {
     Fault(Arc<LoadError>),
     /// The file changed to a text that reads and could not be planned.
     Unplanned(Arc<Unplanned>),
+    /// The file changed to a text that does not read.
+    Unread(Arc<lines::Numbered>),
+    /// The part of a text that reads, with nothing planned, for a project
+    /// no text of which has been planned.
+    Bare(Arc<Part>),
+    /// Choose the statement of the part shown that something drawn in the
+    /// 3D view is of.
+    Pick(usize),
     /// Change the project, or take in a change that was tried.
     Edit(edit::Act),
     /// Move the playhead, or play.
@@ -280,7 +290,54 @@ impl Window {
             counted: None,
             glass: None,
             unplanned: None,
+            faulty: None,
             edits: edit::Edits::default(),
+        }
+    }
+
+    /// Takes in a fault in the project's file, with what of the file
+    /// there is to show.
+    pub(crate) fn faulted(&mut self, faulted: Faulted) {
+        if let Some(part) = faulted.bare {
+            self.update(Message::Bare(part));
+        }
+        if let Some(read) = faulted.read {
+            self.update(Message::Unplanned(read));
+        }
+        self.update(Message::Fault(faulted.why));
+        if let Some(text) = faulted.unread {
+            self.update(Message::Unread(text));
+        }
+    }
+
+    /// What a kind of pane says over what it shows while the file has a
+    /// fault, when what it shows is not what the file holds.
+    fn stale(&self, kind: Kind) -> Option<&'static str> {
+        let fault = self.fault.as_deref()?;
+        let part = self.part()?;
+        // The statements shown are not those of the text the file holds.
+        let unread = matches!(fault, LoadError::Project(_) | LoadError::File(_));
+        let said = match kind {
+            Kind::Look => false,
+            Kind::Outline | Kind::Properties => unread,
+            // A text that does not read is shown as the file holds it.
+            Kind::Text => unread && self.faulty.is_none(),
+            Kind::View | Kind::Report => true,
+            // A part with nothing planned has no program, and says so.
+            Kind::Program => !part.bare,
+        };
+        let never = part.bare && !unread;
+        said.then_some(if never { UNPLANNED } else { STALE })
+    }
+
+    /// The statement chosen, as the part shown lists it: while the text
+    /// listed could not be planned, the part is of another.
+    fn chosen_drawn(&self) -> Option<usize> {
+        match (&self.unplanned, self.part()) {
+            (Some(unplanned), Some(part)) => {
+                outline::again(&unplanned.outline, self.chosen?, &part.outline)
+            }
+            _ => self.chosen,
         }
     }
 
@@ -314,6 +371,7 @@ impl Window {
         self.marked = None;
         self.fault = None;
         self.unplanned = None;
+        self.faulty = None;
         self.edits = edit::Edits::default();
         self.unrevealed = true;
         self.filing = None;
@@ -491,9 +549,14 @@ impl Window {
     /// What checking says of the part shown, if any of it is known.
     /// Nothing while the text shown could not be planned.
     fn checked(&self) -> Option<&Checked> {
-        let part = match &self.show {
-            Show::Part(part) if self.unplanned.is_none() => part,
-            _ => return None,
+        self.found().filter(|_| self.unplanned.is_none())
+    }
+
+    /// What checking says of the part shown, if any of it is known,
+    /// whether or not the text listed is the part's.
+    fn found(&self) -> Option<&Checked> {
+        let Show::Part(part) = &self.show else {
+            return None;
         };
         let checked = self.checked.as_deref()?;
         Arc::ptr_eq(&checked.of, part).then_some(checked)
@@ -557,8 +620,16 @@ impl Window {
         self.unrevealed = true;
     }
 
-    /// The lines of the project's text the chosen statement stands on.
+    /// The lines of the text shown that are lit: the ones the chosen
+    /// statement stands on, or in a text that does not read the line the
+    /// fault is on.
     fn lit_text(&self) -> Option<(usize, usize)> {
+        if self.faulty.is_some() {
+            return match self.fault.as_deref() {
+                Some(LoadError::Project(fault)) => Some((fault.line, fault.line)),
+                _ => None,
+            };
+        }
         self.entry().map(|e| (e.placed.first, e.placed.last))
     }
 
@@ -608,9 +679,39 @@ impl Window {
         match message {
             Message::Choose(statement) => self.choose(statement),
             Message::Line(line) => {
-                if let Some(statement) = outline::at_line(self.entries(), line) {
+                // The lines of a text that does not read are no statement's.
+                let listed = self.faulty.is_none();
+                let statement = outline::at_line(self.entries(), line).filter(|_| listed);
+                if let Some(statement) = statement {
                     self.choose(statement);
                 }
+            }
+            Message::Pick(statement) => {
+                let listed = match (&self.unplanned, self.part()) {
+                    (Some(unplanned), Some(part)) => {
+                        outline::again(&part.outline, statement, &unplanned.outline)
+                    }
+                    _ => Some(statement),
+                };
+                if let Some(statement) = listed {
+                    self.choose(statement);
+                }
+            }
+            Message::Bare(part) => {
+                if matches!(self.show, Show::Part(_)) {
+                    self.show = Show::Part(part);
+                    self.stage = 0;
+                    self.head = None;
+                    self.ladders.clear();
+                    self.shapes = None;
+                    self.asked = None;
+                    self.checked = None;
+                    self.marked = None;
+                }
+            }
+            Message::Unread(text) => {
+                self.faulty = Some(text);
+                self.unrevealed = true;
             }
             Message::ProgramLine(line) => {
                 let planned = self.part().filter(|_| self.unplanned.is_none());
@@ -668,6 +769,7 @@ impl Window {
             Message::Reloaded(part) => {
                 println!("reloaded: {}", part.name);
                 self.fault = None;
+                self.faulty = None;
                 if matches!(self.show, Show::Part(_)) {
                     self.stage = self.stage.min(part.stages.len().saturating_sub(1));
                     // What was marked was found on the part that is gone.
@@ -713,12 +815,16 @@ impl Window {
             }
             Message::Fault(fault) => {
                 println!("fault: {fault}");
+                self.faulty = None;
                 if matches!(*fault, LoadError::Project(_)) {
                     self.unread();
                 }
                 self.fault = Some(fault);
             }
-            Message::Unplanned(unplanned) => self.unplanned(unplanned),
+            Message::Unplanned(unplanned) => {
+                self.faulty = None;
+                self.unplanned(unplanned);
+            }
             Message::Edit(act) => self.edit(act),
             Message::Play(act) => self.play(act),
             Message::Faster => self.speed = (self.speed + 1) % play::SPEEDS.len(),
@@ -851,10 +957,14 @@ impl Window {
     /// The report pane: what is left standing, and what an import could
     /// not say.
     fn report(&self) -> Element<'_, Message> {
-        match self.part() {
-            Some(_) => report::view(self.checked(), &self.unsaid, self.marked, self.palette),
-            None => no_project(self.palette),
+        if self.part().is_none() {
+            return no_project(self.palette);
         }
+        // While the file has a fault nothing more is measured, and what
+        // was said of the part shown stays.
+        let stale = self.stale(Kind::Report).is_some();
+        let checked = if stale { self.found() } else { self.checked() };
+        report::view(checked, &self.unsaid, self.marked, !stale, self.palette)
     }
 
     /// The strip along the window's bottom: the project's file, a mark
@@ -961,16 +1071,18 @@ impl Window {
         let Some(part) = self.part() else {
             return no_project(self.palette);
         };
-        let text = match &self.unplanned {
-            Some(unplanned) => &unplanned.text,
-            None => &part.text,
+        let text = match (&self.faulty, &self.unplanned) {
+            (Some(faulty), _) => faulty,
+            (None, Some(unplanned)) => &unplanned.text,
+            (None, None) => &part.text,
         };
+        let listed = self.faulty.is_none();
         lines::view(
             scrolled(Kind::Text),
             text,
             self.lit_text(),
             self.palette,
-            |line| outline::at_line(self.entries(), line).is_some(),
+            move |line| listed && outline::at_line(self.entries(), line).is_some(),
             Message::Line,
         )
     }
@@ -1018,11 +1130,11 @@ impl Window {
                     stage: self.stage,
                     head: self.head.as_ref(),
                     ladder: self.ladder(),
-                    chosen: self.chosen,
+                    chosen: self.chosen_drawn(),
                     drawing: self.drawing,
                     marked: self.marked,
                     palette: self.palette,
-                    choose: Message::Choose,
+                    choose: Message::Pick,
                 })
                 .width(Fill)
                 .height(Fill);
@@ -1217,6 +1329,21 @@ impl Window {
             Kind::Report => self.report(),
             Kind::View => self.view_3d(),
         };
+        // What is not what the file holds says so, over itself.
+        let body: Element<'_, Message> = match self.stale(kind) {
+            None => body,
+            Some(note) => {
+                let note = text(note)
+                    .size(STATUS)
+                    .color(palette.fault)
+                    .wrapping(Wrapping::WordOrGlyph);
+                if kind == Kind::View {
+                    stack![body, container(note).padding([6, 10])].into()
+                } else {
+                    column![note, body].spacing(4).into()
+                }
+            }
+        };
         // A pane too narrow for both keeps its tabs and not what stands
         // at their right.
         let bar = pane_grid::TitleBar::new(self.tabs(pane, tabs))
@@ -1301,6 +1428,14 @@ fn no_project<'a>(palette: Palette) -> Element<'a, Message> {
 fn scrolled(kind: Kind) -> Id {
     Id::new(kind.word())
 }
+
+/// What a pane says over what it shows of the project as it was before
+/// the fault the file now has.
+const STALE: &str = "as it was before the fault";
+
+/// What a pane says over what it shows of a project none of whose texts
+/// has been planned.
+const UNPLANNED: &str = "the runs are not planned";
 
 /// The size of the words the window's own text is written in, when
 /// nothing says otherwise.
@@ -1458,6 +1593,7 @@ mod tests {
             tools: Vec::new(),
             segment: 0,
             marker: 0,
+            bare: false,
         })
     }
 
