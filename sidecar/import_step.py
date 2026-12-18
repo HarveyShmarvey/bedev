@@ -4339,7 +4339,7 @@ def model_stl_text(solid):
 
 
 FACES_SCHEMA = "bedev-model-faces"
-FACES_VERSION = 1
+FACES_VERSION = 2
 
 # The least volume (mm^3) of the part's own material in a space that counts
 # as standing in it. Below this is what the kernel leaves where the space
@@ -4352,10 +4352,43 @@ CURVE_WORD = {
     GeomAbs_CurveType.GeomAbs_Ellipse: "ellipse",
 }
 
+# The six directions a face's reach is judged from, by the words `--up`
+# takes, in the order `faces.json` lists them.
+REACH_DIRS = {"x+": (1.0, 0.0, 0.0), "x-": (-1.0, 0.0, 0.0),
+              "y+": (0.0, 1.0, 0.0), "y-": (0.0, -1.0, 0.0),
+              "z+": (0.0, 0.0, 1.0), "z-": (0.0, 0.0, -1.0)}
+
+# How many points of a face a reach ray starts from, and how many points
+# along a curved edge are measured for how far a face runs.
+REACH_POINTS = 49
+EDGE_SAMPLES = 16
+
+# How nearly square or parallel two directions must be to count as it: the
+# sine or cosine of the angle between them.
+SQUARE_TOL = 1e-6
+
+# How far off a set of walls the space beside them is taken to begin, mm,
+# when it is asked whether the part stands in it.
+WALL_GAP = 0.01
+
+# The most heights tried when looking for the part of a set of walls that
+# the part does not stand beside.
+CLEAR_TRIES = 12
+
 
 def num(v):
-    """A number of `faces.json`: `fmt`'s rounding, as a JSON number."""
-    return round(v, 3) + 0.0
+    """A length of `faces.json`: to a millionth of a millimetre, as a JSON
+    number, and no negative zero."""
+    return round(v, 6) + 0.0
+
+
+def unit(v):
+    """One part of a direction of `faces.json`: to nine decimals."""
+    return round(v, 9) + 0.0
+
+
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
 def part_stands_in(space, solid):
@@ -4380,92 +4413,128 @@ def carried(shape, n, length):
     return BRepPrimAPI_MakePrism(shape, gp_Vec(n[0] * length, n[1] * length, n[2] * length)).Shape()
 
 
-def corners_of(points):
-    """A closed loop of 3D points without the ones that lie on the segment
-    between their neighbours (within LIN_TOL of it)."""
-    out = list(points)
-    i = 0
-    while len(out) > 3 and i < len(out):
-        a, b, c = out[i - 1], out[i], out[(i + 1) % len(out)]
-        ac = [c[k] - a[k] for k in range(3)]
-        ab = [b[k] - a[k] for k in range(3)]
-        length = math.sqrt(sum(x * x for x in ac))
-        along = sum(ab[k] * ac[k] for k in range(3)) / length if length > LIN_TOL else 0.0
-        off = math.sqrt(max(0.0, sum(x * x for x in ab) - along * along))
-        if length > LIN_TOL and off < LIN_TOL and 0.0 < along < length:
-            del out[i]
-            i = max(i - 1, 0)
-        else:
-            i += 1
+def points_on_face(face, most):
+    """Up to `most` points on a face, spread over it, each with the outward
+    normal there: a grid of the face's parameters, middle first, less the
+    points the face classifier says are not on it."""
+    ad = BRepAdaptor_Surface(face.wrapped)
+    u0, u1 = ad.FirstUParameter(), ad.LastUParameter()
+    v0, v1 = ad.FirstVParameter(), ad.LastVParameter()
+    cls = BRepClass_FaceClassifier()
+    n = 7
+    order = sorted(range(n), key=lambda k: abs(k - (n - 1) / 2.0))
+    found = []
+    for a in order:
+        for b in order:
+            u = u0 + (u1 - u0) * (a + 0.5) / n
+            v = v0 + (v1 - v0) * (b + 0.5) / n
+            cls.Perform(face.wrapped, gp_Pnt2d(u, v), LIN_TOL)
+            if cls.State() == TopAbs_State.TopAbs_IN:
+                pnt, normal = gp_Pnt(), gp_Vec()
+                BRepGProp_Face(face.wrapped).Normal(u, v, pnt, normal)
+                normal.Normalize()
+                found.append((pnt, normal))
+    if not found:
+        return [face_normal(face)]
+    step = max(1, len(found) // most)
+    return found[::step][:most]
+
+
+def off_face(face):
+    """Points spread over a face, each nudged off it into the void."""
+    return [gp_Pnt(p.X() + n.X() * REACH_NUDGE, p.Y() + n.Y() * REACH_NUDGE,
+                   p.Z() + n.Z() * REACH_NUDGE)
+            for p, n in points_on_face(face, REACH_POINTS)]
+
+
+def rays_meet(inter, starts, d):
+    """Whether a ray along the direction `d` from any of the points meets
+    the part the intersector holds."""
+    for start in starts:
+        inter.Perform(gp_Lin(start, gp_Dir(*d)), 0.0, 1e9)
+        if inter.NbPnt() > 0:
+            return True
+    return False
+
+
+def open_from(inter, faces):
+    """For each face, the directions of REACH_DIRS it lies open from: from
+    points spread over the face, each nudged off it into the void, a ray
+    along the direction meets none of the part. A face that looks away from
+    a direction meets itself, so it is open only from directions it faces
+    or lies along."""
+    out = []
+    for f in faces:
+        starts = off_face(f)
+        out.append([word for word, d in REACH_DIRS.items() if not rays_meet(inter, starts, d)])
     return out
 
 
-def between(a, b, c):
-    """Whether `b` lies on the segment from `a` to `c`, within LIN_TOL."""
-    ac = [c[k] - a[k] for k in range(3)]
-    ab = [b[k] - a[k] for k in range(3)]
-    length = math.sqrt(sum(x * x for x in ac))
-    if length <= LIN_TOL:
-        return False
-    along = sum(ab[k] * ac[k] for k in range(3)) / length
-    off = math.sqrt(max(0.0, sum(x * x for x in ab) - along * along))
-    return off < LIN_TOL and 0.0 < along < length
+def boundary_points(wire):
+    """Points round a wire: each edge's two ends, and for an edge that is
+    not straight EDGE_SAMPLES points between them."""
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    pts = []
+    exp = TopExp_Explorer(wire, TopAbs_ShapeEnum.TopAbs_EDGE)
+    while exp.More():
+        c = BRepAdaptor_Curve(TopoDS.Edge_s(exp.Current()))
+        t0, t1 = c.FirstParameter(), c.LastParameter()
+        steps = 1 if c.GetType() == GeomAbs_CurveType.GeomAbs_Line else EDGE_SAMPLES
+        for k in range(steps + 1):
+            q = c.Value(t0 + (t1 - t0) * k / steps)
+            pts.append((q.X(), q.Y(), q.Z()))
+        exp.Next()
+    return pts
 
 
-def near(p, q):
-    return math.dist(p, q) < 2.0 * LIN_TOL
+def walls_round(loop, n, upright, rim):
+    """The walls a loop of a flat face makes, if the faces across its edges
+    are nothing else: every edge a line or an arc of a circle, and the face
+    across each one flat and square to the face or round about a line
+    along its normal, all of them to one side of the face. Returns (face
+    indexes in loop order, height): the height, along the face's normal `n`
+    and negative for walls that descend, is as far as every one of them
+    runs whole.
 
-
-def walls_round(loop, n, flats):
-    """The walls a straight-sided loop of a flat face makes, if the faces
-    across its edges are nothing else: each one flat, square to the face,
-    and exactly the rectangle its edge sweeps over one height, all to the
-    same side of the face. Returns (face indexes in loop order, height),
-    the height along the face's normal `n` and negative for walls that
-    descend; or None.
-
-    `loop` is the face's edges as (start, end, straight, across index);
-    `flats` maps a face index to its one straight-sided loop's corners, and
-    holds only the faces that have one."""
-    if any(not straight or other is None for _, _, straight, other in loop):
+    `loop` is the face's edges as (start, end, kind, across index, arc);
+    `upright` says whether a face stands along `n`, and `rim` gives the
+    points round a face's outer boundary."""
+    known = (GeomAbs_CurveType.GeomAbs_Line, GeomAbs_CurveType.GeomAbs_Circle)
+    if any(kind not in known or other is None for _, _, kind, other, _ in loop):
         return None
-    # One wall may meet the face along several edges in a line.
+    # One wall may meet the face along several edges.
     sides = []
-    for start, end, _, other in loop:
-        if sides and sides[-1][2] == other and between(sides[-1][0], start, end):
-            sides[-1] = (sides[-1][0], end, other)
-        else:
-            sides.append((start, end, other))
-    if len(sides) > 1 and sides[0][2] == sides[-1][2] and \
-            between(sides[-1][0], sides[0][0], sides[0][1]):
-        sides[0] = (sides[-1][0], sides[0][1], sides[0][2])
+    for _, _, _, other, _ in loop:
+        if not sides or sides[-1] != other:
+            sides.append(other)
+    if len(sides) > 1 and sides[0] == sides[-1]:
         sides.pop()
-    if len(sides) < 3 or len({other for _, _, other in sides}) != len(sides):
+    if len(set(sides)) != len(sides) or not all(upright(other) for other in sides):
         return None
+    base = loop[0][0]
     height = None
-    for a, b, other in sides:
-        rect = flats.get(other)
-        if rect is None or len(rect) != 4:
+    for other in sides:
+        lifts = [dot([q[k] - base[k] for k in range(3)], n) for q in rim(other)]
+        above = [h for h in lifts if h > 2.0 * LIN_TOL]
+        below = [h for h in lifts if h < -2.0 * LIN_TOL]
+        if bool(above) == bool(below):
             return None
-        lifts = [sum((q[k] - a[k]) * n[k] for k in range(3)) for q in rect]
-        far = [h for h in lifts if abs(h) > 2.0 * LIN_TOL]
-        if len(far) != 2 or abs(far[0] - far[1]) > 2.0 * LIN_TOL:
+        own = min(above) if above else max(below)
+        if height is not None and (own > 0.0) != (height > 0.0):
             return None
-        if height is None:
-            height = far[0]
-        if abs(far[0] - height) > 2.0 * LIN_TOL:
-            return None
-        want = [a, b] + [tuple(q[k] + height * n[k] for k in range(3)) for q in (a, b)]
-        if not all(any(near(w, q) for q in rect) for w in want):
-            return None
-    return [other for _, _, other in sides], height
+        if height is None or abs(own) < abs(height):
+            height = own
+    return sides, height
 
 
 def faces_text(step_path, solid, entries):
     """`faces.json` (CONTRACT.md "faces.json"): the solid's box and, for
-    every flat face, its outward normal, whether the part stands over it,
-    its boundary edge by edge, and the walls its loops make. Faces are in
-    the report's order under the report's ids."""
+    every face, what surface it lies on, the directions it lies open from
+    and its boundary edge by edge; for a flat face its outward normal,
+    whether the part stands over it and the walls its loops make. Faces
+    are in the report's order under the report's ids."""
     faces = solid.Faces()
     emap = TopTools_IndexedDataMapOfShapeListOfShape()
     TopExp.MapShapesAndAncestors_s(solid.wrapped, TopAbs_ShapeEnum.TopAbs_EDGE,
@@ -4482,9 +4551,10 @@ def faces_text(step_path, solid, entries):
         return None
 
     def loop_of(wire, face, own):
-        """A wire's edges in order as (start, end, kind, across index),
-        beginning after the edge that ends at the least corner, so the same
-        loop is written the same way wherever the kernel began it."""
+        """A wire's edges in order as (start, end, kind, across index,
+        arc), beginning after the edge that ends at the least corner, so the
+        same loop is written the same way wherever the kernel began it.
+        `arc` is a circle's centre and the point midway along the edge."""
         ends = []
         wexp = BRepTools_WireExplorer(wire, face.wrapped)
         while wexp.More():
@@ -4494,33 +4564,123 @@ def faces_text(step_path, solid, entries):
                  if edge.Orientation() == TopAbs_Orientation.TopAbs_REVERSED
                  else c.LastParameter())
             q = c.Value(t)
-            ends.append(((q.X(), q.Y(), q.Z()), c.GetType(), across(edge, own)))
+            arc = None
+            if c.GetType() == GeomAbs_CurveType.GeomAbs_Circle:
+                o = c.Circle().Location()
+                m = c.Value((c.FirstParameter() + c.LastParameter()) / 2.0)
+                arc = ((o.X(), o.Y(), o.Z()), (m.X(), m.Y(), m.Z()))
+            ends.append(((q.X(), q.Y(), q.Z()), c.GetType(), across(edge, own), arc))
             wexp.Next()
         k = min(range(len(ends)), key=lambda i: [num(x) for x in ends[i][0]])
         ends = ends[k + 1:] + ends[:k + 1]
-        return [(ends[i - 1][0], q, kind, other) for i, (q, kind, other) in enumerate(ends)]
+        return [(ends[i - 1][0], q, kind, other, arc)
+                for i, (q, kind, other, arc) in enumerate(ends)]
 
-    def straight(loop):
-        return all(kind == GeomAbs_CurveType.GeomAbs_Line for _, _, kind, _ in loop)
-
-    # Every flat face's loops, the outer one first.
-    loops, normals = {}, {}
+    # Every face's loops, the outer one first, and the points round its
+    # outer boundary.
+    loops, rims = {}, {}
     for i, face in enumerate(faces, start=1):
-        if face.geomType() != "PLANE":
-            continue
-        _, n = face_normal(face)
-        normals[i] = (n.X(), n.Y(), n.Z())
+        outer = BRepTools.OuterWire_s(face.wrapped)
         inner = sorted((loop_of(w.wrapped, face, i) for w in face.innerWires()),
                        key=lambda l: [num(x) for x in l[-1][1]])
-        loops[i] = [loop_of(BRepTools.OuterWire_s(face.wrapped), face, i)] + inner
-    # The faces that can be a wall: one loop, straight-sided.
-    flats = {i: corners_of([end for _, end, _, _ in ls[0]])
-             for i, ls in loops.items() if len(ls) == 1 and straight(ls[0])}
+        loops[i] = [loop_of(outer, face, i)] + inner
+        rims[i] = boundary_points(outer)
 
-    def clear(loop, n, height, inside):
-        """Whether the tool's side of a loop's walls holds none of the part:
-        inside the loop between the walls' two ends, or outside it there."""
-        ring = cq.Wire.makePolygon([cq.Vector(*end) for _, end, _, _ in loop], close=True)
+    # What each face lies on.
+    normals, shapes = {}, {}
+    for i, face in enumerate(faces, start=1):
+        kind = face.geomType()
+        ad = BRepAdaptor_Surface(face.wrapped)
+        pnt, nv = points_on_face(face, 1)[0]
+        if kind == "PLANE":
+            _, n = face_normal(face)
+            # A part of the normal too small to tell from none is none: a
+            # face that leans by less is not leaning.
+            n = [0.0 if abs(x) < SQUARE_TOL else x for x in (n.X(), n.Y(), n.Z())]
+            size = math.sqrt(dot(n, n))
+            normals[i] = tuple(x / size for x in n)
+            continue
+        if kind == "CYLINDER":
+            surf = ad.Cylinder()
+            more = dict(radius=num(surf.Radius()))
+        elif kind == "CONE":
+            surf = ad.Cone()
+            more = dict(half_angle=num(abs(math.degrees(surf.SemiAngle()))))
+        elif kind == "TORUS":
+            surf = ad.Torus()
+            more = dict(major=num(surf.MajorRadius()), minor=num(surf.MinorRadius()))
+        else:
+            continue
+        loc, d = surf.Axis().Location(), surf.Axis().Direction()
+        along = (d.X(), d.Y(), d.Z())
+        # The same line is written the same way whichever way the kernel
+        # holds it: along the direction whose greatest part is positive,
+        # from its point nearest the origin.
+        if max(along, key=abs) < 0.0:
+            along = tuple(-x for x in along)
+        at = (loc.X(), loc.Y(), loc.Z())
+        if kind != "TORUS":
+            back = dot(at, along)
+            at = tuple(at[k] - back * along[k] for k in range(3))
+        off = [pnt.X() - at[0], pnt.Y() - at[1], pnt.Z() - at[2]]
+        up = dot(off, along)
+        radial = [off[k] - up * along[k] for k in range(3)]
+        if kind == "TORUS":
+            # Out of the tube: away from the circle its middle runs round.
+            size = math.sqrt(dot(radial, radial))
+            ring = [at[k] + radial[k] / size * surf.MajorRadius() for k in range(3)]
+            radial = [pnt.X() - ring[0], pnt.Y() - ring[1], pnt.Z() - ring[2]]
+        heights = [dot([q[k] - at[k] for k in range(3)], along) for q in rims[i]]
+        shapes[i] = dict(at=[num(x) for x in at], along=[unit(x) for x in along],
+                         convex=dot(radial, (nv.X(), nv.Y(), nv.Z())) > 0.0,
+                         span=[num(min(heights)), num(max(heights))], **more)
+
+    def upright(n):
+        """Whether a face stands along the direction `n`: flat and square
+        to a plane with that normal, or round about a line along it."""
+        def says(j):
+            if j in normals:
+                return abs(dot(normals[j], n)) < SQUARE_TOL
+            if faces[j - 1].geomType() == "CYLINDER":
+                return abs(dot(shapes[j]["along"], n)) > 1.0 - SQUARE_TOL
+            return False
+        return says
+
+    def ring_of(loop, n):
+        """A loop's edges as a wire of its own."""
+        edges = []
+        for start, end, kind, _, arc in loop:
+            if kind == GeomAbs_CurveType.GeomAbs_Line:
+                edges.append(cq.Edge.makeLine(cq.Vector(*start), cq.Vector(*end)))
+            elif math.dist(start, end) < LIN_TOL:
+                edges.append(cq.Edge.makeCircle(math.dist(arc[0], end), cq.Vector(*arc[0]),
+                                                cq.Vector(*n)))
+            else:
+                edges.append(cq.Edge.makeThreePointArc(cq.Vector(*start), cq.Vector(*arc[1]),
+                                                       cq.Vector(*end)))
+        return cq.Wire.assembleEdges(edges)
+
+    def stood_off(ring, inside):
+        """A loop moved WALL_GAP off its walls, into the loop for a tool
+        inside it and out of it for one outside: the kernel is unsure of a
+        space whose sides lie in the part's own faces. The loop itself
+        where it cannot be moved whole."""
+        was = cq.Face.makeFromWires(ring).Area()
+        for by in (WALL_GAP, -WALL_GAP):
+            try:
+                moved = ring.offset2D(by, "arc")
+            except Exception:
+                continue
+            if len(moved) == 1 and moved[0].IsClosed() and \
+                    (cq.Face.makeFromWires(moved[0]).Area() < was) == inside:
+                return moved[0]
+        return ring
+
+    def clear(loop, n, low, high, inside):
+        """Whether the tool's side of a loop's walls holds none of the part
+        between two heights above the loop's plane: inside the loop there,
+        or outside it."""
+        ring = stood_off(ring_of(loop, n), inside)
         if inside:
             space = cq.Face.makeFromWires(ring)
         else:
@@ -4528,33 +4688,59 @@ def faces_text(step_path, solid, entries):
             # part, with the loop cut out of it.
             o = loop[0][1]
             u = min(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                    key=lambda axis: abs(sum(axis[k] * n[k] for k in range(3))))
-            u = [u[k] - n[k] * sum(u[j] * n[j] for j in range(3)) for k in range(3)]
-            size = math.sqrt(sum(x * x for x in u))
+                    key=lambda axis: abs(dot(axis, n)))
+            u = [u[k] - n[k] * dot(u, n) for k in range(3)]
+            size = math.sqrt(dot(u, u))
             u = [x / size for x in u]
             v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]]
             square = cq.Wire.makePolygon(
                 [cq.Vector(*[o[k] + 2.0 * reach * (su * u[k] + sv * v[k]) for k in range(3)])
                  for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))], close=True)
             space = cq.Face.makeFromWires(square, [ring])
-        return not part_stands_in(carried(space.wrapped, n, height), solid)
+        # The space stops short of both heights, where faces of the part
+        # are likely to lie: the kernel is unsure of volumes that only
+        # touch.
+        low, high = low + LIN_TOL, high - LIN_TOL
+        space = space.translate(cq.Vector(*[x * low for x in n]))
+        return not part_stands_in(carried(space.wrapped, n, high - low), solid)
 
+    def clear_above(loop, n, low, high, inside):
+        """The least height from which the walls between `low` and `high`
+        have a clear tool's side all the way to `high`, or None. Only
+        heights the solid has a vertex at are tried."""
+        base = loop[0][0]
+        seen = sorted({num(dot([v.X - base[0], v.Y - base[1], v.Z - base[2]], n))
+                       for v in solid.Vertices()})
+        tries = [h for h in seen if low + 2.0 * LIN_TOL < h < high - 2.0 * LIN_TOL]
+        for h in tries[:CLEAR_TRIES]:
+            if clear(loop, n, h, high, inside):
+                return h
+        return None
+
+    inter = IntCurvesFace_ShapeIntersector()
+    inter.Load(solid.wrapped, LIN_TOL)
+    opens = open_from(inter, faces)
     out = []
     for i, (face, entry) in enumerate(zip(faces, entries), start=1):
         e = dict(id=f"F{i}", surface=entry["surface"])
-        if i in loops:
+        e.update(shapes.get(i, {}))
+        open_words = opens[i - 1]
+        if i in normals:
             n = normals[i]
-            e["normal"] = [num(x) for x in n]
-            e["covered"] = part_stands_in(carried(face.wrapped, n, reach), solid)
-            e["loops"] = [
-                [dict(curve=CURVE_WORD.get(kind, "other"), to=[num(x) for x in end],
-                      **({} if other is None else {"across": f"F{other}"}))
-                 for _, end, kind, other in loop]
-                for loop in loops[i]]
+            e["normal"] = [unit(x) for x in n]
+            # The part stands over a face when it shares volume with the
+            # space over it, or a ray from the face along its normal meets
+            # it: the kernel is unsure of a space whose sides lie in the
+            # part's own faces, and a ray can pass a thin thing by.
+            e["covered"] = (part_stands_in(carried(face.wrapped, n, reach), solid)
+                            or rays_meet(inter, off_face(face), n))
+            # A flat face is open from the direction it faces only when
+            # nothing of the part stands anywhere over it.
+            if e["covered"]:
+                open_words = [w for w in open_words if dot(REACH_DIRS[w], n) < 1.0 - SQUARE_TOL]
             walls = []
             for k, loop in enumerate(loops[i]):
-                found = walls_round([(a, b, kind == GeomAbs_CurveType.GeomAbs_Line, other)
-                                     for a, b, kind, other in loop], n, flats)
+                found = walls_round(loop, n, upright(n), rims.get)
                 if found is None:
                     continue
                 members, height = found
@@ -4562,31 +4748,42 @@ def faces_text(step_path, solid, entries):
                 # pocket and ones that descend from it round a boss; from an
                 # inner loop it is the other way about.
                 inside = (k == 0) == (height > 0.0)
-                walls.append(dict(loop=k, faces=[f"F{j}" for j in members],
-                                  height=num(height),
-                                  side="inside" if inside else "outside",
-                                  clear=clear(loop, n, height, inside)))
+                low, high = min(height, 0.0), max(height, 0.0)
+                w = dict(loop=k, faces=[f"F{j}" for j in members], height=num(height),
+                         side="inside" if inside else "outside",
+                         clear=clear(loop, n, low, high, inside))
+                if not w["clear"]:
+                    above = clear_above(loop, n, low, high, inside)
+                    if above is not None:
+                        w["clear_above"] = num(above)
+                walls.append(w)
             if walls:
                 e["walls"] = walls
+        e["open"] = open_words
+        e["loops"] = [
+            [dict(curve=CURVE_WORD.get(kind, "other"), to=[num(x) for x in end],
+                  **({} if other is None else {"across": f"F{other}"}),
+                  **({} if arc is None else {"centre": [num(x) for x in arc[0]],
+                                             "mid": [num(x) for x in arc[1]]}))
+             for _, end, kind, other, arc in loop]
+            for loop in loops[i]]
         out.append(e)
 
-    # One line for each face that has no boundary here and one for each
-    # edge of one that has, so a change to a model reads as a change to
-    # the lines of the faces it touched.
+    # One line for each face and one for each edge of it, so a change to a
+    # model reads as a change to the lines of the faces it touched.
     def line(value):
         return json.dumps(value, sort_keys=True)
 
-    box = dict(min=[num(bb.xmin), num(bb.ymin), num(bb.zmin)],
-               max=[num(bb.xmax), num(bb.ymax), num(bb.zmax)])
+    # The kernel's box stands a little outside the solid, so it is written
+    # no finer than the report's numbers are.
+    box = dict(min=[round(v, 3) + 0.0 for v in (bb.xmin, bb.ymin, bb.zmin)],
+               max=[round(v, 3) + 0.0 for v in (bb.xmax, bb.ymax, bb.zmax)])
     lines = ["{", f' "schema": {line(FACES_SCHEMA)},', f' "version": {FACES_VERSION},',
              f' "source": {line(step_path.name)},', ' "units": "mm",',
              f' "box": {line(box)},', ' "faces": [']
     for k, e in enumerate(out):
         end = "" if k == len(out) - 1 else ","
-        loops_of_e = e.pop("loops", None)
-        if loops_of_e is None:
-            lines.append(f"  {line(e)}{end}")
-            continue
+        loops_of_e = e.pop("loops")
         lines.append(f"  {line(e)[:-1]}, \"loops\": [")
         for j, loop in enumerate(loops_of_e):
             lines.append("   [")
