@@ -1,0 +1,108 @@
+# disc_step: a round blank 120 across and 30 high. A 10 mm end mill cuts
+# its top down by 10 round a pad that is left standing near the rim, and
+# then goes round the pad's walls. The pad's far corners lie a tenth of a
+# millimetre inside the round, so the pass round them runs off the blank.
+#
+# The old project's level is all of the disc. Here it is a region whose
+# loop has straight sides and lies just outside the round, a corner every
+# 5 degrees at 60.1 from the middle, with the pad left out of it as an
+# island.
+#
+# The old project's third run, which clears a round hole in the level,
+# is not written again: nothing here draws a circle.
+units mm
+machine "mill.machine"
+
+stock Cylinder(dia=120, h=30, base=0 0 -30, axis=0 0 1)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Level(origin=0 0 -10, normal=0 0 1, u=1 0 0)
+curve Round Loop(frame=Level
+    60.100 0.000
+    59.871 5.238
+    59.187 10.436
+    58.052 15.555
+    56.476 20.555
+    54.469 25.399
+    52.048 30.050
+    49.231 34.472
+    46.039 38.632
+    42.497 42.497
+    38.632 46.039
+    34.472 49.231
+    30.050 52.048
+    25.399 54.469
+    20.555 56.476
+    15.555 58.052
+    10.436 59.187
+    5.238 59.871
+    0.000 60.100
+    -5.238 59.871
+    -10.436 59.187
+    -15.555 58.052
+    -20.555 56.476
+    -25.399 54.469
+    -30.050 52.048
+    -34.472 49.231
+    -38.632 46.039
+    -42.497 42.497
+    -46.039 38.632
+    -49.231 34.472
+    -52.048 30.050
+    -54.469 25.399
+    -56.476 20.555
+    -58.052 15.555
+    -59.187 10.436
+    -59.871 5.238
+    -60.100 0.000
+    -59.871 -5.238
+    -59.187 -10.436
+    -58.052 -15.555
+    -56.476 -20.555
+    -54.469 -25.399
+    -52.048 -30.050
+    -49.231 -34.472
+    -46.039 -38.632
+    -42.497 -42.497
+    -38.632 -46.039
+    -34.472 -49.231
+    -30.050 -52.048
+    -25.399 -54.469
+    -20.555 -56.476
+    -15.555 -58.052
+    -10.436 -59.187
+    -5.238 -59.871
+    0.000 -60.100
+    5.238 -59.871
+    10.436 -59.187
+    15.555 -58.052
+    20.555 -56.476
+    25.399 -54.469
+    30.050 -52.048
+    34.472 -49.231
+    38.632 -46.039
+    42.497 -42.497
+    46.039 -38.632
+    49.231 -34.472
+    52.048 -30.050
+    54.469 -25.399
+    56.476 -20.555
+    58.052 -15.555
+    59.187 -10.436
+    59.871 -5.238
+)
+curve Pad Loop(frame=Level
+    30 -15
+    58 -15
+    58 15
+    30 15
+)
+surface Step Region(loop=Round, less=Pad)
+surface Sides Extrude(loop=Pad, low=0, high=10, side=outside)
+
+run Face(setup=Top, tool=T5, on=Step, stepover=4.0, stepdown=10,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T5, walls=Sides, stepdown=10, direction=climb,
+         chord=0.001, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

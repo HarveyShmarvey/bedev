@@ -28,6 +28,9 @@
 //! `pocket_post` holds its post as an island of the pocket's floor: a loop
 //! of straight sides round the old project's circle.
 //!
+//! `disc_step` is cut from a round blank. Its level is a region whose
+//! loop of straight sides lies just outside the round.
+//!
 //! `side_slot_setups` holds its part two ways, as two setups of one
 //! project. The previous engine cut it as two projects, one for each way
 //! the part is held. [`held`] says which project's old program each
@@ -198,6 +201,7 @@ pub fn held(name: &str) -> Option<&'static [Held]> {
 pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
     let (text, machine) = match name {
         "chamfer_profile" => (include_str!("../cases/chamfer_profile.part"), machine()),
+        "disc_step" => (include_str!("../cases/disc_step.part"), machine()),
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
         "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
@@ -244,8 +248,9 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 18] = [
+    const FROM_OLD: [&str; 19] = [
         "chamfer_profile",
+        "disc_step",
         "floor_derive",
         "floor_work_offset",
         "pocket_levels",
@@ -433,6 +438,30 @@ mod tests {
             assert!((9.5 - 1e-9..=21.5 + 1e-9).contains(&tip.x), "{tip:?}");
             assert!((19.5 - 1e-9..=20.5 + 1e-9).contains(&tip.y), "{tip:?}");
         }
+    }
+
+    #[test]
+    fn the_disc_is_round_and_the_pass_round_its_pad_runs_off_it() {
+        let case = case("disc_step").expect("a case").expect("plans");
+        let blank = case.project.stock().expect("stock");
+        // Inside the round, and at a corner of the box about it.
+        assert!(blank.material_at(P3::new(0.0, 59.0, -5.0)));
+        assert!(!blank.material_at(P3::new(55.0, 55.0, -5.0)));
+        // The level is cut down round the pad, which is left standing.
+        let (level, pass) = (&case.planned[0], &case.planned[1]);
+        assert!(!level.after.material_at(P3::new(0.0, 0.0, -5.0)));
+        assert!(level.after.material_at(P3::new(0.0, 0.0, -11.0)));
+        assert!(pass.after.material_at(P3::new(44.0, 0.0, -5.0)));
+        // The pass goes round the pad with the tool's centre past the
+        // round, over nothing.
+        let far = |p: P3| (p.x * p.x + p.y * p.y).sqrt();
+        let cuts = pass
+            .path
+            .steps
+            .iter()
+            .filter(|s| s.motion != Motion::Reposition);
+        assert!(cuts.clone().count() > 8);
+        assert!(cuts.clone().any(|s| far(s.pose.tip) > 60.0));
     }
 
     #[test]

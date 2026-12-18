@@ -126,24 +126,44 @@ impl Reading {
     }
 
     fn stock(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
-        const WAY: &str = "stock Box(w=, l=, h=, x=, y=, z=)";
+        const WAY: &str =
+            "stock Box(w=, l=, h=, x=, y=, z=) or stock Cylinder(dia=, h=, base=x y z, axis=x y z)";
         let [kind] = words(s, WAY)?;
-        if matches!(kind, "Cylinder" | "Profile") {
+        if kind == "Profile" {
             return fail(s.line, Fault::NotRead(kind.to_string()));
         }
-        if kind != "Box" {
+        if !matches!(kind, "Box" | "Cylinder") {
             return fail(s.line, Fault::Written(WAY));
         }
+        let round = kind == "Cylinder";
         let mut body = bracket(s, WAY)?;
-        let mut size = |name| body.need_number(s.line, name);
-        let (w, l, h) = (size("w")?, size("l")?, size("h")?);
-        let (x, y, z) = (size("x")?, size("y")?, size("z")?);
-        body.done(false)?;
-        // The box hangs from its top, which is at `z`.
-        let blank = Blank::Box {
-            min: P3::new(x, y, z - h),
-            max: P3::new(x + w, y + l, z),
+        let blank = if round {
+            let dia = body.need_number(s.line, "dia")?;
+            let height = body.need_number(s.line, "h")?;
+            let [x, y, z] = body.need_triple(s.line, "base")?;
+            let [i, j, k] = body.need_triple(s.line, "axis")?;
+            let Some(axis) = V3::new(i, j, k).unit() else {
+                return fail(s.line, Fault::Direction("axis"));
+            };
+            // The cylinder stands on the centre of its base and runs
+            // `h` along its axis.
+            Blank::Cylinder {
+                base: P3::new(x, y, z),
+                axis,
+                radius: dia / 2.0,
+                height,
+            }
+        } else {
+            let mut size = |name| body.need_number(s.line, name);
+            let (w, l, h) = (size("w")?, size("l")?, size("h")?);
+            let (x, y, z) = (size("x")?, size("y")?, size("z")?);
+            // The box hangs from its top, which is at `z`.
+            Blank::Box {
+                min: P3::new(x, y, z - h),
+                max: P3::new(x + w, y + l, z),
+            }
         };
+        body.done(false)?;
         if let Err(e) = blank.check() {
             return fail(s.line, Fault::Stock(e));
         }

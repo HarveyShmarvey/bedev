@@ -1,5 +1,6 @@
 mod edits;
 mod islands;
+mod round;
 mod setups;
 
 use super::*;
@@ -262,7 +263,7 @@ fn a_word_nothing_reads_yet_is_refused_by_name() {
         );
     };
     not_read("units mm", "units inch", 2, "inch");
-    not_read("stock Box", "stock Cylinder", 5, "Cylinder");
+    not_read("stock Box", "stock Profile", 5, "Profile");
     not_read("T5 Endmill", "T5 ChamferMill", 6, "ChamferMill");
     not_read("Rim Loop", "Rim Spline", 11, "Spline");
     not_read("Floor Region", "Floor Revolve", 17, "Revolve");
@@ -468,6 +469,8 @@ fn texts() -> Vec<String> {
         WALLS.to_string(),
         standing(LEANING, "outside"),
         setups::FLIPPED.to_string(),
+        round::DISC.to_string(),
+        round::leaning(),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
