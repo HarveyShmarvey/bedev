@@ -9,7 +9,12 @@
 //! and the text is then read back with the same words, turned into poses
 //! again by forward kinematics and compared with the paths. A program
 //! that does not read back to the poses it was written from is refused.
+//!
+//! Where the machine's words have an arc, the chords of a path that lie
+//! on one are written as that arc. The paths are not changed: an arc is
+//! read back as where it goes and held against the poses it stands for.
 
+mod arcs;
 mod program;
 mod words;
 
@@ -18,10 +23,11 @@ use std::fmt;
 use bedev_math::{Portable, P3, V3};
 use bedev_path::Pose;
 
+pub use arcs::Arc;
 pub use program::{
     emit, emit_lines, read, Differs, EmitError, Fault, Lines, Move, ReadError, Run, Section,
 };
-pub use words::Words;
+pub use words::{ArcPlane, Arcs, Centre, Words};
 
 /// How far a direction may be from unit length, and two directions from
 /// the same.
@@ -163,6 +169,18 @@ pub enum MachineError {
     /// The lines that ready a tool do not hold this blank, so a program
     /// could not say it.
     Missing(&'static str),
+    /// How far an arc may lie from the poses is not a length above
+    /// nothing.
+    ArcWithin,
+    /// The most one line goes round is not above nothing and no more
+    /// than a full circle.
+    ArcLargest,
+    /// The plane of these two words is not spanned by two different
+    /// slides of the machine, or is listed twice.
+    ArcPlane(String, String),
+    /// No plane is listed for arcs, or of several planes one has no line
+    /// that chooses it.
+    ArcPlanes,
 }
 
 impl fmt::Display for MachineError {
@@ -203,6 +221,22 @@ impl fmt::Display for MachineError {
             MachineError::Missing(blank) => write!(
                 f,
                 "the lines that ready a tool never say {{{blank}}}"
+            ),
+            MachineError::ArcWithin => write!(
+                f,
+                "how far an arc may lie from the poses must be a length above nothing"
+            ),
+            MachineError::ArcLargest => write!(
+                f,
+                "the most one line goes round must be above nothing and no more than 360 degrees"
+            ),
+            MachineError::ArcPlane(a, b) => write!(
+                f,
+                "the plane of {a} and {b} must be of two different slides and listed once"
+            ),
+            MachineError::ArcPlanes => write!(
+                f,
+                "arcs need a plane, and of several planes each needs a line that chooses it"
             ),
         }
     }
@@ -283,7 +317,13 @@ impl Machine {
             }
         }
         let words: Vec<&str> = self.joints.iter().map(Joint::word).collect();
-        self.words.check(&words)
+        let slides: Vec<&str> = self
+            .joints
+            .iter()
+            .filter(|j| !j.turns())
+            .map(Joint::word)
+            .collect();
+        self.words.check(&words, &slides)
     }
 
     /// The joint that turns, if the machine has one.
@@ -460,6 +500,32 @@ pub(crate) mod tests {
             coolant: lines(&["M08"]),
             stop: lines(&["M09", "M05", "G53 G00 Z0"]),
             end: lines(&["M30", "%"]),
+            arcs: None,
+        }
+    }
+
+    /// The same words with arcs in the three planes of slides named X,
+    /// Y and Z, a full circle to a line and no helix.
+    pub(crate) fn arc_words() -> Words {
+        let plane = |slides: [&str; 2], select: &str, centre: [&str; 2]| ArcPlane {
+            slides: slides.map(str::to_string),
+            select: Some(select.to_string()),
+            centre: Centre::FromStart(centre.map(str::to_string)),
+        };
+        Words {
+            arcs: Some(Arcs {
+                clockwise: "G02".to_string(),
+                counter: "G03".to_string(),
+                within: 0.01,
+                largest: 360.0,
+                helix: false,
+                planes: vec![
+                    plane(["X", "Y"], "G17", ["I", "J"]),
+                    plane(["Z", "X"], "G18", ["K", "I"]),
+                    plane(["Y", "Z"], "G19", ["J", "K"]),
+                ],
+            }),
+            ..words()
         }
     }
 

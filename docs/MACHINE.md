@@ -63,12 +63,63 @@ end "%"
 | `coolant "line"` | One line that turns the coolant on. None on a machine with none. |
 | `stop "line"` | One line that stops the tool and takes it clear after a path. |
 | `end "line"` | One line every program ends with. |
+| `arc_clockwise Word`, `arc_counter Word` | The words that begin an arc, clockwise and counter-clockwise. Once each. |
+| `arc_within mm` | How far an arc may lie from the poses it is written for, and from the straight moves between them. Once. |
+| `arc_largest degrees` | The most one line goes round: `360` for a full circle, or less. Once. |
+| `arc_helix yes` or `arc_helix no` | Whether the slide that is not of an arc's plane may move as the tool goes round. Once, or left out, which is `no`. |
+| `arc_plane Word Word Centre(words=Word Word, select=Word)` | A plane arcs lie in: the two slides that span it, the two words that say how far the centre is from the arc's start along each of them, and the line that chooses the plane. `select` is left out on a machine with one plane and no need to choose it. |
 
 A line of a program is written once for each line, in the order the
 program has them. What is in the quotes is written as it stands.
 
 Joints are listed from the machine's base outward. That is the order their
 words are written in on a line that moves.
+
+## Arcs
+
+A path is poses, and where the tool goes round a corner its poses are the
+ends of chords. A machine whose file has the `arc_` lines is given one arc
+in place of the chords that lie on it. A file with none of those lines is
+given every chord, and a file with some of them has all of `arc_clockwise`,
+`arc_counter`, `arc_within`, `arc_largest` and at least one `arc_plane`.
+
+```
+arc_clockwise G02
+arc_counter G03
+arc_within 0.002
+arc_largest 360
+arc_helix no
+arc_plane X Y Centre(words=I J, select=G17)
+arc_plane Z X Centre(words=K I, select=G18)
+arc_plane Y Z Centre(words=J K, select=G19)
+```
+
+An arc is a circle in the values of a plane's two slides, with every
+other joint written the same from its start to its end. With `arc_helix
+yes` the plane's third slide may move, evenly with the angle.
+
+- **Which way is clockwise** is seen from the side the rising values of
+  the plane's third slide take the tool to, looking back. It is worked out
+  from the joints' directions and what they carry, so the order a plane's
+  two slides are written in says only which of `words` is whose.
+- **What becomes an arc.** At least four cuts one after another at one
+  feed, whose poses and the straight moves between them all lie within
+  `arc_within` of the arc as the program's numbers give it. The longest
+  such stretch is taken. An arc of more than `arc_largest` is written as
+  several lines, each ending at a pose.
+- **What stays chords.** Fewer than four cuts, a radius over 10 metres,
+  and a stretch no farther from the straight line between its ends than
+  `arc_within`.
+- **An arc's ends are poses.** It starts where the line before it ended
+  and ends on the written numbers of the pose it ends at, so the lines
+  before and after join it. An arc back to its own start is a full
+  circle.
+- **The line that chooses a plane** is written alone, before the first arc
+  of each path and wherever the plane changes.
+
+`arc_within` counts everything between the poses and the arc, the rounding
+of the written numbers included, so it is set above the `chord` the runs
+state by a few of the least steps `decimals` shows.
 
 ## What can be written for
 

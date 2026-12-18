@@ -34,6 +34,10 @@
 //! One case, `tilted_face`, is no project of the previous engine's. It
 //! takes a path that stands along no axis of its frame through the same
 //! stages, on a machine with a table that turns.
+//!
+//! Another, `profile_boss_arcs`, is the pass of `profile_boss` written for
+//! a machine that takes arcs. Its path is that case's, and its program has
+//! an arc where the other has the chords round a corner.
 
 use std::fmt;
 
@@ -83,6 +87,12 @@ pub fn tilting_machine() -> Machine {
         .expect("the cases' machine file reads")
 }
 
+/// The same mill taking arcs.
+pub fn arc_machine() -> Machine {
+    bedev_project::machine(include_str!("../cases/arc_mill.machine"))
+        .expect("the cases' machine file reads")
+}
+
 impl Case {
     /// Reads a project's text and plans its paths.
     fn of(text: &str, machine: Machine) -> Result<Case, CaseError> {
@@ -112,7 +122,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 1] = ["tilted_face"];
+pub const OWN: [&str; 2] = ["profile_boss_arcs", "tilted_face"];
 
 /// The cases that are a project's case cut another way, each with the
 /// project whose old program it is compared with.
@@ -145,6 +155,10 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "pocket_levels_ramp" => (include_str!("../cases/pocket_levels_ramp.part"), machine()),
         "pocket_post" => (include_str!("../cases/pocket_post.part"), machine()),
         "profile_boss" => (include_str!("../cases/profile_boss.part"), machine()),
+        "profile_boss_arcs" => (
+            include_str!("../cases/profile_boss_arcs.part"),
+            arc_machine(),
+        ),
         "profile_boss_lead" => (include_str!("../cases/profile_boss_lead.part"), machine()),
         "profile_pocket" => (include_str!("../cases/profile_pocket.part"), machine()),
         "profile_pocket_arc" => (include_str!("../cases/profile_pocket_arc.part"), machine()),
@@ -298,6 +312,28 @@ mod tests {
             assert!((pose.tip - s.pose.tip).length() < 2e-3);
             assert!((pose.axis - s.pose.axis).length() < 1e-5);
         }
+    }
+
+    #[test]
+    fn the_boss_on_a_machine_that_takes_arcs_is_the_same_path_in_fewer_lines() {
+        let chords = case("profile_boss").expect("a case").expect("plans");
+        let arcs = case("profile_boss_arcs").expect("a case").expect("plans");
+        let steps = |case: &Case| -> Vec<bedev_path::Step> {
+            case.paths().flat_map(|p| p.steps.clone()).collect()
+        };
+        assert_eq!(steps(&chords), steps(&arcs));
+        let (long, short) = (
+            chords.program().expect("written"),
+            arcs.program().expect("written"),
+        );
+        // One arc for each corner of the boss.
+        assert_eq!(short.lines().filter(|l| l.starts_with("G02 ")).count(), 4);
+        assert!(short.lines().count() * 4 < long.lines().count());
+        let sections = bedev_machine::read(&arcs.machine, &short).expect("read");
+        assert_eq!(
+            sections[0].moves.iter().filter(|m| m.arc.is_some()).count(),
+            4
+        );
     }
 
     #[test]

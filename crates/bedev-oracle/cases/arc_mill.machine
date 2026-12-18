@@ -1,0 +1,44 @@
+# The same mill as `mill.machine`, taking arcs: in each plane two of its
+# slides span, a full circle to a line, with the third slide still. How
+# near the poses an arc must lie is a stand-in.
+units mm
+
+spindle 0 0 1
+
+joint X Linear(carries=tool, direction=1 0 0, min=0, max=500)
+joint Y Linear(carries=tool, direction=0 1 0, min=0, max=400)
+joint Z Linear(carries=tool, direction=0 0 1, min=-400, max=0)
+
+decimals 3
+rapid G00
+feed G01
+feed_rate F
+offsets G54 G55 G56 G57 G58 G59
+
+start "%"
+start "G21"
+start "G90 G17"
+
+ready "G53 G00 Z0"
+ready "M06 T{tool}"
+ready "{offset}"
+ready "M03 S{speed}"
+ready "G43 H{tool}"
+
+coolant "M08"
+
+stop "M09"
+stop "M05"
+stop "G53 G00 Z0"
+
+end "M30"
+end "%"
+
+arc_clockwise G02
+arc_counter G03
+arc_within 0.002
+arc_largest 360
+arc_helix no
+arc_plane X Y Centre(words=I J, select=G17)
+arc_plane Z X Centre(words=K I, select=G18)
+arc_plane Y Z Centre(words=J K, select=G19)

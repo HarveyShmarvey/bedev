@@ -5,6 +5,7 @@ use std::fmt;
 use bedev_math::P3;
 use bedev_path::{Motion, Path, ToolId};
 
+use crate::arcs::{strays, Arc, Chain, Round};
 use crate::words::{pieces, Blank, Piece};
 use crate::{Machine, MachineError, DIR_EPS};
 
@@ -47,6 +48,9 @@ pub struct Move {
     pub values: Vec<f64>,
     /// The feed of a move that cuts. `None` for one that does not.
     pub feed: Option<f64>,
+    /// The arc a move that cuts goes along from where the move before it
+    /// ended. `None` for a straight move.
+    pub arc: Option<Arc>,
 }
 
 /// What a program says between readying a tool and stopping it.
@@ -93,6 +97,15 @@ pub enum Fault {
     /// A blank is filled with something that is not what it holds, or
     /// filled two ways in the lines that ready one tool.
     Filled(&'static str),
+    /// An arc is written before any line has chosen the plane it lies
+    /// in, on a machine whose planes are chosen.
+    NoPlane,
+    /// An arc does not say where its centre is along both of its plane's
+    /// slides, or says it is where the arc starts.
+    Centre,
+    /// An arc gives a value to a joint that stays where it is as the
+    /// tool goes round.
+    ArcMoves(String),
 }
 
 impl fmt::Display for ReadError {
@@ -115,6 +128,15 @@ impl fmt::Display for ReadError {
                 "the tool is stopped before every joint's value has been given"
             ),
             Fault::Filled(blank) => write!(f, "{{{blank}}} is filled with something else"),
+            Fault::NoPlane => write!(f, "an arc is written before its plane is chosen"),
+            Fault::Centre => write!(
+                f,
+                "an arc must say where its centre is, away from its start"
+            ),
+            Fault::ArcMoves(word) => write!(
+                f,
+                "`{word}` moves a joint that stays where it is through an arc"
+            ),
         }
     }
 }
@@ -126,15 +148,23 @@ impl std::error::Error for ReadError {}
 pub enum Differs {
     /// The tool, the offset, the speed or the coolant is another.
     Readied,
-    /// The number of moves is not the number of steps.
+    /// The lines that move the tool to a pose are not as many read as
+    /// were written.
     Steps { written: usize, read: usize },
-    /// A step cuts and its move does not, or the other way round.
+    /// A step cuts and its move does not, or the other way round; or a
+    /// straight move reads where an arc was written for several steps.
     Motion { step: usize },
     /// A move ends this far from its step's tip, in millimetres, or
     /// stands along another axis.
     Pose { step: usize, by: f64 },
     /// A move's feed is not its step's.
     Feed { step: usize },
+    /// A step lies this far from the arc that was written for it, in
+    /// millimetres, or the straight move that ends at it does.
+    Arc { step: usize, by: f64 },
+    /// A step is not where the tool comes to it going round its arc: it
+    /// goes back, or the arc goes a turn more or less than the steps do.
+    Order { step: usize },
 }
 
 /// Why no program was written.
@@ -265,6 +295,12 @@ impl fmt::Display for EmitError {
                         write!(f, "step {step} is {by:.6} mm from its move")
                     }
                     Differs::Feed { step } => write!(f, "step {step} has another feed"),
+                    Differs::Arc { step, by } => {
+                        write!(f, "step {step} is {by:.6} mm from its arc")
+                    }
+                    Differs::Order { step } => {
+                        write!(f, "step {step} is out of order round its arc")
+                    }
                 }
             }
         }
@@ -354,14 +390,24 @@ fn check_travel(machine: &Machine, values: &[Vec<Vec<f64>>]) -> Result<(), EmitE
     Ok(())
 }
 
-/// The program's text, every line ended by a line feed.
-fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> (String, Vec<Lines>) {
+/// What was written: the program's text, every line ended by a line
+/// feed, the lines each path wrote, and for each path how many steps
+/// each of its lines that moves the tool to a pose stands for.
+struct Written {
+    text: String,
+    lines: Vec<Lines>,
+    stands: Vec<Vec<usize>>,
+}
+
+/// Writes the program.
+fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
     let words = &machine.words;
     let along = machine.along_spindle();
     let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
     let mut out = String::new();
     let mut written = 0;
     let mut wrote = Vec::with_capacity(runs.len());
+    let mut all_stand = Vec::with_capacity(runs.len());
     let mut line = |text: &str| {
         out.push_str(text);
         out.push('\n');
@@ -404,33 +450,119 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> (String, 
             let across = joints_at(&values[0], &across);
             line(&format!("{}{across}", words.rapid));
         }
+        let steps = &run.path.steps;
+        // The feed of each step as it is written, and the last of the
+        // steps after it that cut at the same feed with nothing between.
+        let feeds: Vec<Option<String>> = steps
+            .iter()
+            .map(|s| match s.motion {
+                Motion::Reposition => None,
+                Motion::Cut { feed, .. } => Some(words.number(feed)),
+            })
+            .collect();
+        let mut stops: Vec<usize> = (0..steps.len()).collect();
+        for step in (0..steps.len().saturating_sub(1)).rev() {
+            if feeds[step].is_some() && feeds[step] == feeds[step + 1] {
+                stops[step] = stops[step + 1];
+            }
+        }
+        // The values as they read once written, which an arc is fitted
+        // through. Only a machine that takes arcs needs them.
+        let as_written: Vec<Vec<f64>> = match &words.arcs {
+            None => Vec::new(),
+            Some(_) => values
+                .iter()
+                .map(|v| v.iter().map(|x| words.written(*x)).collect())
+                .collect(),
+        };
+        let chain = Chain {
+            machine,
+            origin: run.origin,
+            values,
+            written: &as_written,
+        };
         let mut fed = String::new();
-        for (step, v) in run.path.steps.iter().zip(values) {
-            let all = joints_at(v, &|_| true);
-            match step.motion {
-                Motion::Reposition => {
+        let mut stands = Vec::with_capacity(steps.len());
+        // The plane the lines of this path have chosen.
+        let mut chosen = None;
+        let mut step = 0;
+        while step < steps.len() {
+            // The steps after the one before this that cut at this one's
+            // feed may be an arc from where that one ended.
+            let fit = match (&words.arcs, &feeds[step]) {
+                (Some(_), Some(feed)) if step > 0 => {
+                    chain.longest(step - 1, stops[step]).map(|fit| (fit, feed))
+                }
+                _ => None,
+            };
+            if let (Some((fit, feed)), Some(arcs)) = (fit, &words.arcs) {
+                let plane = &arcs.planes[fit.plane];
+                if let Some(select) = plane.select.as_ref().filter(|_| chosen != Some(fit.plane)) {
+                    line(select);
+                }
+                chosen = Some(fit.plane);
+                let word = if fit.clockwise {
+                    &arcs.clockwise
+                } else {
+                    &arcs.counter
+                };
+                let slides = &plane.slides;
+                let centre_words = plane.centre_words();
+                for piece in &fit.pieces {
+                    let (from, to) = (&as_written[step - 1], &as_written[piece.last]);
+                    // The plane's slides, and a joint that is not of the
+                    // plane only where it moves, which is a helix.
+                    let moved = joints_at(&values[piece.last], &|j| {
+                        slides.iter().any(|w| w == machine.joints[j].word()) || from[j] != to[j]
+                    });
+                    let mut text = format!(
+                        "{word}{moved} {}{} {}{}",
+                        centre_words[0],
+                        words.number(piece.offsets[0]),
+                        centre_words[1],
+                        words.number(piece.offsets[1]),
+                    );
+                    if *feed != fed {
+                        text.push_str(&format!(" {}{feed}", words.feed_rate));
+                        fed.clone_from(feed);
+                    }
+                    line(&text);
+                    stands.push(piece.last + 1 - step);
+                    step = piece.last + 1;
+                }
+                continue;
+            }
+            let all = joints_at(&values[step], &|_| true);
+            match &feeds[step] {
+                None => {
                     line(&format!("{}{all}", words.rapid));
                 }
-                Motion::Cut { feed, .. } => {
-                    let feed = words.number(feed);
-                    if feed == fed {
+                Some(feed) => {
+                    if *feed == fed {
                         line(&format!("{}{all}", words.feed));
                     } else {
                         line(&format!("{}{all} {}{feed}", words.feed, words.feed_rate));
-                        fed = feed;
+                        fed.clone_from(feed);
                     }
                 }
             }
+            stands.push(1);
+            step += 1;
         }
         for text in &words.stop {
             last = line(text);
         }
         wrote.push(Lines { first, last });
+        all_stand.push(stands);
     }
     for text in &words.end {
         line(text);
     }
-    (out, wrote)
+    Written {
+        text: out,
+        lines: wrote,
+        stands: all_stand,
+    }
 }
 
 /// A number as this crate writes one: digits, a point and digits, with a
@@ -514,42 +646,87 @@ fn read_ready(machine: &Machine, due: &str, line: &str, said: &mut Readied) -> R
 }
 
 /// Reads one line that moves. The joints' values and the feed carry over
-/// from the lines before it.
+/// from the lines before it, and `chosen` is the plane the lines before
+/// it chose for arcs.
 fn read_move(
     machine: &Machine,
     line: &str,
     at: &mut [Option<f64>],
     fed: &mut Option<f64>,
+    chosen: Option<usize>,
 ) -> Result<Option<Move>, Fault> {
     let words = &machine.words;
     let mut tokens = line.split(' ');
-    let cuts = tokens.next() == Some(words.feed.as_str());
+    let first = tokens.next().unwrap_or("");
+    let clockwise = words.round(first);
+    let cuts = first == words.feed || clockwise.is_some();
     let known = |at: &[Option<f64>]| at.iter().all(|v| v.is_some());
     if cuts && !known(at) {
         return Err(Fault::CutFromNowhere);
     }
-    let mut given = vec![false; at.len() + 1];
+    // The plane an arc lies in, with its joints and where the arc starts.
+    let round = match (clockwise, &words.arcs) {
+        (Some(clockwise), Some(arcs)) => {
+            let plane = match chosen {
+                Some(plane) => plane,
+                None if arcs.planes.len() == 1 && arcs.planes[0].select.is_none() => 0,
+                None => return Err(Fault::NoPlane),
+            };
+            let span = machine.span(plane).ok_or(Fault::NoPlane)?;
+            let start = [at[span.first], at[span.second]].map(|v| v.unwrap_or(0.0));
+            Some((clockwise, plane, span, start, arcs.helix))
+        }
+        _ => None,
+    };
+    let feed_slot = at.len();
+    let mut given = vec![false; feed_slot + 3];
+    let mut offsets = [None, None];
     for token in tokens {
         let bad = || Fault::Word(token.to_string());
         let value = |word: &str| token.strip_prefix(word).and_then(number);
+        let centre = || {
+            let (_, plane, ..) = round.as_ref()?;
+            let named = machine.words.arcs.as_ref()?.planes[*plane].centre_words();
+            (0..2).find_map(|i| value(&named[i]).map(|v| (feed_slot + 1 + i, v)))
+        };
         let (slot, v) = machine
             .joints
             .iter()
             .enumerate()
             .find_map(|(j, joint)| value(joint.word()).map(|v| (j, v)))
-            .or_else(|| value(&words.feed_rate).map(|v| (at.len(), v)))
+            .or_else(centre)
+            .or_else(|| value(&words.feed_rate).map(|v| (feed_slot, v)))
             .ok_or_else(bad)?;
         if std::mem::replace(&mut given[slot], true) {
             return Err(Fault::Twice(token.to_string()));
         }
-        if slot < at.len() {
+        if slot < feed_slot {
+            if let Some((_, _, span, _, helix)) = &round {
+                let of_plane = slot == span.first || slot == span.second;
+                if !(of_plane || (slot == span.third && *helix)) {
+                    return Err(Fault::ArcMoves(token.to_string()));
+                }
+            }
             at[slot] = Some(v);
+        } else if slot > feed_slot {
+            offsets[slot - feed_slot - 1] = Some(v);
         } else if cuts {
             *fed = Some(v);
         } else {
             return Err(Fault::FeedOnRapid);
         }
     }
+    let arc = match round {
+        None => None,
+        Some((clockwise, plane, _, start, _)) => match offsets {
+            [Some(i), Some(j)] if i != 0.0 || j != 0.0 => Some(Arc {
+                plane,
+                centre: [start[0] + i, start[1] + j],
+                clockwise,
+            }),
+            _ => return Err(Fault::Centre),
+        },
+    };
     let feed = if cuts {
         Some(fed.ok_or(Fault::NoFeed)?)
     } else {
@@ -558,7 +735,7 @@ fn read_move(
     // Until every joint's value has been given the tool is on its way to
     // a pose and not yet at one.
     let values: Option<Vec<f64>> = at.iter().copied().collect();
-    Ok(values.map(|values| Move { values, feed }))
+    Ok(values.map(|values| Move { values, feed, arc }))
 }
 
 /// Reads a program written with a machine's words back into what it
@@ -618,9 +795,16 @@ pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
         let mut at = vec![None; machine.joints.len()];
         let mut fed = None;
         let mut moves = Vec::new();
+        let mut chosen = None;
         while let Some(line) = lines.get(n).filter(|l| words.moves(l)) {
-            let read = read_move(machine, line, &mut at, &mut fed).map_err(|f| fail(n, f))?;
-            moves.extend(read);
+            match words.selects(line) {
+                Some(plane) => chosen = Some(plane),
+                None => {
+                    let read = read_move(machine, line, &mut at, &mut fed, chosen)
+                        .map_err(|f| fail(n, f))?;
+                    moves.extend(read);
+                }
+            }
             n += 1;
         }
         if at.iter().any(|v| v.is_none()) && at.iter().any(|v| v.is_some()) {
@@ -646,8 +830,9 @@ pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
 }
 
 /// How one section read back differs from the run it was written from,
-/// if it does.
-fn differs(machine: &Machine, run: &Run, section: &Section) -> Option<Differs> {
+/// if it does. `stands` is how many steps each line that moves the tool
+/// to a pose was written for: one, or for an arc every step it replaces.
+fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) -> Option<Differs> {
     let half = machine.words.half_step();
     let near = |a: f64, b: f64| (a - b).abs() <= half + SLACK;
     if section.tool != run.path.tool
@@ -658,26 +843,36 @@ fn differs(machine: &Machine, run: &Run, section: &Section) -> Option<Differs> {
         return Some(Differs::Readied);
     }
     let steps = &run.path.steps;
-    if steps.len() != section.moves.len() {
+    let stood: usize = stands.iter().sum();
+    if stands.len() != section.moves.len() || stood != steps.len() {
         return Some(Differs::Steps {
-            written: steps.len(),
+            written: stands.len(),
             read: section.moves.len(),
         });
     }
-    for (step, (s, m)) in steps.iter().zip(&section.moves).enumerate() {
-        match (s.motion, m.feed) {
-            (Motion::Reposition, None) => {}
-            (Motion::Cut { feed, .. }, Some(read)) => {
-                if !near(feed, read) {
-                    return Some(Differs::Feed { step });
+    let within = machine.words.arcs.as_ref().map_or(0.0, |a| a.within);
+    let mut step = 0;
+    for (i, (m, stand)) in section.moves.iter().zip(stands).enumerate() {
+        if *stand == 0 || (*stand > 1 && m.arc.is_none()) {
+            return Some(Differs::Motion { step });
+        }
+        let last = step + stand - 1;
+        for (step, s) in steps.iter().enumerate().take(last + 1).skip(step) {
+            match (s.motion, m.feed) {
+                (Motion::Reposition, None) => {}
+                (Motion::Cut { feed, .. }, Some(read)) => {
+                    if !near(feed, read) {
+                        return Some(Differs::Feed { step });
+                    }
                 }
+                _ => return Some(Differs::Motion { step }),
             }
-            _ => return Some(Differs::Motion { step }),
         }
         // A written number is within half a step of the one it was
         // written from, and each joint carries its own share to the pose:
         // as far as the pose moves when that joint alone moves half a
         // step.
+        let s = &steps[last];
         let read = machine.pose(&m.values, run.origin);
         let (mut reach, mut lean) = (SLACK, DIR_EPS);
         for j in 0..m.values.len() {
@@ -689,8 +884,41 @@ fn differs(machine: &Machine, run: &Run, section: &Section) -> Option<Differs> {
         }
         let by = (s.pose.tip - read.tip).length();
         if by > reach || (s.pose.axis - read.axis).length() > lean {
-            return Some(Differs::Pose { step, by });
+            return Some(Differs::Pose { step: last, by });
         }
+        if let Some(arc) = &m.arc {
+            // The arc goes from where the move before it ended, and every
+            // step it stands for lies along it in the steps' order, as
+            // does the step it starts from.
+            let Some(before) = i.checked_sub(1).map(|i| &section.moves[i]) else {
+                return Some(Differs::Motion { step });
+            };
+            let Some(round) = Round::of(machine, &before.values, &m.values, arc) else {
+                return Some(Differs::Order { step });
+            };
+            let points: Option<Vec<Vec<f64>>> = steps[step - 1..=last]
+                .iter()
+                .map(|s| machine.values(&s.pose, run.origin))
+                .collect();
+            let Some(points) = points else {
+                return Some(Differs::Order { step });
+            };
+            match strays(machine, run.origin, &round, &points) {
+                Err(point) => {
+                    return Some(Differs::Order {
+                        step: step - 1 + point,
+                    })
+                }
+                Ok((by, point)) if by > within + reach => {
+                    return Some(Differs::Arc {
+                        step: step - 1 + point,
+                        by,
+                    })
+                }
+                Ok(_) => {}
+            }
+        }
+        step = last + 1;
     }
     None
 }
@@ -716,7 +944,11 @@ pub fn emit_lines(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>
     }
     let values = solve(machine, runs)?;
     check_travel(machine, &values)?;
-    let (text, wrote) = write(machine, runs, &values);
+    let Written {
+        text,
+        lines: wrote,
+        stands,
+    } = write(machine, runs, &values);
     let sections = read(machine, &text).map_err(EmitError::Unreadable)?;
     if sections.len() != runs.len() {
         return Err(EmitError::ReadBack {
@@ -724,8 +956,8 @@ pub fn emit_lines(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>
             differs: Differs::Readied,
         });
     }
-    for (path, (run, section)) in runs.iter().zip(&sections).enumerate() {
-        if let Some(differs) = differs(machine, run, section) {
+    for (path, ((run, section), stands)) in runs.iter().zip(&sections).zip(&stands).enumerate() {
+        if let Some(differs) = differs(machine, run, section, stands) {
             return Err(EmitError::ReadBack { path, differs });
         }
     }
@@ -1016,7 +1248,7 @@ M30
         let text = emit(&machine, &[sitting(&path)]).expect("written");
         let found = |text: &str| {
             let sections = read(&machine, text).expect("read");
-            differs(&machine, &sitting(&path), &sections[0])
+            differs(&machine, &sitting(&path), &sections[0], &[1; 4])
         };
         assert_eq!(found(&text), None);
         assert!(matches!(
@@ -1121,7 +1353,7 @@ M30
         let text = emit(&machine, &[run(&path)]).expect("written");
         let found = |text: &str| {
             let sections = read(&machine, text).expect("read");
-            differs(&machine, &run(&path), &sections[0])
+            differs(&machine, &run(&path), &sections[0], &[1; 5])
         };
         assert_eq!(found(&text), None);
         match found(&text.replace("X65.000 Y7.000 Z-0.500", "X65.000 Y7.002 Z-0.500")) {
@@ -1213,3 +1445,7 @@ M30
         );
     }
 }
+
+#[cfg(test)]
+#[path = "arc_tests.rs"]
+mod arc_tests;
