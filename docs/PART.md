@@ -69,7 +69,7 @@ that, in one level.
 | `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
 | `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
-| `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. Walls with no `point` may have `chamfer=` or `round=`, which break the edge at their high end. |
+| `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. Walls with no `point` may have `chamfer=` or `round=`, which break the edge at their high end. Walls may have `less=` as well, the loops that stand in the space on the tool's side and are kept, and walls with the tool outside them `within=`, the loop they stand inside. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
 | `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
 | `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. |
@@ -248,7 +248,8 @@ rest is cut. A `Face` stops each row with the tool's side on an island
 and begins it again beyond, so it leaves a strip along the sides of the
 island that its rows run along, nowhere wider than the tool. The walls
 of an island are cut by a `Side` run, pointed at an `Extrude` of the
-island's curve with `side=outside`.
+island's curve with `side=outside` and `within=` the loop of the walls
+it stands inside.
 
 ## Walls
 
@@ -276,6 +277,69 @@ every level. The lead leaves the pass square to it, or at a corner midway
 between square to the two moves that meet there. A lead the tool cannot
 come in from without cutting the walls is refused. With no `lead` the tool
 comes down onto the pass's start.
+
+## Walls that stand inside other walls
+
+```
+curve Pocket Loop(frame=Deck
+    20 15
+    80 15
+    80 65
+    20 65
+)
+curve Boss Circle(frame=Deck, centre=50 40, dia=25)
+surface PocketWalls Extrude(loop=Pocket, less=Boss, low=-5, high=0, side=inside)
+surface BossWalls Extrude(loop=Boss, within=Pocket, low=-5, high=0, side=outside)
+
+run Side(setup=Top, tool=T1, walls=PocketWalls, stepdown=5, direction=climb,
+         feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T1, walls=BossWalls, stepdown=5, direction=climb,
+         chord=0.01, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+```
+
+The walls of a pocket 5 deep with a round boss left standing in it, the
+walls of the boss, and a pass round each.
+
+Walls take the space on the tool's side of them between their two
+heights: all that is inside their loop, or all that is outside it, however
+far. `less` and `within` say where that space ends short of that.
+
+`less` names one or more curves, with spaces between them, that stand in
+the space and are no part of it: what is inside each is kept. On walls
+with the tool inside, each lies wholly inside the walls' loop. `within`
+names one curve the walls stand inside, and is given only on walls whose
+`side` is `outside`: the space ends at it, and what is beyond it is kept.
+Such walls may have `less` as well, for what else stands in the same
+space, as a second boss in the same pocket does: each of those lies
+inside the `within` curve and outside the walls' loop. Walls whose `side`
+is `outside` have `less` only with `within`. Walls with neither mean what
+they mean without them.
+
+Every curve named is drawn in the frame of the walls' loop. None touches
+or crosses the walls' loop or another named beside it, and none of
+`less` holds another. One that does not fit is refused by name, with the
+line that names it. Walls that state a `point` are a drilled hole's and
+have no `less`.
+
+The walls are still the sides of their own loop and of no other. That
+is what a `Side` run goes round and an `Edge` run follows, and what
+`chamfer` and `round` break. The other curves' sides are walls too, and
+are said by `Extrude` statements of their own, as the two above say each
+other's. Two statements may say the same space: the finished part loses
+it once.
+
+A tool that goes round such walls must fit between them and every curve
+that bounds their space. Along its pass, and along its `lead`, the
+centre of a `Side` run's tool comes no nearer one of those curves than
+the tool's radius. The stock to leave is left on the walls and not on
+the curves that bound them. An `Edge` run's tool keeps its axis as far
+from them as the tool is wide at the walls' high end: how far its axis
+is set off the walls, and the break's width or radius more. A chamfer
+mill that does not fit at one setting is set nearer its tip, as it is
+where it would cut into the part. A run whose tool does not fit is
+refused with the walls' name and the curve's, the place on its pass
+where the gap is too narrow, how wide the gap is there and how wide the
+tool needs it.
 
 ## Holes
 
@@ -544,9 +608,10 @@ The finished part is the blank less everything on the tool's side of each
 surface. Paths are checked against it. The tool's side of a region is all
 that is over it, and nothing over an island of it is. The tool's side of
 walls is all that is inside their loop, or all that is outside it, between
-their two heights, under walls that state a `point` the cone below their
-low end, and with walls that state a `chamfer` or a `round` what it takes
-off the edge at their high end.
+their two heights, less what is inside a loop their `less` names and what
+is beyond the loop their `within` names; under walls that state a `point`
+the cone below their low end, and with walls that state a `chamfer` or a
+`round` what it takes off the edge at their high end.
 
 ## Not read yet
 

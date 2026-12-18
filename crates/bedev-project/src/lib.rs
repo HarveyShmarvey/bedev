@@ -36,7 +36,9 @@ use bedev_ops::{
 use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 pub use bedev_surface::{Break, Edge};
-use bedev_surface::{Extrude, ExtrudeError, Outline, OutlineError, Region, RegionError};
+use bedev_surface::{
+    BoundError, Extrude, ExtrudeError, Outline, OutlineError, Region, RegionError,
+};
 use bedev_tool::{Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{
@@ -212,9 +214,13 @@ pub struct Surface {
     pub name: String,
     /// Which of the project's curves it is made from.
     pub curve: usize,
-    /// Which of the project's curves are left out of it as islands, in
-    /// the order they are named. None for walls.
+    /// Which of the project's curves are left out of it, in the order
+    /// they are named: a region's islands, or the loops that stand in
+    /// the space on the tool's side of walls.
     pub less: Vec<usize>,
+    /// Which of the project's curves walls with the tool outside them
+    /// stand inside, where the surface says one. None for a region.
+    pub within: Option<usize>,
     /// The cone a drill's point leaves under round walls with the tool
     /// inside them, where the surface says one. None for a region.
     pub point: Option<Pointed>,
@@ -668,6 +674,15 @@ pub enum Fault {
     Island { name: String, why: Islanded },
     /// A loop and two heights do not make walls.
     Extrude(ExtrudeError),
+    /// A curve cannot bound the space on the tool's side of walls.
+    Bound { name: String, why: Bounded },
+    /// `within` is given on walls whose `side` is `inside`.
+    WithinInside,
+    /// `less` is given on walls whose `side` is `outside` and that state
+    /// no `within`.
+    LessUnbounded,
+    /// `less` is given on walls that state a `point`.
+    PointedLess,
     /// A run is pointed at a surface of a kind it does not cut.
     WrongKind(WrongKind),
     /// A surface states both of two things it may state one of. Holds
@@ -723,6 +738,31 @@ pub enum Islanded {
     Meets(String),
     /// It bounds no area of its own.
     Loop(RegionError),
+}
+
+/// Why a curve cannot bound the space on the tool's side of walls: stand
+/// in it and be left out of it, or be the loop the walls stand inside.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Bounded {
+    /// It is drawn in another frame than the walls' loop.
+    OtherFrame,
+    /// It crosses or touches the walls' loop, or is that loop.
+    Crosses,
+    /// It is left out of the space on the tool's side of walls and is
+    /// not on that side of them: outside a loop the tool is inside, or
+    /// inside or round a loop the tool is outside.
+    Apart,
+    /// It is the loop the walls should stand inside, and their loop is
+    /// not inside it.
+    Holds,
+    /// It is left out of the space and is not wholly inside this loop,
+    /// which the walls stand inside.
+    Leaves(String),
+    /// It crosses, touches, holds or lies within this other loop left
+    /// out of the same space.
+    Meets(String),
+    /// It bounds no area of its own.
+    Loop(BoundError),
 }
 
 impl fmt::Display for ProjectError {
@@ -788,6 +828,45 @@ impl fmt::Display for ProjectError {
                 Islanded::Loop(e) => write!(f, "`{name}` is left out of a region: {e}"),
             },
             Fault::Extrude(e) => write!(f, "{e}"),
+            Fault::Bound { name, why } => match why {
+                Bounded::OtherFrame => write!(
+                    f,
+                    "`{name}` bounds walls whose loop is drawn in another frame"
+                ),
+                Bounded::Crosses => write!(
+                    f,
+                    "`{name}` crosses or touches the loop of the walls it bounds"
+                ),
+                Bounded::Apart => write!(
+                    f,
+                    "`{name}` is left out of the space beside walls, and is not on the side of them the tool is on"
+                ),
+                Bounded::Holds => write!(
+                    f,
+                    "the walls stand within `{name}`, and their loop is not inside it"
+                ),
+                Bounded::Leaves(within) => write!(
+                    f,
+                    "`{name}` is not wholly inside `{within}`, which the walls stand within"
+                ),
+                Bounded::Meets(other) => write!(
+                    f,
+                    "`{name}` touches or overlaps `{other}`, and both are left out of the space beside the same walls"
+                ),
+                Bounded::Loop(e) => write!(f, "`{name}` bounds walls: {e}"),
+            },
+            Fault::WithinInside => write!(
+                f,
+                "`within` is the loop walls stand inside, and goes with walls whose `side` is `outside`"
+            ),
+            Fault::LessUnbounded => write!(
+                f,
+                "`less` is given on walls whose `side` is `outside` without `within`: what stands outside them is left out of the space a loop they stand inside bounds"
+            ),
+            Fault::PointedLess => write!(
+                f,
+                "`less` is given on walls that state a `point`, and nothing stands in a drilled hole"
+            ),
             Fault::WrongKind(e) => write!(f, "{e}"),
             Fault::NotBoth { one, other } => write!(
                 f,
@@ -861,6 +940,18 @@ pub enum Why {
     /// the normal of the frame the run's first hole is drawn in. Holds
     /// the hole's name and the first's.
     Normals { hole: String, first: String },
+    /// The tool does not fit between walls and a curve that bounds the
+    /// space on the tool's side of them. Holds the walls' name and the
+    /// curve's, where along the pass the tool comes nearest the curve,
+    /// at the walls' high end, no less than how wide the gap between the
+    /// two is there and how wide the tool needs it, in millimetres.
+    Gap {
+        walls: String,
+        bound: String,
+        at: P3,
+        gap: f64,
+        needs: f64,
+    },
 }
 
 impl fmt::Display for PlanError {
@@ -883,6 +974,17 @@ impl fmt::Display for PlanError {
             Why::Normals { hole, first } => write!(
                 f,
                 "`{hole}` is drawn in a frame whose normal is not that of `{first}`'s frame, and one run drills along one direction"
+            ),
+            Why::Gap {
+                walls,
+                bound,
+                at,
+                gap,
+                needs,
+            } => write!(
+                f,
+                "the gap between `{walls}` and `{bound}` is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
+                at.x, at.y, at.z
             ),
         }
     }
@@ -1074,6 +1176,30 @@ impl Project {
                     OpsError::Axes { hole } => Why::Normals {
                         hole: curve(hole),
                         first: curve(0),
+                    },
+                    // A loop the tool does not fit beside is named, and
+                    // so are the walls: the loops left out of their
+                    // space come first, as the walls give them.
+                    OpsError::Gap {
+                        bound,
+                        at,
+                        gap,
+                        needs,
+                    } => match run.cut.surface().map(|s| &self.surfaces[s]) {
+                        Some(walls) => Why::Gap {
+                            walls: walls.name.clone(),
+                            bound: walls
+                                .less
+                                .iter()
+                                .chain(&walls.within)
+                                .nth(bound)
+                                .map(|&c| self.curves[c].name.clone())
+                                .unwrap_or_default(),
+                            at,
+                            gap,
+                            needs,
+                        },
+                        None => Why::Plan(e),
                     },
                     e => Why::Plan(e),
                 };

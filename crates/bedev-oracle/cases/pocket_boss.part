@@ -1,0 +1,68 @@
+# pocket_boss: a pocket 60 by 50 and 5 deep whose corners are rounded to
+# 6, in a 100 by 80 block, with a round boss 25 across left standing in
+# its middle from the floor to the block's top, the boss's top edge
+# chamfered 1 wide. An 8 mm end mill clears the floor round the boss and
+# leaves 0.3, goes round the pocket's walls and round the boss's, and
+# takes what is left on the floor. A chamfer mill of 90 degrees then goes
+# once round the boss's top edge. The pocket's walls say the boss stands
+# in them and the boss's walls say the pocket they stand in, so each
+# takes the space between the two and nothing else. No project of the
+# previous engine's.
+units mm
+machine "mill.machine"
+
+stock Box(w=100, l=80, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=8.0)
+tool T3 ChamferMill(angle=90.0, gauge_dia=8.0, gauge_z=3.75, dia=12.0, tip_dia=0.5)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Deep(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+curve Pocket Loop(frame=Deck
+    26 15
+    74 15
+    arc 74 21 ccw
+    80 21
+    80 59
+    arc 74 59 ccw
+    74 65
+    26 65
+    arc 26 59 ccw
+    20 59
+    20 21
+    arc 26 21 ccw
+)
+curve Boss Circle(frame=Deck, centre=50 40, dia=25)
+curve Rim Loop(frame=Deep
+    26 15
+    74 15
+    arc 74 21 ccw
+    80 21
+    80 59
+    arc 74 59 ccw
+    74 65
+    26 65
+    arc 26 59 ccw
+    20 59
+    20 21
+    arc 26 21 ccw
+)
+curve Foot Circle(frame=Deep, centre=50 40, dia=25)
+surface Floor Region(loop=Rim, less=Foot)
+surface PocketWalls Extrude(loop=Pocket, less=Boss, low=-5, high=0, side=inside)
+surface BossWalls Extrude(loop=Boss, within=Pocket, low=-5, high=0, side=outside,
+                          chamfer=1)
+
+run Pocket(setup=Top, tool=T1, floor=Floor, stepover=3.2, stepdown=2.5,
+           leave=0.3, chord=0.01, direction=climb, entry=plunge, feed=800,
+           plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T1, walls=PocketWalls, stepdown=5, direction=climb,
+         chord=0.001, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T1, walls=BossWalls, stepdown=5, direction=climb,
+         chord=0.001, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+run Pocket(setup=Top, tool=T1, floor=Floor, stepover=3.2, stepdown=5,
+           chord=0.01, direction=climb, entry=plunge, feed=600,
+           plunge=300, lift=5, spindle=3000, coolant=on)
+run Edge(setup=Top, tool=T3, walls=BossWalls, direction=climb, chord=0.001,
+         feed=400, plunge=150, lift=5, spindle=6000, coolant=on)

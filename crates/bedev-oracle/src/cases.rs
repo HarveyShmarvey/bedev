@@ -77,6 +77,14 @@
 //! machine that takes arcs, and `round_pocket` rounds the top edge of a
 //! pocket with round corners. Each cuts its walls first, so that nothing
 //! is left standing once the edge is broken.
+//!
+//! `chamfer_whole` and `edge_round_whole` are those two projects said
+//! whole: the bore and the boss beside it in one block. The boss's walls
+//! say the moat they stand inside, so the space they take ends there and
+//! the block round the bore is kept. `pocket_boss` is no project of the
+//! previous engine's: a pocket with a boss standing in it, whose walls
+//! say the boss is left out of their space, and the boss's walls say the
+//! pocket they stand inside.
 
 use std::fmt;
 
@@ -190,11 +198,12 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 8] = [
+pub const OWN: [&str; 9] = [
     "chamfer_boss",
     "chamfer_post",
     "chamfer_post_arcs",
     "drilled_plate",
+    "pocket_boss",
     "profile_boss_arcs",
     "round_pocket",
     "tilted_drill",
@@ -203,7 +212,9 @@ pub const OWN: [&str; 8] = [
 
 /// The cases that are a project's case cut another way, each with the
 /// project whose old program it is compared with.
-pub const OTHER_WAYS: [(&str, &str); 6] = [
+pub const OTHER_WAYS: [(&str, &str); 8] = [
+    ("chamfer_whole", "chamfer"),
+    ("edge_round_whole", "edge_round"),
     ("pocket_levels_helix", "pocket_levels"),
     ("pocket_levels_inch", "pocket_levels"),
     ("pocket_levels_ramp", "pocket_levels"),
@@ -257,6 +268,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             arc_machine(),
         ),
         "chamfer_profile" => (include_str!("../cases/chamfer_profile.part"), machine()),
+        "chamfer_whole" => (include_str!("../cases/chamfer_whole.part"), machine()),
         "cylinder_bore" => (include_str!("../cases/cylinder_bore.part"), machine()),
         "cylinder_boss" => (include_str!("../cases/cylinder_boss.part"), machine()),
         "cylinder_boss_arcs" => (
@@ -266,6 +278,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "disc_step" => (include_str!("../cases/disc_step.part"), machine()),
         "drilled_plate" => (include_str!("../cases/drilled_plate.part"), machine()),
         "edge_round" => (include_str!("../cases/edge_round.part"), machine()),
+        "edge_round_whole" => (include_str!("../cases/edge_round_whole.part"), machine()),
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
         "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
@@ -275,6 +288,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             inch_machine(),
         ),
         "pocket_levels_ramp" => (include_str!("../cases/pocket_levels_ramp.part"), machine()),
+        "pocket_boss" => (include_str!("../cases/pocket_boss.part"), machine()),
         "pocket_post" => (include_str!("../cases/pocket_post.part"), machine()),
         "profile_boss" => (include_str!("../cases/profile_boss.part"), machine()),
         "profile_boss_arc" => (
@@ -325,15 +339,17 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 27] = [
+    const FROM_OLD: [&str; 29] = [
         "cbore",
         "chamfer",
         "chamfer_profile",
+        "chamfer_whole",
         "cylinder_bore",
         "cylinder_boss",
         "cylinder_boss_arcs",
         "disc_step",
         "edge_round",
+        "edge_round_whole",
         "floor_derive",
         "floor_work_offset",
         "pocket_levels",
@@ -893,6 +909,47 @@ mod tests {
         // One arc round the wall and one round the edge.
         assert_eq!(read_back(&arcs, &short), 2);
         assert!(short.lines().count() * 8 < long.lines().count());
+    }
+
+    #[test]
+    fn walls_that_say_what_bounds_them_are_cut_and_nothing_is_gouged_or_left_standing() {
+        for (name, walls) in [
+            ("pocket_boss", vec!["PocketWalls", "BossWalls"]),
+            ("chamfer_whole", vec!["Boss"]),
+            ("edge_round_whole", vec!["Boss"]),
+        ] {
+            let case = case(name).expect("a case").expect("plans");
+            let project = &case.project;
+            for walls in walls {
+                let walls = project
+                    .surfaces
+                    .iter()
+                    .find(|s| s.name == walls)
+                    .and_then(|s| s.extrude())
+                    .expect("walls");
+                assert!(walls.bounding().count() == 1, "{name}");
+            }
+            let report = reported(project, &case.planned);
+            for run in &report.runs {
+                assert_eq!(run.findings.as_deref(), Some(&[][..]), "{name}");
+                assert!(
+                    run.body.as_ref().expect("the body").touches.is_empty(),
+                    "{name}"
+                );
+            }
+            assert_eq!(report.leftover.expect("the leftover").cells, 0, "{name}");
+            let text = case.program().expect("written");
+            bedev_machine::read(&case.machine, &text).expect("read back");
+        }
+        // The boss stands, the bore beside it is empty, and the block
+        // between the bore and the moat is kept.
+        let whole = case("chamfer_whole").expect("a case").expect("plans");
+        let last = &whole.planned.last().expect("a run").after;
+        assert!(last.material_at(P3::new(90.0, 50.0, -6.0)));
+        assert!(!last.material_at(P3::new(30.0, 50.0, -6.0)));
+        assert!(!last.material_at(P3::new(115.0, 50.0, -6.0)));
+        assert!(last.material_at(P3::new(30.0, 85.0, -6.0)));
+        assert!(whole.project.finished(P3::new(30.0, 85.0, -6.0)) < -5.0);
     }
 
     #[test]
