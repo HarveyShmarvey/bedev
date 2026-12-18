@@ -47,8 +47,9 @@ that, in one level.
 - Inside a bracket, fields are `name=value`, with commas or line ends
   between them. A row is a line of numbers with no `=`.
 - `#` begins a comment that runs to the end of the line.
-- Lengths are millimetres. Feeds are millimetres a minute. The spindle's
-  speed is turns a minute.
+- Lengths are in the unit the `units` line says, and feeds are that unit
+  a minute: millimetres, or inches. The spindle's speed is turns a
+  minute, and an angle is degrees.
 - A name may be used above the statement that declares it. Runs are cut in
   the order they are written.
 
@@ -56,7 +57,7 @@ that, in one level.
 
 | Line | Says |
 |---|---|
-| `units mm` | The units. Once, and only `mm` is read. |
+| `units mm` or `units inch` | The unit every length in the file is written in. Once. |
 | `machine "file"` | The machine's data file, looked for beside the project's. `docs/MACHINE.md` says what one holds. A project with none still reads, and no program is written for it. |
 | `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
 | `stock Cylinder(dia=, h=, base=x y z, axis=x y z)` | The blank, round: a cylinder `dia` across that stands on the centre of its base and runs `h` along `axis`, a direction of any length. In place of the box. |
@@ -77,8 +78,8 @@ along its own axis. `direction` is `climb` or `conventional`. `coolant` is
 A `Face` or a `Pocket` run is pointed at a `Region` and a `Side` run at an
 `Extrude`. A run pointed at the other kind is refused.
 
-`stepdown` is the most a run takes along the tool's axis in one level, in
-millimetres. What stands where the tool goes, over a region or above the
+`stepdown` is the most a run takes along the tool's axis in one level.
+What stands where the tool goes, over a region or above the
 low end of walls, is read from the stock and cut in levels from the top
 down. The levels are evenly deep, as few as leaves none deeper than the
 stepdown, and the last is at the surface. A stepdown of all that stands,
@@ -90,7 +91,7 @@ A run is refused when one level is deeper than the tool's flutes are
 long. It is not refused because all that stands is: whether the tool
 above its flutes then touches anything is found when the run is checked.
 
-`leave` is the stock to leave, in millimetres: how far short of its
+`leave` is the stock to leave: how far short of its
 surface a run stops. A `Face` stops that far above its plane. A `Pocket`
 stops that far above its floor and that far off its walls. A `Side` stays
 that far off its walls, and its tip still goes to their low end. A run
@@ -99,8 +100,8 @@ that finishes are two runs pointed at one surface, the first with `leave`
 and the second without.
 
 A tool goes round a corner that points at it on an arc, which is written
-as straight moves. `chord` is how far those may lie from the arc, in
-millimetres. Every corner points at a tool outside walls. Where an outline
+as straight moves. `chord` is how far those may lie from the arc. Every
+corner points at a tool outside walls. Where an outline
 turns inward, its corner there points at a tool inside it. So `chord`
 must be given on a `Side` run when the walls' `side` is `outside` or
 their loop turns inward, and on a `Pocket` run when its floor's loop turns
@@ -126,7 +127,7 @@ level from that level's top:
 |---|---|---|
 | `plunge` | comes straight down, at the plunge feed. | |
 | `ramp` | goes down along the loop it is about to cut, in whole laps, and then cuts the loop. | `ramp=`, the steepest it may go, in degrees from the floor's plane. |
-| `helix` | goes down a circle beside the loop's start, in whole laps, and feeds across to the start. | `ramp=` as for a ramp; `helix=`, the diameter of the circle the tool's centre goes round, in millimetres; `chord=`. |
+| `helix` | goes down a circle beside the loop's start, in whole laps, and feeds across to the start. | `ramp=` as for a ramp; `helix=`, the diameter of the circle the tool's centre goes round; `chord=`. |
 
 `ramp=` and `helix=` are refused on an entry that has no use for them. A
 ramp or a helix goes down at the plunge feed, and no move of it is steeper
@@ -214,13 +215,40 @@ run Side(setup=Top, tool=T5, walls=Outline, stepdown=1, direction=climb,
 The walls of a boss 2 high whose top is the block's, and a pass round the
 outside of them at each of two levels.
 
-`lead` is a length in millimetres. With it the tool comes down that far
+`lead` is a length. With it the tool comes down that far
 from where the pass starts, on its own side of the walls, feeds in to the
 start, and after the pass feeds back out the same way before it lifts, at
 every level. The lead leaves the pass square to it, or at a corner midway
 between square to the two moves that meet there. A lead the tool cannot
 come in from without cutting the walls is refused. With no `lead` the tool
 comes down onto the pass's start.
+
+## Inches
+
+```
+units inch
+
+stock Box(w=4, l=3, h=1, x=0, y=0, z=0)
+tool T5 Endmill(dia=0.25)
+```
+
+With `units inch` every length written in the file is inches: the stock,
+the tools, where a setup sits, a frame's origin, a curve's corners, a
+surface's heights, and a run's `stepover`, `stepdown`, `leave`, `chord`,
+`lead`, `helix` and `lift`. `feed` and `plunge` are inches a minute.
+Directions, `ramp` and `spindle` are what they are in any unit.
+
+Each of them is turned into millimetres once, where the file is read, by
+25.4 exactly. Paths, the stock and every check are in millimetres
+whatever the file's unit, and so is what `cargo bedev emit` warns of. A
+part written in inches is planned as the same part written in
+millimetres is.
+
+The program is written in the file's unit when the machine's file says
+how, with a `writes` line for that unit. On a machine that states
+another unit alone the program is in that one, and on a machine that
+states none it is in millimetres. `docs/MACHINE.md` says how a machine
+states them.
 
 ## Holding the part more than one way
 
@@ -309,6 +337,6 @@ their two heights.
 
 ## Not read yet
 
-`units inch`; `stock Profile`; the tools `FormTool`,
+`stock Profile`; the tools `FormTool`,
 `CornerRounder` and `ChamferMill`; the curves `Arc` and
 `Spline`; the surfaces `Revolve`, `Patch` and `Face`.

@@ -28,6 +28,10 @@
 //! `pocket_post` holds its post as an island of the pocket's floor: a loop
 //! of straight sides round the old project's circle.
 //!
+//! `pocket_levels_inch` is `pocket_levels` written in inches, for a
+//! machine whose control takes a program in inches. Its paths are the
+//! millimetre case's, so it is compared with the same old program.
+//!
 //! `disc_step` is cut from a round blank. Its level is a region whose
 //! loop of straight sides lies just outside the round.
 //!
@@ -96,6 +100,13 @@ pub fn tilting_machine() -> Machine {
         .expect("the cases' machine file reads")
 }
 
+/// The same mill with a control that takes a program in inches or in
+/// millimetres.
+pub fn inch_machine() -> Machine {
+    bedev_project::machine(include_str!("../cases/inch_mill.machine"))
+        .expect("the cases' machine file reads")
+}
+
 /// The same mill taking arcs.
 pub fn arc_machine() -> Machine {
     bedev_project::machine(include_str!("../cases/arc_mill.machine"))
@@ -156,8 +167,9 @@ pub const OWN: [&str; 2] = ["profile_boss_arcs", "tilted_face"];
 
 /// The cases that are a project's case cut another way, each with the
 /// project whose old program it is compared with.
-pub const OTHER_WAYS: [(&str, &str); 5] = [
+pub const OTHER_WAYS: [(&str, &str); 6] = [
     ("pocket_levels_helix", "pocket_levels"),
+    ("pocket_levels_inch", "pocket_levels"),
     ("pocket_levels_ramp", "pocket_levels"),
     ("profile_boss_lead", "profile_boss"),
     ("profile_pocket_lead", "profile_pocket"),
@@ -206,6 +218,10 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
         "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
         "pocket_levels_helix" => (include_str!("../cases/pocket_levels_helix.part"), machine()),
+        "pocket_levels_inch" => (
+            include_str!("../cases/pocket_levels_inch.part"),
+            inch_machine(),
+        ),
         "pocket_levels_ramp" => (include_str!("../cases/pocket_levels_ramp.part"), machine()),
         "pocket_post" => (include_str!("../cases/pocket_post.part"), machine()),
         "profile_boss" => (include_str!("../cases/profile_boss.part"), machine()),
@@ -248,13 +264,14 @@ mod tests {
     use bedev_path::Motion;
 
     /// The cases written from the previous engine's projects.
-    const FROM_OLD: [&str; 19] = [
+    const FROM_OLD: [&str; 20] = [
         "chamfer_profile",
         "disc_step",
         "floor_derive",
         "floor_work_offset",
         "pocket_levels",
         "pocket_levels_helix",
+        "pocket_levels_inch",
         "pocket_levels_ramp",
         "pocket_post",
         "profile_boss",
@@ -331,7 +348,7 @@ mod tests {
             let text = case.program().expect("written");
             assert!(text.contains(&format!("\n{offset}\n")), "{name}");
             assert_eq!(text.contains("\nM00\n"), held(name).is_some(), "{name}");
-            let sections = bedev_machine::read(&machine(), &text).expect("read");
+            let sections = bedev_machine::read(&case.machine, &text).expect("read");
             let steps: usize = case.paths().map(|p| p.steps.len()).sum();
             let moves: usize = sections.iter().map(|s| s.moves.len()).sum();
             assert_eq!(steps, moves, "{name}");
@@ -438,6 +455,56 @@ mod tests {
             assert!((9.5 - 1e-9..=21.5 + 1e-9).contains(&tip.x), "{tip:?}");
             assert!((19.5 - 1e-9..=20.5 + 1e-9).contains(&tip.y), "{tip:?}");
         }
+    }
+
+    #[test]
+    fn the_part_written_in_inches_is_the_same_paths_and_a_program_in_inches() {
+        let mm = case("pocket_levels").expect("a case").expect("plans");
+        let inch = case("pocket_levels_inch").expect("a case").expect("plans");
+        assert_eq!(inch.project.units, bedev_project::Unit::Inch);
+        // The same steps, each pose within a billionth of a millimetre
+        // and each feed the same to as near.
+        let steps = |case: &Case| -> Vec<bedev_path::Step> {
+            case.paths().flat_map(|p| p.steps.clone()).collect()
+        };
+        let (a, b) = (steps(&mm), steps(&inch));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert!((a.pose.tip - b.pose.tip).length() < 1e-9);
+            assert_eq!(a.pose.axis, b.pose.axis);
+            match (a.motion, b.motion) {
+                (Motion::Reposition, Motion::Reposition) => {}
+                (Motion::Cut { feed: fa, .. }, Motion::Cut { feed: fb, .. }) => {
+                    assert!((fa - fb).abs() < 1e-9)
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // The program says it is in inches, with four decimal places:
+        // the pocket's floor 12 mm down and the feed of 800 mm a minute.
+        let text = inch.program().expect("written");
+        assert_eq!(text.lines().nth(1), Some("G20"));
+        assert!(text.contains(" Z-0.4724"), "{text}");
+        assert!(text.contains(" F31.4961"), "{text}");
+        assert!(text.contains("\nM03 S3000.0000\n"), "{text}");
+        // Read back it is millimetres again, where the paths are.
+        let sections = bedev_machine::read(&inch.machine, &text).expect("read");
+        assert_eq!(sections[0].moves.len(), a.len());
+        for (m, s) in sections[0].moves.iter().zip(&a) {
+            let pose = inch.machine.pose(&m.values, P3::ORIGIN);
+            assert!((pose.tip - s.pose.tip).length() < 3e-3);
+            if let (Some(read), Motion::Cut { feed, .. }) = (m.feed, s.motion) {
+                assert!((read - feed).abs() < 2e-3);
+            }
+        }
+        // On a machine that states no unit the same project is written
+        // in millimetres, as the millimetre case is.
+        let plain = inch.project.program(&mm.machine, &inch.planned);
+        assert_eq!(plain, mm.program());
+        // And the millimetre project, on the machine that takes either,
+        // is written in millimetres with the word that says so.
+        let either = mm.project.program(&inch.machine, &mm.planned);
+        assert_eq!(either, mm.program());
     }
 
     #[test]

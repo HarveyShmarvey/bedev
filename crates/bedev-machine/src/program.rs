@@ -7,7 +7,8 @@ use bedev_path::{Motion, Path, ToolId};
 
 use crate::arcs::{strays, Arc, Chain, Round};
 use crate::words::{pieces, Blank, Piece};
-use crate::{Machine, MachineError, DIR_EPS};
+use crate::words::{Unit, Writes};
+use crate::{scaled, Machine, MachineError, DIR_EPS};
 
 /// Slack for arithmetic when a written number is compared with the one it
 /// was written from.
@@ -794,7 +795,43 @@ fn read_move(
 ///
 /// It reads what [`emit`] writes and nothing more: the table's lines in
 /// their order, and between them lines that move.
+///
+/// A program of a machine that states the units its programs may be
+/// written in is read in the unit whose word its first lines hold, and
+/// what is read is given in millimetres.
 pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
+    machine.check().map_err(|e| ReadError {
+        line: 1,
+        fault: Fault::Machine(e),
+    })?;
+    let words = &machine.words;
+    let begins = |writes: &&Writes| {
+        let start = words.start_in(writes);
+        let mut lines = text.split('\n');
+        start.iter().all(|due| lines.next() == Some(due.as_str()))
+    };
+    let Some(writes) = words.writes.iter().find(begins).or(words.writes.first()) else {
+        return read_plain(machine, text);
+    };
+    let per = writes.unit.mm();
+    let measured = machine.in_unit(writes);
+    let mut sections = read_plain(&measured, text)?;
+    for m in sections.iter_mut().flat_map(|s| &mut s.moves) {
+        for (value, joint) in m.values.iter_mut().zip(&machine.joints) {
+            if !joint.turns() {
+                *value *= per;
+            }
+        }
+        m.feed = m.feed.map(|feed| feed * per);
+        if let Some(arc) = &mut m.arc {
+            arc.centre = arc.centre.map(|c| c * per);
+        }
+    }
+    Ok(sections)
+}
+
+/// Reads a program of a machine that states no units.
+fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
     machine.check().map_err(|e| ReadError {
         line: 1,
         fault: Fault::Machine(e),
@@ -994,7 +1031,83 @@ pub fn emit(machine: &Machine, runs: &[Run]) -> Result<String, EmitError> {
 /// The program [`emit`] gives, with the lines each path wrote, one for
 /// each path in their order. The lines before the first path's and after
 /// the last's are the machine's own and belong to no path.
+///
+/// On a machine that states the units its programs may be written in,
+/// the program is in millimetres when it states them, and in the first
+/// unit it states when not.
 pub fn emit_lines(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>), EmitError> {
+    emit_lines_in(machine, runs, Unit::Mm)
+}
+
+/// The program [`emit_lines`] gives, written in the unit asked for when
+/// the machine states that unit among those its programs may be written
+/// in, and in the first unit it states when not. A machine that states
+/// none is written for in millimetres whatever is asked.
+///
+/// The paths are in millimetres whatever the program is written in. Each
+/// length and each feed is turned into the program's unit once, as it is
+/// written.
+pub fn emit_lines_in(
+    machine: &Machine,
+    runs: &[Run],
+    asked: Unit,
+) -> Result<(String, Vec<Lines>), EmitError> {
+    machine.check().map_err(EmitError::Machine)?;
+    let Some(writes) = machine.words.writes_in(asked) else {
+        return emit_plain(machine, runs);
+    };
+    // The machine and the paths measured in the unit are a machine that
+    // states no units and its paths.
+    let per = writes.unit.mm();
+    let measured = machine.in_unit(writes);
+    let paths: Vec<Path> = runs.iter().map(|run| in_unit(run.path, per)).collect();
+    let runs: Vec<Run> = runs
+        .iter()
+        .zip(&paths)
+        .map(|(run, path)| Run {
+            path,
+            origin: scaled(run.origin, per),
+            ..*run
+        })
+        .collect();
+    emit_plain(&measured, &runs).map_err(|e| match e {
+        EmitError::Travel { word, needs, has } => {
+            let turns = machine.joints.iter().any(|j| j.turns() && j.word() == word);
+            let per = if turns { 1.0 } else { per };
+            EmitError::Travel {
+                word,
+                needs: needs * per,
+                has: has * per,
+            }
+        }
+        EmitError::ReadBack { path, differs } => EmitError::ReadBack {
+            path,
+            differs: match differs {
+                Differs::Pose { step, by } => Differs::Pose { step, by: by * per },
+                Differs::Arc { step, by } => Differs::Arc { step, by: by * per },
+                other => other,
+            },
+        },
+        other => other,
+    })
+}
+
+/// A path measured in a unit that is `per` millimetres, its feeds in
+/// that unit a minute.
+fn in_unit(path: &Path, per: f64) -> Path {
+    let mut measured = path.clone();
+    for step in &mut measured.steps {
+        step.pose.tip = scaled(step.pose.tip, per);
+        if let Motion::Cut { feed, .. } = &mut step.motion {
+            *feed /= per;
+        }
+    }
+    measured
+}
+
+/// Writes the program of a machine that states no units, in the unit its
+/// lengths and the paths are in.
+fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>), EmitError> {
     machine.check().map_err(EmitError::Machine)?;
     if runs.is_empty() {
         return Err(EmitError::Nothing);
@@ -1006,7 +1119,7 @@ pub fn emit_lines(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>
         lines: wrote,
         stands,
     } = write(machine, runs, &values);
-    let sections = read(machine, &text).map_err(EmitError::Unreadable)?;
+    let sections = read_plain(machine, &text).map_err(EmitError::Unreadable)?;
     if sections.len() != runs.len() {
         return Err(EmitError::ReadBack {
             path: sections.len().min(runs.len()),

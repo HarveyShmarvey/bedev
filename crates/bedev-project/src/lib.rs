@@ -25,9 +25,9 @@ mod through;
 use std::fmt;
 use std::ops::Range;
 
-use bedev_machine::{emit_lines, EmitError, Machine, MachineError};
+use bedev_machine::{emit_lines_in, EmitError, Machine, MachineError};
 
-pub use bedev_machine::Lines;
+pub use bedev_machine::{Lines, Unit};
 use bedev_math::{P3, V3};
 use bedev_ops::{face, pocket_entered, side_led, Cutting, Direction, Entry, OpsError, Pass};
 use bedev_path::{Path, Pose, SetupId, ToolId};
@@ -362,6 +362,12 @@ pub struct Run {
 /// A project, as its text says it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Project {
+    /// The unit every length of the text is written in, and every feed
+    /// by the minute. What is read from the text is millimetres whatever
+    /// it is: each length and feed is turned into them once, as it is
+    /// read. The program is written in this unit on a machine that
+    /// states it among the units its programs may be written in.
+    pub units: Unit,
     /// The file the project names for its machine, if it names one.
     /// Nothing opens it yet.
     pub machine: Option<String>,
@@ -942,6 +948,6 @@ impl Project {
                 origin: setup.sits,
             });
         }
-        emit_lines(machine, &runs).map_err(ProgramError::Emit)
+        emit_lines_in(machine, &runs, self.units).map_err(ProgramError::Emit)
     }
 }

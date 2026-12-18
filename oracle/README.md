@@ -87,6 +87,19 @@ compares each setup's paths with the old program that cut the part held
 that way. The new poses are turned as the setup turns the part, which is
 how the machine sees them, and measured from the old program's zero.
 
+## A part written in inches
+
+`pocket_levels_inch` is the case `pocket_levels` with every length in
+inches, for `inch_mill.machine`, whose control takes a program in inches
+or in millimetres and is told which. Its paths are the millimetre
+case's, so it is compared with the same old program, and its program is
+in inches.
+
+```
+cargo xtask oracle pocket_levels_inch
+cargo xtask oracle pocket_levels_inch --gcode
+```
+
 ## Reading a difference
 
 A difference is a question, not a bug. The previous engine's choice may be

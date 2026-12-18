@@ -2,6 +2,7 @@ mod edits;
 mod islands;
 mod round;
 mod setups;
+mod units;
 
 use super::*;
 use bedev_machine::{Carried, Joint, Words};
@@ -56,6 +57,7 @@ fn mill() -> Machine {
         spindle: V3::Z,
         words: Words {
             decimals: 3,
+            writes: Vec::new(),
             rapid: "G00".to_string(),
             feed: "G01".to_string(),
             feed_rate: "F".to_string(),
@@ -262,7 +264,6 @@ fn a_word_nothing_reads_yet_is_refused_by_name() {
             "{to}"
         );
     };
-    not_read("units mm", "units inch", 2, "inch");
     not_read("stock Box", "stock Profile", 5, "Profile");
     not_read("T5 Endmill", "T5 ChamferMill", 6, "ChamferMill");
     not_read("Rim Loop", "Rim Spline", 11, "Spline");
@@ -471,6 +472,8 @@ fn texts() -> Vec<String> {
         setups::FLIPPED.to_string(),
         round::DISC.to_string(),
         round::leaning(),
+        units::INCH.to_string(),
+        units::DRESSED.to_string(),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
@@ -640,20 +643,28 @@ fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
         assert!(changed > 10, "{changed}");
         // A run's feed, a corner and a frame's origin, each where it
         // belongs and nothing else with it.
+        // What is written is in the text's unit, and what is read from
+        // it is millimetres.
+        let per = project.units.mm();
         let run = project.statement(Line::Run, 0).expect("a run");
         let out = set(&text, run, Spot::Field("feed"), "912.5").expect("set");
         let mut read = Project::read(&out).expect("read");
-        assert_eq!(read.runs[0].how.feed, 912.5);
+        assert_eq!(read.runs[0].how.feed, 912.5 * per);
         read.runs[0].how.feed = project.runs[0].how.feed;
         assert_eq!(read.runs, project.runs);
         assert_eq!(read.surfaces, project.surfaces);
         let curve = project.statement(Line::Curve, 0).expect("a curve");
         // A corner moved a little, so that the loop turns as it did.
-        let [u, v] = project.curves[0].corners[1];
-        let moved = format!("{} {}", u + 0.5, v + 0.25);
+        let written = &project.statements[curve].rows[1].text;
+        let mut written = written.split_whitespace().map(|n| n.parse::<f64>());
+        let (Some(Ok(u)), Some(Ok(v))) = (written.next(), written.next()) else {
+            panic!("a corner is two numbers");
+        };
+        let (u, v) = (u + 0.5 / per, v + 0.25 / per);
+        let moved = format!("{u} {v}");
         let out = set(&text, curve, Spot::Row(1), &moved).expect("set");
         let read = Project::read(&out).expect("read");
-        assert_eq!(read.curves[0].corners[1], [u + 0.5, v + 0.25]);
+        assert_eq!(read.curves[0].corners[1], [u * per, v * per]);
         assert_eq!(read.curves[0].corners[0], project.curves[0].corners[0]);
         assert_eq!(read.curves[0].corners[2..], project.curves[0].corners[2..]);
         assert_ne!(read.surfaces[0], project.surfaces[0]);
@@ -662,7 +673,7 @@ fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
         let frame = project.statement(Line::Frame, 0).expect("a frame");
         let out = set(&text, frame, Spot::Field("origin"), "0 0 -7").expect("set");
         let read = Project::read(&out).expect("read");
-        assert_eq!(read.frames[0].origin, P3::new(0.0, 0.0, -7.0));
+        assert_eq!(read.frames[0].origin, P3::new(0.0, 0.0, -7.0 * per));
         assert_eq!(read.curves, project.curves);
     }
 }
@@ -716,8 +727,8 @@ fn a_value_that_is_not_there_or_does_not_read_is_refused() {
             )
         );
         assert_eq!(
-            set(&text, 0, Spot::Value, "inch"),
-            read(2, Fault::NotRead("inch".to_string()))
+            set(&text, 0, Spot::Value, "yard"),
+            read(2, Fault::Written("units mm or units inch"))
         );
         // A kind word and a value with no bracket are set like any other.
         let ball = set(&text, 3, Spot::Kind, "Ballmill").expect("set");

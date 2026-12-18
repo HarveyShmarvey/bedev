@@ -7,6 +7,56 @@ use crate::MachineError;
 /// The most decimal places a number is written with.
 const MAX_DECIMALS: usize = 9;
 
+/// A unit of length, which a project's text or a program is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Mm,
+    Inch,
+}
+
+impl Unit {
+    /// Both units.
+    pub const ALL: [Unit; 2] = [Unit::Mm, Unit::Inch];
+
+    /// How many millimetres one of the unit is.
+    pub fn mm(self) -> f64 {
+        match self {
+            Unit::Mm => 1.0,
+            Unit::Inch => 25.4,
+        }
+    }
+
+    /// The word the unit is written with.
+    pub fn word(self) -> &'static str {
+        match self {
+            Unit::Mm => "mm",
+            Unit::Inch => "inch",
+        }
+    }
+
+    /// The unit a word says, if it says one.
+    pub fn of(word: &str) -> Option<Unit> {
+        Unit::ALL.into_iter().find(|unit| unit.word() == word)
+    }
+}
+
+/// One unit a machine's programs may be written in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Writes {
+    pub unit: Unit,
+    /// The word that tells the control the program is in this unit. It
+    /// is written where a line that begins every program holds
+    /// `{units}`.
+    pub word: String,
+    /// Decimal places every number of a program in this unit is written
+    /// with.
+    pub decimals: usize,
+}
+
+/// What stands in a line that begins every program for the word of the
+/// unit the program is written in.
+pub(crate) const UNITS_BLANK: &str = "{units}";
+
 /// The words of one machine's control, and the lines its programs are
 /// framed with.
 ///
@@ -16,8 +66,14 @@ const MAX_DECIMALS: usize = 9;
 /// No other line holds a blank.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Words {
-    /// Decimal places every length, feed and speed is written with.
+    /// Decimal places every length, feed and speed is written with, on a
+    /// machine that states no unit its programs are written in.
     pub decimals: usize,
+    /// The units the machine's programs may be written in. A machine
+    /// that states none is written for in millimetres, with no word that
+    /// says so. One that states some is written for in the unit asked
+    /// for when that is among them, and in the first of them when not.
+    pub writes: Vec<Writes>,
     /// The word that begins a move that does not cut.
     pub rapid: String,
     /// The word that begins a move that cuts.
@@ -230,9 +286,16 @@ impl Words {
                 return Err(MachineError::SetupChange(first.clone()));
             }
         }
+        self.check_units()?;
+        // Where the unit's word goes holds a word when a program is
+        // written, so the line is judged with one there.
+        let filled: Vec<String> = match self.writes.first() {
+            Some(first) => self.start_in(first),
+            None => self.start.clone(),
+        };
         let mut said = Vec::new();
         for (lines, blanks) in [
-            (&self.start, false),
+            (&filled, false),
             (&self.ready, true),
             (&self.coolant, false),
             (&self.setup_change, false),
@@ -259,6 +322,49 @@ impl Words {
             Some(blank) => Err(MachineError::Missing(blank.name())),
             None => Ok(()),
         }
+    }
+
+    /// Whether the units the machine's programs may be written in are
+    /// each stated once, with a word that tells them apart and a line
+    /// that begins every program to hold it.
+    fn check_units(&self) -> Result<(), MachineError> {
+        for (i, writes) in self.writes.iter().enumerate() {
+            let plain = !writes.word.is_empty()
+                && !writes
+                    .word
+                    .contains(|c: char| c.is_whitespace() || c == '{' || c == '}');
+            let fresh = self.writes[..i]
+                .iter()
+                .all(|w| w.unit != writes.unit && w.word != writes.word);
+            if !plain || !fresh {
+                return Err(MachineError::Units);
+            }
+            if writes.decimals > MAX_DECIMALS {
+                return Err(MachineError::Decimals);
+            }
+        }
+        let held = self.start.iter().any(|line| line.contains(UNITS_BLANK));
+        if !self.writes.is_empty() && !held {
+            return Err(MachineError::Units);
+        }
+        Ok(())
+    }
+
+    /// The lines every program begins with, in one of the machine's
+    /// units: its word where a line holds `{units}`.
+    pub(crate) fn start_in(&self, writes: &Writes) -> Vec<String> {
+        self.start
+            .iter()
+            .map(|line| line.replace(UNITS_BLANK, &writes.word))
+            .collect()
+    }
+
+    /// The unit a program is written in when this one is asked for: this
+    /// one when the machine states it, and the first it states when not.
+    /// `None` on a machine that states no units.
+    pub fn writes_in(&self, asked: Unit) -> Option<&Writes> {
+        let stated = self.writes.iter().find(|w| w.unit == asked);
+        stated.or(self.writes.first())
     }
 
     /// Whether a line begins with a word that moves the tool, or chooses

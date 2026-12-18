@@ -8,6 +8,7 @@ use bedev_surface::{Extrude, IslandError, Region, RegionError, ToolSide};
 use bedev_tool::{Kind, Tool};
 
 use crate::text::{numbers, statements, Body, Statement};
+use crate::Unit;
 use crate::{
     wrong_kind, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed, Project,
     ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
@@ -20,7 +21,7 @@ const SQUARE_EPS: f64 = 1e-6;
 /// Everything read so far.
 #[derive(Default)]
 struct Reading {
-    units: bool,
+    units: Option<Unit>,
     machine: Option<String>,
     stock: Option<Blank>,
     tools: Vec<NamedTool>,
@@ -99,18 +100,21 @@ fn fresh<T>(
 
 impl Reading {
     fn units(&mut self, s: &Statement) -> Result<(), ProjectError> {
-        const WAY: &str = "units mm";
-        if s.body.is_some() {
+        const WAY: &str = "units mm or units inch";
+        let Some(unit) = Unit::of(&s.rest).filter(|_| s.body.is_none()) else {
             return fail(s.line, Fault::Written(WAY));
-        }
-        if std::mem::replace(&mut self.units, true) {
+        };
+        if self.units.replace(unit).is_some() {
             return fail(s.line, Fault::Twice("units".to_string()));
         }
-        match s.rest.as_str() {
-            "mm" => Ok(()),
-            "inch" => fail(s.line, Fault::NotRead("inch".to_string())),
-            _ => fail(s.line, Fault::Written(WAY)),
-        }
+        Ok(())
+    }
+
+    /// How many millimetres one of the text's unit is. Every length and
+    /// every feed the text gives is multiplied by it once, where it is
+    /// read, and is millimetres from there on.
+    fn per(&self) -> f64 {
+        self.units.map_or(1.0, Unit::mm)
     }
 
     fn machine(&mut self, s: &Statement) -> Result<(), ProjectError> {
@@ -136,11 +140,12 @@ impl Reading {
             return fail(s.line, Fault::Written(WAY));
         }
         let round = kind == "Cylinder";
+        let per = self.per();
         let mut body = bracket(s, WAY)?;
         let blank = if round {
-            let dia = body.need_number(s.line, "dia")?;
-            let height = body.need_number(s.line, "h")?;
-            let [x, y, z] = body.need_triple(s.line, "base")?;
+            let dia = body.need_number(s.line, "dia")? * per;
+            let height = body.need_number(s.line, "h")? * per;
+            let [x, y, z] = body.need_triple(s.line, "base")?.map(|v| v * per);
             let [i, j, k] = body.need_triple(s.line, "axis")?;
             let Some(axis) = V3::new(i, j, k).unit() else {
                 return fail(s.line, Fault::Direction("axis"));
@@ -154,7 +159,7 @@ impl Reading {
                 height,
             }
         } else {
-            let mut size = |name| body.need_number(s.line, name);
+            let mut size = |name| body.need_number(s.line, name).map(|v| v * per);
             let (w, l, h) = (size("w")?, size("l")?, size("h")?);
             let (x, y, z) = (size("x")?, size("y")?, size("z")?);
             // The box hangs from its top, which is at `z`.
@@ -196,16 +201,21 @@ impl Reading {
         };
         let name = name.to_string();
         let mut body = bracket(s, WAY)?;
-        let mut tool = Tool::new(kind, body.need_number(s.line, "dia")?);
-        tool.flute_len = body.number("flute_len")?;
-        tool.shank_dia = body.number("shank_dia")?;
-        tool.neck_dia = body.number("neck_dia")?;
-        tool.neck_len = body.number("neck_len")?;
-        tool.stickout = body.number("stickout")?;
-        tool.gauge_len = body.number("gauge_len")?;
-        tool.holder_nose_dia = body.number("holder_nose_dia")?;
-        tool.holder_nose_len = body.number("holder_nose_len")?;
-        tool.holder_body_dia = body.number("holder_body_dia")?;
+        let per = self.per();
+        let mut length = |name| body.number(name).map(|v| v.map(|v| v * per));
+        let Some(dia) = length("dia")? else {
+            return fail(s.line, Fault::Missing("dia"));
+        };
+        let mut tool = Tool::new(kind, dia);
+        tool.flute_len = length("flute_len")?;
+        tool.shank_dia = length("shank_dia")?;
+        tool.neck_dia = length("neck_dia")?;
+        tool.neck_len = length("neck_len")?;
+        tool.stickout = length("stickout")?;
+        tool.gauge_len = length("gauge_len")?;
+        tool.holder_nose_dia = length("holder_nose_dia")?;
+        tool.holder_nose_len = length("holder_nose_len")?;
+        tool.holder_body_dia = length("holder_body_dia")?;
         if let Some((line, text)) = body.take("holder") {
             match quoted(text) {
                 Some(holder) => tool.holder = Some(holder.to_string()),
@@ -242,7 +252,7 @@ impl Reading {
             return fail(at, Fault::Value("offset"));
         }
         let offset = offset.to_string();
-        let [x, y, z] = body.need_triple(s.line, "sits")?;
+        let [x, y, z] = body.need_triple(s.line, "sits")?.map(|v| v * self.per());
         // Where the part's x and z point on the machine: both, or
         // neither.
         let turned = if body.field_at("x").is_some() || body.field_at("z").is_some() {
@@ -283,7 +293,7 @@ impl Reading {
         fresh(s.line, name, &self.frames, |t| &t.name)?;
         let name = name.to_string();
         let mut body = bracket(s, WAY)?;
-        let [x, y, z] = body.need_triple(s.line, "origin")?;
+        let [x, y, z] = body.need_triple(s.line, "origin")?.map(|v| v * self.per());
         let direction = |[x, y, z]: [f64; 3]| V3::new(x, y, z).unit();
         let normal = direction(body.need_triple(s.line, "normal")?);
         let u = direction(body.need_triple(s.line, "u")?);
@@ -326,7 +336,7 @@ impl Reading {
         let mut corners = Vec::with_capacity(body.rows.len());
         for row in &body.rows {
             match numbers::<2>(&row.text) {
-                Some(corner) => corners.push(corner),
+                Some(corner) => corners.push(corner.map(|v| v * self.per())),
                 None => return fail(row.line, Fault::Row(row.text.clone())),
             }
         }
@@ -358,8 +368,8 @@ impl Reading {
         let frame = &self.frames[drawn.frame];
         let (origin, u, v) = (frame.origin, frame.u, frame.v());
         let kind = if walls {
-            let low = body.need_number(line, "low")?;
-            let high = body.need_number(line, "high")?;
+            let low = body.need_number(line, "low")? * self.per();
+            let high = body.need_number(line, "high")? * self.per();
             let side = match body.need(line, "side")? {
                 (_, "inside") => ToolSide::Inside,
                 (_, "outside") => ToolSide::Outside,
@@ -450,6 +460,9 @@ impl Reading {
             _ => return fail(s.line, Fault::Written(WAY)),
         };
         let line = s.line;
+        let per = self.per();
+        // A length or a feed, in millimetres.
+        let scaled = |v: Option<f64>| v.map(|v| v * per);
         let mut body = bracket(s, WAY)?;
         let setup = named(&mut body, line, "setup", "setup", &self.setups, |t| &t.name)?;
         let tool = named(&mut body, line, "tool", "tool", &self.tools, |t| &t.name)?;
@@ -487,7 +500,7 @@ impl Reading {
                 }
             };
             let angle = stated("ramp", word != "plunge")?;
-            let diameter = stated("helix", word == "helix")?;
+            let diameter = scaled(stated("helix", word == "helix")?);
             Ok(match (angle, diameter) {
                 (Some(angle), Some(diameter)) => Entry::Helix { angle, diameter },
                 (Some(angle), None) => Entry::Ramp { angle },
@@ -497,28 +510,28 @@ impl Reading {
         let cut = match kind {
             "Face" => Cut::Face {
                 on: surface,
-                stepover: body.need_number(line, "stepover")?,
+                stepover: body.need_number(line, "stepover")? * per,
             },
             "Pocket" => Cut::Pocket {
                 floor: surface,
-                stepover: body.need_number(line, "stepover")?,
+                stepover: body.need_number(line, "stepover")? * per,
                 direction: direction(&mut body)?,
-                chord: body.number("chord")?,
+                chord: scaled(body.number("chord")?),
                 entry: entry(&mut body)?,
             },
             _ => Cut::Side {
                 walls: surface,
                 direction: direction(&mut body)?,
-                chord: body.number("chord")?,
-                lead: body.number("lead")?,
+                chord: scaled(body.number("chord")?),
+                lead: scaled(body.number("lead")?),
             },
         };
         let how = Pass {
-            feed: body.need_number(line, "feed")?,
-            plunge: body.need_number(line, "plunge")?,
-            lift: body.need_number(line, "lift")?,
-            stepdown: body.need_number(line, "stepdown")?,
-            leave: body.number("leave")?,
+            feed: body.need_number(line, "feed")? * per,
+            plunge: body.need_number(line, "plunge")? * per,
+            lift: body.need_number(line, "lift")? * per,
+            stepdown: body.need_number(line, "stepdown")? * per,
+            leave: scaled(body.number("leave")?),
         };
         let spindle = body.need_number(line, "spindle")?;
         let coolant = match body.need(line, "coolant")? {
@@ -652,13 +665,14 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
         }
     }
     let end = text.lines().count().max(1);
-    if !reading.units {
+    let Some(units) = reading.units else {
         return fail(end, Fault::Lacks("units"));
-    }
+    };
     let Some(stock) = reading.stock else {
         return fail(end, Fault::Lacks("stock"));
     };
     Ok(Project {
+        units,
         machine: reading.machine,
         stock,
         tools: reading.tools,

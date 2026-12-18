@@ -1,0 +1,38 @@
+# The same mill as `mill.machine`, with a control that takes a program
+# in inches or in millimetres and is told which by a word. A project in
+# inches is written for it in inches, with four decimal places.
+units mm
+
+spindle 0 0 1
+
+joint X Linear(carries=tool, direction=1 0 0, min=0, max=500)
+joint Y Linear(carries=tool, direction=0 1 0, min=0, max=400)
+joint Z Linear(carries=tool, direction=0 0 1, min=-400, max=0)
+
+writes inch(word=G20, decimals=4)
+writes mm(word=G21, decimals=3)
+rapid G00
+feed G01
+feed_rate F
+offsets G54 G55 G56 G57 G58 G59
+
+start "%"
+start "{units}"
+start "G90 G17"
+
+ready "G53 G00 Z0"
+ready "M06 T{tool}"
+ready "{offset}"
+ready "M03 S{speed}"
+ready "G43 H{tool}"
+
+coolant "M08"
+
+setup_change "M00"
+
+stop "M09"
+stop "M05"
+stop "G53 G00 Z0"
+
+end "M30"
+end "%"

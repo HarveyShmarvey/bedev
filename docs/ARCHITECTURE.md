@@ -39,6 +39,9 @@ to one side: it may depend on any core crate and nothing depends on it.
   point and a tool axis, in the part's frame. Three-axis work is the case
   where the axis never changes. G-code is an output, never an intermediate
   form.
+- **Millimetres inside.** A project written in inches is turned into
+  millimetres once, where its text is read, and a program in inches is
+  turned once, where it is written. Everything between is millimetres.
 - **One frame for the part.** Everything a project draws, its stock and
   every path are in the part's frame, whichever setup a run is cut in. A
   setup says where that frame is on the machine, and only emit uses it:
