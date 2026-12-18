@@ -86,8 +86,9 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **The look is the user's.** `look.rs` holds which theme the window has,
   which clouds, and the colours the user gave of their own, and the look
   pane changes each. None of it is the project's.
-- **What is looked at is remembered.** `remembered.rs` writes the look and
-  how the panes of a window on a project are arranged to a small text,
+- **What is looked at is remembered.** `remembered.rs` writes the look,
+  how the panes of a window on a project are arranged, and the projects
+  last opened, to a small text,
   `bedev/window.txt` among the user's settings or the file `BEDEV_WINDOW`
   names, off the thread that draws, whenever one of them changes. A window
   opens as that text says. A text that does not read is taken to say
@@ -108,8 +109,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   `bedev-project` for the new text and puts it in the file's place whole,
   only if the file still holds the text the change was made to. The window
   shows the change when the watcher reads the file again, as it shows a
-  save from anywhere else. A change that is refused says why, where it was asked
-  for, and writes nothing.
+  save from anywhere else. A change that is refused says why, where it
+  was asked for, and writes nothing.
 - **What the window keeps is its own.** What is half typed, and the
   texts it wrote over, which undo puts back and redo after it. A text that
   came from outside the window empties both.
@@ -118,6 +119,19 @@ to one side: it may depend on any core crate and nothing depends on it.
   show that text's statements with the fault, so the value that stops it
   can be changed from the window. The 3D view and the program stay those
   of the last text that planned.
+- **A project is opened from the window.** The strip at the window's
+  foot opens a project, makes a new one, imports one from a STEP file, and
+  opens again one of the last opened (`file.rs`). Each asks for its file
+  with the system's own dialog and does its work on a thread of its own,
+  so the window draws while a dialog is open and while the sidecar runs.
+  An import runs what `cargo bedev import` runs, writes the project where
+  the person says, and lists what the text could not say of the model in
+  the report pane. The project opened is shown in the place of the one
+  that was: the watch is changed to its file (`watch.rs`), what was
+  chosen, played, changed and found goes, and how the window is looked at
+  stays. What is still to come of the project that was is counted as its
+  own and dropped. `BEDEV_DIALOG` names the files the dialogs are to
+  give, in the place of the dialogs, for a test that must not show one.
 - **Keys are the window's after the widgets.** `host.rs` gives each key
   pressed to the widgets and then to `Window::key`, which answers the keys
   no widget took.

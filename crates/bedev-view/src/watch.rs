@@ -19,6 +19,7 @@ use bedev_stock::{Stock, StockError};
 use bedev_verify::{Leftover, VerifyError};
 
 use crate::edit::Done;
+use crate::file::{FileError, Opened};
 use crate::ladder::Made;
 use crate::lines::Numbered;
 use crate::outline::{self, Entry};
@@ -122,6 +123,18 @@ pub(crate) enum Update {
     Done(Arc<Done>),
     /// A rung of a ladder the window asked for was made, or could not be.
     Made(Arc<Made>),
+    /// Something of the project that was being shown when it was sent:
+    /// the count of the projects opened before it, and what of it. The
+    /// window has no use for it once it shows another.
+    Of(usize, Box<Update>),
+    /// What the window asked for of a file is being done, and takes long
+    /// enough to say so; or with nothing, came to nothing.
+    Filing(Option<String>),
+    /// A project was opened, to be shown and watched in the place of the
+    /// one that is.
+    Opened(Box<Opened>),
+    /// What the window asked for of a file could not be done.
+    Unopened(Arc<FileError>),
 }
 
 /// A project's text that reads and could not be planned, with its
@@ -336,6 +349,9 @@ impl Source {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let thread = thread::spawn(move || {
+            // Once it is told to stop it hands nothing more over.
+            let told = flag.clone();
+            let mut send = move |update| !told.load(Ordering::Relaxed) && send(update);
             let mut seen_stamp = self.stamp;
             let mut seen_text = Some(self.text);
             let mut io_faulted = false;
@@ -444,6 +460,40 @@ pub(crate) struct Guard {
     thread: Option<JoinHandle<()>>,
 }
 
+impl Guard {
+    /// Tells the thread to stop, without waiting until it has.
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+}
+
+/// The watch kept on the project the window shows, which may be changed
+/// for a watch on another.
+#[derive(Default)]
+pub(crate) struct Watching {
+    guard: Option<Guard>,
+}
+
+impl Watching {
+    /// Watches `source` from now on, and what was watched no longer:
+    /// nothing more of it is handed over once this returns. Its thread is
+    /// waited for off this one, for it may be in the middle of measuring.
+    pub(crate) fn switch(
+        &mut self,
+        source: Source,
+        send: impl FnMut(Update) -> bool + Send + 'static,
+    ) {
+        if let Some(old) = self.guard.take() {
+            old.stop();
+            thread::spawn(move || drop(old));
+        }
+        self.guard = Some(source.spawn(send));
+    }
+}
+
 impl Drop for Guard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -457,6 +507,54 @@ impl Drop for Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_watch_is_changed_from_one_project_to_another() {
+        use std::sync::mpsc;
+
+        let dir = std::env::temp_dir().join(format!("bedev-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = |w: u32| format!("units mm\nstock Box(w={w}, l=50, h=20, x=0, y=0, z=0)\n");
+        let (first, second) = (dir.join("first.part"), dir.join("second.part"));
+        std::fs::write(&first, text(50)).unwrap();
+        std::fs::write(&second, text(60)).unwrap();
+
+        // Each watch hands over the names of the parts it reads again.
+        let (names, read) = mpsc::channel::<String>();
+        let send = |names: mpsc::Sender<String>| {
+            move |update| {
+                if let Update::Part(part) = update {
+                    let _ = names.send(part.name.clone());
+                }
+                true
+            }
+        };
+        let wait = Duration::from_secs(20);
+        let mut watching = Watching::default();
+        watching.switch(Source::open(&first).unwrap(), send(names.clone()));
+        std::fs::write(&first, text(51)).unwrap();
+        assert_eq!(
+            read.recv_timeout(wait).unwrap(),
+            first.display().to_string()
+        );
+
+        // Once the second is watched a save of the first is nothing, and
+        // a save of the second is read.
+        watching.switch(Source::open(&second).unwrap(), send(names.clone()));
+        std::fs::write(&first, text(52)).unwrap();
+        thread::sleep(POLL * 4);
+        std::fs::write(&second, text(61)).unwrap();
+        assert_eq!(
+            read.recv_timeout(wait).unwrap(),
+            second.display().to_string()
+        );
+        thread::sleep(POLL * 4);
+        assert!(read.try_recv().is_err());
+        drop(watching);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::sync::mpsc;
 
     const TWO_RUNS: &str = "units mm

@@ -15,14 +15,15 @@ use iced_winit::winit;
 use iced_winit::Clipboard;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
 use crate::edit::Act;
+use crate::file::{self, Dialogs};
 use crate::ladder::Maker;
 use crate::remembered::{Remembered, Saver};
-use crate::watch::{Source, Update};
+use crate::watch::{Source, Update, Watching};
 use crate::write::Writer;
 use crate::{glass, Message, Pace, Show, Window, SIZE, WORDS};
 
@@ -84,11 +85,18 @@ struct Host {
     show: Show,
     standing: Option<Standing>,
     failed: Option<HostError>,
+    /// What wakes the event loop from another thread.
+    proxy: EventLoopProxy<Update>,
     /// What writes the project's file, when a project is shown.
     writer: Option<Writer>,
-    /// What makes the ladders of the runs that are played, when a project
-    /// is shown.
-    maker: Option<Maker>,
+    /// What makes the ladders of the runs that are played.
+    maker: Maker,
+    /// The watch on the file of the project shown.
+    watching: Watching,
+    /// How many projects were opened before the one shown.
+    count: usize,
+    /// The folder the sidecar is installed in.
+    sidecar: std::path::PathBuf,
     /// How the window is remembered to look, until it stands.
     remembered: Remembered,
     /// What writes the file the window remembers in, when there is one.
@@ -191,6 +199,7 @@ fn stand(
     );
     let mut window = Window::new(show, remembered);
     window.update(Message::Glass(glass::behind(&*shown)));
+    shown.set_title(&window.title());
     let mut standing = Standing {
         clipboard: Clipboard::connect(shown.clone()),
         shown,
@@ -313,6 +322,63 @@ impl Standing {
     }
 }
 
+/// Does what the window asked for of a file on a thread of its own, and
+/// wakes the event loop with what came of it.
+fn file_work(
+    want: file::Want,
+    mut dialogs: Dialogs,
+    sidecar: std::path::PathBuf,
+    proxy: EventLoopProxy<Update>,
+) {
+    std::thread::spawn(move || {
+        let said = proxy.clone();
+        let mut doing = move |doing| {
+            // A window that has closed has no use for it.
+            let _ = said.send_event(Update::Filing(Some(doing)));
+        };
+        let update = match file::carry_out(want, &mut dialogs, &sidecar, &mut doing) {
+            Ok(Some(opened)) => Update::Opened(Box::new(opened)),
+            Ok(None) => Update::Filing(None),
+            Err(why) => Update::Unopened(Arc::new(why)),
+        };
+        let _ = proxy.send_event(update);
+    });
+}
+
+impl Host {
+    /// Watches a project's file and writes to it from now on, in the
+    /// place of the one that was shown, and has the window show it.
+    fn open(&mut self, opened: file::Opened) {
+        self.count += 1;
+        self.watch(opened.source.path().to_path_buf());
+        let (part, path) = (opened.source.part(), opened.source.path().to_path_buf());
+        let (count, proxy) = (self.count, self.proxy.clone());
+        self.watching.switch(opened.source, move |update| {
+            let of = Update::Of(count, Box::new(update));
+            proxy.send_event(of).is_ok()
+        });
+        match &mut self.standing {
+            Some(standing) => {
+                let unsaid = opened.unsaid.into();
+                standing.window.update(Message::Opened(part, path, unsaid));
+                standing.shown.set_title(&standing.window.title());
+                standing.shown.request_redraw();
+            }
+            None => self.show = Show::Part(part),
+        }
+    }
+
+    /// Starts what writes the file of the project shown.
+    fn watch(&mut self, path: std::path::PathBuf) {
+        let (count, proxy) = (self.count, self.proxy.clone());
+        self.writer = Some(Writer::spawn(path, move |done| {
+            // A window that has closed has no use for what was done.
+            let done = Update::Done(Arc::new(done));
+            let _ = proxy.send_event(Update::Of(count, Box::new(done)));
+        }));
+    }
+}
+
 impl ApplicationHandler<Update> for Host {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.standing.is_some() {
@@ -336,6 +402,16 @@ impl ApplicationHandler<Update> for Host {
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: Update) {
+        // What is of a project no longer shown is nothing to the window.
+        let event = match event {
+            Update::Of(count, event) if count == self.count => *event,
+            Update::Of(..) => return,
+            event => event,
+        };
+        if let Update::Opened(opened) = event {
+            self.open(*opened);
+            return;
+        }
         let Some(standing) = &mut self.standing else {
             if let (Update::Part(part), Show::Part(shown)) = (event, &mut self.show) {
                 *shown = part;
@@ -343,6 +419,10 @@ impl ApplicationHandler<Update> for Host {
             return;
         };
         match event {
+            // Both were taken in above.
+            Update::Of(..) | Update::Opened(_) => {}
+            Update::Filing(doing) => standing.window.update(Message::Filing(doing)),
+            Update::Unopened(why) => standing.window.update(Message::Unopened(why)),
             Update::Part(part) => standing.window.update(Message::Reloaded(part)),
             Update::Fault(fault, read) => {
                 if let Some(unplanned) = read {
@@ -388,8 +468,14 @@ impl ApplicationHandler<Update> for Host {
                 if let (Some(job), Some(writer)) = (standing.window.take_job(), &self.writer) {
                     writer.send(job);
                 }
-                if let (Some(job), Some(maker)) = (standing.window.take_asked(), &self.maker) {
-                    maker.send(job);
+                if let Some(job) = standing.window.take_asked() {
+                    self.maker.send(job);
+                }
+                if let Some(want) = standing.window.take_want() {
+                    let dialogs = Dialogs {
+                        over: Some(standing.shown.clone()),
+                    };
+                    file_work(want, dialogs, self.sidecar.clone(), self.proxy.clone());
                 }
                 if let (Some(text), Some(saver)) = (standing.window.take_remembered(), &self.saver)
                 {
@@ -411,40 +497,44 @@ impl ApplicationHandler<Update> for Host {
 /// Opens the window and returns when it is closed. When `source` is given,
 /// a background thread watches its file and wakes the event loop on changes.
 /// The window looks as `remembered`, and `saver` is handed what it is to
-/// remember whenever that changes.
+/// remember whenever that changes. `sidecar` is the folder the sidecar
+/// that imports is installed in.
 pub(crate) fn run(
     pace: Pace,
     show: Show,
     source: Option<Source>,
     remembered: Remembered,
     saver: Option<Saver>,
+    sidecar: std::path::PathBuf,
 ) -> Result<(), HostError> {
     let event_loop = EventLoop::<Update>::with_user_event()
         .build()
         .map_err(HostError::Loop)?;
     let proxy = event_loop.create_proxy();
-    let writer = source.as_ref().map(|source| {
-        let proxy = proxy.clone();
-        Writer::spawn(source.path().to_path_buf(), move |done| {
-            // A window that has closed has no use for what was done.
-            let _ = proxy.send_event(Update::Done(Arc::new(done)));
-        })
-    });
-    let maker = source.as_ref().map(|_| {
+    let maker = {
         let proxy = proxy.clone();
         Maker::spawn(move |made| proxy.send_event(Update::Made(Arc::new(made))).is_ok())
-    });
-    let _guard = source.map(|source| source.spawn(move |update| proxy.send_event(update).is_ok()));
+    };
     let mut host = Host {
         pace,
         show,
         standing: None,
         failed: None,
-        writer,
+        proxy,
+        writer: None,
         maker,
+        watching: Watching::default(),
+        count: 0,
+        sidecar,
         remembered,
         saver,
     };
+    if let Some(source) = source {
+        host.open(file::Opened {
+            source,
+            unsaid: Vec::new(),
+        });
+    }
     event_loop.run_app(&mut host).map_err(HostError::Loop)?;
     host.failed.map_or(Ok(()), Err)
 }

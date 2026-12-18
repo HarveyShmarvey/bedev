@@ -280,7 +280,7 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            match bedev_view::run(pace, project.as_deref(), fresh) {
+            match bedev_view::run(pace, project.as_deref(), fresh, Path::new(SIDECAR)) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(why) => {
                     eprintln!("bedev ui: {why}");
