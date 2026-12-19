@@ -106,6 +106,8 @@ pub(crate) enum Update {
     /// A project was opened, to be shown and watched in the place of the
     /// one that is.
     Opened(Box<Opened>),
+    /// The person picked this STEP file to import.
+    Picked(PathBuf),
     /// The program the window asked to be written was written to this file.
     Wrote(PathBuf),
     /// What the window asked for of a file could not be done.

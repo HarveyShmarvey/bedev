@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use bedev_import::{ImportError, Setup, Sidecar};
+use bedev_import::{Allowance, ImportError, Setup, Sidecar};
 use iced::window::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WindowHandle,
@@ -18,15 +18,23 @@ use crate::watch::Source;
 use crate::ViewError;
 
 /// What the window asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Want {
     /// Open a project the person picks.
     Open,
     /// Make a new project where the person says, and open it.
     New,
-    /// Import a STEP file the person picks into a project written where
-    /// they say, and open it.
-    Import,
+    /// Have the person pick a STEP file to import.
+    Model,
+    /// Import a STEP file into a project written where the person says,
+    /// and open it.
+    Import {
+        step: PathBuf,
+        /// How the model sits.
+        setup: Setup,
+        /// How far the blank stands past the model.
+        allowance: Allowance,
+    },
     /// Open the project in this file.
     Recent(PathBuf),
     /// Write a program to a file where the person says.
@@ -230,23 +238,11 @@ fn write(path: &Path, text: &str) -> Result<(), FileError> {
     std::fs::write(path, text).map_err(|e| FileError::Write(path.to_path_buf(), e))
 }
 
-/// Runs the sidecar in `sidecar` on a STEP file and gives the text that
-/// says the model's surfaces, with a line for each thing the text cannot
-/// say.
-fn import(sidecar: &Sidecar, step: &Path) -> Result<(String, Vec<String>), ImportError> {
-    // The sidecar's files go to a folder of this run's own, removed after.
-    let out = std::env::temp_dir().join(format!("bedev_import_{}", std::process::id()));
-    let imported = sidecar.import_step(step, &out, &Setup::default());
-    // A folder left behind is not worth failing the import for.
-    let _ = std::fs::remove_dir_all(&out);
-    let proposals = bedev_import::propose(&imported?.faces);
-    let unsaid = proposals.unsaid.iter().map(ToString::to_string).collect();
-    Ok((proposals.text(), unsaid))
-}
-
 /// What came of what the window asked for.
 #[derive(Debug)]
 pub enum Came {
+    /// This STEP file was picked to be imported.
+    Picked(PathBuf),
     /// A project was opened.
     Opened(Box<Opened>),
     /// A program was written to this file.
@@ -295,13 +291,23 @@ pub fn carry_out(
             write(&path, &program)?;
             Ok(Some(Came::Wrote(path)))
         }
-        Want::Import => {
+        Want::Model => {
             let Some(step) = ask.pick("STEP", &["step", "stp"]) else {
                 return Ok(None);
             };
-            let failed = |e| FileError::Import(step.clone(), e);
             // That the sidecar is not installed is said before the person
             // is asked for anything more.
+            match Sidecar::at(sidecar) {
+                Ok(_) => Ok(Some(Came::Picked(step))),
+                Err(e) => Err(FileError::Import(step, e)),
+            }
+        }
+        Want::Import {
+            step,
+            setup,
+            allowance,
+        } => {
+            let failed = |e| FileError::Import(step.clone(), e);
             let sidecar = Sidecar::at(sidecar).map_err(failed)?;
             // The project is first offered a place beside the STEP file.
             let offered = step.with_extension("part");
@@ -309,9 +315,10 @@ pub fn carry_out(
                 return Ok(None);
             };
             doing(format!("importing {}\u{2026}", named(&step)));
-            let (text, unsaid) = import(&sidecar, &step).map_err(failed)?;
-            write(&path, &text)?;
-            open(&path, unsaid)
+            let proposals = sidecar.propose(&step, &setup, &allowance).map_err(failed)?;
+            write(&path, &proposals.text())?;
+            let unsaid = proposals.unsaid.iter().map(ToString::to_string);
+            open(&path, unsaid.collect())
         }
     }
 }
@@ -409,7 +416,7 @@ mod tests {
         let nowhere = std::env::temp_dir().join("bedev-file-no-sidecar");
         match carry_out(want, told, &nowhere, &mut |doing| said.push(doing))? {
             Some(Came::Opened(opened)) => Ok(Some(*opened)),
-            Some(Came::Wrote(path)) => panic!("{} was written", path.display()),
+            Some(came) => panic!("{came:?}"),
             None => Ok(None),
         }
     }
@@ -460,7 +467,7 @@ mod tests {
 
     #[test]
     fn nothing_comes_of_a_dialog_closed_without_a_file() {
-        for want in [Want::Open, Want::New, Want::Import] {
+        for want in [Want::Open, Want::New, Want::Model] {
             let mut told = Told::of(&[]);
             let mut said = Vec::new();
             assert!(done(want, &mut told, &mut said).unwrap().is_none());
@@ -491,9 +498,7 @@ mod tests {
         let step = dir.join("plate.step");
         std::fs::write(&step, "").unwrap();
         let mut told = Told::of(&[&step, &dir.join("plate.part")]);
-        let why = done(Want::Import, &mut told, &mut Vec::new())
-            .err()
-            .unwrap();
+        let why = done(Want::Model, &mut told, &mut Vec::new()).err().unwrap();
         assert!(matches!(
             why,
             FileError::Import(_, ImportError::NotInstalled { .. })
@@ -501,6 +506,49 @@ mod tests {
         assert!(why.to_string().contains("the sidecar is not installed"));
         assert_eq!(told.asked, ["pick STEP"]);
         assert!(!dir.join("plate.part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What `import` is given for a fixture: how the model sits and its
+    /// blank.
+    fn fixture(name: &str, setup: Setup, allowance: &str) -> Want {
+        let sidecar = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sidecar");
+        Want::Import {
+            step: sidecar.join("fixtures").join(name),
+            setup,
+            allowance: Allowance::parse(allowance).unwrap(),
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn an_import_is_written_as_it_is_asked_for_and_one_refused_writes_nothing() {
+        let dir = scratch("asked");
+        let sidecar = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sidecar");
+        let path = dir.join("pair.part");
+        let carried = |want: Want| carry_out(want, &mut Told::of(&[&path]), &sidecar, &mut |_| {});
+        let pair = |solid| Setup {
+            solid,
+            up: bedev_import::Up::ZMinus,
+            ..Setup::default()
+        };
+        // Which of two solids is the part is not guessed.
+        let why = carried(fixture("assembly_pair.step", pair(None), "2")).unwrap_err();
+        assert!(why.to_string().contains("2 solids"), "{why}");
+        assert!(!path.exists());
+
+        let came = carried(fixture("assembly_pair.step", pair(Some(2)), "2,bottom=5")).unwrap();
+        assert!(matches!(came, Some(Came::Opened(_))));
+        let proposed = Sidecar::at(&sidecar)
+            .unwrap()
+            .propose(
+                &sidecar.join("fixtures/assembly_pair.step"),
+                &pair(Some(2)),
+                &Allowance::parse("2,bottom=5").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(proposed.allowance.past(bedev_import::Up::ZMinus), 5.0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), proposed.text());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -358,6 +358,7 @@ fn file_work(
         };
         let update = match file::carry_out(want, &mut dialogs, &sidecar, &mut doing) {
             Ok(Some(Came::Opened(opened))) => Update::Opened(opened),
+            Ok(Some(Came::Picked(step))) => Update::Picked(step),
             Ok(Some(Came::Wrote(path))) => Update::Wrote(path),
             Ok(None) => Update::Filing(None),
             Err(why) => Update::Unopened(Arc::new(why)),
@@ -469,6 +470,7 @@ impl ApplicationHandler<Update> for Host {
             // Both were taken in above.
             Update::Of(..) | Update::Opened(_) => {}
             Update::Filing(doing) => standing.window.update(Message::Filing(doing)),
+            Update::Picked(step) => standing.window.update(Message::Picked(step)),
             Update::Wrote(path) => standing.window.update(Message::Wrote(path)),
             Update::Planning(planning) => standing.window.update(Message::Planning(planning)),
             Update::Unopened(why) => standing.window.update(Message::Unopened(why)),
