@@ -33,7 +33,7 @@ impl Entry {
 
     /// What a tool is: its kind and its diameter, as they are written. A
     /// tool with no diameter of its own is its kind alone.
-    fn tool(&self) -> Option<String> {
+    pub fn tool(&self) -> Option<String> {
         let placed = &self.placed;
         let kind = placed.kind.as_ref().filter(|_| placed.line == Line::Tool)?;
         let dia = placed.fields.iter().find(|field| field.name == "dia");

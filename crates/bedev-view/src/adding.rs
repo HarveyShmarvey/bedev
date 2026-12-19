@@ -1,0 +1,1161 @@
+//! A statement being put into the project: which kind it is, and then its
+//! fields to fill in, those it needs and those it may have that are
+//! brought in. It stands in the properties' pane in the place of what the
+//! chosen statement says. What is filled in becomes one statement's text,
+//! and the project's reader takes it or refuses it, beside the field the
+//! fault names where it names one.
+//!
+//! A value is offered beside a field and never filled in: the names the
+//! project has for a field that names something, and for any other field
+//! the values its last statements of that kind have. Nothing goes into the
+//! project that is not in the field that says it.
+
+use std::sync::{Arc, Mutex};
+
+use bedev_project::{EditError, Fault, Line, Takes};
+use iced::advanced::widget::operation::{focusable::focus, text_input::select_all, Focusable};
+use iced::advanced::widget::{Id, Operation};
+use iced::keyboard::{key::Named, Key, Modifiers};
+use iced::widget::text::Wrapping;
+use iced::widget::{button, column, container, responsive, row, scrollable, text, text_input};
+use iced::{Center, Element, Fill, Rectangle};
+
+use crate::edit::{Change, Refused};
+use crate::kinds::{self, Names};
+use crate::outline::{self, Entry};
+use crate::palette::Palette;
+use crate::panes::Kind;
+use crate::properties::{self, BESIDE, INSET, NAMES, PUT, TAKE};
+use crate::{lines, scrolled, Message, Window, STATUS};
+
+/// One thing that is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// A statement typed whole.
+    Whole,
+    /// The statement's name.
+    Name,
+    /// What a statement with no bracket says.
+    Value,
+    /// The value of this field.
+    Field(&'static str),
+    /// The row at this place among the rows.
+    Row(usize),
+    /// The name of a field to bring in.
+    More,
+}
+
+impl Part {
+    /// The name it goes by among the widgets.
+    fn id(self) -> Id {
+        Id::from(format!("adding {self:?}"))
+    }
+
+    /// The name what stands round it goes by, with what is offered for it.
+    fn around(self) -> Id {
+        Id::from(format!("round adding {self:?}"))
+    }
+}
+
+/// A field being filled in.
+#[derive(Debug, Clone)]
+struct Given {
+    name: &'static str,
+    typed: String,
+    /// What it names, when it names something the project declares.
+    names: Option<Names>,
+    /// What stands there until something is typed.
+    hint: String,
+}
+
+impl Given {
+    fn of(takes: &Takes, name: &'static str) -> Self {
+        let names = kinds::names(takes, name);
+        let written = kinds::written(takes, name).filter(|_| names.is_none());
+        Self {
+            name,
+            typed: String::new(),
+            names,
+            hint: written.map_or(String::new(), |written| format!("as {written}")),
+        }
+    }
+
+    /// True when it may name several things.
+    fn several(&self) -> bool {
+        self.names.as_ref().is_some_and(|names| names.several)
+    }
+}
+
+/// A statement of one kind being filled in.
+#[derive(Debug, Clone)]
+struct Form {
+    takes: &'static Takes,
+    /// Its name, when it has one.
+    name: String,
+    /// What it says, when it has no bracket.
+    value: String,
+    fields: Vec<Given>,
+    /// Its rows, when it has rows. The last is always empty, to type the
+    /// next in.
+    rows: Vec<String>,
+    /// The name of a field to bring in, as far as it is typed.
+    more: String,
+}
+
+/// How far the statement is said.
+#[derive(Debug, Clone)]
+enum Stage {
+    /// Its kind is being chosen of these, or it is typed whole.
+    Choosing {
+        kinds: Vec<&'static Takes>,
+        /// The kind the arrow keys are on.
+        at: Option<usize>,
+        typed: String,
+    },
+    Filling(Box<Form>),
+}
+
+/// A statement being put in.
+#[derive(Debug, Clone)]
+pub struct Adding {
+    stage: Stage,
+    /// What last had the keyboard, for which what there is is offered.
+    at: Part,
+    /// What must be filled in and is not, once that has been asked.
+    lacking: Vec<Part>,
+    /// Why it was not put in, and at what, when the fault names it.
+    refused: Option<(Option<Part>, String)>,
+    /// What is to be given the keyboard at the next frame, and whether all
+    /// it holds is to be selected.
+    give: Option<(Part, bool)>,
+    /// What had the keyboard when the widgets were last asked.
+    has: Arc<Mutex<Option<Id>>>,
+}
+
+/// What is done to a statement being put in.
+#[derive(Debug, Clone)]
+pub enum Act {
+    /// Begin one.
+    Open,
+    /// It is of this kind.
+    Kind(&'static Takes),
+    /// What is typed here is now this.
+    Typed(Part, String),
+    /// What is offered here was pressed.
+    Take(Part, String),
+    /// Enter was pressed here.
+    Enter(Part),
+    /// Bring this field in.
+    Bring(&'static str),
+    /// Take this field, which was brought in, away again.
+    Drop(&'static str),
+    /// Give the keyboard back to what last had it.
+    Back,
+    /// Give the keyboard to what stands next, or before.
+    Go { on: bool },
+    /// Fill in the next thing that is offered, or the one before.
+    Offer { on: bool },
+    /// Put the statement in.
+    Put,
+    /// Put nothing in.
+    Abandon,
+}
+
+/// Something offered for a part: what it fills in, and what stands beside
+/// it to know it by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Offer {
+    text: String,
+    beside: Option<String>,
+}
+
+/// How many of the values the project's statements have are offered for a
+/// field.
+const USED: usize = 3;
+
+/// How many names are offered at once.
+const MOST: usize = 24;
+
+/// How long a line of a statement is before it is broken between two of
+/// its fields.
+const WIDE: usize = 80;
+
+/// What stands before the last thing a field names, and what is typed of
+/// that.
+fn last_word(typed: &str) -> (&str, &str) {
+    let after = |(at, space): (usize, char)| at + space.len_utf8();
+    let mut spaces = typed.char_indices().filter(|(_, c)| c.is_whitespace());
+    typed.split_at(spaces.next_back().map_or(0, after))
+}
+
+/// What is offered as it is narrowed by what is typed: all of it until
+/// something is, or once that is one of them.
+fn narrowed<'a>(offers: &'a [Offer], typed: &str) -> Vec<&'a Offer> {
+    let typed = typed.trim().to_lowercase();
+    let whole = offers
+        .iter()
+        .any(|offer| offer.text.to_lowercase() == typed);
+    offers
+        .iter()
+        .filter(|offer| whole || offer.text.to_lowercase().contains(&typed))
+        .collect()
+}
+
+/// A name for a new statement that no other of its kind of line has: a
+/// tool's is `T` and the number after the highest there is, and any other
+/// the word for what it is, with the first number that is free.
+fn free_name(takes: &Takes, entries: &[Entry]) -> String {
+    let of_line = entries.iter().filter(|e| e.placed.line == takes.line);
+    let names: Vec<&str> = of_line.filter_map(|e| e.placed.name.as_deref()).collect();
+    if takes.line == Line::Tool {
+        let numbers = names.iter().filter_map(|name| name.strip_prefix('T'));
+        let highest = numbers.filter_map(|number| number.parse::<u32>().ok());
+        return format!("T{}", highest.max().unwrap_or(0).saturating_add(1));
+    }
+    let word = takes.kind.unwrap_or(takes.line.word());
+    let (first, rest) = word.split_at(1);
+    (1..=names.len() + 1)
+        .map(|n| format!("{}{rest}{n}", first.to_uppercase()))
+        .find(|name| !names.contains(&name.as_str()))
+        .unwrap_or_default()
+}
+
+/// The statement a new one of this kind is to stand under: the chosen one
+/// when it is of the same kind of line, or else the last one of that kind,
+/// or else the last of any kind read before it. So a run is cut after every
+/// other, unless a run is chosen for it to be cut after.
+fn under(takes: &Takes, entries: &[Entry], chosen: Option<usize>) -> Option<usize> {
+    let alike = |at: &usize| entries.get(*at).map(|e| e.placed.line) == Some(takes.line);
+    let last = |fits: &dyn Fn(Line) -> bool| entries.iter().rposition(|e| fits(e.placed.line));
+    chosen
+        .filter(alike)
+        .or_else(|| last(&|line| line == takes.line))
+        .or_else(|| last(&|line| line <= takes.line))
+}
+
+impl Form {
+    fn of(takes: &'static Takes, entries: &[Entry]) -> Self {
+        let name = takes.named.then(|| free_name(takes, entries));
+        let rows = takes.rows.then(|| vec![String::new()]);
+        Self {
+            takes,
+            name: name.unwrap_or_default(),
+            value: String::new(),
+            fields: takes.needs.iter().map(|f| Given::of(takes, f)).collect(),
+            rows: rows.unwrap_or_default(),
+            more: String::new(),
+        }
+    }
+
+    fn field(&self, name: &str) -> Option<&Given> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+
+    /// The fields it may have that are not brought in.
+    fn may(&self) -> impl Iterator<Item = &'static str> + '_ {
+        let may = self.takes.may.iter().copied();
+        may.filter(|name| self.field(name).is_none())
+    }
+
+    /// True for a part that is a field which may name several things.
+    fn several(&self, part: Part) -> bool {
+        match part {
+            Part::Field(name) => self.field(name).is_some_and(Given::several),
+            _ => false,
+        }
+    }
+
+    /// Everything there is to type, in the order it stands.
+    fn parts(&self) -> Vec<Part> {
+        let mut parts = Vec::new();
+        if self.takes.named {
+            parts.push(Part::Name);
+        }
+        if !self.bracketed() {
+            parts.push(Part::Value);
+        }
+        parts.extend(self.fields.iter().map(|field| Part::Field(field.name)));
+        if self.may().next().is_some() {
+            parts.push(Part::More);
+        }
+        parts.extend((0..self.rows.len()).map(Part::Row));
+        parts
+    }
+
+    /// The statement's words with nothing in its bracket, as it is begun.
+    fn begun(&self) -> String {
+        let bare = Takes {
+            needs: &[],
+            ..*self.takes
+        };
+        bare.begun(self.name.trim())
+    }
+
+    /// True when the statement has a bracket.
+    fn bracketed(&self) -> bool {
+        self.begun().ends_with("()")
+    }
+
+    fn typed(&self, part: Part) -> Option<&str> {
+        Some(match part {
+            Part::Whole => return None,
+            Part::Name => &self.name,
+            Part::Value => &self.value,
+            Part::Field(name) => &self.field(name)?.typed,
+            Part::Row(at) => self.rows.get(at)?,
+            Part::More => &self.more,
+        })
+    }
+
+    fn typed_mut(&mut self, part: Part) -> Option<&mut String> {
+        Some(match part {
+            Part::Whole => return None,
+            Part::Name => &mut self.name,
+            Part::Value => &mut self.value,
+            Part::Field(name) => {
+                let mut fields = self.fields.iter_mut();
+                &mut fields.find(|field| field.name == name)?.typed
+            }
+            Part::Row(at) => self.rows.get_mut(at)?,
+            Part::More => &mut self.more,
+        })
+    }
+
+    /// What has to be filled in and is not. A field that was brought in
+    /// is one of them until it is taken away.
+    fn lacking(&self) -> Vec<Part> {
+        let empty = |part: &Part| self.typed(*part).is_some_and(|said| said.trim().is_empty());
+        let parts = self.parts().into_iter();
+        parts
+            .filter(|part| !matches!(part, Part::Row(_) | Part::More))
+            .filter(empty)
+            .collect()
+    }
+
+    /// The first thing filled in that would not stand as the one value it
+    /// is for.
+    fn crooked(&self) -> Option<Part> {
+        let mut fields = self.fields.iter();
+        let field = fields.find(|field| !kinds::is_value(field.typed.trim()));
+        let row = || {
+            let crooked = |row: &String| !row.trim().is_empty() && !kinds::is_row(row.trim());
+            self.rows.iter().position(crooked).map(Part::Row)
+        };
+        field.map(|field| Part::Field(field.name)).or_else(row)
+    }
+
+    /// The statement's text: what is filled in, as it would be written by
+    /// hand. A line is broken before it is too long, and each row stands
+    /// on a line of its own.
+    fn text(&self) -> String {
+        let begun = self.begun();
+        let Some(words) = begun.strip_suffix("()") else {
+            // What has no bracket is said between quotes.
+            return match begun.strip_suffix("\"\"") {
+                Some(words) => format!("{words}\"{}\"", self.value.trim()),
+                None => begun,
+            };
+        };
+        let mut out = format!("{words}(");
+        let indent = out.chars().count();
+        let mut wide = indent;
+        for (at, field) in self.fields.iter().enumerate() {
+            let said = format!("{}={}", field.name, field.typed.trim());
+            // What follows it is a comma, or the bracket's end.
+            let long = said.chars().count() + 1;
+            if at > 0 {
+                out.push(',');
+                if wide + 1 + long > WIDE {
+                    out.push('\n');
+                    out.push_str(&" ".repeat(indent));
+                    wide = indent;
+                } else {
+                    out.push(' ');
+                    wide += 1;
+                }
+            }
+            out.push_str(&said);
+            wide += long;
+        }
+        let rows = self.rows.iter().map(|row| row.trim());
+        let rows: Vec<&str> = rows.filter(|row| !row.is_empty()).collect();
+        for row in &rows {
+            out.push_str("\n    ");
+            out.push_str(row);
+        }
+        if !rows.is_empty() {
+            out.push('\n');
+        }
+        out.push(')');
+        out
+    }
+
+    /// Brings in a field it may have, if it is not in already.
+    fn bring(&mut self, name: &str) -> Option<Part> {
+        if let Some(field) = self.field(name) {
+            return Some(Part::Field(field.name));
+        }
+        let name = self.may().find(|may| *may == name)?;
+        self.fields.push(Given::of(self.takes, name));
+        Some(Part::Field(name))
+    }
+
+    /// The last field that names this, of things of one kind of line when
+    /// that is known.
+    fn naming(&self, name: &str, what: Option<&str>) -> Option<Part> {
+        let fits = |names: &Names| what.is_none_or(|what| names.line.word() == what);
+        let named = self.fields.iter().rev().find(|field| {
+            field.names.as_ref().is_some_and(fits)
+                && field.typed.split_whitespace().any(|word| word == name)
+        });
+        named.map(|field| Part::Field(field.name))
+    }
+
+    /// Where what a fault is about was filled in, when the fault names it.
+    /// A field that is missing and may be given is brought in, to be.
+    fn place(&mut self, fault: &Fault) -> Option<Part> {
+        let field = |name: &str| self.field(name).map(|field| Part::Field(field.name));
+        let row = |said: &str| {
+            let at = self.rows.iter().position(|row| row.trim() == said);
+            at.map(Part::Row)
+        };
+        match fault {
+            Fault::Missing(name) => self.bring(name),
+            Fault::Value(name) | Fault::Direction(name) => field(name),
+            Fault::Field(name) | Fault::Misspelt { name, .. } => field(name),
+            Fault::NotWith { field: name, .. }
+            | Fault::Without { field: name, .. }
+            | Fault::NotBoth { other: name, .. } => field(name),
+            Fault::NoCorner => field("chord"),
+            Fault::WithinInside => field("within"),
+            Fault::LessUnbounded | Fault::PointedLess => field("less"),
+            Fault::Pointed => field("point"),
+            Fault::NoSuch { what, name } => self.naming(name, Some(what)),
+            Fault::NotCircle(name)
+            | Fault::NoBreak(name)
+            | Fault::NotDrill { tool: name, .. }
+            | Fault::Island { name, .. }
+            | Fault::Bound { name, .. } => self.naming(name, None),
+            Fault::WrongKind(wrong) => self.naming(&wrong.surface, Some(Line::Surface.word())),
+            Fault::Twice(name) => field(name).or_else(|| self.naming(name, None)),
+            Fault::Row(said) | Fault::ArcFrom(said) => row(said),
+            Fault::Named(_) | Fault::ToolName(_) | Fault::Written(_) => {
+                self.takes.named.then_some(Part::Name)
+            }
+            _ => None,
+        }
+    }
+
+    /// What is offered for a part: the things a field may name, or the
+    /// values the project's statements of this kind have there, the last
+    /// first; and for a field to bring in, the fields.
+    fn offers(&self, part: Part, entries: &[Entry]) -> Vec<Offer> {
+        let plain = |text: &str| Offer {
+            text: text.to_string(),
+            beside: None,
+        };
+        let field = match part {
+            Part::More => return self.may().map(plain).collect(),
+            Part::Field(name) => self.field(name),
+            _ => None,
+        };
+        let Some(field) = field else {
+            return Vec::new();
+        };
+        if let Some(names) = &field.names {
+            let named = entries.iter().filter(|e| e.placed.line == names.line);
+            let offer = |e: &Entry| {
+                let kind = e.placed.kind.as_ref().map(|kind| kind.text.clone());
+                let fits = |kind: &String| names.kinds.contains(&kind.as_str());
+                let offer = Offer {
+                    text: e.placed.name.clone()?,
+                    beside: e.tool().or(kind.clone()),
+                };
+                kind.as_ref().is_none_or(fits).then_some(offer)
+            };
+            return named.filter_map(offer).collect();
+        }
+        let mut used: Vec<Offer> = Vec::new();
+        for entry in entries.iter().rev() {
+            let placed = &entry.placed;
+            let kind = placed.kind.as_ref().map(|kind| kind.text.as_str());
+            if placed.line != self.takes.line || kind != self.takes.kind {
+                continue;
+            }
+            let has = placed.fields.iter().find(|f| f.name == field.name);
+            let has = has.map(|has| plain(&has.value.text));
+            used.extend(has.filter(|has| !used.contains(has)));
+            if used.len() == USED {
+                break;
+            }
+        }
+        used
+    }
+
+    /// Keeps one empty row at the end of the rows.
+    fn even_rows(&mut self) {
+        if self.rows.last().is_none_or(|row| !row.is_empty()) {
+            self.rows.push(String::new());
+        }
+        while matches!(&self.rows[..], [.., a, b] if a.is_empty() && b.is_empty()) {
+            self.rows.pop();
+        }
+    }
+}
+
+/// Why something was not put in, without the line it would have stood on:
+/// it stands on none.
+fn said(refused: &Refused) -> String {
+    let said = refused.to_string();
+    let line = match refused {
+        Refused::Edit(EditError::Read(e)) => format!("line {}: ", e.line),
+        _ => String::new(),
+    };
+    said.strip_prefix(&line).unwrap_or(&said).to_string()
+}
+
+impl Adding {
+    /// A statement nothing is said of yet, for a project with these.
+    fn begin(entries: &[Entry]) -> Self {
+        let kinds = kinds::offered(|line| entries.iter().any(|e| e.placed.line == line));
+        Self {
+            stage: Stage::Choosing {
+                kinds,
+                at: None,
+                typed: String::new(),
+            },
+            at: Part::Whole,
+            lacking: Vec::new(),
+            refused: None,
+            give: Some((Part::Whole, false)),
+            has: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Gives a part the keyboard, with all it holds selected if `all`.
+    fn give(&mut self, part: Part, all: bool) {
+        self.at = part;
+        self.give = Some((part, all));
+    }
+
+    fn parts(&self) -> Vec<Part> {
+        match &self.stage {
+            Stage::Choosing { .. } => vec![Part::Whole],
+            Stage::Filling(form) => form.parts(),
+        }
+    }
+
+    /// What has the keyboard, if anything here has.
+    fn with_keyboard(&self) -> Option<Part> {
+        let has = self.has.lock().ok()?.clone()?;
+        self.parts().into_iter().find(|part| part.id() == has)
+    }
+
+    /// True while something here has the keyboard.
+    pub fn typing(&self) -> bool {
+        self.with_keyboard().is_some()
+    }
+
+    /// Takes in why it was not put in.
+    pub fn refuse(&mut self, refused: &Refused) {
+        let part = match (&mut self.stage, refused) {
+            (Stage::Choosing { .. }, _) => Some(Part::Whole),
+            (Stage::Filling(form), Refused::Edit(EditError::Read(e))) => form.place(&e.fault),
+            (Stage::Filling(_), _) => None,
+        };
+        self.refuse_at(part, said(refused));
+    }
+
+    fn refuse_at(&mut self, part: Option<Part>, why: String) {
+        self.refused = Some((part, why));
+        if let Some(part) = part {
+            self.give(part, false);
+        }
+    }
+
+    /// What is to be done to the widgets before the next frame: the
+    /// keyboard given to what is to have it, which is brought into sight,
+    /// and what has it found out.
+    pub fn operations(&mut self) -> Vec<Box<dyn Operation>> {
+        if let Some(part) = self.with_keyboard().filter(|_| self.give.is_none()) {
+            self.at = part;
+        }
+        let mut operations: Vec<Box<dyn Operation>> = Vec::new();
+        if let Some((part, all)) = self.give.take() {
+            operations.push(Box::new(focus(part.id())));
+            if all {
+                operations.push(Box::new(select_all(part.id())));
+            }
+            let within = || scrolled(Kind::Properties);
+            let strip = Arc::new(Mutex::new(None));
+            let find = lines::find(within(), part.around(), strip.clone());
+            operations.push(Box::new(find));
+            operations.push(Box::new(lines::reveal(within(), move |_| {
+                strip.lock().ok().and_then(|strip| *strip)
+            })));
+        }
+        if let Ok(mut has) = self.has.lock() {
+            *has = None;
+        }
+        operations.push(Box::new(Has(self.has.clone())));
+        operations
+    }
+
+    /// What a key pressed says, when it is said to something here.
+    pub fn key(&self, key: &Key, modifiers: Modifiers) -> Option<Act> {
+        let at = self.with_keyboard()?;
+        match key.as_ref() {
+            Key::Named(Named::Escape) => Some(Act::Abandon),
+            Key::Named(Named::Tab) => Some(Act::Go {
+                on: !modifiers.shift(),
+            }),
+            Key::Named(Named::ArrowDown) => Some(Act::Offer { on: true }),
+            Key::Named(Named::ArrowUp) => Some(Act::Offer { on: false }),
+            // A field that was brought in goes when there is nothing left
+            // in it to take out.
+            Key::Named(Named::Backspace) => match (&self.stage, at) {
+                (Stage::Filling(form), Part::Field(name)) => {
+                    let empty = form.typed(at).is_some_and(str::is_empty);
+                    (empty && form.takes.may.contains(&name)).then_some(Act::Drop(name))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Begins to fill in a statement of this kind.
+    fn fill(&mut self, takes: &'static Takes, entries: &[Entry]) {
+        let form = Form::of(takes, entries);
+        self.refused = None;
+        // A kind that is written neither with a bracket nor in quotes is
+        // typed whole, from how it is begun.
+        if !form.bracketed() && !form.begun().ends_with("\"\"") {
+            self.typed(Part::Whole, form.begun());
+            self.give(Part::Whole, false);
+            return;
+        }
+        let first = form.parts().first().copied();
+        self.stage = Stage::Filling(Box::new(form));
+        self.give(first.unwrap_or(Part::More), true);
+    }
+
+    /// Goes to the next of the kinds, or fills in what is offered next
+    /// after what is typed; or the one before it.
+    fn offer(&mut self, on: bool, entries: &[Entry]) {
+        let step = |at: Option<usize>, count: usize| match (at, on) {
+            _ if count == 0 => None,
+            (Some(at), true) => Some((at + 1) % count),
+            (Some(at), false) => Some((at + count - 1) % count),
+            (None, true) => Some(0),
+            (None, false) => Some(count - 1),
+        };
+        let part = self.at;
+        let form = match &mut self.stage {
+            Stage::Choosing { kinds, at, .. } => {
+                *at = step(*at, kinds.len());
+                return;
+            }
+            Stage::Filling(form) => form,
+        };
+        let typed = form.typed(part).unwrap_or_default();
+        let (before, word) = if form.several(part) {
+            last_word(typed)
+        } else {
+            ("", typed)
+        };
+        let offers = form.offers(part, entries);
+        let mut offered = narrowed(&offers, word);
+        offered.retain(|offer| !before.split_whitespace().any(|named| named == offer.text));
+        let at = offered.iter().position(|offer| offer.text == word.trim());
+        if let Some(next) = step(at, offered.len()) {
+            let now = format!("{before}{}", offered[next].text);
+            self.typed(part, now);
+            self.give(part, false);
+        }
+    }
+
+    /// Takes in what is typed at a part now.
+    fn typed(&mut self, part: Part, now: String) {
+        match &mut self.stage {
+            Stage::Choosing { typed, at, .. } => {
+                *typed = now;
+                *at = None;
+            }
+            Stage::Filling(form) => {
+                if let Some(typed) = form.typed_mut(part) {
+                    *typed = now;
+                }
+                if matches!(part, Part::Row(_)) {
+                    form.even_rows();
+                }
+            }
+        }
+        self.lacking.retain(|lacks| *lacks != part);
+        // What is refused of one part is so until that part is changed,
+        // and what is refused of none until anything is.
+        self.refused
+            .take_if(|(at, _)| at.is_none_or(|at| at == part));
+    }
+
+    /// Takes what is offered at a part into it, or out of it again when it
+    /// may hold several and this is one of them.
+    fn take(&mut self, part: Part, offer: String, entries: &[Entry]) {
+        let Stage::Filling(form) = &self.stage else {
+            return;
+        };
+        let now = if form.several(part) {
+            let offers = form.offers(part, entries);
+            let named = |word: &&str| offers.iter().any(|offer| offer.text == *word);
+            // What is half typed at the end gives way to what is taken.
+            let (before, word) = last_word(form.typed(part).unwrap_or_default());
+            let last = Some(word).filter(named);
+            let mut words: Vec<&str> = before.split_whitespace().chain(last).collect();
+            match words.iter().position(|word| *word == offer) {
+                Some(at) => drop(words.remove(at)),
+                None => words.push(&offer),
+            }
+            words.join(" ")
+        } else {
+            offer
+        };
+        self.typed(part, now);
+        self.give(part, false);
+    }
+
+    /// Brings in the field with this name, or the only one with this in
+    /// its name.
+    fn bring(&mut self, name: &str, entries: &[Entry]) {
+        let Stage::Filling(form) = &mut self.stage else {
+            return;
+        };
+        let offers = form.offers(Part::More, entries);
+        let found = match &narrowed(&offers, name)[..] {
+            [only] => Some(only.text.clone()),
+            several => several
+                .iter()
+                .find(|offer| offer.text == name)
+                .map(|offer| offer.text.clone()),
+        };
+        match found.and_then(|name| form.bring(&name)) {
+            Some(part) => {
+                form.more.clear();
+                self.refused = None;
+                self.give(part, true);
+            }
+            None => self.refuse_at(Some(Part::More), format!("there is no `{name}` here")),
+        }
+    }
+
+    /// Takes away a field that was brought in. The keyboard goes to the
+    /// field over it.
+    fn take_away(&mut self, name: &'static str) {
+        let Stage::Filling(form) = &mut self.stage else {
+            return;
+        };
+        let parts = form.parts();
+        let at = parts.iter().position(|part| *part == Part::Field(name));
+        form.fields.retain(|field| field.name != name);
+        self.lacking.retain(|part| *part != Part::Field(name));
+        self.refused = None;
+        if let Some(over) = at.and_then(|at| parts.get(at.checked_sub(1)?)) {
+            self.give(*over, false);
+        }
+    }
+
+    /// The statement's text, when all it needs is filled in. Otherwise
+    /// what is not is marked, and the keyboard given to the first.
+    fn made(&mut self) -> Option<String> {
+        let form = match &self.stage {
+            Stage::Choosing { typed, .. } => {
+                let typed = typed.trim();
+                return (!typed.is_empty()).then(|| typed.to_string());
+            }
+            Stage::Filling(form) => form,
+        };
+        let lacking = form.lacking();
+        if let Some(first) = lacking.first().copied() {
+            let name = match first {
+                Part::Field(name) => name,
+                Part::Value => form.takes.line.word(),
+                _ => NAME,
+            };
+            self.lacking = lacking;
+            self.refuse_at(Some(first), format!("`{name}` is not given"));
+            return None;
+        }
+        if let Some(crooked) = form.crooked() {
+            self.refuse_at(Some(crooked), EditError::NotOneValue.to_string());
+            return None;
+        }
+        Some(form.text())
+    }
+}
+
+/// Asks the widgets which of them that is typed in has the keyboard.
+struct Has(Arc<Mutex<Option<Id>>>);
+
+impl Operation for Has {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
+        if state.is_focused() {
+            if let Ok(mut has) = self.0.lock() {
+                *has = id.cloned();
+            }
+        }
+    }
+}
+
+impl Window {
+    /// Does something to the statement being put in.
+    pub(crate) fn add(&mut self, act: Act) {
+        if matches!(act, Act::Open) {
+            if self.part().is_some() && self.adding.is_none() {
+                self.edits.editing = None;
+                self.adding = Some(Adding::begin(self.entries()));
+                self.update(Message::Front(Kind::Properties));
+            }
+            return;
+        }
+        let Some(mut adding) = self.adding.take() else {
+            return;
+        };
+        match act {
+            Act::Open => {}
+            Act::Abandon => return,
+            Act::Kind(takes) => adding.fill(takes, self.entries()),
+            Act::Typed(part, typed) => adding.typed(part, typed),
+            Act::Take(part, offer) => adding.take(part, offer, self.entries()),
+            Act::Bring(name) => adding.bring(name, self.entries()),
+            Act::Drop(name) => adding.take_away(name),
+            Act::Back => adding.give(adding.at, true),
+            Act::Go { on } => {
+                let parts = adding.parts();
+                let count = parts.len();
+                let next = match parts.iter().position(|part| *part == adding.at) {
+                    Some(at) if on => (at + 1) % count,
+                    Some(at) => (at + count - 1) % count,
+                    None => 0,
+                };
+                adding.give(parts[next], true);
+            }
+            Act::Offer { on } => adding.offer(on, self.entries()),
+            Act::Enter(part) => self.enter(part, &mut adding),
+            Act::Put => self.put(&mut adding),
+        }
+        self.adding = Some(adding);
+    }
+
+    /// What Enter does at a part: where a kind is being chosen it chooses
+    /// the one the arrows are on, where a field is named it brings it in,
+    /// from a row it goes to the next, and anywhere else it puts the
+    /// statement in.
+    fn enter(&mut self, part: Part, adding: &mut Adding) {
+        match (&adding.stage, part) {
+            (Stage::Choosing { kinds, at, typed }, _) if typed.trim().is_empty() => {
+                if let Some(takes) = at.and_then(|at| kinds.get(at).copied()) {
+                    adding.fill(takes, self.entries());
+                }
+            }
+            (Stage::Filling(form), Part::More) if !form.more.trim().is_empty() => {
+                let name = form.more.trim().to_string();
+                adding.bring(&name, self.entries());
+            }
+            (Stage::Filling(form), Part::Row(at)) if at + 1 < form.rows.len() => {
+                adding.give(Part::Row(at + 1), true);
+            }
+            _ => self.put(adding),
+        }
+    }
+
+    /// Asks for what is said to be put into the project.
+    fn put(&mut self, adding: &mut Adding) {
+        let Some(new) = adding.made() else {
+            return;
+        };
+        let after = match &adding.stage {
+            Stage::Choosing { .. } => self.chosen,
+            Stage::Filling(form) => under(form.takes, self.entries(), self.chosen),
+        };
+        self.ask(
+            self.held().map(str::to_string),
+            Change::Insert { after, new },
+        );
+    }
+}
+
+/// What a statement's name goes by.
+const NAME: &str = "name";
+
+/// What stands where a field is named until something is typed.
+const MAY: &str = "a field it may have";
+
+/// What is said of where a statement is put in: what it is to stand under.
+fn place(entry: &Entry) -> String {
+    let placed = &entry.placed;
+    let said = placed.value.as_ref().or(placed.kind.as_ref());
+    let said = said.map(|said| said.text.as_str());
+    let label = entry.label.as_deref().or(said).unwrap_or_default();
+    format!("under {} {label}", placed.line.word())
+}
+
+/// The width of a pane under which what is typed stands below its name and
+/// not beside it.
+const NARROW: f32 = 190.0;
+
+/// A name, and beside it what goes by it, or in a narrow pane below it.
+/// What goes by it has the same place in either.
+fn named<'a>(
+    name: &'a str,
+    what: Element<'a, Message>,
+    narrow: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let name = text(name).color(palette.quiet).wrapping(Wrapping::None);
+    if narrow {
+        column![name, what].spacing(2).into()
+    } else {
+        row![name.width(NAMES), what].spacing(BESIDE).into()
+    }
+}
+
+/// Words as small as what stands at the window's foot.
+fn small<'a>(word: String) -> text::Text<'a, iced::Theme, iced::Renderer> {
+    text(word).size(STATUS).wrapping(Wrapping::None)
+}
+
+/// The statement being put in, in the place of the properties: the kinds
+/// there are to choose from, or the fields of the one chosen, and under
+/// them what puts it in. `chosen` is the statement chosen in the outline.
+pub fn view<'a>(
+    adding: &'a Adding,
+    entries: &'a [Entry],
+    chosen: Option<usize>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    responsive(move |size| within(adding, entries, chosen, size.width < NARROW, palette)).into()
+}
+
+/// The statement being put in, in a pane that is narrow or not.
+fn within<'a>(
+    adding: &'a Adding,
+    entries: &'a [Entry],
+    chosen: Option<usize>,
+    narrow: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let (rows, stands) = match &adding.stage {
+        Stage::Choosing { kinds, at, typed } => {
+            (choosing(adding, kinds, *at, typed, narrow, palette), chosen)
+        }
+        Stage::Filling(form) => (
+            filling(adding, form, entries, narrow, palette),
+            under(form.takes, entries, chosen),
+        ),
+    };
+    let contents = scrollable(rows)
+        .id(scrolled(Kind::Properties))
+        .direction(scrollable::Direction::Vertical(outline::bar()))
+        .style(move |_, status| palette.scroll(status))
+        .width(Fill)
+        .height(Fill);
+    let does = |word: &str, act: Act| {
+        button(small(word.to_string()))
+            .on_press(Message::Add(act))
+            .padding([2, 8])
+            .style(move |_, status| palette.small(true, status))
+    };
+    let stands = stands.and_then(|at| entries.get(at)).map(place);
+    let stands = small(stands.unwrap_or_default()).color(palette.quiet);
+    let foot = row![
+        does("add", Act::Put),
+        does("cancel", Act::Abandon),
+        container(stands).width(Fill).clip(true),
+    ]
+    .spacing(4)
+    .align_y(Center);
+    // Why it was refused, when the fault names nothing that is typed.
+    let refused = adding.refused.as_ref().filter(|(at, _)| at.is_none());
+    let refused = refused.map(|(_, why)| properties::kept(why, palette));
+    column![contents].push(refused).push(foot).spacing(8).into()
+}
+
+/// What is typed at a part, and why that was refused, if it was.
+fn typed<'a>(
+    adding: &'a Adding,
+    part: Part,
+    held: &'a str,
+    hint: &'a str,
+    palette: Palette,
+) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
+    let refused = adding.refused.as_ref();
+    let refused = refused.filter(|(at, _)| *at == Some(part));
+    let wrong = refused.is_some() || adding.lacking.contains(&part);
+    let input = text_input(hint, held)
+        .id(part.id())
+        .on_input(move |typed| Message::Add(Act::Typed(part, typed)))
+        .on_submit(Message::Add(Act::Enter(part)))
+        .padding([1.0, INSET])
+        .width(Fill)
+        .style(move |_, status| palette.input(wrong, status));
+    let why = refused.map(|(_, why)| properties::kept(why, palette));
+    (input.into(), why)
+}
+
+/// The kinds of statement there are, to press, and under them where one is
+/// typed whole. `at` is the one the arrow keys are on.
+fn choosing<'a>(
+    adding: &'a Adding,
+    kinds: &[&'static Takes],
+    at: Option<usize>,
+    held: &'a str,
+    narrow: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let mut rows = column![].spacing(6);
+    let all: Vec<(usize, &'static Takes)> = kinds.iter().copied().enumerate().collect();
+    for kinds in all.chunk_by(|(_, a), (_, b)| a.line == b.line) {
+        let mut offered = row![].spacing(4);
+        for (nth, takes) in kinds.iter().copied() {
+            let on = at == Some(nth);
+            offered = offered.push(
+                button(text(takes.kind.unwrap_or(PUT)).wrapping(Wrapping::None))
+                    .on_press(Message::Add(Act::Kind(takes)))
+                    .padding([1, 8])
+                    .style(move |_, status| palette.switch(on, status)),
+            );
+        }
+        let word = kinds.first().map_or("", |(_, takes)| takes.line.word());
+        let offered = offered.wrap().vertical_spacing(4);
+        rows = rows.push(named(word, offered.into(), narrow, palette));
+    }
+    let (input, why) = typed(adding, Part::Whole, held, "a statement", palette);
+    let whole = column![input].push(why).spacing(4);
+    rows.push(container(whole).id(Part::Whole.around())).into()
+}
+
+/// The fields of a statement, each to be filled in. Each stands in a place
+/// of its own with what is said and offered under it, so that what has the
+/// keyboard keeps it when they come and go.
+fn filling<'a>(
+    adding: &'a Adding,
+    form: &'a Form,
+    entries: &'a [Entry],
+    narrow: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let takes = form.takes;
+    let kind = text(takes.kind.unwrap_or_default()).font(crate::STRONG);
+    let kind = container(kind).padding([0.0, if narrow { 0.0 } else { INSET }]);
+    let mut rows = column![named(takes.line.word(), kind.into(), narrow, palette)].spacing(6);
+    for part in form.parts() {
+        let field = match part {
+            Part::Field(name) => form.field(name),
+            _ => None,
+        };
+        let name = match part {
+            Part::Name => NAME,
+            Part::Value => takes.line.word(),
+            Part::Field(name) => name,
+            Part::More => PUT,
+            Part::Row(_) | Part::Whole => "",
+        };
+        let hint = match (part, field) {
+            (_, Some(field)) => &field.hint,
+            (Part::Row(0), _) => properties::ROW,
+            (Part::More, _) => MAY,
+            _ => "",
+        };
+        let held = form.typed(part).unwrap_or_default();
+        let (input, why) = typed(adding, part, held, hint, palette);
+        let mut line = row![input].spacing(BESIDE).align_y(Center);
+        if let Some(field) = field.filter(|field| takes.may.contains(&field.name)) {
+            line = line.push(
+                button(text(TAKE).wrapping(Wrapping::None))
+                    .on_press(Message::Add(Act::Drop(field.name)))
+                    .padding([0, 6])
+                    .style(move |_, status| palette.aside(status)),
+            );
+        }
+        let offered = (adding.at == part)
+            .then(|| offered(form, part, entries, palette))
+            .flatten();
+        let what = column![line, column![].push(why).push(offered).spacing(4)].spacing(3);
+        let line = named(name, what.into(), narrow, palette);
+        rows = rows.push(container(line).id(part.around()));
+    }
+    rows.into()
+}
+
+/// What is offered for a part, to press: nothing when there is nothing to
+/// offer. A field that names something of which the project has none says
+/// so.
+fn offered<'a>(
+    form: &'a Form,
+    part: Part,
+    entries: &'a [Entry],
+    palette: Palette,
+) -> Option<Element<'a, Message>> {
+    let quiet = |word: String| small(word).color(palette.quiet);
+    let offers = form.offers(part, entries);
+    let names = match part {
+        Part::Field(name) => form.field(name)?.names.as_ref(),
+        _ => None,
+    };
+    if offers.is_empty() {
+        let names = names?;
+        // One kind is worth naming, and all there are is not.
+        let kind = match names.kinds[..] {
+            [kind] => format!(" {kind}"),
+            _ => String::new(),
+        };
+        let said = format!("no {}{kind} is declared", names.line.word());
+        return Some(quiet(said).into());
+    }
+    let typed = form.typed(part).unwrap_or_default();
+    let several = form.several(part);
+    let word = if several { last_word(typed).1 } else { typed };
+    let on = |offer: &Offer| {
+        let mut named = typed.split_whitespace();
+        (several && named.any(|named| named == offer.text)) || typed.trim() == offer.text
+    };
+    let shown = narrowed(&offers, word);
+    if shown.is_empty() {
+        return None;
+    }
+    let mut line = row![].spacing(4).align_y(Center);
+    // The values other statements have are said to be theirs.
+    if matches!(part, Part::Field(_)) && names.is_none() {
+        line = line.push(quiet("used".to_string()));
+    }
+    for offer in shown.iter().take(MOST) {
+        let on = on(offer);
+        let mut said = row![small(offer.text.clone())].spacing(5);
+        if let Some(beside) = &offer.beside {
+            said = said.push(quiet(beside.clone()));
+        }
+        let act = match form
+            .may()
+            .find(|may| part == Part::More && *may == offer.text)
+        {
+            Some(name) => Act::Bring(name),
+            None => Act::Take(part, offer.text.clone()),
+        };
+        line = line.push(
+            button(said)
+                .on_press(Message::Add(act))
+                .padding([1, 6])
+                .style(move |_, status| palette.switch(on, status)),
+        );
+    }
+    if shown.len() > MOST {
+        line = line.push(quiet(format!("{} more", shown.len() - MOST)));
+    }
+    Some(line.wrap().vertical_spacing(4).into())
+}
+
+#[cfg(test)]
+mod tests;

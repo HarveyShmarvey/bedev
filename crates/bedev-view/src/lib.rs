@@ -1,5 +1,6 @@
 //! The window. Holds no state of its own. Nothing in the core may depend on it.
 
+mod adding;
 mod clouds;
 mod drawing;
 mod edit;
@@ -7,6 +8,7 @@ mod file;
 mod glass;
 mod host;
 mod import;
+mod kinds;
 mod ladder;
 mod lines;
 mod look;
@@ -152,6 +154,8 @@ struct Window {
     faulty: Option<Arc<lines::Numbered>>,
     /// What is kept while the project is changed from the window.
     edits: edit::Edits,
+    /// The statement being put into the project, until it is.
+    adding: Option<adding::Adding>,
     /// Where along the run of the stage shown the 3D view is looking. A
     /// stage that is no run's has none.
     head: Option<Playhead>,
@@ -227,6 +231,8 @@ enum Message {
     Pick(usize),
     /// Change the project, or take in a change that was tried.
     Edit(edit::Act),
+    /// Say a statement that is to be put into the project, or put it in.
+    Add(adding::Act),
     /// Move the playhead, or play.
     Play(play::Act),
     /// Play at the next of the speeds.
@@ -325,6 +331,7 @@ impl Window {
             unplanned: None,
             faulty: None,
             edits: edit::Edits::default(),
+            adding: None,
         }
     }
 
@@ -419,6 +426,7 @@ impl Window {
         self.unplanned = None;
         self.faulty = None;
         self.edits = edit::Edits::default();
+        self.adding = None;
         self.unrevealed = Kind::LIT.to_vec();
         self.places = lines::Places::default();
         self.replaced = true;
@@ -711,6 +719,9 @@ impl Window {
         let mut operations: Vec<Box<dyn Operation>> = Vec::new();
         operations.extend(self.keep_typing());
         operations.extend(self.importing.as_mut().and_then(|asked| asked.give()));
+        if let Some(adding) = &mut self.adding {
+            operations.extend(adding.operations());
+        }
         let front: Vec<Kind> = self.panes.iter().map(|(_, tabs)| tabs.shown()).collect();
         if std::mem::take(&mut self.replaced) {
             for kind in &front {
@@ -973,6 +984,7 @@ impl Window {
                 self.unplanned(unplanned);
             }
             Message::Edit(act) => self.edit(act),
+            Message::Add(act) => self.add(act),
             Message::Play(act) => self.play(act),
             Message::Faster => self.speed = (self.speed + 1) % play::SPEEDS.len(),
             Message::Made(made) => {
@@ -1050,27 +1062,27 @@ impl Window {
     }
 
     /// What stands under the outline to put a statement in: what is
-    /// pressed to type one and to write the chosen run again, or the
-    /// statement being typed.
+    /// pressed to say a new one, and to write the chosen run again.
     fn adding(&self) -> Option<Element<'_, Message>> {
         let palette = self.palette;
         self.part()?;
-        let typing = self.edits.editing.as_ref();
-        if let Some(editing) = typing.filter(|editing| editing.spot == edit::Spot::NewStatement) {
-            return Some(properties::typing(editing, "a statement", palette));
-        }
-        let small = |word: &'static str, act: Option<edit::Act>| {
+        let small = |word: &'static str, act: Option<Message>| {
             let can = act.is_some();
             button(text(word).size(STATUS).wrapping(Wrapping::None))
-                .on_press_maybe(act.map(Message::Edit))
+                .on_press_maybe(act)
                 .padding([2, 8])
                 .style(move |_, status| palette.small(can, status))
         };
         let run = self.entry().is_some_and(|e| e.placed.line == Line::Run);
+        // One is put in at a time.
+        let free = self.adding.is_none();
         Some(
             row![
-                small("add", Some(edit::Act::Open(edit::Spot::NewStatement))),
-                small("duplicate", run.then_some(edit::Act::Duplicate)),
+                small("add", free.then_some(Message::Add(adding::Act::Open))),
+                small(
+                    "duplicate",
+                    run.then_some(Message::Edit(edit::Act::Duplicate))
+                ),
             ]
             .spacing(4)
             .into(),
@@ -1198,8 +1210,12 @@ impl Window {
         all.into()
     }
 
-    /// The properties pane: what the chosen statement says.
+    /// The properties pane: what the chosen statement says, or in its
+    /// place the statement being put in.
     fn properties(&self) -> Element<'_, Message> {
+        if let Some(adding) = &self.adding {
+            return adding::view(adding, self.entries(), self.chosen, self.palette);
+        }
         match self.part() {
             Some(_) => properties::view(
                 self.chosen.zip(self.entry()),
@@ -2578,7 +2594,7 @@ mod tests {
         window.operations();
         let look = window.look.clone();
         window.update(Message::Choose(1));
-        window.update(Message::Edit(edit::Act::Open(edit::Spot::NewStatement)));
+        window.update(Message::Edit(edit::Act::Open(edit::Spot::NewField)));
         window.update(Message::Mark(Mark::place(P3::new(1.0, 2.0, 3.0))));
         window.update(Message::SplitOut(holding(&window, Kind::Text)));
         let panes = Arrangement::of(&window.panes);

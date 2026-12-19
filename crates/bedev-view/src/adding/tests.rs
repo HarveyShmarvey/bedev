@@ -1,0 +1,403 @@
+use bedev_project::{Project, TAKES};
+
+use super::*;
+use crate::edit::tests::Bench;
+
+/// A pocket in a block, and what a run that clears it needs but a tool.
+const BARE: &str = "units mm
+stock Box(w=80, l=60, h=20, x=0, y=0, z=0)
+setup Top(offset=G54, sits=0 0 0)
+frame Deep(origin=0 0 -12, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    15 10
+    65 10
+    65 50
+    15 50
+)
+curve Hole Circle(frame=Deep, centre=20 20, dia=5)
+curve Other Circle(frame=Deep, centre=40 20, dia=5)
+surface Floor Region(loop=Rim)
+surface Walls Extrude(loop=Rim, low=0, high=12, side=inside)
+";
+
+const TOOL: &str = "tool T5 Endmill(dia=10.0)\n";
+
+const RUN: &str = "run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
+           direction=climb, entry=plunge, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on)
+";
+
+fn takes(line: Line, kind: &str) -> &'static Takes {
+    let mut all = TAKES.iter();
+    let found = all.find(|t| t.line == line && t.kind.unwrap_or("") == kind);
+    found.expect("listed")
+}
+
+fn act(bench: &mut Bench, act: Act) {
+    bench.window.update(Message::Add(act));
+}
+
+fn begin(bench: &mut Bench, line: Line, kind: &str) {
+    act(bench, Act::Open);
+    act(bench, Act::Kind(takes(line, kind)));
+}
+
+fn field(bench: &mut Bench, name: &'static str, typed: &str) {
+    act(bench, Act::Typed(Part::Field(name), typed.to_string()));
+}
+
+fn form(bench: &Bench) -> &Form {
+    match &bench.window.adding.as_ref().expect("one is put in").stage {
+        Stage::Filling(form) => form,
+        Stage::Choosing { .. } => panic!("no kind is chosen"),
+    }
+}
+
+/// Where the statement was refused, and why.
+fn refused(bench: &Bench) -> (Option<Part>, String) {
+    let adding = bench.window.adding.as_ref().expect("one is put in");
+    adding.refused.clone().expect("it is refused")
+}
+
+/// Puts the statement in, has it tried, and says whether it was asked for.
+fn put(bench: &mut Bench) -> bool {
+    act(bench, Act::Put);
+    bench.work()
+}
+
+/// Fills in a run that clears the floor, but for its tool.
+fn pocket(bench: &mut Bench) {
+    begin(bench, Line::Run, "Pocket");
+    for (name, typed) in [
+        ("setup", "Top"),
+        ("floor", "Floor"),
+        ("stepover", "4.0"),
+        ("stepdown", "5"),
+        ("direction", "climb"),
+        ("entry", "plunge"),
+        ("feed", "800"),
+        ("plunge", "300"),
+        ("lift", "5"),
+        ("spindle", "3000"),
+        ("coolant", "on"),
+    ] {
+        field(bench, name, typed);
+    }
+}
+
+fn offered(bench: &Bench, part: Part) -> Vec<String> {
+    let offers = form(bench).offers(part, bench.window.entries());
+    offers.into_iter().map(|offer| offer.text).collect()
+}
+
+#[test]
+fn a_tool_and_a_run_filled_in_are_put_in_as_they_would_be_written() {
+    let mut bench = Bench::open("add", BARE);
+    begin(&mut bench, Line::Tool, "Endmill");
+    assert_eq!(form(&bench).name, "T1");
+    act(&mut bench, Act::Typed(Part::Name, "T5".to_string()));
+    field(&mut bench, "dia", " 10.0 ");
+    assert!(put(&mut bench));
+    assert!(bench.window.adding.is_none());
+    bench.reload();
+    // It stands among what is read before what comes after it, and is
+    // chosen.
+    let stock = "stock Box(w=80, l=60, h=20, x=0, y=0, z=0)\n";
+    let held = BARE.replace(stock, &format!("{stock}{TOOL}"));
+    assert_eq!(bench.disk(), held);
+    assert_eq!(bench.label(), Some("T5"));
+
+    pocket(&mut bench);
+    field(&mut bench, "tool", "T5");
+    assert!(put(&mut bench));
+    assert_eq!(bench.disk(), format!("{held}{RUN}"));
+}
+
+#[test]
+fn every_kind_begun_is_the_statement_it_begins() {
+    let bench = Bench::open("add-kinds", BARE);
+    let entries = bench.window.entries();
+    for takes in kinds::offered(|line| line != Line::Machine) {
+        let mut form = Form::of(takes, entries);
+        for field in &mut form.fields {
+            field.typed = "1".to_string();
+        }
+        form.value = "mill.machine".to_string();
+        let text = form.text();
+        let name = if takes.named { &form.name[..] } else { "" };
+        let filled: Vec<String> = takes.needs.iter().map(|f| format!("{f}=1")).collect();
+        let begun = takes.begun(name);
+        let wanted = match begun.split_once('(') {
+            Some((words, _)) => format!("{words}({})", filled.join(", ")),
+            None => "machine \"mill.machine\"".to_string(),
+        };
+        let one_line: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(one_line.join(" "), wanted);
+        assert!(text.lines().all(|line| line.chars().count() <= WIDE));
+    }
+}
+
+#[test]
+fn what_is_not_filled_in_is_marked_and_nothing_is_asked_for() {
+    let mut bench = Bench::open("add-lacking", BARE);
+    pocket(&mut bench);
+    for empty in ["feed", "lift"] {
+        field(&mut bench, empty, " ");
+    }
+    assert!(!put(&mut bench));
+    let adding = bench.window.adding.as_ref().unwrap();
+    let lacking = ["tool", "feed", "lift"].map(Part::Field);
+    assert_eq!(adding.lacking, lacking);
+    assert_eq!(adding.give, Some((lacking[0], false)));
+    let why = "`tool` is not given".to_string();
+    assert_eq!(refused(&bench), (Some(lacking[0]), why));
+    // What is filled in is marked no longer.
+    field(&mut bench, "tool", "T5");
+    let adding = bench.window.adding.as_ref().unwrap();
+    assert_eq!(adding.lacking, lacking[1..]);
+    assert!(adding.refused.is_none());
+    assert_eq!(bench.disk(), BARE);
+}
+
+#[test]
+fn a_value_is_offered_and_never_filled_in() {
+    let text = format!("{BARE}{TOOL}{RUN}{}", RUN.replace("800", "650"));
+    let mut bench = Bench::open("add-offers", &text);
+    begin(&mut bench, Line::Run, "Pocket");
+    assert!(form(&bench).fields.iter().all(|f| f.typed.is_empty()));
+    assert_eq!(offered(&bench, Part::Field("feed")), ["650", "800"]);
+    assert_eq!(offered(&bench, Part::Field("lift")), ["5"]);
+    assert_eq!(offered(&bench, Part::Field("setup")), ["Top"]);
+    assert_eq!(offered(&bench, Part::Field("floor")), ["Floor"]);
+    assert_eq!(
+        offered(&bench, Part::More),
+        ["ramp", "helix", "chord", "leave"]
+    );
+    act(
+        &mut bench,
+        Act::Take(Part::Field("feed"), "650".to_string()),
+    );
+    assert_eq!(form(&bench).typed(Part::Field("feed")), Some("650"));
+    act(&mut bench, Act::Abandon);
+
+    // What another kind of run has is not offered.
+    begin(&mut bench, Line::Run, "Side");
+    assert!(offered(&bench, Part::Field("feed")).is_empty());
+    assert_eq!(offered(&bench, Part::Field("walls")), ["Walls"]);
+}
+
+#[test]
+fn a_field_that_names_several_takes_one_after_another() {
+    let mut bench = Bench::open("add-several", BARE);
+    begin(&mut bench, Line::Run, "Drill");
+    let holes = Part::Field("holes");
+    assert_eq!(offered(&bench, holes), ["Hole", "Other"]);
+    let mut now = |act_: Act| {
+        act(&mut bench, act_);
+        form(&bench).typed(holes).unwrap().to_string()
+    };
+    let take = |name: &str| Act::Take(holes, name.to_string());
+    assert_eq!(now(take("Other")), "Other");
+    assert_eq!(now(take("Hole")), "Other Hole");
+    assert_eq!(now(take("Other")), "Hole");
+    // What is half typed gives way to what is pressed.
+    assert_eq!(now(Act::Typed(holes, "Hole ot".to_string())), "Hole ot");
+    assert_eq!(now(take("Other")), "Hole Other");
+    // The arrows fill in the last, and none a second time.
+    assert_eq!(now(Act::Typed(holes, "Hole ".to_string())), "Hole ");
+    assert_eq!(now(Act::Offer { on: true }), "Hole Other");
+    assert_eq!(now(Act::Offer { on: true }), "Hole Other");
+}
+
+#[test]
+fn the_arrows_go_through_what_is_offered() {
+    let mut bench = Bench::open("add-arrows", BARE);
+    begin(&mut bench, Line::Surface, "Region");
+    let looped = Part::Field("loop");
+    bench.window.adding.as_mut().unwrap().give(looped, false);
+    let mut go = |on| {
+        act(&mut bench, Act::Offer { on });
+        form(&bench).typed(looped).unwrap().to_string()
+    };
+    let went: Vec<String> = [true, true, true, true, false].map(&mut go).to_vec();
+    assert_eq!(went, ["Rim", "Hole", "Other", "Rim", "Other"]);
+}
+
+#[test]
+fn a_fault_is_said_beside_the_field_it_names() {
+    let text = format!("{BARE}{TOOL}");
+    let mut bench = Bench::open("add-faults", &text);
+    pocket(&mut bench);
+    for (name, wrong, right) in [
+        ("tool", "T9", "T5"),
+        ("floor", "Walls", "Floor"),
+        ("direction", "clim", "climb"),
+        ("feed", "fast", "800"),
+        ("lift", "5, leave=1", "5"),
+        ("spindle", "3000)", "3000"),
+    ] {
+        field(&mut bench, name, "T5");
+        field(&mut bench, "tool", "T5");
+        field(&mut bench, name, wrong);
+        act(&mut bench, Act::Put);
+        bench.work();
+        let (at, why) = refused(&bench);
+        assert_eq!(at, Some(Part::Field(name)), "{why}");
+        assert!(!why.starts_with("line "), "{why}");
+        field(&mut bench, name, right);
+        assert!(bench.window.adding.as_ref().unwrap().refused.is_none());
+    }
+    assert_eq!(bench.disk(), text);
+
+    // A field that is missing and was not asked for is brought in.
+    field(&mut bench, "entry", "helix");
+    assert!(put(&mut bench));
+    let ramp = Part::Field("ramp");
+    assert_eq!(refused(&bench).0, Some(ramp));
+    assert_eq!(form(&bench).typed(ramp), Some(""));
+    // Brought in and left empty, it is not passed over.
+    assert!(!put(&mut bench));
+    assert_eq!(
+        refused(&bench),
+        (Some(ramp), "`ramp` is not given".to_string())
+    );
+    // One that has no use there says so, and is taken away again.
+    field(&mut bench, "ramp", "3");
+    field(&mut bench, "entry", "plunge");
+    assert!(put(&mut bench));
+    assert_eq!(refused(&bench).0, Some(ramp));
+    act(&mut bench, Act::Drop("ramp"));
+    assert!(form(&bench).field("ramp").is_none());
+    assert!(put(&mut bench));
+    assert_eq!(bench.disk(), format!("{text}{RUN}"));
+}
+
+#[test]
+fn a_name_is_free_and_one_that_is_taken_is_refused_at_the_name() {
+    let text = format!("{BARE}{TOOL}frame Frame1(origin=0 0 0, normal=0 0 1, u=1 0 0)\n");
+    let mut bench = Bench::open("add-names", &text);
+    for (line, kind, name) in [
+        (Line::Tool, "Drill", "T6"),
+        (Line::Setup, "", "Setup1"),
+        (Line::Frame, "", "Frame2"),
+        (Line::Curve, "Circle", "Circle1"),
+        (Line::Surface, "Region", "Region1"),
+    ] {
+        begin(&mut bench, line, kind);
+        assert_eq!(form(&bench).name, name);
+        act(&mut bench, Act::Abandon);
+    }
+    begin(&mut bench, Line::Tool, "Drill");
+    field(&mut bench, "dia", "5");
+    for wrong in ["T5", "Drill", "T 7"] {
+        act(&mut bench, Act::Typed(Part::Name, wrong.to_string()));
+        assert!(put(&mut bench));
+        assert_eq!(refused(&bench).0, Some(Part::Name), "{wrong}");
+    }
+}
+
+#[test]
+fn a_loop_is_drawn_row_by_row() {
+    let mut bench = Bench::open("add-rows", BARE);
+    begin(&mut bench, Line::Curve, "Loop");
+    field(&mut bench, "frame", "Deep");
+    for (at, row) in ["0 0", "30 0", "30 x", "0 30"].iter().enumerate() {
+        act(&mut bench, Act::Typed(Part::Row(at), row.to_string()));
+        assert_eq!(form(&bench).rows.len(), at + 2);
+        // From a row Enter goes to the next.
+        act(&mut bench, Act::Enter(Part::Row(at)));
+        let adding = bench.window.adding.as_ref().unwrap();
+        assert_eq!(adding.at, Part::Row(at + 1));
+    }
+    assert!(put(&mut bench));
+    assert_eq!(refused(&bench).0, Some(Part::Row(2)));
+    act(&mut bench, Act::Typed(Part::Row(2), "30 30".to_string()));
+    // From the empty one after them it puts the loop in.
+    act(&mut bench, Act::Enter(Part::Row(4)));
+    assert!(bench.work());
+    let read = Project::read(&bench.disk()).unwrap();
+    assert_eq!(read.curves[3].name, "Loop1");
+    let drawn = "curve Loop1 Loop(frame=Deep\n    0 0\n    30 0\n    30 30\n    0 30\n)\n";
+    assert!(bench.disk().contains(drawn));
+}
+
+#[test]
+fn a_run_is_put_in_after_every_other_unless_one_is_chosen() {
+    let second = RUN.replace("800", "650");
+    let text = format!("{BARE}{TOOL}{RUN}{second}");
+    let bench = Bench::open("add-place", &text);
+    let entries = bench.window.entries();
+    let first = outline::run(entries, 0).unwrap();
+    let run = takes(Line::Run, "Pocket");
+    assert_eq!(under(run, entries, Some(first)), Some(first));
+    assert_eq!(under(run, entries, Some(0)), Some(first + 1));
+    assert_eq!(under(run, entries, None), Some(first + 1));
+    // A setup stands after the setups, wherever a run is chosen.
+    let setup = takes(Line::Setup, "");
+    assert_eq!(under(setup, entries, Some(first)), Some(2));
+    // With no machine, one stands under the unit.
+    assert_eq!(under(takes(Line::Machine, ""), entries, None), Some(0));
+}
+
+#[test]
+fn a_field_is_brought_in_by_what_it_is_called() {
+    let mut bench = Bench::open("add-more", BARE);
+    begin(&mut bench, Line::Tool, "Endmill");
+    let mut bring = |typed: &str| {
+        act(&mut bench, Act::Typed(Part::More, typed.to_string()));
+        act(&mut bench, Act::Enter(Part::More));
+        let adding = bench.window.adding.as_ref().unwrap();
+        (adding.at, adding.refused.is_some())
+    };
+    assert_eq!(bring("flute_len"), (Part::Field("flute_len"), false));
+    // Part of a name will do when it is part of one alone.
+    assert_eq!(bring("stick"), (Part::Field("stickout"), false));
+    assert_eq!(bring("holder"), (Part::Field("holder"), false));
+    assert_eq!(bring("neck"), (Part::More, true));
+    assert_eq!(bring("radius"), (Part::More, true));
+    let brought: Vec<&str> = form(&bench).fields.iter().map(|f| f.name).collect();
+    assert_eq!(brought, ["dia", "flute_len", "stickout", "holder"]);
+}
+
+#[test]
+fn opening_another_project_drops_what_is_being_put_in() {
+    let mut bench = Bench::open("add-opened", BARE);
+    begin(&mut bench, Line::Tool, "Endmill");
+    let part = match &bench.window.show {
+        crate::Show::Part(part) => part.clone(),
+        crate::Show::Solids(_) => panic!("no part"),
+    };
+    let said: Arc<[String]> = Arc::new([]);
+    let path = std::path::PathBuf::from("/work/b.part");
+    bench.window.update(Message::Opened(part, path, said));
+    assert!(bench.window.adding.is_none());
+}
+
+#[test]
+fn the_keyboard_comes_back_to_what_last_had_it() {
+    let mut bench = Bench::open("add-back", BARE);
+    begin(&mut bench, Line::Tool, "Drill");
+    act(&mut bench, Act::Take(Part::Field("dia"), "3".to_string()));
+    let adding = bench.window.adding.as_mut().expect("one is put in");
+    adding.operations();
+    assert_eq!(adding.give, None);
+    // Nothing here has the keyboard, as after a press beside the fields.
+    let tab = Key::Named(Named::Tab);
+    let said = bench.window.key(&tab, Modifiers::empty(), false);
+    assert!(matches!(said, Some(Message::Add(Act::Back))));
+    act(&mut bench, Act::Back);
+    let adding = bench.window.adding.as_ref().expect("one is put in");
+    assert_eq!(adding.give, Some((Part::Field("dia"), true)));
+}
+
+#[test]
+fn one_asked_for_twice_goes_in_once() {
+    let mut bench = Bench::open("add-twice", &BARE.replace("setup", &format!("{TOOL}setup")));
+    pocket(&mut bench);
+    field(&mut bench, "tool", "T5");
+    act(&mut bench, Act::Put);
+    act(&mut bench, Act::Put);
+    assert!(bench.work());
+    assert!(!bench.work());
+    assert_eq!(bench.disk().matches("run Pocket").count(), 1);
+}

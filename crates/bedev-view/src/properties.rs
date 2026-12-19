@@ -66,25 +66,25 @@ fn worst<'a>(
 }
 
 /// How wide the column of the values' names is.
-const NAMES: f32 = 84.0;
+pub const NAMES: f32 = 84.0;
 
 /// How far a value's letters stand inside what is pressed to type over it.
-const INSET: f32 = 4.0;
+pub const INSET: f32 = 4.0;
 
 /// The gap between a value's name and what is pressed to type over it.
-const BESIDE: f32 = 8.0 - INSET;
+pub const BESIDE: f32 = 8.0 - INSET;
 
 /// What puts something in: a `+`.
-const PUT: &str = "+";
+pub const PUT: &str = "+";
 
 /// What takes something out.
-const TAKE: &str = "\u{d7}";
+pub const TAKE: &str = "\u{d7}";
 
 /// What stands where a field is typed until something is.
 const FIELD: &str = "name=value";
 
 /// What stands where a curve's first row is typed until something is.
-const ROW: &str = "u v";
+pub const ROW: &str = "u v";
 
 /// A value at a spot: as it is written, to press; or, when it is the one
 /// typed over, what is typed, with why that was refused under it.
@@ -130,7 +130,7 @@ fn with_marks<'a>(
 
 /// Why what is typed at a value, or the value's going, was refused, under
 /// it.
-fn kept<'a>(why: &'a str, palette: Palette) -> Element<'a, Message> {
+pub fn kept<'a>(why: &'a str, palette: Palette) -> Element<'a, Message> {
     let why = text(why)
         .color(palette.fault)
         .wrapping(Wrapping::WordOrGlyph);
@@ -145,7 +145,7 @@ pub fn refusal() -> Id {
 
 /// What is being typed, with why it was refused under it. `hint` stands
 /// there until something is typed.
-pub fn typing<'a>(editing: &'a Editing, hint: &'a str, palette: Palette) -> Element<'a, Message> {
+fn typing<'a>(editing: &'a Editing, hint: &'a str, palette: Palette) -> Element<'a, Message> {
     let typed = text_input(hint, &editing.typed)
         .id(edit::input())
         .on_input(|typed| Message::Edit(Act::Typed(typed)))

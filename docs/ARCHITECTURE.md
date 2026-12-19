@@ -111,16 +111,35 @@ to one side: it may depend on any core crate and nothing depends on it.
   typed over in the properties. A field or a row is put into it there,
   typed as it is written in the text, and taken out by the mark that
   shows beside it under the cursor. A curve with no rows yet is given its
-  first there too. From the outline a statement is typed
-  whole and put in under the chosen one, the chosen one is taken out or
-  written again under itself, and a run is moved among the runs
-  (`edit.rs`). The window knows no name a statement may hold: what is
-  typed is asked of the text, which refuses what does not read. Off the thread that draws, `write.rs` asks
+  first there too. From the outline a statement is put in, the chosen one
+  is taken out or written again under itself, and a run is moved among the
+  runs (`edit.rs`). What is typed is asked of the text, which refuses what
+  does not read. Off the thread that draws, `write.rs` asks
   `bedev-project` for the new text and puts it in the file's place whole,
   only if the file still holds the text the change was made to. The window
   shows the change when the watcher reads the file again, as it shows a
   save from anywhere else. A change that is refused says why, where it
   was asked for, and writes nothing.
+- **A statement is put in by filling it in.** `add` in the outline, or the
+  key `+`, shows the kinds of statement there are in the properties' pane,
+  from `bedev_project::TAKES` (`adding.rs`). The one chosen shows the
+  fields it needs, and brings in those it may have as they are named. A
+  statement can be typed whole there instead, and then stands under the
+  chosen one. One that is filled in stands under the chosen one if that is
+  of its kind of line, and otherwise under the last of them. Either way
+  what goes in is one statement's text, and why it is refused is said
+  beside the field when the fault names one. Up and Down go through what is offered, Tab
+  through the fields, Enter puts the statement in and Escape drops it.
+- **A value is offered and never filled in.** A field that names something
+  offers the names the project has, and any other the values the project's
+  last statements of that kind have there, said to be `used`. One goes into
+  its field only when it is taken, and a field left empty is asked for, so
+  no run goes in with a value that was not seen. Only the name of a new
+  statement stands filled in, as one that is free.
+- **What a field names is asked of the reader.** `kinds.rs` holds a small
+  project with a statement of every kind, puts a wrong name in each field
+  in turn, and takes from the fault what the field names. The window has no
+  list of its own of what a field means.
 - **What the window keeps is its own.** What is half typed, and the
   texts it wrote over, which undo puts back and redo after it. A text that
   came from outside the window empties both.

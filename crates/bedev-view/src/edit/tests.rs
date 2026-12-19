@@ -78,14 +78,14 @@ fn part_of(text: &str) -> Arc<Part> {
 }
 
 /// A window on a project's file in a directory of the test's own.
-struct Bench {
+pub(crate) struct Bench {
     dir: PathBuf,
     path: PathBuf,
-    window: Window,
+    pub window: Window,
 }
 
 impl Bench {
-    fn open(name: &str, text: &str) -> Self {
+    pub fn open(name: &str, text: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("bedev-edit-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -104,7 +104,7 @@ impl Bench {
 
     /// Tries the job the window asked for, if it asked for one, and tells
     /// the window what came of it.
-    fn work(&mut self) -> bool {
+    pub fn work(&mut self) -> bool {
         let Some(job) = self.window.take_job() else {
             return false;
         };
@@ -113,13 +113,25 @@ impl Bench {
         true
     }
 
-    fn disk(&self) -> String {
+    pub fn disk(&self) -> String {
         String::from_utf8(std::fs::read(&self.path).unwrap()).unwrap()
     }
 
     /// Shows the window what the file holds, as the watcher would.
-    fn reload(&mut self) {
+    pub fn reload(&mut self) {
         self.window.update(Message::Reloaded(part_of(&self.disk())));
+    }
+
+    /// Types a statement whole and asks for it to be put in.
+    fn whole(&mut self, typed: &str) {
+        let whole = adding::Part::Whole;
+        for act in [
+            adding::Act::Open,
+            adding::Act::Typed(whole, typed.to_string()),
+            adding::Act::Enter(whole),
+        ] {
+            self.window.update(Message::Add(act));
+        }
     }
 
     /// Types `value` over a field of the chosen statement and commits it.
@@ -134,7 +146,7 @@ impl Bench {
         Some((editing.typed.as_str(), editing.refused.as_deref()))
     }
 
-    fn label(&self) -> Option<&str> {
+    pub fn label(&self) -> Option<&str> {
         self.window.entry()?.label.as_deref()
     }
 }
@@ -702,10 +714,15 @@ fn a_curve_put_in_with_no_rows_is_given_its_first() {
     let mut bench = Bench::open("first-row", &two());
     bench.window.update(Message::Choose(OUTER));
     assert!(!bench.window.entry().unwrap().lacks_rows());
-    let mut put = |spot, typed: &str| {
-        bench.act(Act::Open(spot));
-        bench.act(Act::Typed(typed.to_string()));
-        bench.act(Act::Commit);
+    let mut put = |spot: Option<Spot>, typed: &str| {
+        match spot {
+            Some(spot) => {
+                bench.act(Act::Open(spot));
+                bench.act(Act::Typed(typed.to_string()));
+                bench.act(Act::Commit);
+            }
+            None => bench.whole(typed),
+        }
         assert!(bench.work());
         bench.reload();
         let entry = bench.window.entry().unwrap();
@@ -713,11 +730,11 @@ fn a_curve_put_in_with_no_rows_is_given_its_first() {
     };
     // One drawn by its fields has what it draws already.
     let circle = "curve Ring Circle(frame=Skim, centre=9 9, dia=4)";
-    assert_eq!(put(Spot::NewStatement, circle), (false, 0));
+    assert_eq!(put(None, circle), (false, 0));
     let bare = "curve Bare Loop(frame=Skim)";
-    assert_eq!(put(Spot::NewStatement, bare), (true, 0));
-    assert_eq!(put(Spot::NewRow(0), "1 2"), (false, 1));
-    assert_eq!(put(Spot::NewRow(1), "9 2"), (false, 2));
+    assert_eq!(put(None, bare), (true, 0));
+    assert_eq!(put(Some(Spot::NewRow(0)), "1 2"), (false, 1));
+    assert_eq!(put(Some(Spot::NewRow(1)), "9 2"), (false, 2));
 }
 
 #[test]
@@ -775,14 +792,11 @@ fn a_statement_typed_is_put_in_under_the_chosen_one_and_chosen() {
     let mut bench = Bench::open("statement", &two());
     bench.window.update(Message::Choose(FIRST_RUN));
 
-    bench.act(Act::Open(Spot::NewStatement));
-    assert_eq!(bench.typed(), Some(("", None)));
-    bench.act(Act::Typed(TYPED.to_string()));
-    bench.act(Act::Commit);
+    bench.whole(TYPED);
     assert!(bench.work());
     let put = bedev_project::insert_after(&two(), FIRST_RUN, TYPED).unwrap();
     assert_eq!(bench.disk(), put);
-    assert_eq!(bench.typed(), None);
+    assert!(bench.window.adding.is_none());
     bench.reload();
     assert_eq!(
         (bench.window.chosen, bench.window.stage),
@@ -791,9 +805,7 @@ fn a_statement_typed_is_put_in_under_the_chosen_one_and_chosen() {
 
     // With nothing chosen it is put in at the text's end.
     bench.window.chosen = None;
-    bench.act(Act::Open(Spot::NewStatement));
-    bench.act(Act::Typed(TYPED.to_string()));
-    bench.act(Act::Commit);
+    bench.whole(TYPED);
     assert!(bench.work());
     assert_eq!(
         bench.disk(),
@@ -803,13 +815,14 @@ fn a_statement_typed_is_put_in_under_the_chosen_one_and_chosen() {
     assert_eq!(bench.window.chosen, Some(FIRST_RUN + 3));
 
     // What does not read as a statement stays typed, with why.
-    bench.act(Act::Open(Spot::NewStatement));
-    bench.act(Act::Typed("run Nothing(".to_string()));
-    bench.act(Act::Commit);
+    let held = bench.disk();
+    bench.whole("run Nothing(");
     assert!(bench.work());
-    let (typed, why) = bench.typed().unwrap();
-    assert_eq!(typed, "run Nothing(");
-    assert!(why.is_some());
+    assert!(bench.window.adding.is_some());
+    assert_eq!(
+        (bench.disk(), bench.window.edits.said.clone()),
+        (held, None)
+    );
 }
 
 #[test]
