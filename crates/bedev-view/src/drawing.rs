@@ -949,6 +949,41 @@ surface Floor Region(loop=Rim, less=Post Pin)
         );
     }
 
+    #[test]
+    fn a_run_for_a_drill_lights_each_hole_it_drills_and_the_walls_round_it() {
+        let text = "units mm
+stock Box(w=60, l=60, h=12, x=0, y=0, z=0)
+tool T1 Drill(dia=4.0, point=118, flute_len=30)
+setup Top(offset=G54, sits=0 0 0)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve One Circle(frame=Deck, centre=10 10, dia=4)
+curve Two Circle(frame=Deck, centre=30 10, dia=4)
+curve Other Circle(frame=Deck, centre=50 10, dia=4)
+surface Round Extrude(loop=Two, low=-12, high=0, side=inside)
+surface Apart Extrude(loop=Other, low=-12, high=0, side=inside)
+run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
+          feed=150, lift=5, spindle=3000, coolant=on)
+";
+        let project = Project::read(text).unwrap();
+        let items: Vec<Item> = made(&project, 50.0)
+            .iter()
+            .enumerate()
+            .map(|(at, made)| Item {
+                statement: project.statement(made.line, made.index).unwrap(),
+                lines: at,
+                faces: None,
+            })
+            .collect();
+        let lit = lit(&project, &items);
+        let run = project.statement(Line::Run, 0).unwrap();
+        let mut names: Vec<&str> = lit[run]
+            .iter()
+            .filter_map(|item| project.statements[items[*item].statement].name.as_deref())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["One", "Round", "Two"]);
+    }
+
     /// An eye at the origin looking down -Z, in a picture 200 by 100.
     const EYE: Eye = Eye {
         seen: [

@@ -316,8 +316,33 @@ mod tests {
         }
     }
 
+    fn drill() -> Tool {
+        Tool {
+            flute_len: Some(40.0),
+            holder_nose_dia: Some(20.0),
+            holder_nose_len: Some(12.0),
+            stickout: Some(60.0),
+            gauge_len: Some(90.0),
+            ..Tool::new(Kind::Drill, 6.0)
+        }
+    }
+
+    #[test]
+    fn every_tool_with_a_holder_has_it_as_a_shape_of_its_own() {
+        for (tool, holder) in [
+            (rod(), false),
+            (held(), true),
+            (ball(), false),
+            (drill(), true),
+        ] {
+            let shapes = shapes(&tool);
+            let at = Of::ALL.iter().position(|of| *of == Of::Holder).unwrap();
+            assert_eq!(shapes[at].is_some(), holder, "{tool:?}");
+        }
+    }
+
     fn tools() -> Vec<Tool> {
-        vec![rod(), held(), ball()]
+        vec![rod(), held(), ball(), drill()]
     }
 
     type V = [f32; 3];

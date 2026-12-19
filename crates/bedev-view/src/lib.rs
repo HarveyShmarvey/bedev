@@ -889,7 +889,8 @@ impl Window {
                 }
             }
             Message::SaveProgram => {
-                let want = self.part().and_then(|part| {
+                let fresh = self.stale(Kind::Program).is_none();
+                let want = self.part().filter(|_| fresh).and_then(|part| {
                     Some(file::Want::Program {
                         project: PathBuf::from(&part.name),
                         program: part.program.as_ref().ok()?.text.text().to_string(),
@@ -2624,6 +2625,55 @@ mod tests {
         window.update(Message::Filing(None));
         window.update(Message::File(file::Want::New));
         assert_eq!(window.take_want(), Some(file::Want::New));
+    }
+
+    #[test]
+    fn a_project_whose_file_is_gone_is_offered_no_longer() {
+        let (gone, kept) = (PathBuf::from("/work/a.part"), PathBuf::from("/work/b.part"));
+        let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+        window.recent = vec![gone.clone(), kept.clone()];
+        let failed = |path: &PathBuf, kind: std::io::ErrorKind| {
+            let why = ViewError::File(path.clone(), std::io::Error::from(kind));
+            Message::Unopened(Arc::new(file::FileError::Open(why)))
+        };
+        // One that is there and could not be read may be read yet.
+        window.update(failed(&kept, std::io::ErrorKind::PermissionDenied));
+        assert_eq!(window.recent, [gone.clone(), kept.clone()]);
+        window.update(failed(&gone, std::io::ErrorKind::NotFound));
+        assert_eq!(window.recent, [kept]);
+        assert!(window.take_remembered().is_some());
+    }
+
+    #[test]
+    fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
+        let mut window = opened(Show::Part(programmed("a.part", 2)));
+        window.update(Message::SaveProgram);
+        assert!(matches!(
+            window.take_want(),
+            Some(file::Want::Program { .. })
+        ));
+        window.update(Message::Wrote(PathBuf::from("a.nc")));
+        assert!(window.filing.is_none() && window.wrote.is_some());
+
+        let text = "units mm\nstock Box(w=10, l=10, h=10, x=0, y=0, z=0)\n";
+        let read = Arc::new(watch::Unplanned::of(text).unwrap());
+        window.update(Message::Planning(watch::Planning {
+            read,
+            done: 1,
+            of: 3,
+        }));
+        // The statements are the new text's already.
+        assert_eq!(window.entries().len(), 2);
+        assert!(window.wrote.is_none());
+        for kind in Kind::ALL {
+            let said = matches!(kind, Kind::View | Kind::Program | Kind::Report);
+            assert_eq!(window.stale(kind).is_some(), said, "{}", kind.word());
+        }
+        window.update(Message::SaveProgram);
+        assert_eq!(window.take_want(), None);
+
+        window.update(Message::Reloaded(programmed("a.part", 2)));
+        assert!(Kind::ALL.iter().all(|kind| window.stale(*kind).is_none()));
     }
 
     #[test]
