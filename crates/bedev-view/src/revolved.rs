@@ -56,7 +56,9 @@ pub fn outline(tool: &Tool) -> Vec<Stretch> {
     let solid = Silhouette::of(tool);
     let cut_top = solid.cutting_top();
     let (ball, holder) = match &solid {
-        Silhouette::Flat { body, .. } => (None, body.and_then(|b| b.holder)),
+        Silhouette::Flat { body, .. } | Silhouette::Pointed { body, .. } => {
+            (None, body.and_then(|b| b.holder))
+        }
         Silhouette::Ball { r, body } => (Some(*r), body.and_then(|b| b.holder)),
         _ => (None, None),
     };
@@ -314,8 +316,33 @@ mod tests {
         }
     }
 
+    fn drill() -> Tool {
+        Tool {
+            flute_len: Some(40.0),
+            holder_nose_dia: Some(20.0),
+            holder_nose_len: Some(12.0),
+            stickout: Some(60.0),
+            gauge_len: Some(90.0),
+            ..Tool::new(Kind::Drill, 6.0)
+        }
+    }
+
+    #[test]
+    fn every_tool_with_a_holder_has_it_as_a_shape_of_its_own() {
+        for (tool, holder) in [
+            (rod(), false),
+            (held(), true),
+            (ball(), false),
+            (drill(), true),
+        ] {
+            let shapes = shapes(&tool);
+            let at = Of::ALL.iter().position(|of| *of == Of::Holder).unwrap();
+            assert_eq!(shapes[at].is_some(), holder, "{tool:?}");
+        }
+    }
+
     fn tools() -> Vec<Tool> {
-        vec![rod(), held(), ball()]
+        vec![rod(), held(), ball(), drill()]
     }
 
     type V = [f32; 3];

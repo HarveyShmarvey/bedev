@@ -3,7 +3,7 @@
 use bedev_project::{Line, Placed, Project, RunReport};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, row, scrollable, text};
+use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Element, Fill};
 
 use crate::edit::Act;
@@ -29,6 +29,13 @@ impl Entry {
     /// that is planned.
     pub fn run(&self) -> Option<usize> {
         (self.placed.line == Line::Run && self.stage.is_some()).then_some(self.placed.index)
+    }
+
+    /// The setup a run names.
+    fn setup(&self) -> Option<&str> {
+        let mut fields = self.placed.fields.iter();
+        let setup = fields.find(|field| field.name == "setup")?;
+        (self.placed.line == Line::Run).then_some(setup.value.text.as_str())
     }
 }
 
@@ -212,10 +219,10 @@ fn doing<'a>(word: &'a str, act: Option<Act>, palette: Palette) -> Element<'a, M
 
 /// The list of a project's statements, each a row that chooses it. The
 /// chosen statement has beside it the button that takes it out, and a run
-/// before that the buttons that move it among the runs. A
-/// run's row says what of `reports`, which holds what checking says of
-/// each run as far as it is known, was found on it. The list goes by `id`
-/// when it is scrolled.
+/// before that the buttons that move it among the runs. A run's row says
+/// what of `reports`, which holds what checking says of each run as far as
+/// it is known, was found on it, and in a project with several setups which
+/// of them the run is in. The list goes by `id` when it is scrolled.
 pub fn view<'a>(
     id: Id,
     entries: &'a [Entry],
@@ -223,10 +230,8 @@ pub fn view<'a>(
     chosen: Option<usize>,
     palette: Palette,
 ) -> Element<'a, Message> {
-    let runs = entries
-        .iter()
-        .filter(|e| e.placed.line == Line::Run)
-        .count();
+    let count = |line: Line| entries.iter().filter(|e| e.placed.line == line).count();
+    let (runs, several) = (count(Line::Run), count(Line::Setup) > 1);
     let mut rows = column![].spacing(GAP);
     for (at, entry) in entries.iter().enumerate() {
         let is_chosen = chosen == Some(at);
@@ -243,13 +248,18 @@ pub fn view<'a>(
             .wrapping(Wrapping::None)]
         .spacing(8)
         .align_y(iced::Center);
-        if let Some(label) = &entry.label {
-            line = line.push(text(label.as_str()).wrapping(Wrapping::None));
-        }
-        line = line.push(iced::widget::space::horizontal());
+        // A name too long for the row is cut off, and not what stands at
+        // the row's right.
+        let label = text(entry.label.as_deref().unwrap_or("")).wrapping(Wrapping::None);
+        line = line.push(container(label).width(Fill).clip(true));
         let report = entry.run().and_then(|run| reports.get(run));
         if let Some(mark) = report.and_then(mark) {
             line = line.push(text(mark).color(palette.fault).wrapping(Wrapping::None));
+        }
+        // The chosen row has its buttons there, and its properties say it.
+        if let Some(setup) = entry.setup().filter(|_| several && !is_chosen) {
+            let setup = text(setup).size(NUMBER).color(beside);
+            line = line.push(setup.wrapping(Wrapping::None));
         }
         line = line.push(
             text(entry.placed.first)

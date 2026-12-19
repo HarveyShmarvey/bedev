@@ -7,6 +7,7 @@
 use bedev_math::P3;
 use bedev_project::RunReport;
 use bedev_verify::{Finding, Worst};
+use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, hover, row, scrollable, space, text, text_input};
 use iced::{Element, Fill};
@@ -124,12 +125,19 @@ fn with_marks<'a>(
     hover(line, container(marks).width(Fill).align_x(iced::Right))
 }
 
-/// Why a value was not taken out, under the value.
+/// Why what is typed at a value, or the value's going, was refused, under
+/// it.
 fn kept<'a>(why: &'a str, palette: Palette) -> Element<'a, Message> {
-    text(why)
+    let why = text(why)
         .color(palette.fault)
-        .wrapping(Wrapping::WordOrGlyph)
-        .into()
+        .wrapping(Wrapping::WordOrGlyph);
+    container(why).id(refusal()).into()
+}
+
+/// The name why something was refused goes by among the widgets. No more
+/// than one thing is refused at a time.
+pub fn refusal() -> Id {
+    Id::new("refusal")
 }
 
 /// What is being typed, with why it was refused under it. `hint` stands
@@ -143,11 +151,7 @@ pub fn typing<'a>(editing: &'a Editing, hint: &'a str, palette: Palette) -> Elem
         .style(move |_, status| palette.input(editing.refused.is_some(), status));
     let mut lines = column![typed].spacing(4);
     if let Some(refused) = &editing.refused {
-        lines = lines.push(
-            text(refused.as_str())
-                .color(palette.fault)
-                .wrapping(Wrapping::WordOrGlyph),
-        );
+        lines = lines.push(kept(refused, palette));
     }
     lines.into()
 }
@@ -343,6 +347,7 @@ pub fn view<'a>(
         }
     }
     scrollable(rows)
+        .id(crate::scrolled(crate::Kind::Properties))
         .direction(scrollable::Direction::Vertical(outline::bar()))
         .style(move |_, status| palette.scroll(status))
         .width(Fill)

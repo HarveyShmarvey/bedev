@@ -29,6 +29,13 @@ pub enum Want {
     Import,
     /// Open the project in this file.
     Recent(PathBuf),
+    /// Write a program to a file where the person says.
+    Program {
+        /// The project's file, which the program's is first offered a
+        /// place beside.
+        project: PathBuf,
+        program: String,
+    },
 }
 
 /// Why what was asked for was not done.
@@ -36,7 +43,7 @@ pub enum Want {
 pub enum FileError {
     /// The project could not be opened.
     Open(ViewError),
-    /// The project's file could not be written.
+    /// The project's or the program's file could not be written.
     Write(PathBuf, std::io::Error),
     /// The STEP file could not be imported.
     Import(PathBuf, ImportError),
@@ -73,6 +80,9 @@ pub struct Opened {
 /// the least a project's text can hold and be shown.
 pub const NEW: &str = "units mm\nstock Box(w=100, l=100, h=20, x=0, y=0, z=0)\n";
 
+/// What the name of a program's file first ends in.
+const PROGRAM: &str = "nc";
+
 /// The name a new project's file is first offered under.
 const NEW_NAME: &str = "new.part";
 
@@ -88,9 +98,16 @@ pub trait Ask {
     /// of `endings`. Nothing when the person picks none.
     fn pick(&mut self, name: &str, endings: &[&str]) -> Option<PathBuf>;
 
-    /// Where to write a project, first offered as `offered` in `folder`.
-    /// Nothing when the person says nowhere.
-    fn place(&mut self, folder: Option<&Path>, offered: &str) -> Option<PathBuf>;
+    /// Where to write a file of a kind that goes by `name` and ends in
+    /// `ending`, first offered as `offered` in `folder`. Nothing when the
+    /// person says nowhere.
+    fn place(
+        &mut self,
+        name: &str,
+        ending: &str,
+        folder: Option<&Path>,
+        offered: &str,
+    ) -> Option<PathBuf>;
 }
 
 /// The answers the environment gives in the dialogs' place, when it gives
@@ -177,13 +194,19 @@ impl Ask for Dialogs {
         self.dialog().add_filter(name, endings).pick_file()
     }
 
-    fn place(&mut self, folder: Option<&Path>, offered: &str) -> Option<PathBuf> {
+    fn place(
+        &mut self,
+        name: &str,
+        ending: &str,
+        folder: Option<&Path>,
+        offered: &str,
+    ) -> Option<PathBuf> {
         if let Some(answer) = answered() {
             return answer;
         }
         let mut dialog = self
             .dialog()
-            .add_filter("project", &["part"])
+            .add_filter(name, &[ending])
             .set_file_name(offered);
         if let Some(folder) = folder {
             dialog = dialog.set_directory(folder);
@@ -198,9 +221,9 @@ pub fn whole(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn open(path: &Path, unsaid: Vec<String>) -> Result<Option<Opened>, FileError> {
+fn open(path: &Path, unsaid: Vec<String>) -> Result<Option<Came>, FileError> {
     let source = Source::open(&whole(path)).map_err(FileError::Open)?;
-    Ok(Some(Opened { source, unsaid }))
+    Ok(Some(Came::Opened(Box::new(Opened { source, unsaid }))))
 }
 
 fn write(path: &Path, text: &str) -> Result<(), FileError> {
@@ -221,6 +244,15 @@ fn import(sidecar: &Sidecar, step: &Path) -> Result<(String, Vec<String>), Impor
     Ok((proposals.text(), unsaid))
 }
 
+/// What came of what the window asked for.
+#[derive(Debug)]
+pub enum Came {
+    /// A project was opened.
+    Opened(Box<Opened>),
+    /// A program was written to this file.
+    Wrote(PathBuf),
+}
+
 /// Does what the window asked for. `ask` asks the person for the files,
 /// `sidecar` is the folder the sidecar is installed in, and `doing` is
 /// told what is being done when it may take long. Nothing comes of it
@@ -230,7 +262,7 @@ pub fn carry_out(
     ask: &mut dyn Ask,
     sidecar: &Path,
     doing: &mut dyn FnMut(String),
-) -> Result<Option<Opened>, FileError> {
+) -> Result<Option<Came>, FileError> {
     let named = |path: &Path| {
         let name = path.file_name().unwrap_or(path.as_os_str());
         name.to_string_lossy().into_owned()
@@ -248,11 +280,20 @@ pub fn carry_out(
             open(&path, Vec::new())
         }
         Want::New => {
-            let Some(path) = ask.place(None, NEW_NAME) else {
+            let Some(path) = ask.place("project", "part", None, NEW_NAME) else {
                 return Ok(None);
             };
             write(&path, NEW)?;
             open(&path, Vec::new())
+        }
+        Want::Program { project, program } => {
+            let offered = project.with_extension(PROGRAM);
+            let placed = ask.place("program", PROGRAM, project.parent(), &named(&offered));
+            let Some(path) = placed else {
+                return Ok(None);
+            };
+            write(&path, &program)?;
+            Ok(Some(Came::Wrote(path)))
         }
         Want::Import => {
             let Some(step) = ask.pick("STEP", &["step", "stp"]) else {
@@ -264,7 +305,7 @@ pub fn carry_out(
             let sidecar = Sidecar::at(sidecar).map_err(failed)?;
             // The project is first offered a place beside the STEP file.
             let offered = step.with_extension("part");
-            let Some(path) = ask.place(step.parent(), &named(&offered)) else {
+            let Some(path) = ask.place("project", "part", step.parent(), &named(&offered)) else {
                 return Ok(None);
             };
             doing(format!("importing {}\u{2026}", named(&step)));
@@ -339,7 +380,13 @@ mod tests {
             self.files.pop_front()
         }
 
-        fn place(&mut self, folder: Option<&Path>, offered: &str) -> Option<PathBuf> {
+        fn place(
+            &mut self,
+            _: &str,
+            _: &str,
+            folder: Option<&Path>,
+            offered: &str,
+        ) -> Option<PathBuf> {
             let folder = folder.map(|folder| folder.display().to_string());
             self.asked
                 .push(format!("place {offered} in {}", folder.unwrap_or_default()));
@@ -360,7 +407,30 @@ mod tests {
         said: &mut Vec<String>,
     ) -> Result<Option<Opened>, FileError> {
         let nowhere = std::env::temp_dir().join("bedev-file-no-sidecar");
-        carry_out(want, told, &nowhere, &mut |doing| said.push(doing))
+        match carry_out(want, told, &nowhere, &mut |doing| said.push(doing))? {
+            Some(Came::Opened(opened)) => Ok(Some(*opened)),
+            Some(Came::Wrote(path)) => panic!("{} was written", path.display()),
+            None => Ok(None),
+        }
+    }
+
+    #[test]
+    fn a_program_is_written_where_it_is_asked_for_and_first_offered_beside_its_project() {
+        let dir = scratch("program");
+        let path = dir.join("made.nc");
+        let want = Want::Program {
+            project: dir.join("plate.part"),
+            program: "G21\nM30\n".to_string(),
+        };
+        let mut told = Told::of(&[&path]);
+        let came = carry_out(want.clone(), &mut told, &dir, &mut |_| {}).unwrap();
+        assert!(matches!(came, Some(Came::Wrote(at)) if at == path));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "G21\nM30\n");
+        let beside = format!("place plate.nc in {}", dir.display());
+        assert_eq!(told.asked, [beside]);
+        let came = carry_out(want, &mut Told::of(&[]), &dir, &mut |_| {}).unwrap();
+        assert!(came.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

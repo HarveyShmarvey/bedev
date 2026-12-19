@@ -216,9 +216,19 @@ struct Pictures {
     /// The samples of `sampled` brought to one colour a pixel.
     resolved: wgpu::BindGroup,
     resolved_view: wgpu::TextureView,
+    /// True once a frame all of whose shapes were on the card is drawn in
+    /// them.
+    stands: bool,
 }
 
-/// A shape on the graphics card.
+/// The most bytes of shapes sent to the graphics card in one frame.
+const SENT: usize = 1 << 20;
+
+/// How many bytes making room for a shape counts as, so that a frame does
+/// not make room for many small ones.
+const ROOM: usize = SENT / 16;
+
+/// A shape on the graphics card, or as much of it as has been sent.
 struct Held {
     /// The shape's vertices, or for lines its segments, each whole.
     vertices: wgpu::Buffer,
@@ -226,6 +236,9 @@ struct Held {
     indices: Option<wgpu::Buffer>,
     /// How many indices there are, or how many segments.
     count: u32,
+    /// How many bytes of the shape have been sent, its vertices and then
+    /// its indices.
+    sent: usize,
     /// True when the shape is triangles lit by their normals.
     lit: bool,
 }
@@ -233,7 +246,40 @@ struct Held {
 /// The shapes last handed over, each paired with its buffers on the card.
 struct Uploaded {
     shapes: Arc<Shapes>,
-    entries: Vec<(Arc<Shape>, Held)>,
+    /// A shape no byte of which has been sent has no room on the card yet.
+    entries: Vec<(Arc<Shape>, Option<Held>)>,
+    /// True once every shape is sent whole.
+    whole: bool,
+}
+
+impl Uploaded {
+    /// Sends what is left of a shape, as far as `most` bytes go, and takes
+    /// what was sent off them. True when the shape is sent whole.
+    fn send(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        shape: usize,
+        most: &mut usize,
+    ) -> bool {
+        let Some((shape, held)) = self.entries.get_mut(shape) else {
+            return true;
+        };
+        if held.is_none() && *most == 0 {
+            return false;
+        }
+        let held = held.get_or_insert_with(|| {
+            *most = most.saturating_sub(ROOM);
+            room(device, shape)
+        });
+        held.send(queue, shape, most)
+    }
+
+    /// A shape, once it is sent whole.
+    fn whole(&self, shape: usize) -> Option<&Held> {
+        let (shape, held) = self.entries.get(shape)?;
+        held.as_ref().filter(|held| held.sent == bytes(shape))
+    }
 }
 
 /// What the view keeps on the graphics card between frames.
@@ -260,6 +306,9 @@ pub struct Kept {
     /// them. As many as the fullest frame so far drew.
     uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     pictures: Option<Pictures>,
+    /// True when the frame is to be drawn anew. While a shape it shows is
+    /// still being sent, the picture before it stays.
+    drawn: bool,
     /// Where in the window the view stands, in physical pixels.
     place: [f32; 4],
 }
@@ -465,107 +514,126 @@ impl shader::Pipeline for Kept {
             held: None,
             uniforms: Vec::new(),
             pictures: None,
+            drawn: false,
             place: [0.0; 4],
         }
     }
 }
 
-/// A buffer of `byte_len` bytes filled by `write` directly into the mapped
-/// range, without an intermediate copy.
-fn mapped(
-    device: &wgpu::Device,
-    label: &str,
-    usage: wgpu::BufferUsages,
-    byte_len: usize,
-    write: impl FnOnce(&mut [u8]),
-) -> wgpu::Buffer {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        // A buffer of no size cannot be bound.
-        size: byte_len.max(4) as u64,
-        usage,
-        mapped_at_creation: true,
-    });
-    if byte_len > 0 {
-        let mut range = buffer.slice(..byte_len as u64).get_mapped_range_mut();
-        write(&mut range);
-    }
-    buffer.unmap();
-    buffer
-}
+/// The bytes of a segment, of a vertex and of an index on the card.
+const SEGMENT_BYTES: usize = SEGMENT * 4;
+const VERTEX_BYTES: usize = FLOATS * 4;
+const INDEX_BYTES: usize = 4;
 
-/// The segments of a shape of lines, each with both its ends, so that the
-/// graphics card can draw each as a strip.
-fn segments(device: &wgpu::Device, shape: &Shape) -> Held {
-    let pairs = shape.indices.as_chunks::<2>().0;
-    let vertices = mapped(
-        device,
-        "bedev segments",
-        wgpu::BufferUsages::VERTEX,
-        pairs.len() * SEGMENT * 4,
-        |out| {
-            let ends = pairs.iter().flatten();
-            for (dst, end) in out.as_chunks_mut::<12>().0.iter_mut().zip(ends) {
-                // An index that names no vertex is drawn at the origin.
-                let vertex = shape.vertices.get(*end as usize);
-                let at = vertex.map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
-                for (slot, float) in dst.as_chunks_mut::<4>().0.iter_mut().zip(at) {
-                    *slot = float.to_ne_bytes();
-                }
-            }
-        },
-    );
-    Held {
-        vertices,
-        indices: None,
-        count: pairs.len() as u32,
-        lit: false,
-    }
-}
-
-fn held(device: &wgpu::Device, shape: &Shape) -> Held {
+/// How many bytes a shape's segments or vertices are on the card, and how
+/// many its indices. Lines have no indices there, for each segment is sent
+/// with both its ends, so that the card can draw it as a strip.
+fn sizes(shape: &Shape) -> (usize, usize) {
     if shape.lines {
-        return segments(device, shape);
+        (shape.indices.len() / 2 * SEGMENT_BYTES, 0)
+    } else {
+        (
+            shape.vertices.len() * VERTEX_BYTES,
+            shape.indices.len() * INDEX_BYTES,
+        )
     }
-    let vertex_bytes = shape.vertices.len() * FLOATS * 4;
-    let vertices = mapped(
-        device,
-        "bedev vertices",
-        wgpu::BufferUsages::VERTEX,
-        vertex_bytes,
-        |out| {
-            for (dst, vertex) in out
-                .as_chunks_mut::<{ FLOATS * 4 }>()
-                .0
-                .iter_mut()
-                .zip(&shape.vertices)
-            {
-                for (slot, float) in dst.as_chunks_mut::<4>().0.iter_mut().zip(vertex) {
-                    *slot = float.to_ne_bytes();
-                }
-            }
-        },
-    );
-    let index_bytes = shape.indices.len() * 4;
-    let indices = mapped(
-        device,
-        "bedev indices",
-        wgpu::BufferUsages::INDEX,
-        index_bytes,
-        |out| {
-            for (dst, index) in out.as_chunks_mut::<4>().0.iter_mut().zip(&shape.indices) {
-                *dst = index.to_ne_bytes();
-            }
-        },
-    );
+}
+
+fn bytes(shape: &Shape) -> usize {
+    let (vertices, indices) = sizes(shape);
+    vertices + indices
+}
+
+/// Room on the card for a shape, with nothing of it sent.
+fn room(device: &wgpu::Device, shape: &Shape) -> Held {
+    let buffer = |label, usage, size: usize| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            // A buffer of no size cannot be bound.
+            size: size.max(4) as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let (vertices, indices) = sizes(shape);
     Held {
-        vertices,
-        indices: Some(indices),
-        count: shape.indices.len() as u32,
+        vertices: buffer("bedev vertices", wgpu::BufferUsages::VERTEX, vertices),
+        indices: (!shape.lines)
+            .then(|| buffer("bedev indices", wgpu::BufferUsages::INDEX, indices)),
+        count: if shape.lines {
+            shape.indices.len() / 2
+        } else {
+            shape.indices.len()
+        } as u32,
+        sent: 0,
         lit: shape
             .vertices
             .first()
             .is_some_and(|v| v[3..].iter().any(|n| *n != 0.0)),
+    }
+}
+
+/// Writes numbers to a buffer from `offset` bytes on, each as its own
+/// four bytes. `size` is how many bytes they are together.
+fn put(
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    offset: usize,
+    size: usize,
+    numbers: impl Iterator<Item = [u8; 4]>,
+) {
+    let Some(size) = wgpu::BufferSize::new(size as u64) else {
+        return;
+    };
+    if let Some(mut out) = queue.write_buffer_with(buffer, offset as u64, size) {
+        for (slot, number) in out.as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
+            *slot = number;
+        }
+    }
+}
+
+impl Held {
+    /// Sends what is left of `shape`, as far as `most` bytes go, and takes
+    /// what was sent off them. True when the shape is sent whole.
+    fn send(&mut self, queue: &wgpu::Queue, shape: &Shape, most: &mut usize) -> bool {
+        let (first, second) = sizes(shape);
+        // Whole segments, vertices and indices are sent.
+        let each = if shape.lines {
+            SEGMENT_BYTES
+        } else {
+            VERTEX_BYTES
+        };
+        if self.sent < first {
+            let size = (first - self.sent).min(*most / each * each);
+            let (from, count) = (self.sent / each, size / each);
+            if shape.lines {
+                let pairs = &shape.indices.as_chunks::<2>().0[from..from + count];
+                let floats = pairs.iter().flatten().flat_map(|end| {
+                    // An index that names no vertex is drawn at the origin.
+                    let vertex = shape.vertices.get(*end as usize);
+                    vertex.map_or([0.0; 3], |v| [v[0], v[1], v[2]])
+                });
+                let floats = floats.map(f32::to_ne_bytes);
+                put(queue, &self.vertices, self.sent, size, floats);
+            } else {
+                let floats = shape.vertices[from..from + count].iter().flatten();
+                let floats = floats.map(|float| float.to_ne_bytes());
+                put(queue, &self.vertices, self.sent, size, floats);
+            }
+            self.sent += size;
+            *most -= size;
+        }
+        if let Some(indices) = self.indices.as_ref().filter(|_| self.sent >= first) {
+            let offset = self.sent - first;
+            let size = (second - offset).min(*most / INDEX_BYTES * INDEX_BYTES);
+            let from = offset / INDEX_BYTES;
+            let numbers = shape.indices[from..from + size / INDEX_BYTES].iter();
+            let numbers = numbers.map(|index| index.to_ne_bytes());
+            put(queue, indices, offset, size, numbers);
+            self.sent += size;
+            *most -= size;
+        }
+        self.sent == first + second
     }
 }
 
@@ -634,6 +702,7 @@ impl Kept {
                 ],
             }),
             resolved_view,
+            stands: false,
         }
     }
 }
@@ -666,13 +735,14 @@ impl shader::Primitive for Frame {
             kept.pictures = Some(kept.pictures(device, width, height));
         }
 
+        let mut most = SENT;
         let same = |uploaded: &Uploaded| Arc::ptr_eq(&uploaded.shapes, &self.shapes);
         if !kept.held.as_ref().is_some_and(same) {
             // A shape the card holds already is found by where it is kept,
             // so a long list that grows by a few costs no more than its
             // length.
             let prior = kept.held.take().map_or_else(Vec::new, |u| u.entries);
-            let mut prior: HashMap<*const Shape, (Arc<Shape>, Held)> = prior
+            let mut prior: HashMap<*const Shape, (Arc<Shape>, Option<Held>)> = prior
                 .into_iter()
                 .map(|entry| (Arc::as_ptr(&entry.0), entry))
                 .collect();
@@ -680,14 +750,38 @@ impl shader::Primitive for Frame {
             for shape in &self.shapes.0 {
                 let entry = match prior.remove(&Arc::as_ptr(shape)) {
                     Some(entry) => entry,
-                    None => (shape.clone(), held(device, shape)),
+                    None => (shape.clone(), None),
                 };
                 entries.push(entry);
             }
             kept.held = Some(Uploaded {
                 shapes: self.shapes.clone(),
                 entries,
+                whole: false,
             });
+            // The words that change with the shapes are laid out in this
+            // frame, and nothing is sent until the next.
+            most = 0;
+        }
+        // What the frame shows is sent first, and then the rest, so that
+        // it is there when it is shown.
+        let mut ready = true;
+        if let Some(uploaded) = kept.held.as_mut().filter(|uploaded| !uploaded.whole) {
+            let shown = self.drawn.iter().map(|drawn| drawn.shape);
+            let blocks = self.blocks.iter().flat_map(|blocks| {
+                let shown = blocks.shown.iter();
+                shown.map(|block| blocks.first + *block as usize)
+            });
+            for shape in shown.chain(blocks) {
+                ready &= uploaded.send(device, queue, shape, &mut most);
+            }
+            uploaded.whole = ready
+                && (0..uploaded.entries.len())
+                    .all(|shape| uploaded.send(device, queue, shape, &mut most));
+        }
+        if let Some(pictures) = &mut kept.pictures {
+            kept.drawn = ready || !pictures.stands;
+            pictures.stands |= ready;
         }
         // The blocks have one set of uniforms between them, after the rest.
         let blocks = self.blocks.as_ref().map(|blocks| Drawn {
@@ -736,7 +830,7 @@ impl shader::Primitive for Frame {
         let (Some(pictures), Some(uploaded)) = (&kept.pictures, &kept.held) else {
             return;
         };
-        {
+        if kept.drawn {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("bedev solids"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -765,16 +859,12 @@ impl shader::Primitive for Frame {
                 pass.set_pipeline(&kept.solid);
                 pass.set_bind_group(0, group, &[]);
                 for block in blocks.shown.iter() {
-                    let held = uploaded.entries.get(blocks.first + *block as usize);
-                    let Some((
-                        _,
-                        Held {
-                            vertices,
-                            indices: Some(indices),
-                            count,
-                            ..
-                        },
-                    )) = held
+                    let Some(Held {
+                        vertices,
+                        indices: Some(indices),
+                        count,
+                        ..
+                    }) = uploaded.whole(blocks.first + *block as usize)
                     else {
                         continue;
                     };
@@ -784,11 +874,7 @@ impl shader::Primitive for Frame {
                 }
             }
             for (drawn, (_, group)) in self.drawn.iter().zip(&kept.uniforms) {
-                let Some((_, shape)) = uploaded
-                    .entries
-                    .get(drawn.shape)
-                    .filter(|(_, s)| s.count > 0)
-                else {
+                let Some(shape) = uploaded.whole(drawn.shape).filter(|s| s.count > 0) else {
                     continue;
                 };
                 pass.set_pipeline(match (drawn.through, shape.indices.is_none()) {

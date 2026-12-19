@@ -56,9 +56,7 @@ fn part_of(text: &str) -> Arc<Part> {
     let stages: Vec<Stage> = (0..=project.runs.len())
         .map(|at| Stage {
             label: format!("stage {at}"),
-            drawn: Vec::new(),
-            played: None,
-            tool: Vec::new(),
+            ..Stage::default()
         })
         .collect();
     Arc::new(Part {
@@ -424,8 +422,9 @@ fn a_text_that_reads_and_is_not_planned_shows_its_statements_to_be_changed() {
     assert_eq!(bench.window.held(), Some(wide.as_str()));
     // The program and the stages are the last planned project's.
     assert_eq!((bench.window.lit_program(), bench.window.stage), (None, 2));
+    // What was drawn of the same statement is still looked at.
     bench.window.update(Message::Choose(1));
-    assert_eq!(bench.window.stage, 2);
+    assert_eq!(bench.window.stage, 0);
     bench.window.update(Message::Choose(FIRST_RUN + 1));
 
     // The value is changed again from what the new text says.

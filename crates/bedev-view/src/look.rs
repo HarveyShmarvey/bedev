@@ -215,6 +215,7 @@ pub fn view<'a>(
     ]
     .spacing(6);
     scrollable(all)
+        .id(crate::scrolled(crate::Kind::Look))
         .direction(scrollable::Direction::Vertical(outline::bar()))
         .style(move |_, status| palette.scroll(status))
         .width(Fill)
