@@ -1,6 +1,8 @@
 //! A text shown line by line, each line with its number. Only the lines in
 //! sight are drawn, so a long text costs a frame no more than a short one.
 
+use std::sync::{Arc, Mutex};
+
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::text::{self, Paragraph as _};
@@ -344,14 +346,14 @@ fn brought(top: f32, bottom: f32, at: f32, high: f32) -> Option<f32> {
 
 /// Scrolls what goes by this id until a strip of it is in sight, if it is
 /// not. `strip` is given how high all of it is and says how far down it
-/// the strip's top and bottom are.
-pub fn reveal(target: Id, strip: impl Fn(f32) -> (f32, f32) + Send) -> impl Operation {
+/// the strip's top and bottom are, if there is such a strip.
+pub fn reveal(target: Id, strip: impl Fn(f32) -> Option<(f32, f32)> + Send) -> impl Operation {
     struct Reveal<S> {
         target: Id,
         strip: S,
     }
 
-    impl<S: Fn(f32) -> (f32, f32) + Send> Operation for Reveal<S> {
+    impl<S: Fn(f32) -> Option<(f32, f32)> + Send> Operation for Reveal<S> {
         fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
             operate(self);
         }
@@ -367,7 +369,9 @@ pub fn reveal(target: Id, strip: impl Fn(f32) -> (f32, f32) + Send) -> impl Oper
             if id != Some(&self.target) {
                 return;
             }
-            let (top, bottom) = (self.strip)(content_bounds.height);
+            let Some((top, bottom)) = (self.strip)(content_bounds.height) else {
+                return;
+            };
             // The bar along the bottom lies over what is in sight.
             let high = bounds.height - UNDER_BARS;
             if let Some(y) = brought(top, bottom, translation.y, high) {
@@ -380,6 +384,120 @@ pub fn reveal(target: Id, strip: impl Fn(f32) -> (f32, f32) + Send) -> impl Oper
     }
 
     Reveal { target, strip }
+}
+
+/// Finds how far down what is scrolled by `within` the thing that goes by
+/// `target` stands, and how far down it ends, for [`reveal`] to be told
+/// after it.
+pub fn find(within: Id, target: Id, strip: Arc<Mutex<Option<(f32, f32)>>>) -> impl Operation {
+    struct Find {
+        within: Id,
+        target: Id,
+        /// How far down the window what is scrolled begins.
+        top: Option<f32>,
+        strip: Arc<Mutex<Option<(f32, f32)>>>,
+    }
+
+    impl Operation for Find {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            _bounds: Rectangle,
+            content_bounds: Rectangle,
+            _translation: Vector,
+            _state: &mut dyn Scrollable,
+        ) {
+            if id == Some(&self.within) {
+                self.top = Some(content_bounds.y);
+            }
+        }
+
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if let Some(top) = self.top.filter(|_| id == Some(&self.target)) {
+                let from = bounds.y - top;
+                if let Ok(mut strip) = self.strip.lock() {
+                    *strip = Some((from, from + bounds.height));
+                }
+            }
+        }
+    }
+
+    Find {
+        within,
+        target,
+        top: None,
+        strip,
+    }
+}
+
+/// How far what each pane shows is scrolled: the ids of what is scrolled,
+/// with how far each was when it was last in sight.
+#[derive(Debug, Clone, Default)]
+pub struct Places(Vec<(Id, Vector)>);
+
+impl Places {
+    /// Scrolls what goes by `id` to where it was when it was last in sight,
+    /// or to its top when it never was.
+    pub fn back(&self, id: Id) -> impl Operation {
+        struct Back {
+            id: Id,
+            to: Vector,
+        }
+
+        impl Operation for Back {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+
+            fn scrollable(
+                &mut self,
+                id: Option<&Id>,
+                _bounds: Rectangle,
+                _content_bounds: Rectangle,
+                _translation: Vector,
+                state: &mut dyn Scrollable,
+            ) {
+                if id == Some(&self.id) {
+                    state.scroll_to(AbsoluteOffset {
+                        x: Some(self.to.x),
+                        y: Some(self.to.y),
+                    });
+                }
+            }
+        }
+
+        let was = self.0.iter().find(|(known, _)| *known == id);
+        Back {
+            to: was.map_or(Vector::ZERO, |(_, to)| *to),
+            id,
+        }
+    }
+}
+
+/// Takes down how far everything in sight that goes by an id is scrolled.
+impl Operation for Places {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        _bounds: Rectangle,
+        _content_bounds: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        let Some(id) = id else { return };
+        match self.0.iter_mut().find(|(known, _)| known == id) {
+            Some((_, to)) => *to = translation,
+            None => self.0.push((id.clone(), translation)),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -204,6 +204,7 @@ pub fn view<'a>(
         }
     }
     scrollable(rows)
+        .id(crate::scrolled(crate::Kind::Report))
         .direction(scrollable::Direction::Vertical(outline::bar()))
         .style(move |_, status| palette.scroll(status))
         .width(Fill)

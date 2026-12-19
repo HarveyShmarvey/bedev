@@ -4,9 +4,9 @@
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
-use bedev_math::P3;
+use bedev_math::{P3, V3};
 use bedev_path::{Motion, Path};
-use bedev_project::{Planned, Project};
+use bedev_project::{Planned, Project, Setup};
 use bedev_stock::Stock;
 use iced::widget::shader::{self, Action};
 use iced::{mouse, Event, Point, Rectangle};
@@ -87,7 +87,8 @@ impl Paint {
     }
 }
 
-const PLACED: Matrix = [
+/// Takes everything to where it stands already.
+pub const PLACED: Matrix = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
     [0.0, 0.0, 1.0, 0.0],
@@ -107,6 +108,37 @@ pub struct Stage {
     pub played: Option<Arc<Played>>,
     /// The run's tool: which of the part's shapes each part of it is.
     pub tool: Vec<(usize, Paint)>,
+    /// Turns the part as the run's setup holds it on the machine. The
+    /// blank is in no setup, and is seen as the part's frame has it.
+    pub held: Matrix,
+    /// What the run's setup is called, in a project with several.
+    pub setup: Option<String>,
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        Stage {
+            label: String::new(),
+            drawn: Vec::new(),
+            played: None,
+            tool: Vec::new(),
+            held: PLACED,
+            setup: None,
+        }
+    }
+}
+
+/// The turn a setup holds the part with.
+fn turned(setup: &Setup) -> Matrix {
+    setup.turned.map_or(PLACED, |turned| {
+        let column = |v: V3| [v.x as f32, v.y as f32, v.z as f32, 0.0];
+        [
+            column(turned.x),
+            column(turned.y),
+            column(turned.z),
+            PLACED[3],
+        ]
+    })
 }
 
 /// Everything the window shows of a project.
@@ -151,7 +183,7 @@ fn at(p: P3) -> [f32; 3] {
 }
 
 /// The stock's surface as a shape.
-fn surface(stock: &Stock) -> Shape {
+pub fn surface(stock: &Stock) -> Shape {
     let surface = stock.surface();
     let vertices = surface
         .verts
@@ -213,6 +245,7 @@ impl Part {
     /// The view of a project whose runs are planned: `blank` is its stock
     /// before any run, `planned` holds one path for each run. `text` is what the project was read
     /// from.
+    #[cfg(test)]
     pub fn of(
         name: String,
         text: &str,
@@ -220,20 +253,29 @@ impl Part {
         blank: &Stock,
         planned: &[Planned],
     ) -> Part {
-        Self::update(name, text, project, blank, planned, None)
+        let shapes: Vec<_> = planned
+            .iter()
+            .map(|run| Arc::new(surface(&run.after)))
+            .collect();
+        Self::update(name, text, project, blank, planned, &shapes, None)
     }
 
-    /// Like [`Part::of`], reusing the shapes `prior` says are still what
-    /// they were, so unchanged meshes are neither extracted nor sent to the
-    /// graphics card again.
+    /// The view of a project whose runs are planned: `blank` is its stock
+    /// before any run, `planned` holds one path for each run. `text` is
+    /// what the project was read from. The shapes `prior` says are still
+    /// what they were are reused, so unchanged meshes are neither extracted
+    /// nor sent to the graphics card again. `left` holds the surface of the
+    /// stock each other run left, in the runs' order.
     pub fn update(
         name: String,
         text: &str,
         project: &Project,
         blank: &Stock,
         planned: &[Planned],
+        left: &[Arc<Shape>],
         prior: Option<Prior<'_>>,
     ) -> Part {
+        let mut left = left.iter();
         let blank_shape = prior
             .filter(|p| p.same_stock)
             .and_then(|p| p.part.shapes.0.first().cloned())
@@ -242,9 +284,9 @@ impl Part {
         let mut stages = vec![Stage {
             label: "blank".to_string(),
             drawn: vec![(0, Paint::Stock)],
-            played: None,
-            tool: Vec::new(),
+            ..Stage::default()
         }];
+        let several = project.setups.len() > 1;
         let mut before = blank;
         for (index, (run, planned)) in project.runs.iter().zip(planned).enumerate() {
             let (word, cuts) = (run.cut.word(), project.cut_names(&run.cut));
@@ -254,7 +296,8 @@ impl Part {
             if let Some(kept) = reused {
                 shapes.extend(kept.iter().cloned());
             } else {
-                shapes.push(Arc::new(surface(&planned.after)));
+                let made = left.next().cloned();
+                shapes.push(made.unwrap_or_else(|| Arc::new(surface(&planned.after))));
                 shapes.push(Arc::new(moves(&planned.path, true)));
                 shapes.push(Arc::new(moves(&planned.path, false)));
             }
@@ -274,6 +317,8 @@ impl Part {
                 ),
                 // The tools' shapes are made after the drawing's.
                 tool: Vec::new(),
+                held: turned(&project.setups[run.setup]),
+                setup: several.then(|| project.setups[run.setup].name.clone()),
             });
             before = &planned.after;
         }
@@ -409,7 +454,7 @@ impl Part {
     /// draw.
     pub fn bare(name: String, text: &str, project: &Project, blank: Option<&Stock>) -> Part {
         let mut part = match blank {
-            Some(blank) => Self::update(name, text, project, blank, &[], None),
+            Some(blank) => Self::update(name, text, project, blank, &[], &[], None),
             None => Part {
                 name,
                 text: Numbered::of(text.to_string()),
@@ -492,7 +537,8 @@ impl Camera {
     /// frame's Z axis up the picture, which is `wide` times as wide as it is
     /// high. Everything within `hold` of the ball's middle is between the
     /// nearest and the farthest the eye draws, when the eye is outside it.
-    fn eye(&self, centre: [f32; 3], reach: f32, hold: f32, wide: f32) -> Eye {
+    /// The frame is the machine's, and `held` turns the part to it.
+    fn eye(&self, centre: [f32; 3], reach: f32, hold: f32, wide: f32, held: Matrix) -> Eye {
         // From this far the ball just fits between the top of the picture
         // and the bottom, or between its sides when they are nearer.
         let half = (FOV / 2.0).min(((FOV / 2.0).tan() * wide).atan());
@@ -503,6 +549,7 @@ impl Camera {
             translation([0.0, 0.0, -away]),
             turn([1.0, 0.0, 0.0], self.above - FRAC_PI_2),
             turn([0.0, 0.0, 1.0], -self.around),
+            held,
             translation(centre.map(|c| -c)),
         ]
         .into_iter()
@@ -593,7 +640,11 @@ impl<Message> Showing<'_, Message> {
             1.0
         };
         let part = self.part;
-        camera.eye(part.centre, part.reach, part.hold, wide)
+        let held = part
+            .stages
+            .get(self.stage)
+            .map_or(PLACED, |stage| stage.held);
+        camera.eye(part.centre, part.reach, part.hold, wide, held)
     }
 
     /// Which item of the drawing stands at a point of the window, the view
@@ -756,8 +807,9 @@ impl<Message> Showing<'_, Message> {
     /// nothing hides it.
     fn drawn(&self, hovered: Option<usize>) -> Vec<Drawn> {
         let drawing = &self.part.drawing;
-        let lit = self.chosen.and_then(|chosen| *drawing.lit.get(chosen)?);
-        let regard = |item: usize| match (lit == Some(item), hovered == Some(item)) {
+        let lit = self.chosen.and_then(|chosen| drawing.lit.get(chosen));
+        let lit = |item: usize| lit.is_some_and(|lit| lit.contains(&item));
+        let regard = |item: usize| match (lit(item), hovered == Some(item)) {
             (true, _) => Regard::Chosen,
             (false, true) => Regard::Hovered,
             (false, false) => Regard::Quiet,
@@ -927,7 +979,7 @@ mod tests {
     fn the_eye_looks_at_the_middle_of_the_part() {
         let centre = [30.0, -20.0, 7.0];
         for camera in cameras() {
-            let eye = camera.eye(centre, 50.0, 50.0, 1.5);
+            let eye = camera.eye(centre, 50.0, 50.0, 1.5, PLACED);
             let [x, y, z] = apply(eye.seen, centre);
             assert!(x.abs() < 1e-3 && y.abs() < 1e-3 && z < 0.0, "{camera:?}");
         }
@@ -940,7 +992,7 @@ mod tests {
             // The drawing may reach farther than the stock the picture is
             // fitted to, and is still between the two.
             for hold in [reach, reach * 1.2] {
-                let eye = camera.eye(centre, reach, hold, 0.5);
+                let eye = camera.eye(centre, reach, hold, 0.5, PLACED);
                 for way in [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]] {
                     let edge = std::array::from_fn(|a| centre[a] + way[a] * hold * 0.999);
                     let depth = -apply(eye.seen, edge)[2];
@@ -954,8 +1006,8 @@ mod tests {
     fn what_the_eye_must_hold_does_not_move_it() {
         let camera = Camera::default();
         let (fitted, holding) = (
-            camera.eye([1.0, 2.0, 3.0], 10.0, 10.0, 1.5),
-            camera.eye([1.0, 2.0, 3.0], 10.0, 14.0, 1.5),
+            camera.eye([1.0, 2.0, 3.0], 10.0, 10.0, 1.5, PLACED),
+            camera.eye([1.0, 2.0, 3.0], 10.0, 14.0, 1.5, PLACED),
         );
         assert_eq!(fitted.seen, holding.seen);
         assert!(holding.near < fitted.near && holding.far > fitted.far);
@@ -964,16 +1016,48 @@ mod tests {
     #[test]
     fn the_frames_z_axis_is_never_down_the_picture() {
         for camera in cameras() {
-            let eye = camera.eye([0.0; 3], 10.0, 10.0, 1.5);
+            let eye = camera.eye([0.0; 3], 10.0, 10.0, 1.5, PLACED);
             let (low, high) = (apply(eye.seen, [0.0; 3]), apply(eye.seen, [0.0, 0.0, 1.0]));
             assert!(high[1] - low[1] > -1e-5, "{camera:?}");
         }
     }
 
     #[test]
+    fn a_part_is_seen_as_its_setup_holds_it() {
+        let text = "units mm
+stock Box(w=40, l=30, h=10, x=0, y=0, z=0)
+setup Up(offset=G54, sits=0 0 0)
+setup Over(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)
+setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
+";
+        let project = Project::read(text).unwrap();
+        // The part's direction each setup has up, the tool's way out.
+        let ups = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 1.0]];
+        for (setup, up) in project.setups.iter().zip(ups) {
+            let length = up.iter().map(|c: &f32| c * c).sum::<f32>().sqrt();
+            let on_machine = apply(turned(setup), up.map(|c| c / length));
+            for (got, wanted) in on_machine.iter().zip([0.0, 0.0, 1.0]) {
+                assert!((got - wanted).abs() < 1e-6, "{} {on_machine:?}", setup.name);
+            }
+            // From overhead the eye looks straight down it.
+            let camera = Camera {
+                above: FRAC_PI_2,
+                ..Camera::default()
+            };
+            let centre = [3.0, 4.0, 5.0];
+            let eye = camera.eye(centre, 10.0, 10.0, 1.0, turned(setup));
+            let over = std::array::from_fn(|a| centre[a] + up[a]);
+            let [x, y, z] = apply(eye.seen, over);
+            assert!(x.abs() < 1e-5 && y.abs() < 1e-5, "{} {x} {y}", setup.name);
+            assert!(z > apply(eye.seen, centre)[2]);
+        }
+    }
+
+    #[test]
     fn a_narrow_picture_is_seen_from_farther_back_and_a_wide_one_is_not() {
         let camera = Camera::default();
-        let depth = |wide: f32| -apply(camera.eye([0.0; 3], 10.0, 10.0, wide).seen, [0.0; 3])[2];
+        let eye = |wide: f32| camera.eye([0.0; 3], 10.0, 10.0, wide, PLACED);
+        let depth = |wide: f32| -apply(eye(wide).seen, [0.0; 3])[2];
         assert_eq!(depth(1.0), depth(2.0));
         assert!(depth(0.5) > depth(1.0) * 1.5, "{}", depth(0.5));
         // The ball's side just touches the side of a narrow picture.
@@ -1085,7 +1169,7 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         let played = part.stages[1].played.as_ref().expect("the run is played");
         assert_eq!(played.path, planned[0].path);
         assert!(part.hold >= part.drawing.reach && part.hold >= part.reach + 30.0);
-        assert_eq!(part.drawing.lit[7], Some(2));
+        assert_eq!(part.drawing.lit[7], [2]);
         assert!(part.drawing.reach >= part.reach);
         for (at, shape) in part.shapes.0.iter().enumerate().take(8) {
             let corners = if shape.lines { 2 } else { 3 };
@@ -1145,7 +1229,7 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
             kept_runs: 1,
         };
         let name = "a.part".to_string();
-        let again = Part::update(name, TEXT, &project, &blank, &planned, Some(prior));
+        let again = Part::update(name, TEXT, &project, &blank, &planned, &[], Some(prior));
         let kept = again.stages[1].played.as_ref().expect("the run is played");
         assert!(Arc::ptr_eq(kept, played));
         for shape in [8, 9, 10] {

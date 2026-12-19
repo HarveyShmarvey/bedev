@@ -128,9 +128,11 @@ to one side: it may depend on any core crate and nothing depends on it.
   show that text's statements with the fault, so the value that stops it
   can be changed from the window. The 3D view, the program and the report
   stay those of the last text that planned. A project whose text reads is
-  opened whether or not it can be planned: with nothing planned yet the
-  view has the blank and the drawing, and no run has a stage or a program.
-- **What is not the file's says so.** While the file has a fault, every
+  opened before its runs are planned, and whether or not they can be: with
+  nothing planned yet the view has the blank and the drawing, and no run
+  has a stage or a program.
+- **What is not the file's says so.** While the file has a fault, or its
+  runs are being planned, every
   pane that shows something of the text before it says so over what it
   shows (`Window::stale`): over the 3D view and under what any other pane
   shows, and a pane is built alike with that said and without, so that
@@ -163,21 +165,24 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **The host runs what the window asks of its widgets.** After a choice
   `Window::operations` gives Iced operations that scroll the chosen rows
   and lines into sight, and `host.rs` runs them on the widgets before the
-  next frame.
+  next frame. A pane that comes to the front or is put down elsewhere is
+  scrolled back to where it was in the same way.
 - **The program comes with the part.** Where the project is planned, off
   the thread that draws, the machine's file is read from beside the
   project's and the program is written (`program.rs`). A project with no
   program still shows, with the reason in the program's pane. The watcher
   looks at the machine's file as it looks at the project's, and when it
   changes, is made or goes, the program is written again for the same
-  part.
+  part. The program's pane writes it to a file where the person says
+  (`file.rs`), and not while it is of a text the file no longer holds.
 - **What checking says comes after the picture.** A part is handed to the
-  window as soon as it is planned. The thread that planned it then asks
-  for the report a piece at a time (`watch.rs`): what each run did that it
+  window as soon as it is planned. Threads of their own then ask for the
+  report a piece at a time (`measure.rs`): what each run did that it
   should not have, what is left standing, where each run's tool above its
   flutes went into material, and how much of the tool each run put in the
-  cut. It hands over what is known after each piece (`report.rs`), and
-  looks at the file between two. What was said of the runs that a changed
+  cut. They hand over what is known after each piece (`report.rs`), and
+  nothing of a part once another has taken its place, so a change to the
+  file never waits for checking. What was said of the runs that a changed
   text leaves as they were is kept and comes with the new part. A run's
   row in the outline counts what was found on it, the properties of a run
   say all of it, and the report pane and a row at the outline's foot say
@@ -206,7 +211,11 @@ to one side: it may depend on any core crate and nothing depends on it.
   from what eye. A line is drawn as a strip that faces the eye, as many
   pixels wide as the frame says, so what is chosen and what cuts is drawn
   wider than the rest. `part.rs` makes a project's shapes from what
-  `bedev-project` planned.
+  `bedev-project` planned. A large part's shapes are handed over a piece to
+  a frame, and the picture before stays until they all are.
+- **The part is seen as it is held.** A stage with a run is drawn as the
+  run's setup holds the part, the machine's Z up, so choosing a run of
+  another setup turns it.
 - **The drawing is shown with the stock.** `drawing.rs` makes shapes of
   the project's frames, curves and surfaces, as `Project::frames`,
   `Project::curves` and `Project::surfaces` give them, where the rest of
