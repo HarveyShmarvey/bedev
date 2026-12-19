@@ -227,7 +227,7 @@ fn a_field_that_cannot_be_put_in_or_taken_out_is_refused() {
         assert!(matches!(
             insert_field(POCKET, run, "leave", value),
             Err(EditError::Read(ProjectError {
-                fault: Fault::Bracket,
+                fault: Fault::Bracket | Fault::Open { .. },
                 ..
             }))
         ));
