@@ -136,6 +136,9 @@ pub struct Flat {
     /// Whether the part's own material stands somewhere over the face,
     /// along that normal.
     pub covered: bool,
+    /// Whether the face leans along none of the model's axes and the whole
+    /// solid lies behind its plane.
+    pub outermost: bool,
     /// The walls its loops make, and then the walls that stand beyond the
     /// breaks of its loops' edges.
     pub walls: Vec<Walls>,
@@ -477,6 +480,10 @@ fn shape(position: usize, entry: &Value) -> Result<Shape, ModelError> {
         Some(Flat {
             normal: entry.direction("normal")?,
             covered: entry.flag("covered")?,
+            outermost: match entry.map.get("outermost") {
+                None => false,
+                Some(_) => entry.flag("outermost")?,
+            },
             walls: found,
             beyond,
             over,
@@ -708,6 +715,13 @@ mod tests {
         // Each edge starts where the one before it ends.
         let starts: Vec<P3> = top.edges(0).map(|(start, _)| start).collect();
         assert_eq!(starts, [P3::new(0.0, 0.0, 2.0), P3::new(4.0, 0.0, 2.0)]);
+        assert!(!flat.outermost);
+        let (plain, said) = (
+            r#""covered": false,"#,
+            r#""covered": false, "outermost": true,"#,
+        );
+        let leaning = Model::parse(&SMALL.replacen(plain, said, 1)).unwrap();
+        assert!(leaning.faces[0].flat.as_ref().unwrap().outermost);
         assert_eq!(flat.walls[0].side, ToolSide::Outside);
         assert_eq!(flat.walls[0].height, -2.0);
         assert_eq!(
@@ -940,7 +954,7 @@ mod tests {
     #[test]
     fn every_carried_faces_file_holds_its_reports_faces() {
         let files = fixtures_named(".faces.golden.json");
-        assert_eq!(files.len(), 32);
+        assert_eq!(files.len(), 33);
         for name in files {
             let model = Model::parse(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let report = name.replace(".faces.", ".report.");

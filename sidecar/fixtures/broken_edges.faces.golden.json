@@ -29,7 +29,7 @@
     {"across": "F15", "centre": [50.0, 20.0, 20.0], "curve": "circle", "mid": [48.0, 20.0, 20.0], "to": [52.0, 20.0, 20.0]}
    ]
   ]},
-  {"covered": false, "id": "F2", "normal": [-0.707106781, 0.0, 0.707106781], "open": ["x-", "y+", "y-", "z+"], "surface": "plane", "loops": [
+  {"covered": false, "id": "F2", "normal": [-0.707106781, 0.0, 0.707106781], "open": ["x-", "y+", "y-", "z+"], "outermost": true, "surface": "plane", "loops": [
    [
     {"across": "F3", "curve": "line", "to": [1.0, 1.0, 20.0]},
     {"across": "F1", "curve": "line", "to": [1.0, 39.0, 20.0]},
@@ -37,7 +37,7 @@
     {"across": "F16", "curve": "line", "to": [0.0, 0.0, 19.0]}
    ]
   ]},
-  {"covered": false, "id": "F3", "normal": [0.0, -0.707106781, 0.707106781], "open": ["x+", "x-", "y-", "z+"], "surface": "plane", "loops": [
+  {"covered": false, "id": "F3", "normal": [0.0, -0.707106781, 0.707106781], "open": ["x+", "x-", "y-", "z+"], "outermost": true, "surface": "plane", "loops": [
    [
     {"across": "F17", "curve": "line", "to": [60.0, 0.0, 19.0]},
     {"across": "F5", "curve": "line", "to": [59.0, 1.0, 20.0]},
@@ -45,7 +45,7 @@
     {"across": "F2", "curve": "line", "to": [0.0, 0.0, 19.0]}
    ]
   ]},
-  {"covered": false, "id": "F4", "normal": [0.0, 0.707106781, 0.707106781], "open": ["x+", "x-", "y+", "z+"], "surface": "plane", "loops": [
+  {"covered": false, "id": "F4", "normal": [0.0, 0.707106781, 0.707106781], "open": ["x+", "x-", "y+", "z+"], "outermost": true, "surface": "plane", "loops": [
    [
     {"across": "F2", "curve": "line", "to": [1.0, 39.0, 20.0]},
     {"across": "F1", "curve": "line", "to": [59.0, 39.0, 20.0]},
@@ -53,7 +53,7 @@
     {"across": "F18", "curve": "line", "to": [0.0, 40.0, 19.0]}
    ]
   ]},
-  {"covered": false, "id": "F5", "normal": [0.707106781, 0.0, 0.707106781], "open": ["x+", "y+", "y-", "z+"], "surface": "plane", "loops": [
+  {"covered": false, "id": "F5", "normal": [0.707106781, 0.0, 0.707106781], "open": ["x+", "y+", "y-", "z+"], "outermost": true, "surface": "plane", "loops": [
    [
     {"across": "F3", "curve": "line", "to": [60.0, 0.0, 19.0]},
     {"across": "F19", "curve": "line", "to": [60.0, 40.0, 19.0]},

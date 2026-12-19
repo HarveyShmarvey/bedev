@@ -1,7 +1,7 @@
 # Starting a project from a model
 
 ```
-cargo bedev import path/to/model.step [--up z-] [--solid 2]
+cargo bedev import path/to/model.step [--up z-] [--solid 2] [--allowance 2]
 ```
 
 runs the sidecar on a STEP file and prints the statements of a `.part`
@@ -20,11 +20,53 @@ not its own z, and the model is turned before anything is read. The
 part's z is up in the first setup. `--solid` says which solid is the part
 in a file with several.
 
+## The blank
+
+`--allowance` says how far the blank stands past the box that bounds the
+model, in millimetres. `2` is 2 past each of its six sides. A side may
+have its own after it, with commas between: `top=`, `bottom=`, `x-=`,
+`x+=`, `y-=` and `y+=`, named in the part's frame, as in
+`2,bottom=5,x+=10`. Without the first number a side that is not named has
+none. The words are those of the sidecar's own `--allowance`
+(`sidecar/CONTRACT.md`), where the one number leaves the bottom out; here
+it is every side. The two are not joined: the sidecar is not told of this
+one, and reads the model alike whatever the blank is.
+
+The `stock` is then that much larger, and for each side the blank stands
+past there is a region that says what stands past it is gone:
+
+```
+# The model's z+ side with F4 in it, out past the blank
+frame Outer1Frame(origin=0 0 30, normal=0 0 1, u=1 0 0)
+curve Outer1Loop Loop(frame=Outer1Frame
+    -3 -3
+    83 -3
+    83 53
+    -3 53
+)
+surface Outer1 Region(loop=Outer1Loop)
+```
+
+Its plane is the side of the model's box, and its loop is drawn 1 past the
+blank all round. The whole model lies behind that plane, so the region
+takes none of it, and the finished part is what it is without an
+allowance. The model's faces that lie in the side are said by it and by no
+region of their own.
+
+It is cut in the setup that faces the side. No setup is proposed for it
+alone. Where none faces it, it is under `# Cut in no setup proposed here.`,
+and the comment names walls that stand in the side and the setup they are
+cut in, when there are some:
+
+```
+# The model's x- side with F1 in it, out past the blank: `Walls1`, cut in Top, stand in it
+```
+
 ## What is written
 
 - `units mm`.
-- `stock Box(...)`: the box that bounds the model. It is a proposal. The
-  blank is its owner's to say.
+- `stock Box(...)`: the box that bounds the model, with the allowance past
+  it. It is a proposal. The blank is its owner's to say.
 - A `setup` for each direction the part is cut from.
 - Setup by setup, under `# Cut in Top, the part's z+ up.`:
   - for each surface a `frame`, its `curve`s and a `surface`, under a
@@ -39,7 +81,8 @@ in a file with several.
 
 There are no tools and no runs. Those are choices. Each setup's work
 offset is the next of `G54`, `G55` and so on, and it sits at `0 0 0`:
-both are stand-ins for its owner to change.
+both are stand-ins for its owner to change. A setup after the sixth has
+`G59` too.
 
 ## Setups
 
@@ -62,6 +105,41 @@ a block does from the top. Two kinds of flat face ask for nothing:
 - one in a chain of walls that go round a round one with the part over
   both their ends, as the walls of a groove in the part's side are.
 
+After those comes a setup for each slope, `Tilt1`, `Tilt2` and so on: the
+slope's normal is up, and what of the part's x is square to that points
+along the machine's x. For a slope that runs along the part's y or its x
+that is a turn about that axis alone.
+
+```
+setup Tilt1(offset=G55, sits=0 0 0, x=0.707106781 0 0.707106781, z=-0.707106781 0 0.707106781)
+```
+
+## Slopes
+
+A flat face that leans along none of the part's axes is a **slope** when
+all of this holds:
+
+- the whole model lies behind its plane;
+- no walls cut in a setup are it or state it as their break;
+- it is wider than 5. The width of a face that leans between two others,
+  as a chamfer does, is how far it is across from the one to the other.
+  The width of any other is between the two points of its boundary
+  farthest apart.
+
+A slope is a region whose loop is drawn past the blank, as the sides of a
+larger blank are, with or without an allowance. So all that stands over
+its plane is gone, whatever the blank is. Faces in one plane are one
+slope.
+
+```
+# F9 F10, out past the blank
+surface Slope1 Region(loop=Slope1Loop)
+```
+
+A face that is no slope for its width alone is listed as a chamfer, where
+it is one. A region that looks the way a slope does, and walls that end at
+the slope, as those of a pocket in it, are cut in the slope's setup.
+
 ## Surfaces
 
 A **region** is written for each flat face a setup faces that has nothing
@@ -71,8 +149,9 @@ a curve of its own and left out with `less=`. So is the mouth of a
 pocket that something rises through, higher than the face. Any other
 loop inside it that the part does not stand on, the mouth of a hole or
 of a pocket, is not: the space over it is as empty as the space over the
-face. A face that leans along none of the part's axes is a region in no
-setup.
+face. A face that leans along none of the part's axes, and is neither a
+slope nor a chamfer, is a region in no setup, unless it looks the way a
+slope does.
 
 A flat face whose edges are broken ends where the chamfer or the round
 begins. Its region is drawn past them, out to the walls beyond, where
@@ -212,8 +291,9 @@ in the setup that first sees it:
 # F49: an inside corner rounded by 1 between `Floor1` and F48
 ```
 
-- A **chamfer** is a cone between two faces, or a flat face that leans
-  between two flat faces it meets along lines that run side by side. Its
+- A **chamfer** is a cone between two faces, or a flat face that is no
+  slope and leans between two flat faces it meets along lines that run
+  side by side. Its
   size is how far it runs along the tool's axis and its angle how far it
   leans from that axis.
 - A **rounded edge** is a cylinder or a torus with the part inside it,
@@ -243,7 +323,8 @@ the wall says it if a run must cut there.
 - Lengths are written to a tenth of a micron and directions to nine
   decimals, with no more decimals than a number needs.
 - A region with the part rising from an edge of its loop is `Floor1`,
-  `Floor2` and so on; any other region is `Flat1`...; walls are
+  `Floor2` and so on; a side the blank stands past is `Outer1`... and a
+  slope `Slope1`...; any other region is `Flat1`...; walls are
   `Walls1`... and holes `Hole1`... Each is counted in the order it is
   written. A surface's frame and loop have its name with `Frame` and
   `Loop` after it, its islands its name with `Island1`, `Island2`, and

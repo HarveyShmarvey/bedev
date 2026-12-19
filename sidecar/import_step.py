@@ -4406,6 +4406,25 @@ def part_stands_in(space, solid):
     return props.Mass() > COVER_VOLUME
 
 
+def behind_plane(solid, on, n):
+    """Whether the whole part lies behind the plane through the point `on`
+    with the normal `n`: how far it reaches along `n`, measured on its
+    surfaces and not only at its corners, is no farther than the plane."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.gp import gp_Ax3, gp_Trsf
+    from OCP.TopLoc import TopLoc_Location
+
+    if any(dot((v.X - on[0], v.Y - on[1], v.Z - on[2]), n) > 2.0 * LIN_TOL
+           for v in solid.Vertices()):
+        return False
+    stood = gp_Trsf()
+    stood.SetTransformation(gp_Ax3(gp_Pnt(*on), gp_Dir(*n)))
+    box = Bnd_Box()
+    BRepBndLib.AddOptimal_s(solid.wrapped.Moved(TopLoc_Location(stood)), box, False, False)
+    return box.CornerMax().Z() < 2.0 * LIN_TOL
+
+
 def carried(shape, n, length):
     """A flat shape carried `length` along the direction `n`."""
     from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
@@ -5295,6 +5314,9 @@ def faces_text(step_path, solid, entries):
             # part's own faces, and a ray can pass a thin thing by.
             e["covered"] = (part_stands_in(carried(face.wrapped, n, reach), solid)
                             or rays_meet(inter, off_face(face), n))
+            if not e["covered"] and max(map(abs, n)) < 1.0 - SQUARE_TOL \
+                    and behind_plane(solid, loops[i][0][0][0], n):
+                e["outermost"] = True
             # A flat face is open from the direction it faces only when
             # nothing of the part stands anywhere over it.
             if e["covered"]:
