@@ -5165,7 +5165,6 @@ def faces_text(step_path, solid, entries):
             lift = dot([other[0][0][k] - base[k] for k in range(3)], n)
             if lift < low + 2.0 * LIN_TOL and holds(drawn(other, n, base)[0], flat(loop[0][1])):
                 floors.append((-lift, g, other))
-        round_it = [other for _, other, _ in sorted(floors, key=lambda f: f[:2])]
         round_it = [other for _, _, other in sorted(floors, key=lambda f: f[:2])]
         for j, other, pocket in rings:
             if pocket["side"] == "inside" and "trace" in pocket and same_way(j, n) \
