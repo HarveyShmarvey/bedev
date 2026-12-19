@@ -426,8 +426,8 @@ impl ApplicationHandler<Update> for Host {
                     event_loop.exit();
                     return;
                 }
-                standing.window.count_from(Instant::now());
                 standing.shown.set_visible(true);
+                standing.window.count_from(Instant::now());
                 standing.shown.request_redraw();
                 self.standing = Some(standing);
             }
