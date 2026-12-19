@@ -15,6 +15,7 @@
 mod edit;
 mod kept;
 mod machine;
+mod nearby;
 mod read;
 mod report;
 #[cfg(test)]
@@ -47,6 +48,7 @@ pub use edit::{
 };
 pub use kept::{kept_findings, kept_runs};
 pub use machine::machine;
+use nearby::Nearby;
 pub use report::{Checks, Report, RunReport};
 pub use through::{between, through};
 
@@ -1071,6 +1073,7 @@ impl Project {
             None => self.stock().map_err(|e| fail(0, Why::Stock(e)))?,
         };
         let mut planned = kept;
+        let part = Nearby::new(self);
         for run in &self.runs[planned.len()..] {
             let named = &self.tools[run.tool];
             let setup = SetupId(run.setup as u32);
@@ -1147,7 +1150,7 @@ impl Project {
                     self.walls(&run.cut).map_err(wrong)?,
                     &named.tool,
                     &stock,
-                    &|p| self.finished(p),
+                    &|p| part.finished(p),
                     &Feeds {
                         feed: run.how.feed,
                         plunge: run.how.plunge,
@@ -1298,20 +1301,22 @@ impl Project {
         mut kept: Vec<Vec<Finding>>,
         tolerance: f64,
     ) -> Result<Vec<Vec<Finding>>, VerifyError> {
-        let part = |p: P3| self.finished(p);
+        let nearby = Nearby::new(self);
+        let part = |p: P3| nearby.finished(p);
         kept.truncate(self.runs.len().min(planned.len()));
-        let mut before = match kept.len().checked_sub(1) {
-            Some(last) => planned[last].after.clone(),
-            None => self.stock().map_err(VerifyError::Stock)?,
-        };
+        let blank = self.stock().map_err(VerifyError::Stock)?;
         let mut found = kept;
         let checked = found.len();
-        for (run, cut) in self.runs.iter().zip(planned).skip(checked) {
-            let tool = Silhouette::of(&self.tools[run.tool].tool);
-            found.push(check_cut(
-                &part, &before, &cut.after, &tool, &cut.path, tolerance,
-            )?);
-            before = cut.after.clone();
+        let count = self.runs.len().min(planned.len());
+        let rest = report::side_by_side(count - checked, |n| {
+            let i = checked + n;
+            let before = i.checked_sub(1).map_or(&blank, |last| &planned[last].after);
+            let tool = Silhouette::of(&self.tools[self.runs[i].tool].tool);
+            let cut = &planned[i];
+            check_cut(&part, before, &cut.after, &tool, &cut.path, tolerance)
+        });
+        for did in rest {
+            found.push(did?);
         }
         Ok(found)
     }

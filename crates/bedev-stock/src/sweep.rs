@@ -517,6 +517,18 @@ impl Stamp {
         })
     }
 
+    /// How far `p` is from the box that holds the sweep: nothing inside.
+    pub(crate) fn box_distance(&self, p: [f64; 3]) -> f64 {
+        let off = [0, 1, 2].map(|a| (self.lo[a] - p[a]).max(p[a] - self.hi[a]).max(0.0));
+        (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt()
+    }
+
+    /// Whether the cutter has a top, so that the sweep's box holds it
+    /// everywhere and not only in the field.
+    pub(crate) fn ends(&self) -> bool {
+        self.cutter.top().is_some()
+    }
+
     /// Whether the sweep's box, grown by `pad`, meets the box `lo..hi`.
     pub(crate) fn intersects(&self, lo: [f64; 3], hi: [f64; 3], pad: f64) -> bool {
         (0..3).all(|a| self.lo[a] - pad <= hi[a] && self.hi[a] + pad >= lo[a])
@@ -687,7 +699,7 @@ pub(crate) mod tests {
     }
 
     /// A rod whose flutes end `fl` above the tip.
-    fn fluted(r: f64, is_ball: bool, fl: f64) -> Silhouette {
+    pub(crate) fn fluted(r: f64, is_ball: bool, fl: f64) -> Silhouette {
         let body = Some(bedev_tool::BodyLadder {
             shank: Some(bedev_tool::ShankRung {
                 flute_top: fl,
