@@ -5014,6 +5014,32 @@ def faces_text(step_path, solid, entries):
             into = (-dot(normals[w], u), -dot(normals[w], v))
         return holds(polygon, (at[0] + WALL_GAP * into[0], at[1] + WALL_GAP * into[1]))
 
+    def nothing_to_break(edge, polygon, flat, n, size, boss):
+        """Whether a break of a size along one straight edge of a traced
+        loop takes none of the part: the part stands nowhere in the bar
+        that runs beside the edge, `size` deep under the loop's plane and
+        `size` wide into the side the walls' material is on. Inside walls
+        a break goes round the ends of the edge too, so the bar runs on
+        past them as far."""
+        start, end, kind, _, _ = edge
+        if kind != GeomAbs_CurveType.GeomAbs_Line:
+            return False
+        run = [end[k] - start[k] for k in range(3)]
+        length = math.sqrt(dot(run, run))
+        if length < LIN_TOL:
+            return False
+        run = [x / length for x in run]
+        into = (n[1] * run[2] - n[2] * run[1], n[2] * run[0] - n[0] * run[2], n[0] * run[1] - n[1] * run[0])
+        mid = [(start[k] + end[k]) / 2.0 for k in range(3)]
+        if holds(polygon, flat([mid[k] + WALL_GAP * into[k] for k in range(3)])) != boss:
+            into = tuple(-x for x in into)
+        past = 0.0 if boss else size
+        corners = [(-past, 0.0), (length + past, 0.0), (length + past, size), (-past, size)]
+        bar = cq.Face.makeFromWires(cq.Wire.makePolygon(
+            [cq.Vector(*[start[k] + a * run[k] + b * into[k] - size * n[k] for k in range(3)])
+             for a, b in corners], close=True))
+        return not part_stands_in(carried(bar.wrapped, n, size), solid)
+
     def walls_beyond(i, k):
         """The walls that stand beyond the breaks of a loop of a flat face:
         every edge of the loop a line or an arc, and the face across each a
@@ -5093,14 +5119,24 @@ def faces_text(step_path, solid, entries):
                 ring["closed"] = closed
             # One break, the same all the way round: every edge that leads
             # to a wall crosses a chamfer at 45 degrees of one width, or a
-            # round of one radius.
-            every = [b for side in real for b in side[2]]
-            if not closed and all(b is not None for b in every):
-                first = every[0]
-                alike = all(b["kind"] == first["kind"] and abs(b["down"] - first["down"]) < LIN_TOL
-                            and abs(b["across"] - b["down"]) < LIN_TOL for b in every)
-                if alike:
-                    ring["break"] = dict(kind=first["kind"], size=first["down"])
+            # round of one radius, or is one the same break would take none
+            # of the part along.
+            for first in sorted((b for b in breaks if abs(b["across"] - b["down"]) < LIN_TOL),
+                                key=lambda b: b["down"]):
+                def same(b):
+                    return b is not None and b["kind"] == first["kind"] \
+                        and abs(b["down"] - first["down"]) < LIN_TOL \
+                        and abs(b["across"] - b["down"]) < LIN_TOL
+                other = [m for m, side in enumerate(part)
+                         if side not in real or not all(same(b) for b in side[2])]
+                if not all(nothing_to_break(trace[m], polygon, flat, n, first["down"], boss)
+                           for m in other):
+                    continue
+                ring["break"] = dict(kind=first["kind"], size=first["down"])
+                if other:
+                    ring["break"]["nothing_along"] = other
+                    ring["breaks"] = [b for b in breaks if same(b)]
+                break
             found.append(ring)
         return whole, found
 
@@ -5290,7 +5326,7 @@ def faces_text(step_path, solid, entries):
                                 down=num(b["down"]), across=num(b["across"]))
                            for b in ring["breaks"]]
         if "break" in ring:
-            w["break"] = dict(kind=ring["break"]["kind"], size=num(ring["break"]["size"]))
+            w["break"] = dict(ring["break"], size=num(ring["break"]["size"]))
         if "closed" in ring:
             w["closed"] = [f"F{j}" for j in ring["closed"]]
         if "less" in ring:

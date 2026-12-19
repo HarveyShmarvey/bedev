@@ -322,7 +322,11 @@ A flat face (`plane`) has as well:
     how far beyond the face's edge the wall stands.
   - `break` — present when every wall of the set has its edge broken and
     all alike: `kind`, and `size`, a round's radius or the width of a
-    chamfer that goes as far down as across.
+    chamfer that goes as far down as across. Straight edges of `trace`
+    that are not broken so do not keep it away when the same break along
+    them would take none of the part, as where a slope has taken the edge
+    already: it then has `nothing_along`, their places in `trace`, and
+    `breaks` lists only the breaks that are alike.
   - `closed` — the walls the loop is closed along that are no walls of
     the set. A wall the face's loop comes back to cuts it in two, each
     part closed along that wall; where the wall's material is on the

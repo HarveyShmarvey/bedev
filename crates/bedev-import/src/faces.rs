@@ -118,6 +118,9 @@ pub struct Walls {
     /// same: a chamfer at 45 degrees of one width, or a round of one
     /// radius.
     pub broken: Option<Break>,
+    /// The edges of `trace`, by their places, that have no such break and
+    /// along which it would take none of the part.
+    pub nothing_along: Vec<usize>,
     /// The faces the walls' loop is closed along that are no walls of it.
     pub closed: Vec<String>,
     /// The loops the part stands on inside walls with the tool inside
@@ -600,10 +603,21 @@ fn walls(value: &Value, face: Option<usize>, field: &'static str) -> Result<Wall
             });
         }
     }
+    let mut nothing_along = Vec::new();
     let broken = match entry.map.get("break") {
         None => None,
         Some(value) => {
             let b = Entry::of(value, face, "break")?;
+            if b.map.contains_key("nothing_along") {
+                let count = trace.as_ref().map_or(0, Vec::len);
+                for at in b.list("nothing_along")? {
+                    let at = at.as_u64().and_then(|at| usize::try_from(at).ok());
+                    nothing_along.push(
+                        at.filter(|&at| at < count)
+                            .ok_or(b.missing("nothing_along"))?,
+                    );
+                }
+            }
             let size = b.number("size")?;
             Some(match kind_is_round(&b)? {
                 true => Break::Round(size),
@@ -648,6 +662,7 @@ fn walls(value: &Value, face: Option<usize>, field: &'static str) -> Result<Wall
         trace,
         breaks,
         broken,
+        nothing_along,
         closed,
         less,
         within,
@@ -954,7 +969,7 @@ mod tests {
     #[test]
     fn every_carried_faces_file_holds_its_reports_faces() {
         let files = fixtures_named(".faces.golden.json");
-        assert_eq!(files.len(), 33);
+        assert_eq!(files.len(), 34);
         for name in files {
             let model = Model::parse(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let report = name.replace(".faces.", ".report.");

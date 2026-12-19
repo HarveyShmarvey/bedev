@@ -216,7 +216,7 @@ with the reason:
 
 | The comment ends | When |
 |---|---|
-| `` the edge of `Walls2` is not broken alike all the way round `` | Some of the walls' edge is sharp, or broken to another size or another way. |
+| `` the edge of `Walls2` is not broken alike all the way round `` | Some of the walls' edge is sharp, or broken to another size or another way, where the same break would take some of the part. Where it would take none, as along an edge a slope has taken, the walls state the break all the way round. |
 | `` `Walls2` can state no chamfer but one at 45 degrees `` | The chamfer goes farther down than across, or the other way. |
 | `` `Walls2` have a corner that points away from the tool, which a break they state would go round `` | The loop has a sharp corner the model's break meets in a line at, where the text's would go round. |
 | `` it is at the low end of `Walls2` `` | The break is where the walls end farthest from the tool. |
