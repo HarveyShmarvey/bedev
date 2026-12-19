@@ -147,6 +147,12 @@ Walls a face's loop comes back to, as the part's side is where a pocket
 runs out through it, close the loop of the walls on either side of them.
 The comment says so: `# F48 F69 F84 F74 F52, their loop closed along F21`.
 
+Walls with the part over both of their ends, as a groove in the part's
+sides has, are written too, so that the finished part is without the
+groove, and the comment ends `with the part over both of their ends: no
+tool comes down to them`. No run in `docs/PART.md` cuts them: what stands
+there is reported as left over.
+
 ## Holes
 
 A whole cylinder with the part outside it is a hole, unless it rises from
@@ -254,7 +260,7 @@ the wall says it if a run must cut there.
 | `the part stands inside these walls, where the tool would be` | Walls with something inside them up to their top that is no loop they can leave out. |
 | `the part stands outside these walls between their ends, where the tool would be` | The walls of a boss that has more of the part beside it all the way up, and no one loop round it that the space inside is empty up to: one of two bosses in a pocket. |
 | `the part stands inside these walls, where the tool would be, but for 5 to 8 above their low end; that much of them is said` | Walls that are written over part of their height. The same line is written for `outside`. |
-| `the part stands over both ends of these walls` | Walls that no setup along their direction sees from an end: a groove in the part's side. |
+| `the part stands over both ends of these walls, which go round no loop` | Walls that no setup along their direction sees from an end, whose two ends come out at no one flat side of the part. |
 | `these walls go round no loop` | Faces a setup reaches as walls that are in no closed loop of walls, at a flat face or beyond the broken edges of one. |
 | `no setup proposed here reaches it` | A flat face that looks along one of the part's axes, with nothing over it, that no setup faces. |
 | `its boundary encloses no area` | A flat face whose corners lie in a line. |

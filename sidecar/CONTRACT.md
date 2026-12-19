@@ -306,11 +306,14 @@ A flat face (`plane`) has as well:
 - `walls_beyond` — present when a loop of the face makes walls beyond its
   broken edges: every edge of the loop is a line or an arc, and the face
   across each is a wall that descends from the face, or a chamfer or a
-  round between the face and such a wall. Each entry has what an entry of
+  round between the face and such a wall. It is present as well when part
+  of a loop makes walls: from where the loop leaves one flat wall to where
+  it comes back to that wall, every edge is a line or an arc with a wall
+  across it that rises from the face. Each entry has what an entry of
   `walls` has, the height measured from the face's plane, and:
   - `trace` — the loop the walls make, carried out to them: edges in the
     face's plane, with no `across`.
-  - `breaks` — one for each broken edge: `face`, the chamfer or the
+  - `breaks` — one for each broken edge, and empty for a part of a loop: `face`, the chamfer or the
     round; `wall`, the wall beyond it; `kind`, `chamfer` or `round`;
     `down`, how far below the face's plane the wall begins; and `across`,
     how far beyond the face's edge the wall stands.
@@ -321,7 +324,8 @@ A flat face (`plane`) has as well:
     the set. A wall the face's loop comes back to cuts it in two, each
     part closed along that wall; where the wall's material is on the
     other side of a part's loop from its other walls', it only closes
-    the part.
+    the part. The walls of part of a loop are closed along the wall the
+    loop leaves and comes back to.
 - `loop_beyond` — the face's outer loop carried out to the walls beyond
   its broken edges, as edges, present when the part stands over none of
   what is inside it but the inner loops the part stands on or over.

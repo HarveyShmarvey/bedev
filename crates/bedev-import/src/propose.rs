@@ -162,6 +162,9 @@ pub struct Proposal {
     /// The ids of the faces walls' loop is closed along that are no walls
     /// of it.
     pub closed: Vec<String>,
+    /// Whether the part stands over both ends of walls, so that no tool
+    /// that comes along them reaches them: a groove in the part's side.
+    pub overhung: bool,
     pub kind: Kind,
     /// The ids of the model's faces it is: one for a region, the wall
     /// faces in the loop's order for walls, the faces of its wall for a
@@ -352,8 +355,8 @@ pub enum Why {
     /// `high` above their low end, as the setup that cuts them sees it.
     /// That much of them is proposed.
     ToolSideTakenPartly { side: ToolSide, low: f64, high: f64 },
-    /// The faces are walls along one of the part's axes, and the part
-    /// stands over both of their ends.
+    /// The faces are walls along one of the part's axes that go round no
+    /// loop, and the part stands over both of their ends.
     Overhung,
     /// The faces are walls a proposed setup reaches that go round no
     /// loop.
@@ -404,7 +407,10 @@ impl fmt::Display for Unsaid {
                 number(*low, DECIMALS),
                 number(*high, DECIMALS)
             ),
-            Why::Overhung => write!(f, "the part stands over both ends of these walls"),
+            Why::Overhung => write!(
+                f,
+                "the part stands over both ends of these walls, which go round no loop"
+            ),
             Why::OpenWalls => write!(f, "these walls go round no loop"),
             Why::NoSetup => write!(f, "no setup proposed here reaches it"),
         }
@@ -936,6 +942,8 @@ struct Draft {
 /// - The walls a loop makes are an extrude over as much of their height
 ///   as has none of the part on the tool's side, when a setup looks along
 ///   them from their open end. One set of wall faces is proposed once.
+///   Walls the part stands over at both ends are proposed as well, after
+///   the others, so that the finished part is without what they bound.
 /// - A round hole is a circle at its mouth.
 /// - A chamfer or a rounded edge is listed and no surface.
 /// - Names are `Floor`, `Flat`, `Walls` and `Hole` with a number, each
@@ -1160,6 +1168,7 @@ pub fn propose(model: &Model) -> Proposals {
                     .as_ref()
                     .is_some_and(|flat| flat.beyond.is_some()),
                 closed: Vec::new(),
+                overhung: false,
                 kind: Kind::Region,
                 faces: vec![shape.id.clone()],
                 setup,
@@ -1191,7 +1200,14 @@ pub fn propose(model: &Model) -> Proposals {
         key.sort_unstable();
         sets.entry(key).or_default().push(ring);
     }
-    for found in sets.values() {
+    // First the walls a setup sees from an end, and then the ones the part
+    // stands over at both, where nothing said before holds all of them: a
+    // pocket lying on its side is walls too, seen from one of its own.
+    let both = [false, true];
+    for (under, found) in both
+        .iter()
+        .flat_map(|&under| sets.values().map(move |found| (under, found)))
+    {
         // For each face that makes them, the setups that look along them,
         // towards the face or away from it: `None` for a face that leans.
         let mut looked: Vec<(&Ring, Option<usize>)> = Vec::new();
@@ -1210,10 +1226,21 @@ pub fn propose(model: &Model) -> Proposals {
         let sees = |(ring, setup): &(&Ring, Option<usize>)| {
             setup.is_none_or(|setup| ring.members.iter().all(|&face| r.open(face, held[setup])))
         };
+        // Walls with the part over both of their ends are seen from
+        // neither, and what they bound is gone from the finished part all
+        // the same.
+        let overhung = !looked.iter().any(sees) && {
+            let (ring, _) = looked[0];
+            let axis = r.facing(ring.base).map(Up::axis);
+            axis.is_some_and(|axis| ring.members.iter().all(|&face| r.shut(face, axis)))
+        };
+        if overhung != under || (under && found[0].members.iter().all(|&face| done[face])) {
+            continue;
+        }
         let Some(&(ring, setup)) =
             looked
                 .iter()
-                .filter(|at| sees(at))
+                .filter(|at| overhung || sees(at))
                 .min_by_key(|(ring, setup)| {
                     // Of the faces that make them, the one that knows how
                     // their edge is broken, and then the one they rise
@@ -1227,19 +1254,8 @@ pub fn propose(model: &Model) -> Proposals {
                     )
                 })
         else {
-            // No setup sees them from an end. Walls a setup reaches from
-            // the side are left to what follows.
-            let (ring, _) = looked[0];
-            let axis = r.facing(ring.base).map(Up::axis);
-            if axis.is_some_and(|axis| ring.members.iter().all(|&face| r.shut(face, axis))) {
-                for &face in &ring.members {
-                    done[face] = true;
-                }
-                unsaid.push(Unsaid {
-                    faces: r.ids(&ring.members),
-                    why: Why::Overhung,
-                });
-            }
+            // Walls a setup reaches from the side are left to what
+            // follows.
             continue;
         };
         for &face in &ring.members {
@@ -1385,6 +1401,7 @@ pub fn propose(model: &Model) -> Proposals {
                     within: within.clone().filter(|_| stood),
                     beyond: false,
                     closed: walls.closed.clone(),
+                    overhung,
                     kind: Kind::Extrude {
                         low,
                         high,
@@ -1501,6 +1518,7 @@ pub fn propose(model: &Model) -> Proposals {
                 within: None,
                 beyond: false,
                 closed: Vec::new(),
+                overhung: false,
                 kind: Kind::Hole {
                     dia: length(2.0 * radius),
                     depth,
@@ -1935,13 +1953,19 @@ fn write_proposal(out: &mut String, p: &Proposal) {
             "\n# {}, out to the walls beyond its broken edges",
             p.faces.join(" ")
         ),
-        _ if !p.closed.is_empty() => writeln!(
+        _ => writeln!(
             out,
-            "\n# {}, their loop closed along {}",
+            "\n# {}{}{}",
             p.faces.join(" "),
-            p.closed.join(" ")
+            match p.closed.is_empty() {
+                true => String::new(),
+                false => format!(", their loop closed along {}", p.closed.join(" ")),
+            },
+            match p.overhung {
+                true => ", with the part over both of their ends: no tool comes down to them",
+                false => "",
+            }
         ),
-        _ => writeln!(out, "\n# {}", p.faces.join(" ")),
     };
     let _ = writeln!(
         out,
@@ -2054,7 +2078,7 @@ mod tests {
     /// Every carried model with what it proposes.
     fn carried() -> Vec<(String, Model, Proposals)> {
         let names = fixtures_named(".faces.golden.json");
-        assert_eq!(names.len(), 31);
+        assert_eq!(names.len(), 32);
         names
             .into_iter()
             .map(|name| {
@@ -2975,6 +2999,47 @@ mod tests {
             .find(|p| p.kind == Kind::Region && p.islands.len() == 2)
             .unwrap();
         assert_eq!(floor.islands, pocket.islands);
+    }
+
+    #[test]
+    fn a_groove_round_the_part_is_walls_that_no_tool_comes_down_to() {
+        let (model, proposals) = proposed("side_groove.faces.golden.json");
+        let grooves: Vec<&Proposal> = proposals.surfaces.iter().filter(|p| p.overhung).collect();
+        assert_eq!(grooves.len(), 1, "{grooves:?}");
+        let groove = grooves[0];
+        // Three flat walls and the two round corners between them, closed
+        // along the side the groove runs out through at both ends.
+        assert_eq!((groove.faces.len(), groove.closed.len()), (5, 1));
+        assert!(proposals
+            .unsaid
+            .iter()
+            .all(|u| !u.faces.iter().any(|id| groove.faces.contains(id))));
+
+        // The finished part is the block less the groove, which goes 5
+        // deep into three sides from 10 to 16, and less the pocket, which
+        // runs out through the fourth side. The fixture is drawn with
+        // both, so a point of either is outside the part and one just past
+        // their walls is in it.
+        let text = proposals.text();
+        assert!(text.contains("with the part over both of their ends"));
+        let project = Project::read(&text).unwrap();
+        for (x, y, z, inside) in [
+            (30.0, 2.0, 13.0, false),
+            (58.0, 20.0, 13.0, false),
+            (30.0, 38.0, 13.0, false),
+            (30.0, 5.5, 13.0, true),
+            (54.5, 20.0, 13.0, true),
+            (0.5, 20.0, 13.0, true),
+            (30.0, 2.0, 9.5, true),
+            (30.0, 2.0, 16.5, true),
+            (5.0, 20.0, 26.0, false),
+            (21.0, 20.0, 26.0, true),
+            (5.0, 20.0, 21.5, true),
+        ] {
+            let p = P3::new(x, y, z);
+            assert_eq!(project.finished(p) < 0.0, inside, "{p:?}");
+        }
+        assert_eq!(model.faces.len(), 22);
     }
 
     #[test]
