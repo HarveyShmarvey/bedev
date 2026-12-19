@@ -18,7 +18,7 @@
 //! `propose` turns a `Model` into the statements of a `.part` file that
 //! say its surfaces, cut from a blank that is the box that bounds it, and
 //! `propose_from` does for a blank that is larger. `Proposals::text`
-//! writes them.
+//! writes them. `Sidecar::propose` goes from a STEP file to the proposals.
 
 mod blank;
 mod faces;
@@ -41,6 +41,7 @@ use bedev_geom::nurbs::{parse_patch, parse_spline, BSplineCurve, BSplineSurface,
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Why an import did not happen.
 #[derive(Debug)]
@@ -249,6 +250,26 @@ impl Sidecar {
             faces,
             model,
         })
+    }
+
+    /// Reads a STEP file and proposes the statements that say its surfaces,
+    /// cut from a blank that stands past the model by `allowance`. `setup`
+    /// says how the model sits. The sidecar's files go to a folder of this
+    /// call's own among the system's temporary ones, removed after.
+    pub fn propose(
+        &self,
+        model: &Path,
+        setup: &Setup,
+        allowance: &Allowance,
+    ) -> Result<Proposals, ImportError> {
+        /// How many calls this process has made.
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed);
+        let out = std::env::temp_dir().join(format!("bedev_import_{}_{call}", std::process::id()));
+        let imported = self.import_step(model, &out, setup);
+        // A folder left behind is not worth failing the import for.
+        let _ = std::fs::remove_dir_all(&out);
+        Ok(propose_from(&imported?.faces, allowance))
     }
 
     /// Tessellate the freeform faces of a STEP file, the ones no equation

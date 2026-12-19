@@ -31,6 +31,25 @@ impl Entry {
         (self.placed.line == Line::Run && self.stage.is_some()).then_some(self.placed.index)
     }
 
+    /// What a tool is: its kind and its diameter, as they are written. A
+    /// tool with no diameter of its own is its kind alone.
+    fn tool(&self) -> Option<String> {
+        let placed = &self.placed;
+        let kind = placed.kind.as_ref().filter(|_| placed.line == Line::Tool)?;
+        let dia = placed.fields.iter().find(|field| field.name == "dia");
+        Some(match dia {
+            Some(dia) => format!("{} {}", kind.text, dia.value.text),
+            None => kind.text.clone(),
+        })
+    }
+
+    /// True for a curve that says the plane it is drawn in and nothing
+    /// more: what it draws is rows, and it has none.
+    pub fn lacks_rows(&self) -> bool {
+        let placed = &self.placed;
+        placed.line == Line::Curve && placed.rows.is_empty() && placed.fields.len() < 2
+    }
+
     /// The setup a run names.
     fn setup(&self) -> Option<&str> {
         let mut fields = self.placed.fields.iter();
@@ -251,7 +270,11 @@ pub fn view<'a>(
         // A name too long for the row is cut off, and not what stands at
         // the row's right.
         let label = text(entry.label.as_deref().unwrap_or("")).wrapping(Wrapping::None);
-        line = line.push(container(label).width(Fill).clip(true));
+        let mut name = row![label].spacing(8);
+        if let Some(tool) = entry.tool() {
+            name = name.push(text(tool).color(beside).wrapping(Wrapping::None));
+        }
+        line = line.push(container(name).width(Fill).clip(true));
         let report = entry.run().and_then(|run| reports.get(run));
         if let Some(mark) = report.and_then(mark) {
             line = line.push(text(mark).color(palette.fault).wrapping(Wrapping::None));
@@ -358,6 +381,21 @@ mod tests {
         entry.placed.last = last;
         entry.placed.index = index;
         entry
+    }
+
+    #[test]
+    fn a_tools_row_says_its_kind_and_its_diameter_as_they_are_written() {
+        let text = "units mm
+stock Box(w=10, l=10, h=10, x=0, y=0, z=0)
+tool T5 Endmill(flute_len=20, dia=10.0)
+tool T6 CornerRounder(radius=1.0, effective_dia=4.0, gauge_z=2.0, dia=6.0, pilot=3.9)
+setup Top(offset=G54, sits=0 0 0)
+";
+        let listed = unplanned(&Project::read(text).unwrap());
+        let said: Vec<_> = listed.iter().map(Entry::tool).collect();
+        let tools = ["Endmill 10.0", "CornerRounder 6.0"].map(|said| Some(said.to_string()));
+        assert_eq!(said[2..4], tools);
+        assert!(said[..2].iter().chain(&said[4..]).all(Option::is_none));
     }
 
     #[test]
