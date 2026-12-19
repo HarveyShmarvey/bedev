@@ -30,9 +30,10 @@ in a file with several.
   - for each surface a `frame`, its `curve`s and a `surface`, under a
     comment naming the model's faces it is (`# F27`);
   - for each hole a `frame` and a `curve ... Circle`, under a comment that
-    says what the hole is;
+    says what the hole is, and its walls where they can be said;
+  - a comment naming the holes one `run Drill` can take together;
   - under `# Edges broken, which no surface here says:`, a comment for
-    each chamfer and rounded edge the setup sees.
+    each chamfer and rounded edge the setup sees that no walls state.
 - Last, under `# Cut in no setup proposed here.`, the surfaces no setup
   faces.
 
@@ -66,10 +67,21 @@ a block does from the top. Two kinds of flat face ask for nothing:
 A **region** is written for each flat face a setup faces that has nothing
 of the part standing over it and a boundary of lines and arcs of circles.
 A loop inside the face that the part stands on is an island, written as
-a curve of its own and left out with `less=`. A loop inside it that the
-part does not stand on, the mouth of a hole or of a pocket, is not: the
-space over it is as empty as the space over the face. A face that leans
-along none of the part's axes is a region in no setup.
+a curve of its own and left out with `less=`. So is the mouth of a
+pocket that something rises through, higher than the face. Any other
+loop inside it that the part does not stand on, the mouth of a hole or
+of a pocket, is not: the space over it is as empty as the space over the
+face. A face that leans along none of the part's axes is a region in no
+setup.
+
+A flat face whose edges are broken ends where the chamfer or the round
+begins. Its region is drawn past them, out to the walls beyond, where
+the part stands over none of what that adds, under a comment that says
+so:
+
+```
+# F1, out to the walls beyond its broken edges
+```
 
 **Walls** (`Extrude`) are written for a loop of a flat face when every
 edge of the loop is a line or an arc and the face across each is flat and
@@ -84,30 +96,99 @@ the frame's normal.
 gone, and `side=outside` everything outside it. So walls are written over
 as much of their height as that is true of: all of it (`low=0`), or the
 part of it above whatever stands on the tool's side, with a line that
-says so. Walls it is true of nowhere are listed and not written: a
-pocket's with a boss in it that reaches the pocket's mouth, and a boss's
-that stands in a pocket. The pocket is still said, by its floor: the
-region with its islands left out.
+says so.
 
-One set of wall faces is written once, in the first setup that sees it.
+Walls with something standing inside them are written whole, with the
+loop of each thing that stands in them drawn in their own frame and left
+out with `less=`: a pocket's with a boss in it. Walls that stand inside
+such walls are written with that loop as `within=`, as high as the space
+between the two loops is empty: a boss's in a pocket. A boss that rises
+out of its pocket is written twice, above the pocket as walls of their
+own and inside it `within` the pocket's loop.
+
+```
+surface Walls2 Extrude(loop=Walls2Loop, less=Walls2Island1, low=0, high=8, side=inside)
+surface Walls3 Extrude(loop=Walls3Loop, low=8, high=12, side=outside)
+surface Walls4 Extrude(loop=Walls4Loop, within=Walls4Within, low=0, high=8, side=outside)
+```
+
+`within=` says one thing in a loop. Of two bosses in one pocket neither
+is written, and both are listed.
+
+One set of wall faces is written once in the first setup that sees it,
+or once for each of those two stretches of it.
+
+### Walls with a broken edge
+
+A chamfer or a round between the high end of walls and the flat face
+above them is those walls' break. The walls are written with it, as
+`chamfer=` or `round=`, with `high` where the walls would meet the face
+if the edge were sharp, and the comment over them names the break's
+faces with the walls':
+
+```
+# F31 F32
+surface Walls3 Extrude(loop=Walls3Loop, low=8, high=12, side=outside, chamfer=1)
+```
+
+The walls state the break when all of this holds; when it does not, the
+walls are written without it and the break stays a comment, which ends
+with the reason:
+
+| The comment ends | When |
+|---|---|
+| `` the edge of `Walls2` is not broken alike all the way round `` | Some of the walls' edge is sharp, or broken to another size or another way. |
+| `` `Walls2` can state no chamfer but one at 45 degrees `` | The chamfer goes farther down than across, or the other way. |
+| `` `Walls2` have a corner that points away from the tool, which a break they state would go round `` | The loop has a sharp corner the model's break meets in a line at, where the text's would go round. |
+| `` it is at the low end of `Walls2` `` | The break is where the walls end farthest from the tool. |
+| `` `Walls2` are not said as far as it `` | The walls are written over a part of their height that stops short of the break. |
+
+Walls a face's loop comes back to, as the part's side is where a pocket
+runs out through it, close the loop of the walls on either side of them.
+The comment says so: `# F48 F69 F84 F74 F52, their loop closed along F21`.
 
 ## Holes
 
 A whole cylinder with the part outside it is a hole, unless it rises from
 a flat floor of its own. Pieces of one hole that the part is cut away
-across are one hole. A hole is written as a `curve ... Circle` and no
-surface: the circle is at its mouth, on a frame that looks out of it, in
-the first setup it is open from.
+across are one hole. A hole is written as a `curve ... Circle`: the
+circle is at its mouth, on a frame that looks out of it, in the first
+setup it is open from.
 
 ```
 # F16: a hole of dia 4, 20 deep along 0 0 -1, through
 frame Hole1Frame(origin=0 0 20, normal=0 0 1, u=1 0 0)
 curve Hole1 Circle(frame=Hole1Frame, centre=50 20, dia=4)
+surface Hole1Walls Extrude(loop=Hole1, low=-20, high=0, side=inside)
 ```
 
 The comment gives its diameter, how far it runs from the highest point of
 its wall to the lowest, the direction it goes in along, and `through` when
 it is open from both ends or `blind` when it is not.
+
+Its walls are written, named for it, when the hole lies along one of the
+part's axes and goes through, or ends in a cone on its axis: the point a
+drill leaves. They run from the mouth down to where the hole's full
+diameter ends. A hole that ends in a point states it, the angle between
+the cone's sides, and its comment does too:
+
+```
+# F6 F20: a hole of dia 3, 6 deep along 0 0 -1, blind, to a point of 118 degrees
+surface Hole1Walls Extrude(loop=Hole1, low=-6, high=0, side=inside, point=118)
+```
+
+A hole that goes through, with the edge of its mouth broken, states the
+break as other walls do, and its circle is then in the plane of the face
+the break runs up to. A break at its far end stays a comment. A hole
+that is neither through nor pointed has no walls written.
+
+Holes of one diameter in one setup, all through or all as deep as each
+other, are named in one more comment, in the words a run takes them
+with:
+
+```
+# Hole1 Hole2: holes of dia 4, through, the deepest 20 deep, that one `run Drill` takes with `holes=Hole1 Hole2`
+```
 
 A whole cylinder that rises from a flat floor of its own, a counterbore
 or a flat-bottomed hole, is a round pocket: a region on a circle and the
@@ -115,7 +196,8 @@ walls the circle makes.
 
 ## Chamfers and rounded edges
 
-No surface is written for a chamfer or a rounded edge. Each is a comment
+No surface is written for a chamfer or a rounded edge. One at the high
+end of walls is stated by the walls, as above. Each other is a comment
 in the setup that first sees it:
 
 ```
@@ -135,8 +217,9 @@ in the setup that first sees it:
   id where the face is no surface here.
 
 The flat face beside a chamfer or a rounded edge ends where that begins.
-So nothing says the space over the chamfer itself is gone, and a region
-drawn by hand out to the wall says it if a run must cut there.
+Where its region is not drawn out to the walls beyond, nothing says the
+space over the chamfer itself is gone, and a region drawn by hand out to
+the wall says it if a run must cut there.
 
 ## Frames, loops and names
 
@@ -157,8 +240,9 @@ drawn by hand out to the wall says it if a run must cut there.
   `Floor2` and so on; any other region is `Flat1`...; walls are
   `Walls1`... and holes `Hole1`... Each is counted in the order it is
   written. A surface's frame and loop have its name with `Frame` and
-  `Loop` after it, and its islands its name with `Island1`, `Island2`. A
-  hole's circle has the hole's name.
+  `Loop` after it, its islands its name with `Island1`, `Island2`, and
+  the loop walls stand in their name with `Within`. A hole's circle has
+  the hole's name, and its walls that name with `Walls`.
 
 ## Not said yet
 
@@ -167,10 +251,10 @@ drawn by hand out to the wall says it if a run must cut there.
 | `the face is not flat (sphere)` | A face that is not a plane and is no wall, hole, chamfer or rounded edge, with the kind it is. |
 | `an edge of its boundary is neither a line nor an arc of a circle (ellipse)` | A flat face with another curve in its boundary. |
 | `the part stands over it` | A flat face under the part's own material, as a pocket's wall is under the wall opposite. The space over a region there would take some of the part. |
-| `the part stands inside these walls, where the tool would be` | The walls of a pocket with something standing in it up to their top. |
-| `the part stands outside these walls between their ends, where the tool would be` | The walls of a boss that has more of the part beside it all the way up. |
+| `the part stands inside these walls, where the tool would be` | Walls with something inside them up to their top that is no loop they can leave out. |
+| `the part stands outside these walls between their ends, where the tool would be` | The walls of a boss that has more of the part beside it all the way up, and no one loop round it that the space inside is empty up to: one of two bosses in a pocket. |
 | `the part stands inside these walls, where the tool would be, but for 5 to 8 above their low end; that much of them is said` | Walls that are written over part of their height. The same line is written for `outside`. |
 | `the part stands over both ends of these walls` | Walls that no setup along their direction sees from an end: a groove in the part's side. |
-| `these walls go round no loop` | Faces a setup reaches as walls that are in no closed loop of walls: a pocket's sides where a rounded edge lies between them and its floor, or a part's sides that a chamfer cuts across. |
+| `these walls go round no loop` | Faces a setup reaches as walls that are in no closed loop of walls, at a flat face or beyond the broken edges of one. |
 | `no setup proposed here reaches it` | A flat face that looks along one of the part's axes, with nothing over it, that no setup faces. |
 | `its boundary encloses no area` | A flat face whose corners lie in a line. |
