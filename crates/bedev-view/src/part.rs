@@ -1,15 +1,14 @@
 //! A project as the 3D view shows it: the stock before any run and after
 //! each, with the path that cut it, seen from an eye the mouse turns.
 
-use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use bedev_math::{P3, V3};
 use bedev_path::{Motion, Path};
-use bedev_project::{Planned, Project, Setup};
+use bedev_project::{Line, Planned, Project, Setup};
 use bedev_stock::Stock;
 use iced::widget::shader::{self, Action};
-use iced::{mouse, Event, Point, Rectangle};
+use iced::{keyboard, mouse, Event, Point, Rectangle, Size};
 
 use crate::drawing::{self, Drawing, Item};
 use crate::ladder::Ladder;
@@ -20,7 +19,8 @@ use crate::play::{Played, Playhead};
 use crate::program::{NoProgram, Program};
 use crate::revolved::{self, Of};
 use crate::scene::{Blocks, Drawn, Eye, Matrix, Shape, Shapes};
-use crate::viewport::{multiply, translation, turn, Frame};
+use crate::viewport::Frame;
+use crate::views::{self, Aim, Hover, Layers};
 
 /// What a shape of a stage is, which says the colour it is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +158,9 @@ pub struct Part {
     /// The project's frames, curves and surfaces, as the 3D view draws
     /// them.
     pub drawing: Drawing,
+    /// For each statement of the outline, its tool/surface normal in the
+    /// part's frame, when it has one. Used to look square onto it.
+    pub normals: Vec<Option<[f32; 3]>>,
     /// A ball that holds the stock and the paths: its centre and its
     /// radius.
     pub centre: [f32; 3],
@@ -180,6 +183,39 @@ pub struct Part {
 
 fn at(p: P3) -> [f32; 3] {
     [p.x as f32, p.y as f32, p.z as f32]
+}
+
+fn dir(v: V3) -> [f32; 3] {
+    [v.x as f32, v.y as f32, v.z as f32]
+}
+
+/// For each statement of `project`, the tool/surface normal in the part's
+/// frame that `normal` view aligns to, when the statement has one.
+fn normals(project: &Project) -> Vec<Option<[f32; 3]>> {
+    let frame_normal = |frame: usize| project.frames.get(frame).map(|f| dir(f.normal));
+    let curve_normal = |curve: usize| frame_normal(project.curves.get(curve)?.frame);
+    let surface_normal = |surface: usize| curve_normal(project.surfaces.get(surface)?.curve);
+    project
+        .statements
+        .iter()
+        .map(|placed| match placed.line {
+            Line::Frame => frame_normal(placed.index),
+            Line::Curve => curve_normal(placed.index),
+            Line::Surface => surface_normal(placed.index),
+            Line::Setup => project
+                .setups
+                .get(placed.index)
+                .map(|s| dir(s.turned.map_or(V3::Z, |t| t.on_part(V3::Z)))),
+            Line::Run => {
+                let run = project.runs.get(placed.index)?;
+                run.cut
+                    .surface()
+                    .and_then(surface_normal)
+                    .or_else(|| run.cut.holes().first().copied().and_then(curve_normal))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The stock's surface as a shape.
@@ -421,6 +457,7 @@ impl Part {
             outline: outline::entries(project, &stages),
             stages,
             drawing,
+            normals: normals(project),
             centre,
             reach,
             bare: false,
@@ -438,6 +475,7 @@ impl Part {
             stages: self.stages.clone(),
             outline: self.outline.clone(),
             drawing: self.drawing.clone(),
+            normals: self.normals.clone(),
             centre: self.centre,
             reach: self.reach,
             hold: self.hold,
@@ -466,6 +504,7 @@ impl Part {
                 stages: Vec::new(),
                 outline: Vec::new(),
                 drawing: Drawing::default(),
+                normals: normals(project),
                 centre: [0.0; 3],
                 reach: 1.0,
                 hold: 1.0,
@@ -490,12 +529,6 @@ impl Part {
     }
 }
 
-/// Radians from the top of the picture to the bottom.
-const FOV: f32 = 0.7;
-
-/// Radians the eye goes round for each pixel the mouse is dragged.
-const DRAG: f32 = 0.008;
-
 /// How many pixels the cursor may move with the button down and still have
 /// pressed where it began. Farther, and it is dragging the eye.
 const STILL: f32 = 4.0;
@@ -503,107 +536,112 @@ const STILL: f32 = 4.0;
 /// How far from the place it marks each end of a marker is, in pixels.
 const MARKER: f32 = 11.0;
 
-/// Where the eye is, about the part.
+/// Pointer drag, hover and synced camera state kept by the 3D shader widget.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
-    /// Radians round the frame's Z axis, from looking along +Y.
-    around: f32,
-    /// Radians above the frame's XY plane.
-    above: f32,
-    /// How far back the eye stands, as a share of the distance from which
-    /// the whole part is in view.
-    back: f32,
+    /// Current camera pose (kept in sync with `Showing::aim` via `epoch`).
+    pub aim: Aim,
+    /// Which external update of `aim` we last adopted.
+    epoch: u64,
     /// Where the cursor was when it last dragged the eye, or when the
     /// button went down.
     held: Option<Point>,
-    /// Where the button went down, until the cursor drags the eye.
+    /// Where a left-button press went down, until the cursor drags the eye.
     pressed: Option<Point>,
+    /// True when the active drag pans instead of orbiting.
+    panning: bool,
+    /// Latest keyboard modifiers seen by the view.
+    modifiers: keyboard::Modifiers,
+    /// Last hover state reported to the window.
+    hover: Option<Hover>,
 }
 
 impl Default for Camera {
     fn default() -> Self {
         Self {
-            around: -0.6,
-            above: 0.6,
-            back: 1.0,
+            aim: Aim::default(),
+            epoch: 0,
             held: None,
             pressed: None,
+            panning: false,
+            modifiers: keyboard::Modifiers::empty(),
+            hover: None,
         }
     }
 }
 
 impl Camera {
-    /// The eye looking at the middle of a ball of radius `reach` with the
-    /// frame's Z axis up the picture, which is `wide` times as wide as it is
-    /// high. Everything within `hold` of the ball's middle is between the
-    /// nearest and the farthest the eye draws, when the eye is outside it.
-    /// The frame is the machine's, and `held` turns the part to it.
+    #[cfg(test)]
     fn eye(&self, centre: [f32; 3], reach: f32, hold: f32, wide: f32, held: Matrix) -> Eye {
-        // From this far the ball just fits between the top of the picture
-        // and the bottom, or between its sides when they are nearer.
-        let half = (FOV / 2.0).min(((FOV / 2.0).tan() * wide).atan());
-        let whole = reach / half.sin();
-        let away = whole * self.back;
-        let hold = hold.max(reach);
-        let seen = [
-            translation([0.0, 0.0, -away]),
-            turn([1.0, 0.0, 0.0], self.above - FRAC_PI_2),
-            turn([0.0, 0.0, 1.0], -self.around),
-            held,
-            translation(centre.map(|c| -c)),
-        ]
-        .into_iter()
-        .reduce(multiply)
-        .unwrap_or(PLACED);
-        Eye {
-            seen,
-            fov: FOV,
-            near: (away - hold).max(away / 50.0),
-            far: away + hold,
+        self.aim.eye(centre, reach, hold, wide, held)
+    }
+
+    fn sync(&mut self, aim: Aim, epoch: u64) {
+        if self.epoch != epoch {
+            self.aim = aim;
+            self.epoch = epoch;
         }
     }
 
-    fn drag(&mut self, from: Point, to: Point) {
-        self.around -= (to.x - from.x) * DRAG;
-        self.above = (self.above + (to.y - from.y) * DRAG).clamp(-FRAC_PI_2, FRAC_PI_2);
+    fn drag(&mut self, from: Point, to: Point, size: Size) {
+        let (dx, dy) = (to.x - from.x, to.y - from.y);
+        if self.panning {
+            self.aim.pan_by(dx, dy, size);
+        } else {
+            self.aim.orbit(dx, dy);
+        }
     }
 
-    /// The button went down with the cursor here, or outside the view.
+    /// Left button went down with the cursor here (orbit / pick).
     fn press(&mut self, at: Option<Point>) {
         self.held = at;
         self.pressed = at;
+        self.panning = false;
     }
 
-    /// The cursor moved to here. With the button down it drags the eye
-    /// once it is more than [`STILL`] from where the button went down.
-    /// True when it is dragging the eye.
-    fn moved(&mut self, to: Point) -> bool {
+    /// Pan drag started (middle, right, or Shift+left button).
+    fn start_pan(&mut self, at: Option<Point>) {
+        self.held = at;
+        self.pressed = None;
+        self.panning = at.is_some();
+    }
+
+    /// The cursor moved to here. With a button down it orbits or pans once
+    /// it is more than [`STILL`] from a left-button press. True when the
+    /// eye moved or entered a drag.
+    fn moved(&mut self, to: Point, size: Size) -> bool {
         let Some(from) = self.held else {
             return false;
         };
         if self.pressed.is_some_and(|at| at.distance(to) <= STILL) {
             return false;
         }
-        // The eye is dragged from where the cursor left the press, so it
-        // does not jump.
+        // An orbit drag starts from where the cursor left the press, so it
+        // does not jump. A pan drag starts immediately.
         if self.pressed.take().is_none() {
-            self.drag(from, to);
+            self.drag(from, to, size);
         }
         self.held = Some(to);
         true
     }
 
-    /// The button came up. Where it went down, if the cursor has not
+    /// Left button came up. Where it went down, if the cursor has not
     /// dragged the eye since: that is a press.
     fn release(&mut self) -> Option<Point> {
         self.held = None;
+        self.panning = false;
         self.pressed.take()
     }
 
-    /// Brings the eye nearer for `notches` of the wheel away from the user,
-    /// and takes it back for notches toward them.
-    fn wheel(&mut self, notches: f32) {
-        self.back = (self.back * 0.9_f32.powf(notches)).clamp(0.05, 4.0);
+    fn stop_pan(&mut self) {
+        self.held = None;
+        self.pressed = None;
+        self.panning = false;
+    }
+
+    /// True while actively dragging (orbiting or panning).
+    fn dragging(&self) -> bool {
+        self.held.is_some() && self.pressed.is_none()
     }
 }
 
@@ -621,17 +659,30 @@ pub struct Showing<'a, Message> {
     pub ladder: Option<&'a Ladder>,
     /// Which statement of the part's outline is chosen, if one is.
     pub chosen: Option<usize>,
-    /// True when the part's drawing is shown with the stock.
-    pub drawing: bool,
+    /// Camera pose owned by the window, and its update counter.
+    pub aim: Aim,
+    pub aim_epoch: u64,
+    /// Which layers of the 3D scene are shown.
+    pub layers: Layers,
     /// The place that is marked, if one is.
     pub marked: Option<P3>,
     pub palette: Palette,
     /// What a press on something of the drawing says: the statement of the
     /// outline it chooses.
     pub choose: fn(usize) -> Message,
+    /// Camera movement and hover updates reported back to the window.
+    pub view: fn(views::Act) -> Message,
 }
 
 impl<Message> Showing<'_, Message> {
+    fn active_aim(&self, camera: &Camera) -> Aim {
+        if camera.epoch == self.aim_epoch {
+            camera.aim
+        } else {
+            self.aim
+        }
+    }
+
     fn eye(&self, camera: &Camera, bounds: Rectangle) -> Eye {
         // A view with no height shows nothing, whatever the eye.
         let wide = if bounds.height > 0.0 && bounds.width > 0.0 {
@@ -644,13 +695,14 @@ impl<Message> Showing<'_, Message> {
             .stages
             .get(self.stage)
             .map_or(PLACED, |stage| stage.held);
-        camera.eye(part.centre, part.reach, part.hold, wide, held)
+        self.active_aim(camera)
+            .eye(part.centre, part.reach, part.hold, wide, held)
     }
 
     /// Which item of the drawing stands at a point of the window, the view
     /// standing in `bounds`.
     fn at(&self, camera: &Camera, bounds: Rectangle, point: Point) -> Option<usize> {
-        if !self.drawing {
+        if !self.layers.drawing {
             return None;
         }
         self.part.drawing.pick(
@@ -664,7 +716,7 @@ impl<Message> Showing<'_, Message> {
     /// Which item of the drawing the cursor is on, when it is not dragging
     /// the eye.
     fn hovered(&self, camera: &Camera, bounds: Rectangle, cursor: mouse::Cursor) -> Option<usize> {
-        if camera.held.is_some() && camera.pressed.is_none() {
+        if camera.dragging() {
             return None;
         }
         self.at(camera, bounds, cursor.position_over(bounds)?)
@@ -701,6 +753,9 @@ impl<Message> Showing<'_, Message> {
         for (shape, paint) in &stage.drawn {
             let (shape, paint) = (*shape, *paint);
             let moves = match paint {
+                Paint::Cuts if !self.layers.path => continue,
+                Paint::Repositions if !self.layers.path => continue,
+                Paint::Stock if !self.layers.stock => continue,
                 Paint::Cuts => done.cuts,
                 Paint::Repositions => done.repositions,
                 Paint::Stock if head.ended() => {
@@ -744,18 +799,20 @@ impl<Message> Showing<'_, Message> {
         }
         // The move the tool is in the middle of is done as far as the
         // tool, and to come from there.
-        if let (Some(([from, to], cuts)), Some(pose)) = (done.moving, head.of.pose(head.at)) {
-            let paint = if cuts {
-                Paint::Cuts
-            } else {
-                Paint::Repositions
-            };
-            let part = |from, to| Drawn {
-                placed: revolved::between(at(from), at(to)),
-                ..self.one(self.part.segment, paint)
-            };
-            drawn.push(part(from, pose.tip));
-            drawn.push(faint(part(pose.tip, to)));
+        if self.layers.path {
+            if let (Some(([from, to], cuts)), Some(pose)) = (done.moving, head.of.pose(head.at)) {
+                let paint = if cuts {
+                    Paint::Cuts
+                } else {
+                    Paint::Repositions
+                };
+                let part = |from, to| Drawn {
+                    placed: revolved::between(at(from), at(to)),
+                    ..self.one(self.part.segment, paint)
+                };
+                drawn.push(part(from, pose.tip));
+                drawn.push(faint(part(pose.tip, to)));
+            }
         }
         blocks
     }
@@ -868,35 +925,98 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
-        let Event::Mouse(event) = event else {
-            return None;
-        };
+        camera.sync(self.aim, self.aim_epoch);
         match event {
-            mouse::Event::ButtonPressed(mouse::Button::Left) => {
-                camera.press(cursor.position_over(bounds));
-                camera.held.map(|_| Action::capture())
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                camera.modifiers = *modifiers;
+                None
             }
-            mouse::Event::ButtonReleased(mouse::Button::Left) => {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let over = cursor.position_over(bounds)?;
+                if camera.modifiers.shift() {
+                    camera.start_pan(Some(over));
+                    if camera.hover.take().is_some() {
+                        return Some(
+                            Action::publish((self.view)(views::Act::Hover(None))).and_capture(),
+                        );
+                    }
+                } else {
+                    camera.press(Some(over));
+                }
+                Some(Action::capture())
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Middle | mouse::Button::Right,
+            )) => {
+                let over = cursor.position_over(bounds)?;
+                camera.start_pan(Some(over));
+                if camera.hover.take().is_some() {
+                    Some(Action::publish((self.view)(views::Act::Hover(None))).and_capture())
+                } else {
+                    Some(Action::capture())
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if camera.panning {
+                    camera.stop_pan();
+                    return None;
+                }
                 // A press on nothing leaves what is chosen as it is.
                 let pressed = camera.release()?;
                 let item = self.at(camera, bounds, pressed)?;
                 let statement = self.part.drawing.items.get(item)?.statement;
                 Some(Action::publish((self.choose)(statement)))
             }
-            mouse::Event::CursorMoved { position } => {
-                camera.held?;
-                Some(if camera.moved(*position) {
-                    Action::request_redraw().and_capture()
-                } else {
-                    Action::capture()
-                })
+            Event::Mouse(mouse::Event::ButtonReleased(
+                mouse::Button::Middle | mouse::Button::Right,
+            )) => {
+                if camera.panning {
+                    camera.stop_pan();
+                }
+                None
             }
-            mouse::Event::WheelScrolled { delta } if cursor.is_over(bounds) => {
-                camera.wheel(match delta {
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if camera.held.is_some() {
+                    return Some(if camera.moved(*position, bounds.size()) {
+                        camera.hover = None;
+                        Action::publish((self.view)(views::Act::Moved(camera.aim))).and_capture()
+                    } else {
+                        Action::capture()
+                    });
+                }
+                let next = cursor.position_over(bounds).and_then(|pos| {
+                    let item = self.at(camera, bounds, pos)?;
+                    Some(Hover {
+                        item,
+                        at: Point::new(pos.x - bounds.x, pos.y - bounds.y),
+                        size: bounds.size(),
+                    })
+                });
+                let changed = match (camera.hover, next) {
+                    (None, None) => false,
+                    (Some(a), Some(b)) => a.item != b.item || a.at.distance(b.at) >= 2.0,
+                    _ => true,
+                };
+                if changed {
+                    camera.hover = next;
+                    Some(Action::publish((self.view)(views::Act::Hover(next))))
+                } else {
+                    None
+                }
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                if camera.hover.take().is_some() {
+                    Some(Action::publish((self.view)(views::Act::Hover(None))))
+                } else {
+                    None
+                }
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                camera.aim.wheel(match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,
                     mouse::ScrollDelta::Pixels { y, .. } => *y / 40.0,
                 });
-                Some(Action::request_redraw().and_capture())
+                Some(Action::publish((self.view)(views::Act::Moved(camera.aim))).and_capture())
             }
             _ => None,
         }
@@ -910,15 +1030,21 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
             match self.head.filter(|head| stage.plays(head)) {
                 Some(head) => {
                     blocks = self.played(stage, head, &mut drawn);
-                    tool = self.tool(stage, head);
+                    if self.layers.tool {
+                        tool = self.tool(stage, head);
+                    }
                 }
                 None => {
-                    let whole = stage.drawn.iter();
+                    let whole = stage.drawn.iter().filter(|(_, paint)| match paint {
+                        Paint::Stock => self.layers.stock,
+                        Paint::Cuts | Paint::Repositions => self.layers.path,
+                        _ => true,
+                    });
                     drawn.extend(whole.map(|(shape, paint)| self.one(*shape, *paint)));
                 }
             }
         }
-        if self.drawing {
+        if self.layers.drawing {
             drawn.extend(self.drawn(self.hovered(camera, bounds, cursor)));
         }
         // The tool is seen through, so it is drawn over everything else.
@@ -939,7 +1065,7 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if camera.held.is_some() && camera.pressed.is_none() {
+        if camera.dragging() {
             mouse::Interaction::Grabbing
         } else if self.hovered(camera, bounds, cursor).is_some() {
             mouse::Interaction::Pointer
@@ -952,6 +1078,8 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::FOV;
+    use std::f32::consts::FRAC_PI_2;
 
     fn apply(m: Matrix, p: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|row| (0..3).map(|k| m[k][row] * p[k]).sum::<f32>() + m[3][row])
@@ -963,11 +1091,13 @@ mod tests {
             for above in [-FRAC_PI_2, -0.3, 0.6, FRAC_PI_2] {
                 for back in [0.3, 1.0, 2.5] {
                     cameras.push(Camera {
-                        around,
-                        above,
-                        back,
-                        held: None,
-                        pressed: None,
+                        aim: Aim {
+                            around,
+                            above,
+                            back,
+                            pan: [0.0; 3],
+                        },
+                        ..Camera::default()
                     });
                 }
             }
@@ -988,7 +1118,7 @@ mod tests {
     #[test]
     fn everything_in_reach_is_between_near_and_far_when_the_whole_part_is_in_view() {
         let (centre, reach) = ([30.0, -20.0, 7.0], 50.0);
-        for camera in cameras().into_iter().filter(|c| c.back >= 1.0) {
+        for camera in cameras().into_iter().filter(|c| c.aim.back >= 1.0) {
             // The drawing may reach farther than the stock the picture is
             // fitted to, and is still between the two.
             for hold in [reach, reach * 1.2] {
@@ -1041,7 +1171,10 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
             }
             // From overhead the eye looks straight down it.
             let camera = Camera {
-                above: FRAC_PI_2,
+                aim: Aim {
+                    above: FRAC_PI_2,
+                    ..Aim::default()
+                },
                 ..Camera::default()
             };
             let centre = [3.0, 4.0, 5.0];
@@ -1067,53 +1200,70 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
 
     #[test]
     fn dragging_down_lifts_the_eye_and_stops_overhead() {
+        let size = Size::new(800.0, 600.0);
         let mut camera = Camera::default();
-        camera.drag(Point::new(0.0, 0.0), Point::new(0.0, 10.0));
-        assert!(camera.above > Camera::default().above);
-        camera.drag(Point::new(0.0, 0.0), Point::new(0.0, 5000.0));
-        assert_eq!(camera.above, FRAC_PI_2);
+        camera.drag(Point::new(0.0, 0.0), Point::new(0.0, 10.0), size);
+        assert!(camera.aim.above > Camera::default().aim.above);
+        camera.drag(Point::new(0.0, 0.0), Point::new(0.0, 5000.0), size);
+        assert_eq!(camera.aim.above, FRAC_PI_2);
     }
 
     #[test]
     fn a_press_is_the_button_down_and_up_with_the_cursor_all_but_still() {
+        let size = Size::new(800.0, 600.0);
         let down = Point::new(100.0, 80.0);
         let mut camera = Camera::default();
         camera.press(Some(down));
         // The cursor trembles within reach of where it went down, and the
         // eye stays where it is.
-        assert!(!camera.moved(Point::new(100.0 + STILL, 80.0)));
-        assert!(!camera.moved(Point::new(100.0, 80.0 - STILL)));
-        assert_eq!(camera.around, Camera::default().around);
-        assert_eq!(camera.above, Camera::default().above);
+        assert!(!camera.moved(Point::new(100.0 + STILL, 80.0), size));
+        assert!(!camera.moved(Point::new(100.0, 80.0 - STILL), size));
+        assert_eq!(camera.aim.around, Camera::default().aim.around);
+        assert_eq!(camera.aim.above, Camera::default().aim.above);
         assert_eq!(camera.release(), Some(down));
         // The button is up: nothing is pressed twice, and the cursor moves
         // nothing.
         assert_eq!(camera.release(), None);
-        assert!(!camera.moved(Point::new(300.0, 300.0)));
+        assert!(!camera.moved(Point::new(300.0, 300.0), size));
         assert_eq!(camera, Camera::default());
     }
 
     #[test]
     fn a_drag_turns_the_eye_and_is_not_a_press() {
+        let size = Size::new(800.0, 600.0);
         let mut camera = Camera::default();
         camera.press(Some(Point::new(100.0, 80.0)));
         // Leaving the press does not move the eye: it is dragged from there.
-        assert!(camera.moved(Point::new(100.0 + STILL + 1.0, 80.0)));
-        assert_eq!(camera.around, Camera::default().around);
-        assert!(camera.moved(Point::new(150.0, 80.0)));
-        assert!(camera.around < Camera::default().around);
+        assert!(camera.moved(Point::new(100.0 + STILL + 1.0, 80.0), size));
+        assert_eq!(camera.aim.around, Camera::default().aim.around);
+        assert!(camera.moved(Point::new(150.0, 80.0), size));
+        assert!(camera.aim.around < Camera::default().aim.around);
         // Coming back to where the button went down does not make it a
         // press again.
-        assert!(camera.moved(Point::new(100.0, 80.0)));
+        assert!(camera.moved(Point::new(100.0, 80.0), size));
         assert_eq!(camera.release(), None);
 
         // A button that went down outside the view neither presses nor
         // drags.
         let mut outside = Camera::default();
         outside.press(None);
-        assert!(!outside.moved(Point::new(150.0, 80.0)));
+        assert!(!outside.moved(Point::new(150.0, 80.0), size));
         assert_eq!(outside.release(), None);
         assert_eq!(outside, Camera::default());
+    }
+
+    #[test]
+    fn a_pan_drag_moves_the_pivot_without_turning_the_eye() {
+        let size = Size::new(800.0, 600.0);
+        let mut camera = Camera::default();
+        let before = camera.aim;
+        camera.start_pan(Some(Point::new(100.0, 100.0)));
+        assert!(camera.moved(Point::new(140.0, 120.0), size));
+        assert_eq!(camera.aim.around, before.around);
+        assert_eq!(camera.aim.above, before.above);
+        assert_ne!(camera.aim.pan, before.pan);
+        camera.stop_pan();
+        assert!(!camera.dragging());
     }
 
     const TEXT: &str = "units mm

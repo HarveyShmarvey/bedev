@@ -96,12 +96,12 @@ to one side: it may depend on any core crate and nothing depends on it.
   which clouds, and the colours the user gave of their own, and the look
   pane changes each. None of it is the project's.
 - **What is looked at is remembered.** `remembered.rs` writes the look,
-  how the panes of a window on a project are arranged, and the projects
-  last opened, to a small text,
-  `bedev/window.txt` among the user's settings or the file `BEDEV_WINDOW`
-  names, off the thread that draws, whenever one of them changes. A window
-  opens as that text says. A text that does not read is taken to say
-  nothing, and is left as it is until something changes.
+  which 3D layers are shown, any saved camera views, how the panes of a
+  window on a project are arranged, and the projects last opened, to a
+  small text, `bedev/window.txt` among the user's settings or the file
+  `BEDEV_WINDOW` names, off the thread that draws, whenever one of them
+  changes. A window opens as that text says. A text that does not read is
+  taken to say nothing, and is left as it is until something changes.
 - **One statement is chosen.** `Window` holds which statement of the
   project is chosen, and every pane shows that one: the outline its row,
   the properties what it says, the text its lines, and for a run the
@@ -239,6 +239,17 @@ to one side: it may depend on any core crate and nothing depends on it.
   wider than the rest. `part.rs` makes a project's shapes from what
   `bedev-project` planned. A large part's shapes are handed over a piece to
   a frame, and the picture before stays until they all are.
+- **The 3D view's eye, views and layers.** `views.rs` holds where the eye
+  looks (`Aim`: orbit, zoom, and pan in the stage's held frame), the
+  independent layer toggles (`stock`, `path`, `tool`, `drawing`), and any
+  named custom views. Left-drag turns the eye, right-drag, middle-drag or
+  Shift+left-drag pans it, and the wheel brings it nearer. `views` in the
+  3D view's top bar opens an overlay with named views (`iso`, `top`,
+  `bottom`, `front`, `back`, `left`, `right`), `normal` (looking straight
+  down the chosen statement's or playhead's tool axis), layer switches,
+  and saved custom views. Hovering a drawing item shows a tooltip naming
+  it, and the transport bar shows the playhead's live tip coordinates and
+  tool axis.
 - **The part is seen as it is held.** A stage with a run is drawn as the
   run's setup holds the part, the machine's Z up, so choosing a run of
   another setup turns it.

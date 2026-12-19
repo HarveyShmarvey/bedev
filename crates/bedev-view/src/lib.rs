@@ -27,6 +27,7 @@ mod scene;
 mod solid;
 mod theme;
 mod viewport;
+mod views;
 mod watch;
 mod write;
 
@@ -119,8 +120,20 @@ struct Window {
     /// True when a pane has come to stand where another was, and what is
     /// in sight has yet to be scrolled to where it was.
     replaced: bool,
-    /// True when the 3D view shows the part's drawing with the stock.
-    drawing: bool,
+    /// Where the 3D eye looks from, and how many times the window has set it
+    /// directly (presets, normal, saved views).
+    aim: views::Aim,
+    aim_epoch: u64,
+    /// Which layers of the 3D view are shown.
+    layers: views::Layers,
+    /// Custom camera views named and saved by the user.
+    saved_views: Vec<views::Saved>,
+    /// True when the Views & Layers overlay is open over the 3D view.
+    views_open: bool,
+    /// Name being typed for a custom view to save.
+    view_draft: String,
+    /// Drawing item currently under the cursor in the 3D view.
+    hovered: Option<views::Hover>,
     /// Where each pane stands, and the tabs of each.
     panes: pane_grid::State<Tabs>,
     /// How the panes of a window on a project were last arranged, while
@@ -203,8 +216,8 @@ enum Message {
     Line(usize),
     /// Choose the run that wrote this line of the program, from one.
     ProgramLine(usize),
-    /// Show the part's drawing in the 3D view, or hide it.
-    Drawing(bool),
+    /// Camera movement, named/saved views, layer toggles and 3D hover.
+    View(views::Act),
     /// Bring this tab of a pane to the front.
     Tab(pane_grid::Pane, usize),
     /// Split the tab in front of a pane out into a pane of its own.
@@ -312,7 +325,13 @@ impl Window {
             unrevealed: Kind::LIT.to_vec(),
             places: lines::Places::default(),
             replaced: false,
-            drawing: remembered.drawing,
+            aim: views::Aim::default(),
+            aim_epoch: 0,
+            layers: remembered.layers,
+            saved_views: remembered.saved_views,
+            views_open: false,
+            view_draft: String::new(),
+            hovered: None,
             panes: arrangement.state(),
             arranged: remembered.arrangement.filter(|_| !project),
             show,
@@ -433,6 +452,7 @@ impl Window {
         self.filing = None;
         self.importing = None;
         self.unopened = None;
+        self.hovered = None;
         self.unsaid = unsaid.to_vec();
         remembered::note(&mut self.recent, path);
         self.changed = true;
@@ -583,13 +603,62 @@ impl Window {
     fn remembered(&self) -> Remembered {
         Remembered {
             look: self.look.clone(),
-            drawing: self.drawing,
+            layers: self.layers,
+            saved_views: self.saved_views.clone(),
             arrangement: match &self.show {
                 Show::Part(_) => Arrangement::of(&self.panes),
                 Show::Solids(_) => self.arranged.clone(),
             },
             recent: self.recent.clone(),
         }
+    }
+
+    /// Sets the 3D camera directly (preset, normal, or saved view) and bumps
+    /// the epoch so the shader widget adopts it on the next frame.
+    fn set_aim(&mut self, aim: views::Aim) {
+        self.aim = aim;
+        self.aim_epoch = self.aim_epoch.wrapping_add(1);
+        self.hovered = None;
+    }
+
+    /// The tool/surface normal for the chosen statement (or the active
+    /// playhead), transformed into the currently shown stage's held frame.
+    fn normal_direction(&self) -> Option<[f32; 3]> {
+        let part = self.part()?;
+        let stage = part.stages.get(self.stage);
+        let part_dir = self
+            .chosen_drawn()
+            .and_then(|chosen| {
+                let entry = part.outline.get(chosen)?;
+                if entry.stage == Some(self.stage) {
+                    if let Some(pose) = self.head.as_ref().and_then(|h| h.of.pose(h.at)) {
+                        return Some([pose.axis.x as f32, pose.axis.y as f32, pose.axis.z as f32]);
+                    }
+                }
+                part.normals.get(chosen).copied().flatten()
+            })
+            .or_else(|| {
+                self.head
+                    .as_ref()
+                    .and_then(|h| h.of.pose(h.at))
+                    .map(|p| [p.axis.x as f32, p.axis.y as f32, p.axis.z as f32])
+            })?;
+        let held = stage.map_or(part::PLACED, |s| s.held);
+        Some(std::array::from_fn(|row| {
+            (0..3).map(|k| held[k][row] * part_dir[k]).sum()
+        }))
+    }
+
+    /// What the hover tooltip says for a hovered drawing item.
+    fn hover_label(&self, hover: views::Hover) -> Option<String> {
+        let part = self.part()?;
+        let item = part.drawing.items.get(hover.item)?;
+        let entry = part.outline.get(item.statement)?;
+        let kind = outline::word(entry.placed.line);
+        Some(match entry.label.as_deref().filter(|s| !s.is_empty()) {
+            Some(label) => format!("{kind} {label}"),
+            None => kind.to_string(),
+        })
     }
 
     /// The text that remembers the window, when what it remembers has
@@ -814,10 +883,55 @@ impl Window {
                     self.choose(statement);
                 }
             }
-            Message::Drawing(shown) => {
-                self.drawing = shown;
-                self.changed = true;
-            }
+            Message::View(act) => match act {
+                views::Act::Panel(open) => {
+                    self.views_open = open;
+                    if open {
+                        self.hovered = None;
+                    }
+                }
+                views::Act::Preset(preset) => self.set_aim(preset.aim()),
+                views::Act::Normal => {
+                    if let Some(aim) = self.normal_direction().and_then(views::Aim::along) {
+                        self.set_aim(aim);
+                    }
+                }
+                views::Act::Moved(aim) => {
+                    self.aim = aim;
+                    self.hovered = None;
+                }
+                views::Act::Layer(layer) => {
+                    self.layers.toggle(layer);
+                    if layer == views::Layer::Drawing && !self.layers.drawing {
+                        self.hovered = None;
+                    }
+                    self.changed = true;
+                }
+                views::Act::Typed(typed) => self.view_draft = typed,
+                views::Act::Save => {
+                    if self.saved_views.len() < views::MAX_SAVED {
+                        let name = views::clean_name(&self.view_draft, &self.saved_views);
+                        self.saved_views.push(views::Saved {
+                            name,
+                            aim: self.aim,
+                        });
+                        self.view_draft.clear();
+                        self.changed = true;
+                    }
+                }
+                views::Act::Apply(index) => {
+                    if let Some(saved) = self.saved_views.get(index) {
+                        self.set_aim(saved.aim);
+                    }
+                }
+                views::Act::Remove(index) => {
+                    if index < self.saved_views.len() {
+                        self.saved_views.remove(index);
+                        self.changed = true;
+                    }
+                }
+                views::Act::Hover(hover) => self.hovered = hover,
+            },
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
                 match target {
                     // A pane put down on the middle of another is merged
@@ -861,6 +975,7 @@ impl Window {
                 self.faulty = None;
                 self.planning = None;
                 self.wrote = None;
+                self.hovered = None;
                 if matches!(self.show, Show::Part(_)) {
                     let was_bare = self.part().is_some_and(|part| part.bare);
                     self.stage = self.stage.min(part.stages.len().saturating_sub(1));
@@ -1300,16 +1415,39 @@ impl Window {
                     head: self.head.as_ref(),
                     ladder: self.ladder(),
                     chosen: self.chosen_drawn(),
-                    drawing: self.drawing,
+                    aim: self.aim,
+                    aim_epoch: self.aim_epoch,
+                    layers: self.layers,
                     marked: self.marked,
                     palette: self.palette,
                     choose: Message::Pick,
+                    view: Message::View,
                 })
                 .width(Fill)
                 .height(Fill);
+                let tip = self.hovered.and_then(|hover| {
+                    let label = self.hover_label(hover)?;
+                    Some(views::tooltip(label, hover, self.palette))
+                });
+                let card = self.views_open.then(|| {
+                    views::overlay(
+                        self.layers,
+                        &self.saved_views,
+                        &self.view_draft,
+                        self.normal_direction().is_some(),
+                        self.palette,
+                    )
+                });
+                let mut scene = stack![view];
+                if let Some(tip) = tip {
+                    scene = scene.push(tip);
+                }
+                if let Some(card) = card {
+                    scene = scene.push(card);
+                }
                 // The view is the first of the two whether there is a
                 // transport or not, so the eye stays where it is.
-                column![view].push(self.transport()).into()
+                column![scene].push(self.transport()).into()
             }
         }
     }
@@ -1368,10 +1506,15 @@ impl Window {
         .spacing(3);
 
         // The step the tool is at or has last passed, counted from one,
-        // and the time gone of the run's whole time.
+        // the time gone of the run's whole time, and the live tool pose.
         let steps = head.of.path.steps.len();
+        let pose = head
+            .of
+            .pose(head.at)
+            .map(|pose| format!("    {}", play::pose_readout(pose)))
+            .unwrap_or_default();
         let said = format!(
-            "step {} of {}    {} of {}",
+            "step {} of {}    {} of {}{pose}",
             report::step(head.at.floor() as usize).min(steps),
             steps,
             play::clock(head.of.seconds(head.at)),
@@ -1387,6 +1530,7 @@ impl Window {
         let quiet = |said: String| {
             text(said)
                 .size(STATUS)
+                .font(Font::MONOSPACE)
                 .color(palette.quiet)
                 .wrapping(Wrapping::None)
         };
@@ -1464,7 +1608,7 @@ impl Window {
                         .wrapping(Wrapping::None),
                 );
             }
-            let shown = self.drawing;
+            let shown = self.layers.drawing;
             let word = row![
                 dot(palette.accent, shown, palette),
                 text("drawing").size(STATUS).wrapping(Wrapping::None)
@@ -1473,9 +1617,16 @@ impl Window {
             .align_y(Center);
             controls = controls.push(
                 button(word)
-                    .on_press(Message::Drawing(!shown))
+                    .on_press(Message::View(views::Act::Layer(views::Layer::Drawing)))
                     .padding([2, 8])
                     .style(move |_, status| palette.switch(shown, status)),
+            );
+            let open = self.views_open;
+            controls = controls.push(
+                button(text("views").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::View(views::Act::Panel(!open)))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.switch(open, status)),
             );
         }
         if let (Kind::Program, Some(program)) = (tabs.shown(), self.part().map(|p| &p.program)) {
@@ -1785,6 +1936,7 @@ mod tests {
                 })
                 .collect(),
             drawing: drawing::Drawing::default(),
+            normals: vec![None; outline.len()],
             outline,
             centre: [0.0; 3],
             reach: 1.0,
@@ -1853,12 +2005,52 @@ mod tests {
     #[test]
     fn the_drawing_is_shown_until_it_is_hidden_and_hiding_it_chooses_nothing() {
         let mut window = opened(Show::Part(fake_part("a.part", 2)));
-        assert!(window.drawing);
-        window.update(Message::Drawing(false));
-        assert!(!window.drawing);
+        assert!(window.layers.drawing);
+        window.update(Message::View(views::Act::Layer(views::Layer::Drawing)));
+        assert!(!window.layers.drawing);
         assert_eq!((window.stage, window.chosen), (2, Some(3)));
-        window.update(Message::Drawing(true));
-        assert!(window.drawing);
+        window.update(Message::View(views::Act::Layer(views::Layer::Drawing)));
+        assert!(window.layers.drawing);
+    }
+
+    #[test]
+    fn views_presets_normal_layers_and_saved_views_update_the_window() {
+        let mut part = unshared(fake_part("a.part", 1));
+        part.normals[2] = Some([0.0, -0.5, 0.8660254]);
+        let mut window = opened(Show::Part(Arc::new(part)));
+
+        // Presets move the eye and bump the epoch.
+        let epoch0 = window.aim_epoch;
+        window.update(Message::View(views::Act::Preset(views::Preset::Top)));
+        assert_eq!(window.aim, views::Preset::Top.aim());
+        assert_ne!(window.aim_epoch, epoch0);
+
+        // Normal aligns down the chosen statement's normal.
+        window.update(Message::View(views::Act::Normal));
+        let expected = views::Aim::along([0.0, -0.5, 0.8660254]).unwrap();
+        assert_eq!(window.aim, expected);
+
+        // Saving, modifying, re-applying, and removing a custom view.
+        window.update(Message::View(views::Act::Typed("Bevel".to_string())));
+        window.update(Message::View(views::Act::Save));
+        assert_eq!(window.saved_views.len(), 1);
+        assert_eq!(window.saved_views[0].name, "Bevel");
+        assert!(window.view_draft.is_empty());
+
+        window.update(Message::View(views::Act::Preset(views::Preset::Front)));
+        assert_eq!(window.aim, views::Preset::Front.aim());
+        window.update(Message::View(views::Act::Apply(0)));
+        assert_eq!(window.aim, expected);
+
+        window.update(Message::View(views::Act::Remove(0)));
+        assert!(window.saved_views.is_empty());
+
+        // Independent layer toggles mark remembered state dirty.
+        let _ = window.take_remembered();
+        window.update(Message::View(views::Act::Layer(views::Layer::Stock)));
+        assert!(!window.layers.stock);
+        assert!(window.layers.path && window.layers.tool && window.layers.drawing);
+        assert!(window.take_remembered().is_some());
     }
 
     #[test]
@@ -2194,7 +2386,9 @@ mod tests {
             palette::Role::Fault,
             "#00ff00".to_string(),
         )));
-        first.update(Message::Drawing(false));
+        first.update(Message::View(views::Act::Layer(views::Layer::Drawing)));
+        first.update(Message::View(views::Act::Typed("Top close".to_string())));
+        first.update(Message::View(views::Act::Save));
         let written = first.take_remembered().expect("the window has changed");
         assert_eq!(first.take_remembered(), None);
         // A colour typed again as it stands changes nothing.
@@ -2210,7 +2404,9 @@ mod tests {
         assert_eq!(again.look, first.look);
         assert_eq!(again.palette, first.palette);
         assert_eq!(again.palette.fault, iced::Color::from_rgb8(0, 255, 0));
-        assert!(!again.drawing);
+        assert!(!again.layers.drawing);
+        assert_eq!(again.saved_views.len(), 1);
+        assert_eq!(again.saved_views[0].name, "Top close");
         assert_eq!(again.remembered(), remembered);
 
         // A window on no project looks as remembered, opens its panes as

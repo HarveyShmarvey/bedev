@@ -468,6 +468,9 @@ impl Window {
         if matches!(key, Key::Named(Named::Escape)) && self.importing.is_some() {
             return Some(Message::Import(import::Act::Abandon));
         }
+        if matches!(key, Key::Named(Named::Escape)) && self.views_open {
+            return Some(Message::View(crate::views::Act::Panel(false)));
+        }
         if captured || self.part().is_none() {
             return None;
         }

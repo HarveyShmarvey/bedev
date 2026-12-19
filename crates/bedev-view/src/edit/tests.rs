@@ -74,6 +74,7 @@ fn part_of(text: &str) -> Arc<Part> {
         marker: 0,
         bare: false,
         drawing: crate::drawing::Drawing::default(),
+        normals: vec![None; project.statements.len()],
     })
 }
 

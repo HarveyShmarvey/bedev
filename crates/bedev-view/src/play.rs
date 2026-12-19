@@ -286,6 +286,51 @@ pub fn clock(seconds: f64) -> String {
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
+/// Snaps near-zero values so `-0.00` is never shown.
+fn clean(v: f64) -> f64 {
+    if v.abs() < 5e-4 {
+        0.0
+    } else {
+        v
+    }
+}
+
+/// Formats a tool axis cleanly: a cardinal label (`+Z`, `-X`, ...) when
+/// aligned within `1e-4`, otherwise its unit vector.
+pub fn axis_label(axis: bedev_math::V3) -> String {
+    let cardinals = [
+        (bedev_math::V3::Z, "+Z"),
+        (-bedev_math::V3::Z, "-Z"),
+        (bedev_math::V3::X, "+X"),
+        (-bedev_math::V3::X, "-X"),
+        (bedev_math::V3::Y, "+Y"),
+        (-bedev_math::V3::Y, "-Y"),
+    ];
+    for (dir, label) in cardinals {
+        if (axis - dir).length() < 1e-4 {
+            return label.to_string();
+        }
+    }
+    format!(
+        "({:.2}, {:.2}, {:.2})",
+        clean(axis.x),
+        clean(axis.y),
+        clean(axis.z)
+    )
+}
+
+/// Formats a tool pose for the transport bar: tip coordinates and tool axis,
+/// in the part's frame.
+pub fn pose_readout(pose: Pose) -> String {
+    format!(
+        "tip ({:.2}, {:.2}, {:.2})    axis {}",
+        clean(pose.tip.x),
+        clean(pose.tip.y),
+        clean(pose.tip.z),
+        axis_label(pose.axis),
+    )
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -547,5 +592,22 @@ pub(crate) mod tests {
         assert_eq!(clock(9.96), "0:09.9");
         assert_eq!(clock(75.25), "1:15.2");
         assert_eq!(clock(3600.0), "60:00.0");
+    }
+
+    #[test]
+    fn pose_readout_shows_tip_and_cardinal_or_tilted_axis() {
+        let upright = Pose {
+            tip: P3::new(12.5, -0.0001, -5.0),
+            axis: V3::Z,
+        };
+        assert_eq!(pose_readout(upright), "tip (12.50, 0.00, -5.00)    axis +Z");
+        let tilted = Pose {
+            tip: P3::new(0.0, 3.0, -1.732),
+            axis: V3::new(0.0, -0.5, 0.8660254),
+        };
+        assert_eq!(
+            pose_readout(tilted),
+            "tip (0.00, 3.00, -1.73)    axis (0.00, -0.50, 0.87)"
+        );
     }
 }

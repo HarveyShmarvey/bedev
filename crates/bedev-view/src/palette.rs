@@ -524,6 +524,27 @@ impl Palette {
         }
     }
 
+    /// A floating tooltip over the 3D view.
+    pub fn tooltip(&self) -> container::Style {
+        container::Style {
+            background: Some(
+                Color {
+                    a: 0.94,
+                    ..self.pane
+                }
+                .into(),
+            ),
+            text_color: Some(self.text),
+            border: iced::border::rounded(SMALL)
+                .color(Color {
+                    a: 0.55,
+                    ..self.accent
+                })
+                .width(1),
+            ..container::Style::default()
+        }
+    }
+
     /// A value while it is typed over. `wrong` is true when what is typed
     /// cannot stand.
     pub fn input(&self, wrong: bool, status: text_input::Status) -> text_input::Style {
