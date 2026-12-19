@@ -112,6 +112,10 @@ struct Window {
     stage: usize,
     /// Which statement of the part's outline is chosen, if one is.
     chosen: Option<usize>,
+    /// Which sections of the grouped outline are collapsed.
+    collapsed: outline::Collapsed,
+    /// Active surface retarget mode for a run, if one is in progress.
+    retarget: Option<properties::Retarget>,
     /// The kinds of pane the chosen statement has yet to be brought into
     /// sight in. One that is behind another waits until it is in front.
     unrevealed: Vec<Kind>,
@@ -218,6 +222,10 @@ enum Message {
     Glass(Glass),
     /// Choose this statement of the outline.
     Choose(usize),
+    /// Toggle a collapsible section in the outline.
+    ToggleGroup(outline::Group),
+    /// Begin or cancel retargeting a run to another surface.
+    Retarget(Option<properties::Retarget>),
     /// Choose the statement standing on this line of the text, from one.
     Line(usize),
     /// Choose the run that wrote this line of the program, from one.
@@ -328,6 +336,8 @@ impl Window {
             unsaid: Vec::new(),
             stage,
             chosen,
+            collapsed: outline::Collapsed::default(),
+            retarget: None,
             unrevealed: Kind::LIT.to_vec(),
             places: lines::Places::default(),
             replaced: false,
@@ -441,6 +451,8 @@ impl Window {
             self.pressed = None;
         }
         (self.stage, self.chosen) = Self::last_of(&part);
+        self.collapsed = outline::Collapsed::default();
+        self.retarget = None;
         self.head = Self::head_of(&part, self.stage);
         self.show = Show::Part(part);
         self.ladders.clear();
@@ -758,11 +770,31 @@ impl Window {
     }
 
     /// Chooses a statement of the outline, and shows its stage if it has
-    /// one. A statement the outline does not hold changes nothing.
+    /// one. While a run retarget is active, choosing a compatible surface
+    /// writes that surface onto the run instead of changing selection.
     fn choose(&mut self, statement: usize) {
+        if let Some(retarget) = self.retarget.take() {
+            if let Some(name) = self
+                .entries()
+                .get(statement)
+                .filter(|e| retarget.accepts(e))
+                .and_then(|e| e.placed.name.clone())
+            {
+                self.ask(
+                    self.held().map(str::to_string),
+                    edit::Change::Set {
+                        statement: retarget.run,
+                        spot: edit::Spot::Field(retarget.field.to_string()),
+                        value: name,
+                    },
+                );
+                return;
+            }
+        }
         let Some(entry) = self.entries().get(statement) else {
             return;
         };
+        let line = entry.placed.line;
         // Another run is looked at from its end, as it was left. One that
         // is not planned is looked at as it was before, if it was.
         let was = || {
@@ -776,6 +808,7 @@ impl Window {
             self.stage = stage;
             self.rewind();
         }
+        self.collapsed.expand(outline::Group::of(line));
         self.edits.chose();
         self.chosen = Some(statement);
         self.unrevealed = Kind::LIT.to_vec();
@@ -832,10 +865,11 @@ impl Window {
         for kind in now {
             let lit = match kind {
                 Kind::Outline => {
-                    if let Some(chosen) = self.chosen {
-                        let count = self.entries().len();
+                    if let Some((top, bottom)) = self.chosen.and_then(|chosen| {
+                        outline::strip_grouped(self.entries(), self.collapsed, chosen, 1.0)
+                    }) {
                         operations.push(Box::new(lines::reveal(scrolled(kind), move |high| {
-                            Some(outline::strip(chosen, count, high))
+                            Some((top * high, bottom * high))
                         })));
                     }
                     continue;
@@ -866,6 +900,13 @@ impl Window {
     fn update(&mut self, message: Message) {
         match message {
             Message::Choose(statement) => self.choose(statement),
+            Message::ToggleGroup(group) => self.collapsed.toggle(group),
+            Message::Retarget(retarget) => {
+                self.retarget = retarget;
+                if retarget.is_some() {
+                    self.collapsed.expand(outline::Group::Surfaces);
+                }
+            }
             Message::Line(line) => {
                 // The lines of a text that does not read are no statement's.
                 let listed = self.faulty.is_none();
@@ -1020,6 +1061,7 @@ impl Window {
                 self.planning = None;
                 self.wrote = None;
                 self.hovered = None;
+                self.retarget = None;
                 if matches!(self.show, Show::Part(_)) {
                     let was_bare = self.part().is_some_and(|part| part.bare);
                     self.stage = self.stage.min(part.stages.len().saturating_sub(1));
@@ -1200,7 +1242,7 @@ impl Window {
     }
 
     /// The outline pane: the project's statements, then any fault in the
-    /// file and why the last change was refused.
+    /// file, why the last change was refused, or a quiet notice.
     fn outline(&self) -> Element<'_, Message> {
         let mut lines = column![].spacing(8);
         lines = match &self.show {
@@ -1209,6 +1251,8 @@ impl Window {
                 self.entries(),
                 self.reports(),
                 self.chosen,
+                self.collapsed,
+                self.retarget.as_ref().map(|r| r.kinds),
                 self.palette,
             )),
             Show::Solids(_) => lines.push(no_project(self.palette)),
@@ -1218,6 +1262,20 @@ impl Window {
         }
         if let Some(said) = &self.edits.said {
             lines = lines.push(self.said(said.clone()));
+        }
+        if let Some(notice) = &self.edits.notice {
+            let palette = self.palette;
+            lines = lines.push(
+                container(
+                    text(notice)
+                        .size(STATUS)
+                        .color(palette.quiet)
+                        .wrapping(Wrapping::WordOrGlyph),
+                )
+                .padding([4, 10])
+                .width(Fill)
+                .style(move |_| palette.status()),
+            );
         }
         lines.push(self.adding()).push(self.left()).into()
     }
@@ -1378,14 +1436,18 @@ impl Window {
             return adding::view(adding, self.entries(), self.chosen, self.palette);
         }
         match self.part() {
-            Some(_) => properties::view(
-                self.chosen.zip(self.entry()),
-                self.edits.editing.as_ref(),
-                self.edits.kept.as_ref(),
-                self.said_of(),
-                self.marked,
-                self.palette,
-            ),
+            Some(part) => properties::view(properties::Context {
+                entries: self.entries(),
+                chosen: self.chosen.zip(self.entry()),
+                machine: part.machine.as_deref(),
+                machine_err: part.program.as_ref().err(),
+                retarget: self.retarget,
+                editing: self.edits.editing.as_ref(),
+                refused: self.edits.kept.as_ref(),
+                checked: self.said_of(),
+                marked: self.marked,
+                palette: self.palette,
+            }),
             None => no_project(self.palette),
         }
     }
@@ -1486,7 +1548,36 @@ impl Window {
                         self.palette,
                     )
                 });
+                let banner = self.retarget.map(|retarget| {
+                    let palette = self.palette;
+                    let kinds = retarget.kinds.join(" / ");
+                    let bar = row![
+                        text(format!(
+                            "click a {kinds} surface to retarget `{}`",
+                            retarget.field
+                        ))
+                        .size(STATUS)
+                        .wrapping(Wrapping::None),
+                        button(text("cancel").size(STATUS).wrapping(Wrapping::None))
+                            .on_press(Message::Retarget(None))
+                            .padding([1, 7])
+                            .style(move |_, status| palette.small(true, status)),
+                    ]
+                    .spacing(8)
+                    .align_y(Center);
+                    container(
+                        container(bar)
+                            .padding([5, 10])
+                            .style(move |_| palette.card()),
+                    )
+                    .padding(10)
+                    .width(Fill)
+                    .align_x(Center)
+                });
                 let mut scene = stack![view];
+                if let Some(banner) = banner {
+                    scene = scene.push(banner);
+                }
                 if let Some(tip) = tip {
                     scene = scene.push(tip);
                 }
@@ -1976,6 +2067,7 @@ mod tests {
             name: name.to_string(),
             text: Numbered::default(),
             program: Err(NoProgram::Machine),
+            machine: None,
             shapes: Arc::new(Shapes(Vec::new())),
             stages: (0..=runs)
                 .map(|i| Stage {
@@ -3049,5 +3141,146 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         for entry in outline::unplanned(&project) {
             assert_eq!((entry.stage, entry.run()), (None, None));
         }
+    }
+
+    #[test]
+    fn choosing_geometry_auto_expands_the_collapsed_section() {
+        let project = bedev_project::Project::read(TEXT).unwrap();
+        let outline = outline::unplanned(&project);
+        let curve = outline
+            .iter()
+            .position(|e| e.placed.line == Line::Curve)
+            .unwrap();
+        let part = Arc::new(Part {
+            text: Numbered::of(TEXT.to_string()),
+            normals: vec![None; outline.len()],
+            outline,
+            ..unshared(fake_part("a.part", 2))
+        });
+        let mut window = opened(Show::Part(part));
+        assert!(window.collapsed.is(outline::Group::Geometry));
+
+        // Toggling a group collapses/expands it directly.
+        window.update(Message::ToggleGroup(outline::Group::Surfaces));
+        assert!(window.collapsed.is(outline::Group::Surfaces));
+        window.update(Message::ToggleGroup(outline::Group::Surfaces));
+        assert!(!window.collapsed.is(outline::Group::Surfaces));
+
+        // Picking or choosing a curve auto-expands Geometry.
+        window.update(Message::Pick(curve));
+        assert!(!window.collapsed.is(outline::Group::Geometry));
+        assert_eq!(window.chosen, Some(curve));
+    }
+
+    #[test]
+    fn retargeting_a_run_rewrites_its_target_field_and_escape_cancels() {
+        let project = bedev_project::Project::read(TEXT).unwrap();
+        let outline = outline::unplanned(&project);
+        let face = outline
+            .iter()
+            .position(|e| e.placed.kind.as_ref().is_some_and(|k| k.text == "Face"))
+            .unwrap();
+        let pit = outline
+            .iter()
+            .position(|e| e.placed.name.as_deref() == Some("Pit"))
+            .unwrap();
+        let tool = outline
+            .iter()
+            .position(|e| e.placed.line == Line::Tool)
+            .unwrap();
+        let part = Arc::new(Part {
+            text: Numbered::of(TEXT.to_string()),
+            normals: vec![None; outline.len()],
+            outline,
+            ..unshared(fake_part("a.part", 2))
+        });
+        let mut window = opened(Show::Part(part));
+        window.update(Message::Choose(face));
+
+        let retarget = properties::Retarget {
+            run: face,
+            field: "on",
+            kinds: &["Region"],
+        };
+        // Starting retarget auto-expands Surfaces and Escape cancels it.
+        window.update(Message::ToggleGroup(outline::Group::Surfaces));
+        window.update(Message::Retarget(Some(retarget)));
+        assert!(!window.collapsed.is(outline::Group::Surfaces));
+        let esc = window.key(
+            &iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+            iced::keyboard::Modifiers::empty(),
+            false,
+        );
+        assert!(matches!(esc, Some(Message::Retarget(None))));
+        window.update(Message::Retarget(None));
+        assert!(window.retarget.is_none());
+
+        // Clicking a compatible surface emits Change::Set on the run and keeps the run chosen.
+        window.update(Message::Retarget(Some(retarget)));
+        window.update(Message::Pick(pit));
+        assert!(window.retarget.is_none());
+        assert_eq!(window.chosen, Some(face));
+        let job = window.take_job().expect("retarget asked for a Set edit");
+        assert_eq!(
+            job.change,
+            edit::Change::Set {
+                statement: face,
+                spot: edit::Spot::Field("on".to_string()),
+                value: "Pit".to_string(),
+            }
+        );
+
+        // Clicking an incompatible statement cancels retarget and selects that statement.
+        window.update(Message::Retarget(Some(retarget)));
+        window.update(Message::Choose(tool));
+        assert!(window.retarget.is_none());
+        assert_eq!(window.chosen, Some(tool));
+        assert!(window.take_job().is_none());
+    }
+
+    #[test]
+    fn add_run_for_surface_or_circle_seeds_target_field() {
+        let project = bedev_project::Project::read(TEXT).unwrap();
+        let outline = outline::unplanned(&project);
+        let part = Arc::new(Part {
+            text: Numbered::of(TEXT.to_string()),
+            normals: vec![None; outline.len()],
+            outline,
+            ..unshared(fake_part("a.part", 2))
+        });
+        let mut window = opened(Show::Part(part));
+
+        // Region opens a narrowed chooser (Face / Pocket) and seeds `on`/`floor` when picked.
+        window.update(Message::Add(adding::Act::RunFor {
+            target: "Deck".to_string(),
+            line: Line::Surface,
+            kind: "Region".to_string(),
+        }));
+        assert!(window.adding.is_some());
+        window.update(Message::Add(adding::Act::Abandon));
+        assert!(window.adding.is_none());
+
+        // Circle jumps straight into Drill filling with `holes` pre-filled.
+        window.update(Message::Add(adding::Act::RunFor {
+            target: "H1".to_string(),
+            line: Line::Curve,
+            kind: "Circle".to_string(),
+        }));
+        assert!(window.adding.is_some());
+
+        // Picking an optional field chip keeps Spot::NewField open and fills `name=`.
+        window.update(Message::Add(adding::Act::Abandon));
+        let tool = window
+            .entries()
+            .iter()
+            .position(|e| e.placed.line == Line::Tool)
+            .unwrap();
+        window.update(Message::Choose(tool));
+        window.update(Message::Edit(edit::Act::Open(edit::Spot::NewField)));
+        window.update(Message::Edit(edit::Act::PickField("flute_len")));
+        assert_eq!(
+            window.edits.editing.as_ref().map(|e| e.typed.as_str()),
+            Some("flute_len=")
+        );
     }
 }

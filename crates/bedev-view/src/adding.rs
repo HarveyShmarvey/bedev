@@ -119,6 +119,9 @@ enum Stage {
 #[derive(Debug, Clone)]
 pub struct Adding {
     stage: Stage,
+    /// Target surface or circle pre-chosen from properties (`+ add run`),
+    /// filled into the matching field once a run kind is picked.
+    seed: Option<(Line, String, String)>,
     /// What last had the keyboard, for which what there is is offered.
     at: Part,
     /// What must be filled in and is not, once that has been asked.
@@ -137,6 +140,12 @@ pub struct Adding {
 pub enum Act {
     /// Begin one.
     Open,
+    /// Begin a run targeting a specific surface or circle.
+    RunFor {
+        target: String,
+        line: Line,
+        kind: String,
+    },
     /// It is of this kind.
     Kind(&'static Takes),
     /// What is typed here is now this.
@@ -514,6 +523,22 @@ fn said(refused: &Refused) -> String {
     said.strip_prefix(&line).unwrap_or(&said).to_string()
 }
 
+/// Runs that take a statement of `(line, kind)` as one of their required fields,
+/// paired with the name of that target field.
+fn runs_for(line: Line, kind: &str) -> Vec<(&'static Takes, &'static str)> {
+    bedev_project::TAKES
+        .iter()
+        .filter(|takes| takes.line == Line::Run)
+        .filter_map(|takes| {
+            let field = takes.needs.iter().copied().find(|field| {
+                kinds::names(takes, field)
+                    .is_some_and(|n| n.line == line && n.kinds.contains(&kind))
+            })?;
+            Some((takes, field))
+        })
+        .collect()
+}
+
 impl Adding {
     /// A statement nothing is said of yet, for a project with these.
     fn begin(entries: &[Entry]) -> Self {
@@ -524,11 +549,62 @@ impl Adding {
                 at: None,
                 typed: String::new(),
             },
+            seed: None,
             at: Part::Whole,
             lacking: Vec::new(),
             refused: None,
             give: Some((Part::Whole, false)),
             has: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Begins adding a run that cuts `target` (a surface or circle of
+    /// `(line, kind)`). Jumps straight to the form when only one run kind
+    /// fits, or narrows the kind picker to the compatible run kinds.
+    fn begin_run_for(target: String, line: Line, kind: String, entries: &[Entry]) -> Option<Self> {
+        let matching = runs_for(line, &kind);
+        match matching.as_slice() {
+            [] => None,
+            [(takes, field)] => {
+                let mut adding = Self {
+                    stage: Stage::Choosing {
+                        kinds: vec![*takes],
+                        at: None,
+                        typed: String::new(),
+                    },
+                    seed: Some((line, kind, target)),
+                    at: Part::Whole,
+                    lacking: Vec::new(),
+                    refused: None,
+                    give: None,
+                    has: Arc::new(Mutex::new(None)),
+                };
+                adding.fill(takes, entries);
+                // Ensure the matched target field holds the pre-chosen target.
+                if let Stage::Filling(form) = &mut adding.stage {
+                    let _ = field;
+                    let first_empty = form
+                        .parts()
+                        .into_iter()
+                        .find(|p| form.typed(*p).is_some_and(|s| s.trim().is_empty()))
+                        .unwrap_or(Part::More);
+                    adding.give(first_empty, true);
+                }
+                Some(adding)
+            }
+            several => Some(Self {
+                stage: Stage::Choosing {
+                    kinds: several.iter().map(|(takes, _)| *takes).collect(),
+                    at: Some(0),
+                    typed: String::new(),
+                },
+                seed: Some((line, kind, target)),
+                at: Part::Whole,
+                lacking: Vec::new(),
+                refused: None,
+                give: Some((Part::Whole, false)),
+                has: Arc::new(Mutex::new(None)),
+            }),
         }
     }
 
@@ -626,7 +702,7 @@ impl Adding {
 
     /// Begins to fill in a statement of this kind.
     fn fill(&mut self, takes: &'static Takes, entries: &[Entry]) {
-        let form = Form::of(takes, entries);
+        let mut form = Form::of(takes, entries);
         self.refused = None;
         // A kind that is written neither with a bracket nor in quotes is
         // typed whole, from how it is begun.
@@ -635,7 +711,23 @@ impl Adding {
             self.give(Part::Whole, false);
             return;
         }
-        let first = form.parts().first().copied();
+        if let Some((line, kind, target)) = &self.seed {
+            if let Some(field) = form.fields.iter_mut().find(|f| {
+                f.names
+                    .as_ref()
+                    .is_some_and(|n| n.line == *line && n.kinds.contains(&kind.as_str()))
+            }) {
+                field.typed = target.clone();
+            }
+        }
+        let first = if self.seed.is_some() {
+            form.parts()
+                .into_iter()
+                .find(|p| form.typed(*p).is_some_and(|s| s.trim().is_empty()))
+                .or_else(|| form.parts().first().copied())
+        } else {
+            form.parts().first().copied()
+        };
         self.stage = Stage::Filling(Box::new(form));
         self.give(first.unwrap_or(Part::More), true);
     }
@@ -815,8 +907,20 @@ impl Window {
         if matches!(act, Act::Open) {
             if self.part().is_some() && self.adding.is_none() {
                 self.edits.editing = None;
+                self.retarget = None;
                 self.adding = Some(Adding::begin(self.entries()));
                 self.update(Message::Front(Kind::Properties));
+            }
+            return;
+        }
+        if let Act::RunFor { target, line, kind } = act {
+            if self.part().is_some() && self.adding.is_none() {
+                if let Some(adding) = Adding::begin_run_for(target, line, kind, self.entries()) {
+                    self.edits.editing = None;
+                    self.retarget = None;
+                    self.adding = Some(adding);
+                    self.update(Message::Front(Kind::Properties));
+                }
             }
             return;
         }
@@ -824,7 +928,7 @@ impl Window {
             return;
         };
         match act {
-            Act::Open => {}
+            Act::Open | Act::RunFor { .. } => {}
             Act::Abandon => return,
             Act::Kind(takes) => adding.fill(takes, self.entries()),
             Act::Typed(part, typed) => adding.typed(part, typed),

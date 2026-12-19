@@ -106,7 +106,23 @@ to one side: it may depend on any core crate and nothing depends on it.
   project is chosen, and every pane shows that one: the outline its row,
   the properties what it says, the text its lines, and for a run the
   program the lines it wrote and the 3D view its stage. Choosing in any
-  pane chooses in all.
+  pane chooses in all. The outline groups statements into collapsible
+  sections (`Machine & Stock`, `Tools`, `Setups`, `Surfaces`, `Runs`, and
+  `Geometry`, which starts collapsed and expands when a frame or curve is
+  chosen).
+- **Properties bridge surfaces, runs and machines.** On a run, the
+  properties show its target surface(s) or hole(s) with `inspect` jumps
+  and, for single-surface runs, a `retarget` mode that writes the next
+  compatible surface picked in the 3D view or outline straight into the
+  run's target field. On a surface or `Circle` curve, the properties list
+  every run that targets it with `edit ->` jumps and `+ add run`, which
+  opens the add-statement form narrowed to compatible run kinds with only
+  the target field filled in. Under `+` to add an optional field, the
+  fields the statement may still take appear as clickable chips. On the
+  `machine` statement, the properties show the parsed machine's spindle
+  direction, work offsets, and kinematic chain with joint limits and
+  rotary pivot, and the 3D view draws any rotary axis as a dashed line in
+  the part's frame.
 - **A change is written to the file.** A value of the chosen statement is
   typed over in the properties. A field or a row is put into it there,
   typed as it is written in the text, and taken out by the mark that

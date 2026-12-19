@@ -244,6 +244,7 @@ version = "0.1.0"
 dependencies = [
  "bedev-geom",
  "bedev-import",
+ "bedev-machine",
  "bedev-math",
  "bedev-path",
  "bedev-project",

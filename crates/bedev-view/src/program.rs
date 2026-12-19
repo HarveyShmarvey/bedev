@@ -4,6 +4,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use bedev_machine::Machine;
 use bedev_project::{Lines, Planned, ProgramError, Project, ProjectError};
 
 use crate::lines::Numbered;
@@ -45,17 +46,23 @@ impl fmt::Display for NoProgram {
 
 impl std::error::Error for NoProgram {}
 
+/// Reads the machine's file that `project` names beside `file`.
+pub fn load_machine(file: &Path, project: &Project) -> Result<Machine, NoProgram> {
+    let name = project.machine.as_ref().ok_or(NoProgram::Machine)?;
+    let beside = file.with_file_name(name);
+    let text = std::fs::read_to_string(&beside).map_err(|e| NoProgram::File(beside.clone(), e))?;
+    bedev_project::machine(&text).map_err(|e| NoProgram::Reads(beside, e))
+}
+
 impl Program {
-    /// The program of a project whose file is `file` and whose runs are
-    /// planned. The machine's file is looked for beside the project's.
-    pub fn of(file: &Path, project: &Project, planned: &[Planned]) -> Result<Program, NoProgram> {
-        let name = project.machine.as_ref().ok_or(NoProgram::Machine)?;
-        let beside = file.with_file_name(name);
-        let text =
-            std::fs::read_to_string(&beside).map_err(|e| NoProgram::File(beside.clone(), e))?;
-        let machine = bedev_project::machine(&text).map_err(|e| NoProgram::Reads(beside, e))?;
+    /// Writes a project's program for an already-loaded `machine`.
+    pub fn emit(
+        machine: &Machine,
+        project: &Project,
+        planned: &[Planned],
+    ) -> Result<Program, NoProgram> {
         let (text, runs) = project
-            .program_lines(&machine, planned)
+            .program_lines(machine, planned)
             .map_err(NoProgram::Written)?;
         Ok(Program {
             text: Numbered::of(text),
