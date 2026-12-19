@@ -9,6 +9,7 @@ mod host;
 mod ladder;
 mod lines;
 mod look;
+mod measure;
 mod outline;
 mod palette;
 mod panes;
@@ -26,8 +27,9 @@ mod viewport;
 mod watch;
 mod write;
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bedev_project::{Line, PlanError, ProjectError};
@@ -106,9 +108,14 @@ struct Window {
     stage: usize,
     /// Which statement of the part's outline is chosen, if one is.
     chosen: Option<usize>,
-    /// True when the chosen statement's lines have yet to be brought into
-    /// sight in the text and the program.
-    unrevealed: bool,
+    /// The kinds of pane the chosen statement has yet to be brought into
+    /// sight in. One that is behind another waits until it is in front.
+    unrevealed: Vec<Kind>,
+    /// How far what each pane shows is scrolled.
+    places: lines::Places,
+    /// True when a pane has come to stand where another was, and what is
+    /// in sight has yet to be scrolled to where it was.
+    replaced: bool,
     /// True when the 3D view shows the part's drawing with the stock.
     drawing: bool,
     /// Where each pane stands, and the tabs of each.
@@ -134,7 +141,11 @@ struct Window {
     counting: Second,
     counted: Option<Second>,
     glass: Option<Glass>,
-    /// The text the file holds, when it reads and could not be planned.
+    /// How many runs of the text the file holds are planned, and of how
+    /// many, while they are being planned.
+    planning: Option<(usize, usize)>,
+    /// The text the file holds, when it reads and is not planned: it is
+    /// being planned, or could not be.
     unplanned: Option<Arc<Unplanned>>,
     /// The text the file holds, when it does not read.
     faulty: Option<Arc<lines::Numbered>>,
@@ -168,6 +179,9 @@ struct Window {
     filing: Option<String>,
     /// Why what was last asked for of a file was not done.
     unopened: Option<Arc<file::FileError>>,
+    /// The file the program was last written to, while the program is still
+    /// the one that was written.
+    wrote: Option<PathBuf>,
     /// What the import the project came from could not say of the model.
     unsaid: Vec<String>,
 }
@@ -216,6 +230,10 @@ enum Message {
     Faster,
     /// A rung of a run's ladder was made, or could not be.
     Made(Arc<ladder::Made>),
+    /// The runs of the text the file holds are being planned.
+    Planning(watch::Planning),
+    /// The program was written to this file.
+    Wrote(PathBuf),
     /// A pane was pressed.
     Pressed(pane_grid::Pane),
     /// More of what checking says of a part is known.
@@ -226,6 +244,8 @@ enum Message {
     Front(Kind),
     /// Open a project, make one or import one.
     File(file::Want),
+    /// Write the program to a file.
+    SaveProgram,
     /// What was asked for of a file is being done, or came to nothing.
     Filing(Option<String>),
     /// A project was opened: its part, its file, and what an import
@@ -270,10 +290,13 @@ impl Window {
             want: None,
             filing: None,
             unopened: None,
+            wrote: None,
             unsaid: Vec::new(),
             stage,
             chosen,
-            unrevealed: true,
+            unrevealed: Kind::LIT.to_vec(),
+            places: lines::Places::default(),
+            replaced: false,
             drawing: remembered.drawing,
             panes: arrangement.state(),
             arranged: remembered.arrangement.filter(|_| !project),
@@ -289,6 +312,7 @@ impl Window {
             counting: Second::default(),
             counted: None,
             glass: None,
+            planning: None,
             unplanned: None,
             faulty: None,
             edits: edit::Edits::default(),
@@ -310,9 +334,20 @@ impl Window {
         }
     }
 
+    /// Counts the frames and the waits between them from `now` on.
+    fn count_from(&mut self, now: Instant) {
+        (self.last, self.began) = (now, now);
+        self.counting = Second::default();
+    }
+
     /// What a kind of pane says over what it shows while the file has a
-    /// fault, when what it shows is not what the file holds.
-    fn stale(&self, kind: Kind) -> Option<&'static str> {
+    /// fault, or its runs are being planned, when what it shows is not what
+    /// the file holds.
+    fn stale(&self, kind: Kind) -> Option<Cow<'static, str>> {
+        if let Some((done, of)) = self.planning {
+            let planned = matches!(kind, Kind::View | Kind::Program | Kind::Report);
+            return planned.then(|| format!("planning the runs: {done} of {of}").into());
+        }
         let fault = self.fault.as_deref()?;
         let part = self.part()?;
         // The statements shown are not those of the text the file holds.
@@ -327,7 +362,7 @@ impl Window {
             Kind::Program => !part.bare,
         };
         let never = part.bare && !unread;
-        said.then_some(if never { UNPLANNED } else { STALE })
+        said.then_some(if never { UNPLANNED } else { STALE }.into())
     }
 
     /// The statement chosen, as the part shown lists it: while the text
@@ -370,10 +405,14 @@ impl Window {
         self.checked = None;
         self.marked = None;
         self.fault = None;
+        self.planning = None;
+        self.wrote = None;
         self.unplanned = None;
         self.faulty = None;
         self.edits = edit::Edits::default();
-        self.unrevealed = true;
+        self.unrevealed = Kind::LIT.to_vec();
+        self.places = lines::Places::default();
+        self.replaced = true;
         self.filing = None;
         self.unopened = None;
         self.unsaid = unsaid.to_vec();
@@ -609,15 +648,22 @@ impl Window {
         let Some(entry) = self.entries().get(statement) else {
             return;
         };
-        // Another run is looked at from its end, as it was left.
-        let stage = entry.stage.filter(|stage| *stage != self.stage);
+        // Another run is looked at from its end, as it was left. One that
+        // is not planned is looked at as it was before, if it was.
+        let was = || {
+            let drawn = &self.part()?.outline;
+            let was = &drawn[outline::again(self.entries(), statement, drawn)?];
+            was.stage.filter(|_| was.label == entry.label)
+        };
+        let stage = entry.stage.or_else(was);
+        let stage = stage.filter(|stage| *stage != self.stage);
         if let Some(stage) = stage {
             self.stage = stage;
             self.rewind();
         }
         self.edits.chose();
         self.chosen = Some(statement);
-        self.unrevealed = true;
+        self.unrevealed = Kind::LIT.to_vec();
     }
 
     /// The lines of the text shown that are lit: the ones the chosen
@@ -645,32 +691,55 @@ impl Window {
         (placed.line == Line::Run).then_some((lines.first, lines.last))
     }
 
-    /// What is to be done to the widgets before the next frame: once after
-    /// each change of what is chosen, it is brought into sight in the
-    /// outline, the text and the program.
+    /// What is to be done to the widgets before the next frame. A pane that
+    /// has come to stand where another was is scrolled to where it was when
+    /// it was last in sight. Then, once after each change of what is chosen,
+    /// that is brought into sight in the outline, the text and the program,
+    /// in each when it is next in front of its pane; and so is why something
+    /// was refused.
     fn operations(&mut self) -> Vec<Box<dyn Operation>> {
         let mut operations: Vec<Box<dyn Operation>> = Vec::new();
         operations.extend(self.keep_typing());
-        if !std::mem::take(&mut self.unrevealed) {
-            return operations;
+        let front: Vec<Kind> = self.panes.iter().map(|(_, tabs)| tabs.shown()).collect();
+        if std::mem::take(&mut self.replaced) {
+            for kind in &front {
+                operations.push(Box::new(self.places.back(scrolled(*kind))));
+            }
         }
-        if let Some(chosen) = self.chosen {
-            let count = self.entries().len();
-            operations.push(Box::new(lines::reveal(
-                scrolled(Kind::Outline),
-                move |high| outline::strip(chosen, count, high),
-            )));
-        }
-        let lit = [
-            (Kind::Text, self.lit_text()),
-            (Kind::Program, self.lit_program()),
-        ];
-        for (kind, lit) in lit {
+        let (now, later) = std::mem::take(&mut self.unrevealed)
+            .into_iter()
+            .partition(|kind| front.contains(kind));
+        self.unrevealed = later;
+        for kind in Vec::<Kind>::from(now) {
+            let lit = match kind {
+                Kind::Outline => {
+                    if let Some(chosen) = self.chosen {
+                        let count = self.entries().len();
+                        operations.push(Box::new(lines::reveal(scrolled(kind), move |high| {
+                            Some(outline::strip(chosen, count, high))
+                        })));
+                    }
+                    continue;
+                }
+                Kind::Text => self.lit_text(),
+                Kind::Program => self.lit_program(),
+                _ => None,
+            };
             if let Some((first, last)) = lit {
                 operations.push(Box::new(lines::reveal(scrolled(kind), move |_| {
-                    lines::strip(first, last)
+                    Some(lines::strip(first, last))
                 })));
             }
+        }
+        if std::mem::take(&mut self.edits.refused) {
+            let within = || scrolled(Kind::Properties);
+            let strip = Arc::new(Mutex::new(None));
+            let found = strip.clone();
+            let find = lines::find(within(), properties::refusal(), strip);
+            operations.push(Box::new(find));
+            operations.push(Box::new(lines::reveal(within(), move |_| {
+                found.lock().ok().and_then(|strip| *strip)
+            })));
         }
         operations
     }
@@ -711,7 +780,7 @@ impl Window {
             }
             Message::Unread(text) => {
                 self.faulty = Some(text);
-                self.unrevealed = true;
+                self.unrevealed = Kind::LIT.to_vec();
             }
             Message::ProgramLine(line) => {
                 let planned = self.part().filter(|_| self.unplanned.is_none());
@@ -736,8 +805,7 @@ impl Window {
                     }
                     _ => self.panes.drop(pane, target),
                 }
-                // A pane put down elsewhere is scrolled to its top again.
-                self.unrevealed = true;
+                self.replaced = true;
                 self.changed = true;
             }
             Message::Dragged(_) => {}
@@ -747,14 +815,13 @@ impl Window {
             }
             Message::Tab(pane, tab) => {
                 if panes::show(&mut self.panes, pane, tab) {
-                    // A pane that comes to the front is scrolled to its top.
-                    self.unrevealed = true;
+                    self.replaced = true;
                     self.changed = true;
                 }
             }
             Message::SplitOut(pane) => {
                 if panes::split_out(&mut self.panes, pane).is_some() {
-                    self.unrevealed = true;
+                    self.replaced = true;
                     self.changed = true;
                 }
             }
@@ -770,13 +837,22 @@ impl Window {
                 println!("reloaded: {}", part.name);
                 self.fault = None;
                 self.faulty = None;
+                self.planning = None;
+                self.wrote = None;
                 if matches!(self.show, Show::Part(_)) {
                     let was_bare = self.part().is_some_and(|part| part.bare);
                     self.stage = self.stage.min(part.stages.len().saturating_sub(1));
                     // What was marked was found on the part that is gone.
                     self.marked = None;
                     self.read_again(part.text.text(), &part.outline);
-                    self.unplanned = None;
+                    // A run chosen while nothing was planned is looked at
+                    // now that it is.
+                    if self.unplanned.take().is_some() {
+                        let chosen = self.chosen.and_then(|at| part.outline.get(at));
+                        if let Some(stage) = chosen.and_then(|entry| entry.stage) {
+                            self.stage = stage;
+                        }
+                    }
                     // A part with nothing planned had no stage to look at:
                     // planned, it is looked at by the run chosen, or with
                     // none chosen as a part just opened is.
@@ -809,7 +885,18 @@ impl Window {
                     // A playhead that stays where it was, on a run whose
                     // stock is no longer what it was, has no ladder yet.
                     self.want();
-                    self.unrevealed = true;
+                    self.unrevealed = Kind::LIT.to_vec();
+                }
+            }
+            Message::SaveProgram => {
+                let want = self.part().and_then(|part| {
+                    Some(file::Want::Program {
+                        project: PathBuf::from(&part.name),
+                        program: part.program.as_ref().ok()?.text.text().to_string(),
+                    })
+                });
+                if let Some(want) = want {
+                    self.update(Message::File(want));
                 }
             }
             Message::File(want) => {
@@ -822,13 +909,35 @@ impl Window {
             }
             Message::Filing(doing) => self.filing = doing,
             Message::Opened(part, path, unsaid) => self.opened(part, path, &unsaid),
+            Message::Wrote(path) => {
+                println!("wrote: {}", path.display());
+                self.filing = None;
+                self.wrote = Some(path);
+            }
+            Message::Planning(planning) => {
+                self.planning = Some((planning.done, planning.of));
+                self.fault = None;
+                self.faulty = None;
+                self.wrote = None;
+                if self.held() != Some(planning.read.text.text()) {
+                    self.unplanned(planning.read);
+                }
+            }
             Message::Unopened(why) => {
                 println!("not opened: {why}");
                 self.filing = None;
+                // A project whose file is gone is offered no longer.
+                if let file::FileError::Open(ViewError::File(path, e)) = &*why {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        self.recent.retain(|recent| recent != path);
+                        self.changed = true;
+                    }
+                }
                 self.unopened = Some(why);
             }
             Message::Fault(fault) => {
                 println!("fault: {fault}");
+                self.planning = None;
                 self.faulty = None;
                 if matches!(*fault, LoadError::Project(_)) {
                     self.unread();
@@ -856,7 +965,7 @@ impl Window {
             Message::Mark(mark) => self.mark(mark),
             Message::Front(kind) => {
                 if panes::front(&mut self.panes, kind) {
-                    self.unrevealed = true;
+                    self.replaced = true;
                     self.changed = true;
                 }
             }
@@ -1007,6 +1116,9 @@ impl Window {
         strip = strip.push(self.files());
         if let Some(doing) = self.filing.as_ref().filter(|doing| !doing.is_empty()) {
             strip = strip.push(small(doing.clone()));
+        }
+        if let Some(name) = self.wrote.as_ref().and_then(|path| path.file_name()) {
+            strip = strip.push(small(format!("wrote {}", name.to_string_lossy())));
         }
         strip = strip
             .push(space::horizontal())
@@ -1288,7 +1400,8 @@ impl Window {
     }
 
     /// What stands at the right of a pane's top: for the 3D view the stage
-    /// it shows and whether it shows the drawing, and for a pane with
+    /// it shows, with its setup when there are several, and whether it shows
+    /// the drawing; for the program what writes it to a file; and for a pane with
     /// several tabs what splits the one in front out.
     fn controls(&self, pane: pane_grid::Pane, tabs: &Tabs) -> Element<'_, Message> {
         let palette = self.palette;
@@ -1297,8 +1410,12 @@ impl Window {
             // The view says which stage it shows, since the statement
             // chosen in the outline need not be the one that set it.
             if let Some(stage) = part.stages.get(self.stage) {
+                let said = match &stage.setup {
+                    Some(setup) => format!("{setup}: {}", stage.label),
+                    None => stage.label.clone(),
+                };
                 controls = controls.push(
-                    text(stage.label.as_str())
+                    text(said)
                         .size(STATUS)
                         .color(palette.quiet)
                         .wrapping(Wrapping::None),
@@ -1316,6 +1433,18 @@ impl Window {
                     .on_press(Message::Drawing(!shown))
                     .padding([2, 8])
                     .style(move |_, status| palette.switch(shown, status)),
+            );
+        }
+        if let (Kind::Program, Some(program)) = (tabs.shown(), self.part().map(|p| &p.program)) {
+            // A program that is not the one of the text the file holds is
+            // not written.
+            let can = program.is_ok() && self.stale(Kind::Program).is_none();
+            let can = can && self.filing.is_none();
+            controls = controls.push(
+                button(text("save\u{2026}").size(STATUS).wrapping(Wrapping::None))
+                    .on_press_maybe(can.then_some(Message::SaveProgram))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.small(can, status)),
             );
         }
         if tabs.kinds.len() > 1 {
@@ -1344,20 +1473,27 @@ impl Window {
             Kind::View => self.view_3d(),
         };
         // What is not what the file holds says so: over the 3D view, and
-        // under what any other pane shows, which is scrolled to its top
-        // again if it is moved down the pane. A pane is built alike with
+        // under what any other pane shows, which would lose its place if
+        // it were moved down the pane. A pane is built alike with
         // the note and without it, so that what it shows keeps its place
         // when a fault comes and goes.
         let note = |around: [u16; 2]| -> Element<'_, Message> {
             let stale = self.stale(kind);
+            // That the runs are being planned is no fault.
+            let colour = match self.planning {
+                Some(_) => palette.quiet,
+                None => palette.fault,
+            };
+            let shown = stale.is_some();
             let said = text(stale.unwrap_or_default())
                 .size(STATUS)
-                .color(palette.fault)
+                .color(colour)
                 .wrapping(Wrapping::WordOrGlyph);
             // With nothing to say it is there and takes no room.
-            match stale {
-                Some(_) => container(said).padding(around),
-                None => container(said).height(0).clip(true),
+            if shown {
+                container(said).padding(around)
+            } else {
+                container(said).height(0).clip(true)
             }
             .into()
         };
@@ -1602,9 +1738,7 @@ mod tests {
             stages: (0..=runs)
                 .map(|i| Stage {
                     label: format!("stage {i}"),
-                    drawn: Vec::new(),
-                    played: None,
-                    tool: Vec::new(),
+                    ..Stage::default()
                 })
                 .collect(),
             drawing: drawing::Drawing::default(),
@@ -1855,7 +1989,8 @@ mod tests {
         window.update(Message::ProgramLine(3));
         assert_eq!(window.operations().len(), 3);
 
-        // A pane that is put down elsewhere has lost where it was scrolled.
+        // A pane that is put down elsewhere has lost where it was scrolled,
+        // and what is in front of each pane is scrolled back to it.
         let panes: Vec<_> = window.panes.iter().map(|(pane, _)| *pane).collect();
         window.update(Message::Dragged(pane_grid::DragEvent::Dropped {
             pane: panes[0],
@@ -1864,7 +1999,8 @@ mod tests {
                 pane_grid::Region::Edge(pane_grid::Edge::Top),
             ),
         }));
-        assert_eq!(window.operations().len(), 3);
+        assert_eq!(window.operations().len(), window.panes.len());
+        assert!(window.operations().is_empty());
 
         // The lines may stand elsewhere once the file is read again.
         window.update(Message::Reloaded(programmed("a.part", 2)));
@@ -1954,13 +2090,25 @@ mod tests {
         window.update(dropped(program, text, pane_grid::Region::Center));
         assert_eq!(window.panes.len(), 4);
         assert_eq!(window.panes.get(text).map(Tabs::shown), Some(Kind::Program));
-        assert_eq!(window.operations().len(), 3);
+        assert_eq!(window.operations().len(), 4);
 
-        // The text's tab pressed brings it to the front, and what comes
-        // to the front has the chosen lines brought into sight.
+        // The text's tab pressed brings it to the front, and each pane is
+        // scrolled to where it was.
         window.update(Message::Tab(text, 0));
         assert_eq!(window.panes.get(text).map(Tabs::shown), Some(Kind::Text));
-        assert_eq!(window.operations().len(), 3);
+        assert_eq!(window.operations().len(), 4);
+
+        // Lines chosen while the program is behind are brought into sight
+        // in it when it comes to the front.
+        window.update(Message::Choose(2));
+        assert_eq!(window.operations().len(), 2);
+        assert_eq!(window.unrevealed, [Kind::Program]);
+        window.update(Message::Tab(text, 1));
+        assert_eq!(window.operations().len(), 4 + 1);
+        assert!(window.unrevealed.is_empty());
+        window.update(Message::Tab(text, 0));
+        window.update(Message::Choose(3));
+        window.operations();
         window.update(Message::Tab(text, 0));
         assert!(window.operations().is_empty());
 
@@ -2517,9 +2665,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         let project = bedev_project::Project::read(TEXT).unwrap();
         let stage = |label: &str| Stage {
             label: label.to_string(),
-            drawn: Vec::new(),
-            played: None,
-            tool: Vec::new(),
+            ..Stage::default()
         };
         let stages = [stage("blank"), stage("Face Deck"), stage("Pocket Pit")];
         let outline = outline::entries(&project, &stages);

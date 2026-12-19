@@ -20,12 +20,15 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
 use crate::edit::{Act, Typing};
-use crate::file::{self, Dialogs};
+use crate::file::{self, Came, Dialogs};
 use crate::ladder::Maker;
 use crate::remembered::{Remembered, Saver};
 use crate::watch::{Faulted, Source, Update, Watching};
 use crate::write::Writer;
 use crate::{glass, Message, Pace, Show, Window, SIZE, WORDS};
+
+/// How many bytes of the graphics card's memory are taken at a time.
+const BLOCK: u64 = 64 << 20;
 
 /// Why this crate's event loop could not run the window.
 #[derive(Debug)]
@@ -127,7 +130,8 @@ fn stand(
     let attributes = Shown::default_attributes()
         .with_title("bedev")
         .with_inner_size(winit::dpi::LogicalSize::new(SIZE.0, SIZE.1))
-        .with_transparent(true);
+        .with_transparent(true)
+        .with_visible(false);
     #[cfg(windows)]
     let attributes = {
         use winit::platform::windows::WindowAttributesExtWindows;
@@ -150,8 +154,15 @@ fn stand(
         force_fallback_adapter: false,
     }))
     .map_err(HostError::Adapter)?;
-    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-        .map_err(HostError::Device)?;
+    // Taking a large block of memory holds up the frame that takes it, and
+    // so does taking many small ones.
+    let asked = wgpu::DeviceDescriptor {
+        memory_hints: wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: BLOCK..BLOCK,
+        },
+        ..wgpu::DeviceDescriptor::default()
+    };
+    let (device, queue) = block_on(adapter.request_device(&asked)).map_err(HostError::Device)?;
 
     let offered = surface.get_capabilities(&adapter);
     let format = offered
@@ -250,6 +261,7 @@ impl Standing {
         let viewport = self.viewport();
         let mut messages = Vec::new();
         let operations = self.window.operations();
+        let mut places = std::mem::take(&mut self.window.places);
         let mut interface = UserInterface::build(
             self.window.view(),
             viewport.logical_size(),
@@ -259,6 +271,7 @@ impl Standing {
         for mut operation in operations {
             interface.operate(&self.renderer, operation.as_mut());
         }
+        interface.operate(&self.renderer, &mut places);
         // Whether something is typed in is asked before the widgets hear
         // what happened, for a key goes to whatever had the keyboard.
         let mut typing = Typing::default();
@@ -304,6 +317,7 @@ impl Standing {
             self.cursor,
         );
         self.cache = interface.into_cache();
+        self.window.places = places;
         for message in messages {
             self.window.update(message);
         }
@@ -343,7 +357,8 @@ fn file_work(
             let _ = said.send_event(Update::Filing(Some(doing)));
         };
         let update = match file::carry_out(want, &mut dialogs, &sidecar, &mut doing) {
-            Ok(Some(opened)) => Update::Opened(Box::new(opened)),
+            Ok(Some(Came::Opened(opened))) => Update::Opened(Box::new(opened)),
+            Ok(Some(Came::Wrote(path))) => Update::Wrote(path),
             Ok(None) => Update::Filing(None),
             Err(why) => Update::Unopened(Arc::new(why)),
         };
@@ -358,8 +373,6 @@ impl Host {
         self.count += 1;
         self.watch(opened.source.path().to_path_buf());
         let (part, path) = (opened.source.part(), opened.source.path().to_path_buf());
-        // A project that reads and is not planned is opened with its fault.
-        let faulted = opened.source.faulted();
         let (count, proxy) = (self.count, self.proxy.clone());
         self.watching.switch(opened.source, move |update| {
             let of = Update::Of(count, Box::new(update));
@@ -369,15 +382,12 @@ impl Host {
             Some(standing) => {
                 let unsaid = opened.unsaid.into();
                 standing.window.update(Message::Opened(part, path, unsaid));
-                if let Some(faulted) = faulted {
-                    standing.window.faulted(faulted);
-                }
                 standing.shown.set_title(&standing.window.title());
                 standing.shown.request_redraw();
             }
             None => {
                 self.show = Show::Part(part);
-                self.faulted = faulted;
+                self.faulted = None;
             }
         }
     }
@@ -408,6 +418,16 @@ impl ApplicationHandler<Update> for Host {
                 if let Some(faulted) = self.faulted.take() {
                     standing.window.faulted(faulted);
                 }
+                // The first frame makes everything that draws, which takes
+                // longer than a frame may. The window is shown once it is
+                // drawn, and not empty before.
+                if let Err(e) = standing.frame() {
+                    self.failed = Some(e);
+                    event_loop.exit();
+                    return;
+                }
+                standing.window.count_from(Instant::now());
+                standing.shown.set_visible(true);
                 standing.shown.request_redraw();
                 self.standing = Some(standing);
             }
@@ -449,6 +469,8 @@ impl ApplicationHandler<Update> for Host {
             // Both were taken in above.
             Update::Of(..) | Update::Opened(_) => {}
             Update::Filing(doing) => standing.window.update(Message::Filing(doing)),
+            Update::Wrote(path) => standing.window.update(Message::Wrote(path)),
+            Update::Planning(planning) => standing.window.update(Message::Planning(planning)),
             Update::Unopened(why) => standing.window.update(Message::Unopened(why)),
             Update::Part(part) => standing.window.update(Message::Reloaded(part)),
             Update::Fault(faulted) => standing.window.faulted(faulted),

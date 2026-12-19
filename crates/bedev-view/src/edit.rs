@@ -16,6 +16,7 @@ use iced::keyboard::{key::Named, Key, Modifiers};
 use iced::Rectangle;
 
 use crate::outline::{self, Entry};
+use crate::panes::Kind;
 use crate::watch::Unplanned;
 use crate::{play, Message, Window};
 
@@ -306,6 +307,9 @@ pub struct Edits {
     pub said: Option<String>,
     /// Why a value of the chosen statement was not taken out, with which.
     pub kept: Option<(Spot, String)>,
+    /// True when something was refused and why has yet to be brought into
+    /// sight.
+    pub refused: bool,
 }
 
 impl Edits {
@@ -420,7 +424,7 @@ impl Window {
     }
 
     /// The project's text as the file held it when it last read.
-    fn held(&self) -> Option<&str> {
+    pub(crate) fn held(&self) -> Option<&str> {
         match &self.unplanned {
             Some(unplanned) => Some(unplanned.text.text()),
             None => self.part().map(|part| part.text.text()),
@@ -551,6 +555,7 @@ impl Window {
                 },
                 None => {
                     editing.refused = Some(NO_EQUALS.to_string());
+                    self.edits.refused = true;
                     return;
                 }
             },
@@ -670,6 +675,7 @@ impl Window {
                 // Why is said where the change was asked for: where it
                 // was typed, on the value it would take out, or else at
                 // the outline's foot.
+                self.edits.refused = true;
                 let why = refused.to_string();
                 let typed_at = change.typed_at();
                 let typing = self.edits.editing.as_mut();
@@ -765,7 +771,7 @@ impl Window {
     pub(crate) fn unplanned(&mut self, unplanned: Arc<Unplanned>) {
         self.read_again(unplanned.text.text(), &unplanned.outline);
         self.unplanned = Some(unplanned);
-        self.unrevealed = true;
+        self.unrevealed = Kind::LIT.to_vec();
     }
 
     /// Takes in that the file holds a text that does not read: the
@@ -779,7 +785,7 @@ impl Window {
                 .chosen
                 .and_then(|chosen| outline::again(&unplanned.outline, chosen, planned));
             self.edits.editing = None;
-            self.unrevealed = true;
+            self.unrevealed = Kind::LIT.to_vec();
         }
     }
 }

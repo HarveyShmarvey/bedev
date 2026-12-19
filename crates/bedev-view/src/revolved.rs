@@ -56,7 +56,9 @@ pub fn outline(tool: &Tool) -> Vec<Stretch> {
     let solid = Silhouette::of(tool);
     let cut_top = solid.cutting_top();
     let (ball, holder) = match &solid {
-        Silhouette::Flat { body, .. } => (None, body.and_then(|b| b.holder)),
+        Silhouette::Flat { body, .. } | Silhouette::Pointed { body, .. } => {
+            (None, body.and_then(|b| b.holder))
+        }
         Silhouette::Ball { r, body } => (Some(*r), body.and_then(|b| b.holder)),
         _ => (None, None),
     };

@@ -35,6 +35,9 @@ impl Kind {
         Kind::Report,
     ];
 
+    /// The kinds the chosen statement is lit in.
+    pub const LIT: [Kind; 3] = [Kind::Outline, Kind::Text, Kind::Program];
+
     /// What the pane is called at its top.
     pub fn word(self) -> &'static str {
         match self {

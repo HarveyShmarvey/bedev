@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use bedev_math::P3;
-use bedev_project::{Frame, Line, Project, SurfaceKind};
+use bedev_project::{Frame, Line, Project, Run, SurfaceKind};
 
 use crate::scene::{Eye, Matrix, Shape, FLOATS};
 
@@ -27,9 +27,9 @@ pub struct Drawing {
     /// The frames, then the curves, then the surfaces, each in the order
     /// the project holds them.
     pub items: Vec<Item>,
-    /// For each statement of the outline, the item that is lit when the
-    /// statement is chosen: its own, or for a run the surface it cuts.
-    pub lit: Vec<Option<usize>>,
+    /// For each statement of the outline, the items that are lit when the
+    /// statement is chosen: its own, or for a run what it cuts.
+    pub lit: Vec<Vec<usize>>,
     /// How far from the part's centre the farthest point of any item is.
     pub reach: f32,
 }
@@ -368,27 +368,35 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
     all
 }
 
-/// For each statement of a project, which of `items` is lit when it is
+/// For each statement of a project, which of `items` are lit when it is
 /// chosen: a frame's, a curve's or a surface's own, and for a run the
-/// surface it cuts.
-pub fn lit(project: &Project, items: &[Item]) -> Vec<Option<usize>> {
+/// surface it cuts, or the holes it drills with the walls drawn round them.
+pub fn lit(project: &Project, items: &[Item]) -> Vec<Vec<usize>> {
     let of = |statement: Option<usize>| {
         items
             .iter()
             .position(|item| Some(item.statement) == statement)
+    };
+    let cut = |run: &Run| -> Vec<usize> {
+        let holes = run.cut.holes().iter();
+        let curves = holes.map(|hole| project.statement(Line::Curve, *hole));
+        let surfaces = (0..project.surfaces.len()).filter(|surface| {
+            let curve = project.surfaces[*surface].curve;
+            run.cut.surface() == Some(*surface) || run.cut.holes().contains(&curve)
+        });
+        curves
+            .chain(surfaces.map(|surface| project.statement(Line::Surface, surface)))
+            .filter_map(of)
+            .collect()
     };
     project
         .statements
         .iter()
         .enumerate()
         .map(|(at, placed)| match placed.line {
-            Line::Frame | Line::Curve | Line::Surface => of(Some(at)),
-            Line::Run => of(project
-                .runs
-                .get(placed.index)
-                .and_then(|run| run.cut.surface())
-                .and_then(|surface| project.statement(Line::Surface, surface))),
-            _ => None,
+            Line::Frame | Line::Curve | Line::Surface => of(Some(at)).into_iter().collect(),
+            Line::Run => project.runs.get(placed.index).map_or_else(Vec::new, cut),
+            _ => Vec::new(),
         })
         .collect()
 }
@@ -923,7 +931,7 @@ surface Floor Region(loop=Rim, less=Post Pin)
             .statements
             .iter()
             .zip(&lit)
-            .map(|(placed, lit)| (placed.line, *lit))
+            .map(|(placed, lit)| (placed.line, lit.first().copied()))
             .collect();
         assert_eq!(
             by_line,
