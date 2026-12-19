@@ -36,6 +36,9 @@ const SMOOTH: f64 = 1e-3;
 /// walls state it, millimetres. A wider one is a slope.
 const CHAMFER_MOST: f64 = 5.0;
 
+/// How many words there are for a work offset, from `G54` to `G59`.
+const OFFSETS: usize = 6;
+
 /// How many decimals a length is written with: a tenth of a micron.
 const DECIMALS: usize = 4;
 
@@ -2000,9 +2003,9 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 }
             },
             up,
-            // `G59` is the last word of the kind, and a setup past it has
-            // that one too.
-            offset: format!("G{}", (54 + i).min(59)),
+            // `G59` is the last word of the kind. A setup past it has that
+            // one too, and the text says so.
+            offset: format!("G{}", 54 + i.min(OFFSETS - 1)),
         })
         .collect();
     Proposals {
@@ -2063,6 +2066,13 @@ impl Proposals {
             "\n# How the part is held, once for each direction it is cut from. The work\n\
              # offsets, and where each setup sits, are yours to say."
         );
+        if self.setups.len() > OFFSETS {
+            let _ = writeln!(
+                out,
+                "# There are more setups than work offsets: every one past the first {OFFSETS}\n\
+                 # has G59 too. Give no two that are cut in one program the same."
+            );
+        }
         for held in &self.setups {
             let turned = held.turned().map_or(String::new(), |(x, z)| {
                 format!(
@@ -3507,6 +3517,17 @@ mod tests {
         ] {
             assert!(text.lines().any(|l| l == line), "{line}\n{text}");
         }
+    }
+
+    #[test]
+    fn setups_that_have_to_share_a_work_offset_are_said_to() {
+        let mut proposals =
+            propose(&Model::parse(&fixture("sloped_block.faces.golden.json")).unwrap());
+        let shared = "# There are more setups than work offsets";
+        assert!(proposals.setups.len() <= OFFSETS && !proposals.text().contains(shared));
+        let last = proposals.setups.last().unwrap().clone();
+        proposals.setups.resize(OFFSETS + 1, last);
+        assert!(proposals.text().contains(shared));
     }
 
     #[test]
