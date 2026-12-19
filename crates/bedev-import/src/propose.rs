@@ -2128,43 +2128,12 @@ mod tests {
         )
     }
 
-    /// The text with no walls bounded: each `less=` and `within=` of an
-    /// `Extrude` taken out, and the curves they name left drawn.
-    fn unbounded(text: &str) -> String {
-        let line = |line: &str| {
-            if !line.contains(" Extrude(") {
-                return line.to_string();
-            }
-            let kept: Vec<&str> = line
-                .split(", ")
-                .filter(|part| !part.starts_with("less=") && !part.starts_with("within="))
-                .collect();
-            kept.join(", ")
-        };
-        text.lines().map(|l| line(l) + "\n").collect()
-    }
-
     /// A point on an outline.
     fn on(outline: &Outline) -> [f64; 2] {
         match outline {
             Outline::Loop(corners) => corners[0].at,
             Outline::Circle { centre, dia } => [centre[0] + dia / 2.0, centre[1]],
         }
-    }
-
-    #[test]
-    #[ignore = "slow"]
-    fn the_text_reads_as_a_project_with_its_walls_bounded() {
-        let mut bounded = 0;
-        for (name, _, proposals) in carried() {
-            let text = proposals.text();
-            Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
-            bounded += text
-                .lines()
-                .filter(|l| *l != unbounded(l).trim_end())
-                .count();
-        }
-        assert!(bounded >= 12, "{bounded} walls bounded");
     }
 
     #[test]
@@ -2313,11 +2282,10 @@ mod tests {
 
     #[test]
     fn the_text_reads_as_a_project_with_what_is_proposed() {
-        let (mut arcs, mut circles) = (0, 0);
+        let (mut arcs, mut circles, mut bounded) = (0, 0, 0);
         let (mut broken, mut drilled_walls, mut pointed) = (0, 0, 0);
         for (name, _, proposals) in carried() {
             let text = proposals.text();
-            let text = unbounded(&text);
             let project = Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
             assert_eq!(
                 project.stock,
@@ -2345,12 +2313,15 @@ mod tests {
             assert_eq!(project.surfaces.len(), surfaces.len(), "{name}");
             for (read, p) in project.surfaces.iter().zip(&surfaces) {
                 assert_eq!(project.curves[read.curve].name, p.loop_name(), "{name}");
-                let islands = if p.kind == Kind::Region {
-                    p.islands.len()
-                } else {
-                    0
-                };
-                assert_eq!(read.less.len(), islands, "{name}: {}", p.name);
+                assert_eq!(read.less.len(), p.islands.len(), "{name}: {}", p.name);
+                assert_eq!(
+                    read.within.map(|c| project.curves[c].name.clone()),
+                    p.within.as_ref().map(|_| p.within_name()),
+                    "{name}: {}",
+                    p.name
+                );
+                let walls = p.kind != Kind::Region;
+                bounded += (walls && !(p.islands.is_empty() && p.within.is_none())) as usize;
                 for (i, &less) in read.less.iter().enumerate() {
                     assert_eq!(project.curves[less].name, p.island_name(i), "{name}");
                 }
@@ -2425,6 +2396,7 @@ mod tests {
             arcs >= 30 && circles >= 30,
             "{arcs} arcs, {circles} circles"
         );
+        assert!(bounded >= 10, "{bounded} walls bounded");
         assert!(
             broken >= 5 && drilled_walls >= 8 && pointed >= 2,
             "{broken} broken, {drilled_walls} holes with walls, {pointed} with a point"
@@ -2435,7 +2407,7 @@ mod tests {
     fn every_region_lies_on_its_face_with_its_normal_out_of_the_material() {
         let (mut regions, mut islands, mut carried_out) = (0, 0, 0);
         for (name, model, proposals) in carried() {
-            let project = Project::read(&unbounded(&proposals.text())).unwrap();
+            let project = Project::read(&proposals.text()).unwrap();
             for p in proposals.surfaces.iter().filter(|p| p.kind == Kind::Region) {
                 regions += 1;
                 let [id] = p.faces.as_slice() else {
@@ -2507,7 +2479,7 @@ mod tests {
         let (mut inside_sets, mut outside_sets, mut round, mut stated) = (0, 0, 0, 0);
         let (mut less, mut within) = (0, 0);
         for (name, model, proposals) in carried() {
-            let project = Project::read(&unbounded(&proposals.text())).unwrap();
+            let project = Project::read(&proposals.text()).unwrap();
             let mut seen = BTreeSet::new();
             for p in &proposals.surfaces {
                 let Kind::Extrude {
