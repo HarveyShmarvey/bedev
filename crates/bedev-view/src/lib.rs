@@ -97,6 +97,45 @@ struct Second {
     longest: f32,
 }
 
+/// Duration a viewport toast stays at full opacity, in seconds.
+const TOAST_HOLD: f32 = 1.0;
+
+/// Duration a viewport toast takes to fade out, in seconds.
+const TOAST_FADE: f32 = 0.6;
+
+/// A brief informational pill flashed over the 3D viewport.
+#[derive(Debug, Clone, PartialEq)]
+struct Toast {
+    text: String,
+    elapsed: f32,
+}
+
+impl Toast {
+    fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            elapsed: 0.0,
+        }
+    }
+
+    /// Current opacity in `[0, 1]`: full during [`TOAST_HOLD`], then smooth
+    /// quadratic ease-out over [`TOAST_FADE`].
+    fn alpha(&self) -> f32 {
+        if self.elapsed <= TOAST_HOLD {
+            1.0
+        } else {
+            let u = ((self.elapsed - TOAST_HOLD) / TOAST_FADE).clamp(0.0, 1.0);
+            (1.0 - u) * (1.0 - u)
+        }
+    }
+
+    /// Advances the toast by `dt` seconds. Returns true once fully faded.
+    fn step(&mut self, dt: f32) -> bool {
+        self.elapsed += dt.max(0.0);
+        self.elapsed >= TOAST_HOLD + TOAST_FADE
+    }
+}
+
 /// What the window shows.
 #[derive(Clone)]
 enum Show {
@@ -116,6 +155,8 @@ struct Window {
     collapsed: outline::Collapsed,
     /// Active surface retarget mode for a run, if one is in progress.
     retarget: Option<properties::Retarget>,
+    /// Brief fading notice flashed over the 3D viewport (e.g. "nothing to undo").
+    toast: Option<Toast>,
     /// The kinds of pane the chosen statement has yet to be brought into
     /// sight in. One that is behind another waits until it is in front.
     unrevealed: Vec<Kind>,
@@ -224,6 +265,8 @@ enum Message {
     Choose(usize),
     /// Toggle a collapsible section in the outline.
     ToggleGroup(outline::Group),
+    /// Expand or collapse every section in the outline.
+    SetAllGroups(bool),
     /// Begin or cancel retargeting a run to another surface.
     Retarget(Option<properties::Retarget>),
     /// Choose the statement standing on this line of the text, from one.
@@ -338,6 +381,7 @@ impl Window {
             chosen,
             collapsed: outline::Collapsed::default(),
             retarget: None,
+            toast: None,
             unrevealed: Kind::LIT.to_vec(),
             places: lines::Places::default(),
             replaced: false,
@@ -453,6 +497,7 @@ impl Window {
         (self.stage, self.chosen) = Self::last_of(&part);
         self.collapsed = outline::Collapsed::default();
         self.retarget = None;
+        self.toast = None;
         self.head = Self::head_of(&part, self.stage);
         self.show = Show::Part(part);
         self.ladders.clear();
@@ -650,8 +695,18 @@ impl Window {
         self.glide = Some(views::Glide::to(self.aim, to, duration));
     }
 
+    /// Flashes a brief informational toast over the 3D viewport.
+    pub(crate) fn show_toast(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast::new(text));
+    }
+
     /// Advances any active camera transition by `dt` seconds.
     fn glided(&mut self, dt: f32) {
+        if let Some(toast) = &mut self.toast {
+            if toast.step(dt) {
+                self.toast = None;
+            }
+        }
         let Some(mut glide) = self.glide else {
             return;
         };
@@ -901,6 +956,7 @@ impl Window {
         match message {
             Message::Choose(statement) => self.choose(statement),
             Message::ToggleGroup(group) => self.collapsed.toggle(group),
+            Message::SetAllGroups(collapsed) => self.collapsed.set_all(collapsed),
             Message::Retarget(retarget) => {
                 self.retarget = retarget;
                 if retarget.is_some() {
@@ -1263,20 +1319,6 @@ impl Window {
         if let Some(said) = &self.edits.said {
             lines = lines.push(self.said(said.clone()));
         }
-        if let Some(notice) = &self.edits.notice {
-            let palette = self.palette;
-            lines = lines.push(
-                container(
-                    text(notice)
-                        .size(STATUS)
-                        .color(palette.quiet)
-                        .wrapping(Wrapping::WordOrGlyph),
-                )
-                .padding([4, 10])
-                .width(Fill)
-                .style(move |_| palette.status()),
-            );
-        }
         lines.push(self.adding()).push(self.left()).into()
     }
 
@@ -1369,6 +1411,26 @@ impl Window {
             strip = strip.push(dot(palette.fault, true, palette));
         }
         strip = strip.push(self.files());
+        if self.part().is_some() {
+            let can_undo = self.edits.can_undo();
+            let can_redo = self.edits.can_redo();
+            let history = row![
+                button(text("undo").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::Edit(edit::Act::Undo))
+                    .padding([1, 8])
+                    .style(move |_, status| palette.small(can_undo, status)),
+                button(text("redo").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::Edit(edit::Act::Redo))
+                    .padding([1, 8])
+                    .style(move |_, status| palette.small(can_redo, status)),
+            ]
+            .spacing(4)
+            .align_y(Center);
+            strip = strip.push(history);
+            if let Some(toast) = &self.toast {
+                strip = strip.push(small(toast.text.clone()).color(palette.quiet));
+            }
+        }
         if let Some(doing) = self.filing.as_ref().filter(|doing| !doing.is_empty()) {
             strip = strip.push(small(doing.clone()));
         }
@@ -1574,9 +1636,26 @@ impl Window {
                     .width(Fill)
                     .align_x(Center)
                 });
+                let toast = self.toast.as_ref().map(|toast| {
+                    let palette = self.palette;
+                    let alpha = toast.alpha();
+                    container(
+                        container(text(&toast.text).size(STATUS).wrapping(Wrapping::None))
+                            .padding([4, 10])
+                            .style(move |_| palette.toast(alpha)),
+                    )
+                    .padding(12)
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(Center)
+                    .align_y(iced::Bottom)
+                });
                 let mut scene = stack![view];
                 if let Some(banner) = banner {
                     scene = scene.push(banner);
+                }
+                if let Some(toast) = toast {
+                    scene = scene.push(toast);
                 }
                 if let Some(tip) = tip {
                     scene = scene.push(tip);
@@ -3282,5 +3361,41 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
             window.edits.editing.as_ref().map(|e| e.typed.as_str()),
             Some("flute_len=")
         );
+    }
+
+    #[test]
+    fn outline_expand_collapse_all_and_viewport_toast_fade_cleanly() {
+        let project = bedev_project::Project::read(TEXT).unwrap();
+        let outline = outline::unplanned(&project);
+        let part = Arc::new(Part {
+            text: Numbered::of(TEXT.to_string()),
+            normals: vec![None; outline.len()],
+            outline,
+            ..unshared(fake_part("a.part", 2))
+        });
+        let mut window = opened(Show::Part(part));
+
+        window.update(Message::SetAllGroups(true));
+        assert!(outline::visible(window.entries(), window.collapsed).is_empty());
+        window.update(Message::SetAllGroups(false));
+        assert_eq!(
+            outline::visible(window.entries(), window.collapsed).len(),
+            window.entries().len()
+        );
+
+        // Undo when empty flashes a toast that holds then fades out cleanly.
+        assert!(!window.edits.can_undo());
+        window.update(Message::Edit(edit::Act::Undo));
+        let toast = window.toast.as_ref().expect("toast created");
+        assert_eq!(toast.text, "nothing to undo");
+        assert_eq!(toast.alpha(), 1.0);
+
+        window.glided(TOAST_HOLD * 0.5);
+        assert_eq!(window.toast.as_ref().unwrap().alpha(), 1.0);
+        window.glided(TOAST_HOLD * 0.5 + TOAST_FADE * 0.5);
+        let mid_alpha = window.toast.as_ref().unwrap().alpha();
+        assert!(mid_alpha > 0.0 && mid_alpha < 1.0);
+        window.glided(TOAST_FADE);
+        assert!(window.toast.is_none());
     }
 }

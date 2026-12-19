@@ -21,7 +21,10 @@ pub const FOV: f32 = 0.7;
 const DRAG: f32 = 0.008;
 
 /// Farthest the eye may pan from the part's centre, in multiples of reach.
-const MAX_PAN: f32 = 4.0;
+const MAX_PAN: f32 = 12.0;
+
+/// Farthest the eye may zoom out from the part's centre, in multiples of reach.
+const MAX_BACK: f32 = 16.0;
 
 /// How many saved custom views the window remembers.
 pub const MAX_SAVED: usize = 24;
@@ -174,7 +177,7 @@ impl Aim {
     /// Brings the eye nearer for `notches` of the wheel away from the user,
     /// and takes it back for notches toward them.
     pub fn wheel(&mut self, notches: f32) {
-        self.back = (self.back * 0.9_f32.powf(notches)).clamp(0.05, 4.0);
+        self.back = (self.back * 0.9_f32.powf(notches)).clamp(0.05, MAX_BACK);
     }
 
     /// True when every component is finite and within valid bounds.
@@ -189,7 +192,7 @@ impl Aim {
     /// Clamps persisted values back into safe ranges.
     pub fn clamped(mut self) -> Self {
         self.above = self.above.clamp(-FRAC_PI_2, FRAC_PI_2);
-        self.back = self.back.clamp(0.05, 4.0);
+        self.back = self.back.clamp(0.05, MAX_BACK);
         let len =
             (self.pan[0] * self.pan[0] + self.pan[1] * self.pan[1] + self.pan[2] * self.pan[2])
                 .sqrt();

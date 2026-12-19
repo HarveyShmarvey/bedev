@@ -82,6 +82,24 @@ impl Collapsed {
     pub fn expand(&mut self, group: Group) {
         self.0[group as usize] = false;
     }
+
+    pub fn set_all(&mut self, collapsed: bool) {
+        self.0 = [collapsed; 6];
+    }
+
+    /// True when at least one non-empty group in `entries` is collapsed.
+    pub fn any_collapsed(self, entries: &[Entry]) -> bool {
+        Group::ALL.into_iter().any(|group| {
+            self.is(group) && entries.iter().any(|e| Group::of(e.placed.line) == group)
+        })
+    }
+
+    /// True when at least one non-empty group in `entries` is expanded.
+    pub fn any_expanded(self, entries: &[Entry]) -> bool {
+        Group::ALL.into_iter().any(|group| {
+            !self.is(group) && entries.iter().any(|e| Group::of(e.placed.line) == group)
+        })
+    }
 }
 
 /// One statement as the outline lists it.
@@ -391,6 +409,22 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let count = |line: Line| entries.iter().filter(|e| e.placed.line == line).count();
     let (runs, several) = (count(Line::Run), count(Line::Setup) > 1);
+    let can_expand = collapsed.any_collapsed(entries);
+    let can_collapse = collapsed.any_expanded(entries);
+    let controls = row![
+        space::horizontal(),
+        button(text("expand all").size(NUMBER).wrapping(Wrapping::None))
+            .on_press_maybe(can_expand.then_some(Message::SetAllGroups(false)))
+            .padding([1, 7])
+            .style(move |_, status| palette.small(can_expand, status)),
+        button(text("collapse all").size(NUMBER).wrapping(Wrapping::None))
+            .on_press_maybe(can_collapse.then_some(Message::SetAllGroups(true)))
+            .padding([1, 7])
+            .style(move |_, status| palette.small(can_collapse, status)),
+    ]
+    .spacing(4)
+    .align_y(Center);
+
     let mut rows = column![].spacing(GAP);
     let mut first_group = true;
     for group in Group::ALL {
@@ -403,7 +437,7 @@ pub fn view<'a>(
             continue;
         }
         if !first_group {
-            rows = rows.push(space::vertical().height(4));
+            rows = rows.push(space::vertical().height(6));
         }
         first_group = false;
         let is_shut = collapsed.is(group);
@@ -411,11 +445,12 @@ pub fn view<'a>(
         let header = row![
             text(arrow)
                 .size(NUMBER)
-                .color(palette.quiet)
+                .color(palette.accent)
                 .wrapping(Wrapping::None),
             text(group.heading().to_uppercase())
                 .size(NUMBER)
-                .color(palette.quiet)
+                .font(crate::STRONG)
+                .color(palette.text)
                 .wrapping(Wrapping::None),
             space::horizontal(),
             text(members.len().to_string())
@@ -428,9 +463,9 @@ pub fn view<'a>(
         rows = rows.push(
             button(header)
                 .on_press(Message::ToggleGroup(group))
-                .padding([2, 6])
+                .padding([3, 8])
                 .width(Fill)
-                .style(move |_, status| palette.aside(status)),
+                .style(move |_, status| palette.section_header(status)),
         );
         if is_shut {
             continue;
@@ -497,7 +532,7 @@ pub fn view<'a>(
                     if is_candidate && !is_chosen {
                         palette.switch(true, status)
                     } else {
-                        palette.row(is_chosen, status)
+                        palette.outline_row(is_chosen, status)
                     }
                 });
             if is_chosen {
@@ -516,12 +551,12 @@ pub fn view<'a>(
             }
         }
     }
-    scrollable(rows)
+    let list = scrollable(rows)
         .id(id)
         .direction(scrollable::Direction::Vertical(bar()))
         .style(move |_, status| palette.scroll(status))
-        .height(Fill)
-        .into()
+        .height(Fill);
+    column![controls, list].spacing(6).height(Fill).into()
 }
 
 #[cfg(test)]
@@ -708,7 +743,19 @@ setup Top(offset=G54, sits=0 0 0)
 
         collapsed.expand(Group::Geometry);
         assert_eq!(visible(&entries, collapsed), [2, 4, 6, 3, 1, 0, 5]);
+        assert!(!collapsed.any_collapsed(&entries));
+        assert!(collapsed.any_expanded(&entries));
         let (top, bottom) = strip_grouped(&entries, collapsed, 0, 100.0).unwrap();
         assert!(bottom > top);
+
+        collapsed.set_all(true);
+        assert!(visible(&entries, collapsed).is_empty());
+        assert!(collapsed.any_collapsed(&entries));
+        assert!(!collapsed.any_expanded(&entries));
+
+        collapsed.set_all(false);
+        assert_eq!(visible(&entries, collapsed).len(), entries.len());
+        assert!(!collapsed.any_collapsed(&entries));
+        assert!(collapsed.any_expanded(&entries));
     }
 }

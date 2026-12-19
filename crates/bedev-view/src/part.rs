@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use bedev_machine::{Joint, Machine};
+use bedev_machine::{Carried, Joint, Machine};
 use bedev_math::{P3, V3};
 use bedev_path::{Motion, Path};
 use bedev_project::{Line, Planned, Project, Setup};
@@ -41,6 +41,10 @@ pub enum Paint {
     Marker,
     /// The machine's rotary axis line, lit when the machine is chosen.
     Rotary(bool),
+    /// Wireframe of the machine's linear travel envelope.
+    Envelope,
+    /// Machine zero origin and linear axis stroke lines.
+    MachineZero,
 }
 
 /// How much a frame, a curve or a surface is attended to.
@@ -60,10 +64,13 @@ impl Paint {
     fn width(self) -> f32 {
         match self {
             Paint::Cuts | Paint::Drawn(Regard::Hovered) => 2.0,
-            Paint::Rotary(true) => 2.2,
+            Paint::Rotary(true) | Paint::MachineZero => 2.2,
             Paint::Marker => 1.6,
             Paint::Drawn(Regard::Chosen) => 2.75,
-            Paint::Repositions | Paint::Drawn(Regard::Quiet) | Paint::Rotary(false) => 1.25,
+            Paint::Repositions
+            | Paint::Drawn(Regard::Quiet)
+            | Paint::Rotary(false)
+            | Paint::Envelope => 1.25,
             Paint::Stock | Paint::Faces(_) | Paint::Tool(_) => 1.0,
         }
     }
@@ -89,6 +96,8 @@ impl Paint {
             Paint::Marker => palette.marked,
             Paint::Rotary(true) => palette.drawn_chosen,
             Paint::Rotary(false) => palette.drawn_chosen.scale_alpha(0.55),
+            Paint::Envelope => palette.quiet.scale_alpha(0.38),
+            Paint::MachineZero => palette.accent,
         })
     }
 }
@@ -119,9 +128,18 @@ pub struct Stage {
     pub held: Matrix,
     /// What the run's setup is called, in a project with several.
     pub setup: Option<String>,
-    /// The machine's rotary axis line in the part's frame for this stage's
-    /// setup, when the machine has a rotary joint.
+    /// The machine's rotary axis line, pivot, zero tick and angular sweep arc
+    /// in the part's frame for this stage's setup, when the machine has a
+    /// rotary joint.
     pub rotary: Option<usize>,
+    /// Wireframe of the machine's linear travel envelope in the part's frame.
+    pub machine_box: Option<usize>,
+    /// Machine zero origin crosshair and linear axis stroke lines in the part's
+    /// frame.
+    pub machine_zero: Option<usize>,
+    /// Radius from `Part::centre` enclosing the machine's travel envelope,
+    /// used for clip planes when `machine` is chosen.
+    pub machine_hold: f32,
 }
 
 impl Default for Stage {
@@ -134,6 +152,9 @@ impl Default for Stage {
             held: PLACED,
             setup: None,
             rotary: None,
+            machine_box: None,
+            machine_zero: None,
+            machine_hold: 0.0,
         }
     }
 }
@@ -202,18 +223,43 @@ fn dir(v: V3) -> [f32; 3] {
     [v.x as f32, v.y as f32, v.z as f32]
 }
 
+fn push_segment(shape: &mut Shape, a: P3, b: P3) {
+    for p in [a, b] {
+        let p = at(p);
+        shape.indices.push(shape.vertices.len() as u32);
+        shape.vertices.push([p[0], p[1], p[2], 0.0, 0.0, 0.0]);
+    }
+}
+
+fn to_part_dir(setup: &Setup, v: V3) -> V3 {
+    match &setup.turned {
+        Some(t) => t.on_part(v),
+        None => v,
+    }
+}
+
+fn to_part_point(setup: &Setup, p_machine: P3) -> P3 {
+    P3::ORIGIN + to_part_dir(setup, p_machine - setup.sits)
+}
+
 /// Builds a dashed line shape for a machine's rotary axis in the part's
-/// frame, projected closest to `centre` and spanning `±1.35 * reach`.
+/// frame, plus its `through` pivot cross, `0°` reference tick, and
+/// `[min°, max°]` angular sweep arc.
 fn rotary_shape(machine: &Machine, setup: &Setup, centre: [f32; 3], reach: f32) -> Option<Shape> {
-    let (axis_m, through_m) = machine.joints.iter().find_map(|joint| match joint {
-        Joint::Rotary { axis, through, .. } => Some((*axis, *through)),
-        Joint::Linear { .. } => None,
-    })?;
-    let rel = through_m - setup.sits;
-    let (axis, through) = match &setup.turned {
-        Some(t) => (t.on_part(axis_m), P3::ORIGIN + t.on_part(rel)),
-        None => (axis_m, P3::ORIGIN + rel),
-    };
+    let (axis_m, through_m, min_deg, max_deg) =
+        machine.joints.iter().find_map(|joint| match joint {
+            Joint::Rotary {
+                axis,
+                through,
+                min,
+                max,
+                ..
+            } => Some((*axis, *through, *min, *max)),
+            Joint::Linear { .. } => None,
+        })?;
+    let axis = to_part_dir(setup, axis_m);
+    let through = to_part_point(setup, through_m);
+    let spindle = to_part_dir(setup, machine.spindle);
     let mid = P3::new(centre[0] as f64, centre[1] as f64, centre[2] as f64);
     let along = (mid - through).dot(axis);
     let anchor = through + axis * along;
@@ -222,19 +268,130 @@ fn rotary_shape(machine: &Machine, setup: &Setup, centre: [f32; 3], reach: f32) 
     let step = (2.0 * span) / (dashes as f64);
     let mut shape = Shape {
         lines: true,
-        vertices: Vec::with_capacity(dashes * 2),
-        indices: Vec::with_capacity(dashes * 2),
+        vertices: Vec::new(),
+        indices: Vec::new(),
     };
     for i in 0..dashes {
         let t0 = -span + i as f64 * step;
         let t1 = t0 + step * 0.62;
-        for t in [t0, t1] {
-            let p = at(anchor + axis * t);
-            shape.indices.push(shape.vertices.len() as u32);
-            shape.vertices.push([p[0], p[1], p[2], 0.0, 0.0, 0.0]);
+        push_segment(&mut shape, anchor + axis * t0, anchor + axis * t1);
+    }
+    // Perpendicular basis for the 0° reference tick and angular travel arc.
+    let perp = spindle - axis * spindle.dot(axis);
+    if perp.length() > 1e-6 {
+        let zero_dir = perp * (1.0 / perp.length());
+        let side_dir = axis.cross(zero_dir);
+        let arc_r = f64::from(reach).max(10.0) * 0.28;
+        // 0° reference tick from axis outward.
+        push_segment(&mut shape, anchor, anchor + zero_dir * (arc_r * 1.25));
+        // Angular sweep arc from min_deg to max_deg.
+        let sweep = (max_deg - min_deg).clamp(1.0, 360.0);
+        let steps = ((sweep / 8.0).ceil() as usize).clamp(8, 64);
+        let mut prev: Option<P3> = None;
+        for i in 0..=steps {
+            let rad = (min_deg + sweep * (i as f64 / steps as f64)).to_radians();
+            let dir_pt = zero_dir * rad.cos() + side_dir * rad.sin();
+            let pt = anchor + dir_pt * arc_r;
+            if let Some(p0) = prev {
+                push_segment(&mut shape, p0, pt);
+            }
+            prev = Some(pt);
+        }
+        // Short radial stop ticks at min° and max°.
+        for deg in [min_deg, max_deg] {
+            let rad = deg.to_radians();
+            let dir_pt = zero_dir * rad.cos() + side_dir * rad.sin();
+            push_segment(
+                &mut shape,
+                anchor + dir_pt * (arc_r * 0.82),
+                anchor + dir_pt * (arc_r * 1.12),
+            );
+        }
+        // Pivot crosshair at the declared `through` point.
+        let mark = f64::from(reach).max(10.0) * 0.10;
+        for u in [axis, zero_dir, side_dir] {
+            push_segment(&mut shape, through + u * (-mark), through + u * mark);
         }
     }
     Some(shape)
+}
+
+/// Builds the machine's linear travel envelope box and machine zero origin +
+/// axis stroke lines in the part's frame.
+fn machine_shapes(machine: &Machine, setup: &Setup, reach: f32) -> Option<(Shape, Shape)> {
+    let mut slides: Vec<(V3, f64, f64)> = Vec::new();
+    for joint in &machine.joints {
+        if let Joint::Linear {
+            carries,
+            direction,
+            min,
+            max,
+            ..
+        } = joint
+        {
+            let dir_m = match carries {
+                Carried::Tool => *direction,
+                Carried::Part => -*direction,
+            };
+            slides.push((to_part_dir(setup, dir_m), *min, *max));
+        }
+    }
+    if slides.len() != 3 {
+        return None;
+    }
+    let origin = to_part_point(setup, P3::ORIGIN);
+    let [(d0, min0, max0), (d1, min1, max1), (d2, min2, max2)] = [slides[0], slides[1], slides[2]];
+    let corner = |a: f64, b: f64, c: f64| origin + d0 * a + d1 * b + d2 * c;
+    let mut envelope = Shape {
+        lines: true,
+        vertices: Vec::with_capacity(24),
+        indices: Vec::with_capacity(24),
+    };
+    let xs = [min0, max0];
+    let ys = [min1, max1];
+    let zs = [min2, max2];
+    for &y in &ys {
+        for &z in &zs {
+            push_segment(&mut envelope, corner(min0, y, z), corner(max0, y, z));
+        }
+    }
+    for &x in &xs {
+        for &z in &zs {
+            push_segment(&mut envelope, corner(x, min1, z), corner(x, max1, z));
+        }
+    }
+    for &x in &xs {
+        for &y in &ys {
+            push_segment(&mut envelope, corner(x, y, min2), corner(x, y, max2));
+        }
+    }
+
+    let mut zero_axes = Shape {
+        lines: true,
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+    let tick = (f64::from(reach) * 0.12).clamp(4.0, 20.0);
+    // Bold crosshair at machine zero (0, 0, 0).
+    for (dir_p, _, _) in &slides {
+        push_segment(
+            &mut zero_axes,
+            origin + *dir_p * (-tick),
+            origin + *dir_p * tick,
+        );
+    }
+    // Linear stroke lines through machine zero with min/max stop ticks.
+    for (idx, (dir_p, min, max)) in slides.iter().enumerate() {
+        let p_min = origin + *dir_p * *min;
+        let p_max = origin + *dir_p * *max;
+        push_segment(&mut zero_axes, p_min, p_max);
+        let perp = slides[(idx + 1) % 3].0;
+        let cap = tick * 0.6;
+        for end in [p_min, p_max] {
+            push_segment(&mut zero_axes, end + perp * (-cap), end + perp * cap);
+        }
+    }
+    Some((envelope, zero_axes))
 }
 
 /// For each statement of `project`, the tool/surface normal in the part's
@@ -402,6 +559,9 @@ impl Part {
                 // The tools' shapes are made after the drawing's.
                 tool: Vec::new(),
                 rotary: None,
+                machine_box: None,
+                machine_zero: None,
+                machine_hold: 0.0,
                 held: turned(&project.setups[run.setup]),
                 setup: several.then(|| project.setups[run.setup].name.clone()),
             });
@@ -504,27 +664,64 @@ impl Part {
         };
         let mut hold = drawing.reach.max(reach + tallest);
         if let Some(machine) = &machine {
-            // Build one rotary axis shape per setup that needs it.
-            let mut setup_rotary: Vec<Option<usize>> = Vec::with_capacity(project.setups.len());
-            for setup in &project.setups {
-                let added = rotary_shape(machine, setup, centre, reach).map(|shape| {
-                    for v in &shape.vertices {
-                        let d = (0..3)
+            let dist = |shape: &Shape| -> f32 {
+                shape
+                    .vertices
+                    .iter()
+                    .map(|v| {
+                        (0..3)
                             .map(|a| (v[a] - centre[a]).powi(2))
                             .sum::<f32>()
-                            .sqrt();
-                        hold = hold.max(d);
-                    }
+                            .sqrt()
+                    })
+                    .fold(0.0_f32, f32::max)
+            };
+            #[derive(Clone, Copy)]
+            struct SetupMachine {
+                rotary: Option<usize>,
+                envelope: Option<usize>,
+                zero: Option<usize>,
+                hold: f32,
+            }
+            // Build rotary axis and linear envelope shapes per setup.
+            let mut setup_shapes: Vec<SetupMachine> = Vec::with_capacity(project.setups.len());
+            for setup in &project.setups {
+                let rotary = rotary_shape(machine, setup, centre, reach).map(|shape| {
+                    hold = hold.max(dist(&shape));
                     shapes.push(Arc::new(shape));
                     shapes.len() - 1
                 });
-                setup_rotary.push(added);
+                let (envelope, zero, m_hold) = match machine_shapes(machine, setup, reach) {
+                    Some((env, zero)) => {
+                        let m_hold = dist(&env).max(dist(&zero));
+                        shapes.push(Arc::new(env));
+                        let box_id = shapes.len() - 1;
+                        shapes.push(Arc::new(zero));
+                        let zero_id = shapes.len() - 1;
+                        (Some(box_id), Some(zero_id), m_hold)
+                    }
+                    None => (None, None, 0.0),
+                };
+                setup_shapes.push(SetupMachine {
+                    rotary,
+                    envelope,
+                    zero,
+                    hold: m_hold,
+                });
             }
-            if let Some(first) = setup_rotary.first().copied().flatten() {
-                stages[0].rotary = Some(first);
+            if let Some(&m) = setup_shapes.first() {
+                stages[0].rotary = m.rotary;
+                stages[0].machine_box = m.envelope;
+                stages[0].machine_zero = m.zero;
+                stages[0].machine_hold = m.hold;
             }
             for (run, stage) in project.runs.iter().zip(stages.iter_mut().skip(1)) {
-                stage.rotary = setup_rotary.get(run.setup).copied().flatten();
+                if let Some(&m) = setup_shapes.get(run.setup) {
+                    stage.rotary = m.rotary;
+                    stage.machine_box = m.envelope;
+                    stage.machine_zero = m.zero;
+                    stage.machine_hold = m.hold;
+                }
             }
         }
         Part {
@@ -774,6 +971,12 @@ impl<Message> Showing<'_, Message> {
         }
     }
 
+    fn machine_chosen(&self) -> bool {
+        self.chosen
+            .and_then(|at| self.part.outline.get(at))
+            .is_some_and(|e| e.placed.line == Line::Machine)
+    }
+
     fn eye(&self, camera: &Camera, bounds: Rectangle) -> Eye {
         // A view with no height shows nothing, whatever the eye.
         let wide = if bounds.height > 0.0 && bounds.width > 0.0 {
@@ -782,12 +985,15 @@ impl<Message> Showing<'_, Message> {
             1.0
         };
         let part = self.part;
-        let held = part
-            .stages
-            .get(self.stage)
-            .map_or(PLACED, |stage| stage.held);
+        let stage = part.stages.get(self.stage);
+        let held = stage.map_or(PLACED, |stage| stage.held);
+        let hold = if self.machine_chosen() {
+            part.hold.max(stage.map_or(0.0, |s| s.machine_hold))
+        } else {
+            part.hold
+        };
         self.active_aim(camera)
-            .eye(part.centre, part.reach, part.hold, wide, held)
+            .eye(part.centre, part.reach, hold, wide, held)
     }
 
     /// Which item of the drawing stands at a point of the window, the view
@@ -1138,20 +1344,24 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
         if self.layers.drawing {
             drawn.extend(self.drawn(self.hovered(camera, bounds, cursor)));
         }
-        let machine_chosen = self
-            .chosen
-            .and_then(|at| self.part.outline.get(at))
-            .is_some_and(|e| e.placed.line == Line::Machine);
-        if self.layers.drawing || machine_chosen {
-            if let Some(shape) = self
-                .part
-                .stages
-                .get(self.stage)
-                .and_then(|stage| stage.rotary)
-            {
-                let mut one = self.one(shape, Paint::Rotary(machine_chosen));
-                one.through = machine_chosen;
-                drawn.push(one);
+        let machine_chosen = self.machine_chosen();
+        if let Some(stage) = self.part.stages.get(self.stage) {
+            if machine_chosen {
+                if let Some(shape) = stage.machine_box {
+                    drawn.push(self.one(shape, Paint::Envelope));
+                }
+                if let Some(shape) = stage.machine_zero {
+                    let mut one = self.one(shape, Paint::MachineZero);
+                    one.through = true;
+                    drawn.push(one);
+                }
+            }
+            if self.layers.drawing || machine_chosen {
+                if let Some(shape) = stage.rotary {
+                    let mut one = self.one(shape, Paint::Rotary(machine_chosen));
+                    one.through = machine_chosen;
+                    drawn.push(one);
+                }
             }
         }
         // The tool is seen through, so it is drawn over everything else.
