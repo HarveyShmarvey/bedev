@@ -85,6 +85,10 @@
 //! previous engine's: a pocket with a boss standing in it, whose walls
 //! say the boss is left out of their space, and the boss's walls say the
 //! pocket they stand inside.
+//!
+//! `side_groove` is no project of the previous engine's: a block with a
+//! groove round three of its sides, the part over it and under it, cut by
+//! a cutter wider than its neck that comes down beside the block.
 
 use std::fmt;
 
@@ -198,7 +202,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 9] = [
+pub const OWN: [&str; 10] = [
     "chamfer_boss",
     "chamfer_post",
     "chamfer_post_arcs",
@@ -206,6 +210,7 @@ pub const OWN: [&str; 9] = [
     "pocket_boss",
     "profile_boss_arcs",
     "round_pocket",
+    "side_groove",
     "tilted_drill",
     "tilted_face",
 ];
@@ -320,6 +325,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             machine(),
         ),
         "round_pocket" => (include_str!("../cases/round_pocket.part"), machine()),
+        "side_groove" => (include_str!("../cases/side_groove.part"), machine()),
         "side_slot_setups" => (include_str!("../cases/side_slot_setups.part"), machine()),
         "step" => (include_str!("../cases/step.part"), machine()),
         "tilted_drill" => (
@@ -950,6 +956,35 @@ mod tests {
         assert!(!last.material_at(P3::new(115.0, 50.0, -6.0)));
         assert!(last.material_at(P3::new(30.0, 85.0, -6.0)));
         assert!(whole.project.finished(P3::new(30.0, 85.0, -6.0)) < -5.0);
+    }
+
+    #[test]
+    fn a_groove_under_the_part_is_cut_from_beside_the_block_and_nothing_is_left() {
+        let case = case("side_groove").expect("a case").expect("plans");
+        let report = reported(&case.project, &case.planned);
+        for run in &report.runs {
+            assert_eq!(run.findings.as_deref(), Some(&[][..]));
+            let body = run.body.as_ref().expect("the body");
+            assert!(body.touches.is_empty(), "{:?}", body.touches);
+        }
+        assert_eq!(report.leftover.expect("the leftover").cells, 0);
+        // The cutter is 25 across and moves up and down only with all of
+        // it clear of the block, by the lift of 5.
+        let path = &case.planned[1].path;
+        let mut downs = 0;
+        for pair in path.steps.windows(2) {
+            let (from, to) = (pair[0].pose.tip, pair[1].pose.tip);
+            if from.z != to.z {
+                let out = |v: f64, side: f64| (-v).max(v - side).max(0.0);
+                let (x, y) = (out(to.x, 90.0), out(to.y, 56.0));
+                assert!((x * x + y * y).sqrt() > 12.5 + 4.5, "({}, {})", to.x, to.y);
+                assert_eq!((from.x, from.y), (to.x, to.y));
+                downs += usize::from(to.z < from.z);
+            }
+        }
+        assert_eq!(downs, 2, "one for each level");
+        let text = case.program().expect("written");
+        bedev_machine::read(&case.machine, &text).expect("read back");
     }
 
     #[test]

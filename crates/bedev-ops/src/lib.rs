@@ -21,6 +21,10 @@
 //! touches anything is for checking to find, not for planning to guess.
 //! Every level is the whole pattern again, and between levels the tool
 //! lifts to its travel height and comes down, as it does between passes.
+//!
+//! Walls the part stands over are come to from beside them, with a cutter
+//! wider than its neck. It comes down and lifts beside all that stands,
+//! and never under the part.
 
 mod curved;
 mod drill;
@@ -35,6 +39,7 @@ mod pocket;
 #[cfg(test)]
 mod rounds;
 mod side;
+mod under;
 
 use std::fmt;
 
@@ -50,6 +55,7 @@ pub use entry::Entry;
 pub use face::face;
 pub use pocket::{pocket, pocket_entered, pocket_round};
 pub use side::{side, side_led};
+pub use under::side_under;
 
 /// Lengths nearer than this are the same length.
 const EPS: f64 = 1e-9;
@@ -206,6 +212,21 @@ pub enum OpsError {
         gap: f64,
         needs: f64,
     },
+    /// A cutter on a neck is thicker than the walls it is to cut are
+    /// high, so it would cut into the part over them. Both in
+    /// millimetres.
+    Thick { cutter: f64, walls: f64 },
+    /// A cutter on a neck is thicker than the stepdown, and takes its own
+    /// thickness at once. Both in millimetres.
+    Bite { cutter: f64, stepdown: f64 },
+    /// The part over the walls stands out from them as far as the tool's
+    /// neck or farther. Holds how far it stands out, how far from the
+    /// walls the neck is, both in millimetres, and where.
+    Overhang { depth: f64, clears: f64, at: P3 },
+    /// There is no place from which a cutter on a neck can come in to the
+    /// walls where it comes down clear of the stock: none at the end of
+    /// the lead stated, or with none stated none at all.
+    NoWayDown { lead: Option<f64> },
 }
 
 impl fmt::Display for OpsError {
@@ -311,6 +332,27 @@ impl fmt::Display for OpsError {
                 f,
                 "the gap between the walls and a loop that bounds their space is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
                 at.x, at.y, at.z
+            ),
+            OpsError::Thick { cutter, walls } => write!(
+                f,
+                "the cutter is {cutter:.3} mm thick and the walls are {walls:.3} mm high, so it would cut into the part over them"
+            ),
+            OpsError::Bite { cutter, stepdown } => write!(
+                f,
+                "the cutter is {cutter:.3} mm thick and takes that at once, and the stepdown is {stepdown:.3} mm"
+            ),
+            OpsError::Overhang { depth, clears, at } => write!(
+                f,
+                "the part stands {depth:.3} mm out over the walls at ({:.3}, {:.3}, {:.3}), and the tool's neck goes {clears:.3} mm from them",
+                at.x, at.y, at.z
+            ),
+            OpsError::NoWayDown { lead: Some(lead) } => write!(
+                f,
+                "a lead of {lead:.3} mm off the walls does not bring the tool clear of the stock to come down beside it"
+            ),
+            OpsError::NoWayDown { lead: None } => write!(
+                f,
+                "there is no place beside the walls where the tool can come down its lift clear of the stock and feed in to them"
             ),
         }
     }

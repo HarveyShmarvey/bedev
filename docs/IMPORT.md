@@ -229,8 +229,8 @@ The comment says so: `# F48 F69 F84 F74 F52, their loop closed along F21`.
 Walls with the part over both of their ends, as a groove in the part's
 sides has, are written too, so that the finished part is without the
 groove, and the comment ends `with the part over both of their ends: no
-tool comes down to them`. No run in `docs/PART.md` cuts them: what stands
-there is reported as left over.
+tool comes down to them`. A `Side` run with a `TSlotCutter` comes to them
+from beside the stock, as `docs/PART.md` says.
 
 ## Holes
 
