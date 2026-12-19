@@ -1,11 +1,11 @@
 //! The 3D view's camera, named and saved views, layer toggles and hover
 //! tooltip. All of it is how the window is looked at, never project state.
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, opaque, row, scrollable, space, text, text_input};
-use iced::{Center, Element, Fill, Padding, Point, Size};
+use iced::{Center, Element, Fill, Font, Padding, Point, Size};
 
 use crate::outline;
 use crate::palette::Palette;
@@ -26,8 +26,20 @@ const MAX_PAN: f32 = 4.0;
 /// How many saved custom views the window remembers.
 pub const MAX_SAVED: usize = 24;
 
+/// Default camera nudge increment, in degrees.
+pub const DEFAULT_NUDGE: f32 = 15.0;
+
+/// Largest allowed camera nudge increment, in degrees.
+pub const MAX_NUDGE: f32 = 180.0;
+
+/// Duration of an animated jump to a preset, normal, or saved view, in seconds.
+pub const VIEW_GLIDE: f32 = 0.22;
+
+/// Duration of an animated camera nudge, in seconds.
+pub const NUDGE_GLIDE: f32 = 0.12;
+
 /// Width of the Views & Layers overlay card.
-const CARD: f32 = 224.0;
+const CARD: f32 = 232.0;
 
 /// Maximum height of the saved views list inside the overlay card.
 const SAVED_HEIGHT: f32 = 136.0;
@@ -188,6 +200,102 @@ impl Aim {
             }
         }
         self
+    }
+
+    /// Returns this view orbited by one nudge increment of `degrees`.
+    pub fn nudged(mut self, dir: Nudge, degrees: f32) -> Self {
+        let step = degrees.to_radians();
+        match dir {
+            Nudge::Left => self.around += step,
+            Nudge::Right => self.around -= step,
+            Nudge::Up => self.above = (self.above + step).clamp(-FRAC_PI_2, FRAC_PI_2),
+            Nudge::Down => self.above = (self.above - step).clamp(-FRAC_PI_2, FRAC_PI_2),
+        }
+        self
+    }
+
+    /// Interpolates between two views at `t` in `[0, 1]`, taking the shortest
+    /// angular path round Z.
+    pub fn lerp(from: Self, to: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let delta_around = (to.around - from.around + PI).rem_euclid(TAU) - PI;
+        Self {
+            around: from.around + delta_around * t,
+            above: from.above + (to.above - from.above) * t,
+            back: from.back + (to.back - from.back) * t,
+            pan: std::array::from_fn(|a| from.pan[a] + (to.pan[a] - from.pan[a]) * t),
+        }
+    }
+}
+
+/// Direction of an incremental camera orbit nudge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nudge {
+    Left,
+    Up,
+    Down,
+    Right,
+}
+
+impl Nudge {
+    pub const ALL: [Nudge; 4] = [Nudge::Left, Nudge::Up, Nudge::Down, Nudge::Right];
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Nudge::Left => "\u{2190}",
+            Nudge::Up => "\u{2191}",
+            Nudge::Down => "\u{2193}",
+            Nudge::Right => "\u{2192}",
+        }
+    }
+}
+
+/// Smooth ease-out transition between two camera views.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glide {
+    pub from: Aim,
+    pub to: Aim,
+    pub elapsed: f32,
+    pub duration: f32,
+}
+
+impl Glide {
+    pub fn to(from: Aim, to: Aim, duration: f32) -> Self {
+        Self {
+            from,
+            to,
+            elapsed: 0.0,
+            duration: duration.max(1e-4),
+        }
+    }
+
+    /// Advances the transition by `dt` seconds. Returns the interpolated aim
+    /// and `true` once it has arrived at `to`.
+    pub fn step(&mut self, dt: f32) -> (Aim, bool) {
+        self.elapsed += dt.max(0.0);
+        if self.elapsed >= self.duration {
+            return (self.to, true);
+        }
+        let u = (self.elapsed / self.duration).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - u).powi(3);
+        (Aim::lerp(self.from, self.to, eased), false)
+    }
+}
+
+/// Parses a camera nudge increment in degrees: finite and in `(0, 180]`.
+pub fn parse_nudge(typed: &str) -> Option<f32> {
+    let deg: f32 = typed.trim().parse().ok()?;
+    (deg.is_finite() && deg > 0.0 && deg <= MAX_NUDGE).then_some(deg)
+}
+
+/// Formats a camera nudge increment concisely without unnecessary decimals.
+pub fn format_nudge(deg: f32) -> String {
+    let rounded = (deg * 100.0).round() / 100.0;
+    if (rounded - rounded.round()).abs() < 1e-4 {
+        format!("{}", rounded.round() as i32)
+    } else {
+        let s = format!("{rounded:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
     }
 }
 
@@ -355,6 +463,10 @@ pub enum Act {
     Preset(Preset),
     /// Look straight down the chosen statement's tool/surface axis.
     Normal,
+    /// Orbit the camera by one nudge increment.
+    Nudge(Nudge),
+    /// Nudge increment typed in degrees.
+    NudgeTyped(String),
     /// Camera moved by dragging or scrolling in the 3D view.
     Moved(Aim),
     /// Toggle a layer on or off.
@@ -408,6 +520,8 @@ pub fn overlay<'a>(
     layers: Layers,
     saved: &'a [Saved],
     draft: &'a str,
+    nudge: f32,
+    nudge_draft: Option<&'a str>,
     has_normal: bool,
     palette: Palette,
 ) -> Element<'a, Message> {
@@ -444,14 +558,39 @@ pub fn overlay<'a>(
     .on_press_maybe(has_normal.then_some(Message::View(Act::Normal)))
     .padding([3, 4])
     .width(Fill)
-    .style(move |_, status| {
-        if has_normal {
-            palette.switch(true, status)
-        } else {
-            palette.small(false, status)
-        }
-    });
+    .style(move |_, status| palette.small(has_normal, status));
     bottom_row = bottom_row.push(normal_btn);
+
+    let mut nudge_row = row![].spacing(4).align_y(Center);
+    for dir in Nudge::ALL {
+        nudge_row = nudge_row.push(
+            button(
+                text(dir.symbol())
+                    .size(STATUS)
+                    .width(Fill)
+                    .align_x(Center)
+                    .wrapping(Wrapping::None),
+            )
+            .on_press(Message::View(Act::Nudge(dir)))
+            .padding([3, 4])
+            .width(Fill)
+            .style(move |_, status| palette.small(true, status)),
+        );
+    }
+    let nudge_text = nudge_draft
+        .map(str::to_string)
+        .unwrap_or_else(|| format_nudge(nudge));
+    let nudge_wrong = nudge_draft.is_some_and(|typed| parse_nudge(typed).is_none());
+    let nudge_input = text_input("15", &nudge_text)
+        .on_input(|typed| Message::View(Act::NudgeTyped(typed)))
+        .font(Font::MONOSPACE)
+        .size(STATUS)
+        .padding([3, 5])
+        .width(44)
+        .style(move |_, status| palette.input(nudge_wrong, status));
+    nudge_row = nudge_row
+        .push(nudge_input)
+        .push(text("\u{b0}").size(STATUS).color(palette.quiet));
 
     let mut layer_row = row![].spacing(4);
     for layer in Layer::ALL {
@@ -522,6 +661,9 @@ pub fn overlay<'a>(
             heading("view", palette),
             top_row,
             bottom_row,
+            space::vertical().height(4),
+            heading("nudge", palette),
+            nudge_row,
             space::vertical().height(4),
             heading("layers", palette),
             layer_row,
@@ -697,5 +839,66 @@ mod tests {
         ];
         assert_eq!(clean_name("  Bevel\ncloseup  ", &existing), "Bevel closeup");
         assert_eq!(clean_name("   ", &existing), "view 3");
+    }
+
+    #[test]
+    fn aim_lerp_takes_the_shortest_angle_across_pi() {
+        let from = Aim {
+            around: PI - 0.1,
+            above: 0.0,
+            back: 1.0,
+            pan: [0.0; 3],
+        };
+        let to = Aim {
+            around: -PI + 0.1,
+            above: 0.4,
+            back: 2.0,
+            pan: [1.0, -1.0, 0.0],
+        };
+        let mid = Aim::lerp(from, to, 0.5);
+        // Halfway between +(PI - 0.1) and -(PI - 0.1) is PI (0.1 rad step), not 0.
+        assert!((mid.around - PI).abs() < 1e-4, "{mid:?}");
+        assert!((mid.above - 0.2).abs() < 1e-4);
+        assert!((mid.back - 1.5).abs() < 1e-4);
+        assert!((mid.pan[0] - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn glide_eases_out_and_finishes_on_target() {
+        let from = Aim::default();
+        let to = Preset::Top.aim();
+        let mut glide = Glide::to(from, to, 0.2);
+        let (early, done) = glide.step(0.05);
+        assert!(!done);
+        // Cubic ease-out moves more than half the distance in the first quarter.
+        assert!(early.above > (from.above + to.above) * 0.5);
+        let (end, done) = glide.step(0.5);
+        assert!(done);
+        assert_eq!(end, to);
+    }
+
+    #[test]
+    fn nudge_orbits_by_degrees_and_clamps_elevation() {
+        let base = Aim {
+            around: 0.0,
+            above: 0.0,
+            back: 1.0,
+            pan: [0.0; 3],
+        };
+        let left = base.nudged(Nudge::Left, 15.0);
+        assert!((left.around - 15.0_f32.to_radians()).abs() < 1e-5);
+        let right = left.nudged(Nudge::Right, 15.0);
+        assert!(right.around.abs() < 1e-5);
+        let high = base.nudged(Nudge::Up, 120.0);
+        assert_eq!(high.above, FRAC_PI_2);
+        let low = base.nudged(Nudge::Down, 120.0);
+        assert_eq!(low.above, -FRAC_PI_2);
+        assert_eq!(parse_nudge("15"), Some(15.0));
+        assert_eq!(parse_nudge("2.5"), Some(2.5));
+        assert_eq!(parse_nudge("0"), None);
+        assert_eq!(parse_nudge("-5"), None);
+        assert_eq!(parse_nudge("200"), None);
+        assert_eq!(format_nudge(15.0), "15");
+        assert_eq!(format_nudge(2.5), "2.5");
     }
 }

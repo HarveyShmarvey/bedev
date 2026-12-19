@@ -121,9 +121,15 @@ struct Window {
     /// in sight has yet to be scrolled to where it was.
     replaced: bool,
     /// Where the 3D eye looks from, and how many times the window has set it
-    /// directly (presets, normal, saved views).
+    /// directly (presets, normal, saved views, nudges).
     aim: views::Aim,
     aim_epoch: u64,
+    /// Active smooth transition of the 3D camera, if one is running.
+    glide: Option<views::Glide>,
+    /// Camera orbit nudge increment, in degrees.
+    nudge: f32,
+    /// Half-typed nudge increment while being edited in the views overlay.
+    nudge_draft: Option<String>,
     /// Which layers of the 3D view are shown.
     layers: views::Layers,
     /// Custom camera views named and saved by the user.
@@ -327,6 +333,9 @@ impl Window {
             replaced: false,
             aim: views::Aim::default(),
             aim_epoch: 0,
+            glide: None,
+            nudge: remembered.nudge,
+            nudge_draft: None,
             layers: remembered.layers,
             saved_views: remembered.saved_views,
             views_open: false,
@@ -604,6 +613,7 @@ impl Window {
         Remembered {
             look: self.look.clone(),
             layers: self.layers,
+            nudge: self.nudge,
             saved_views: self.saved_views.clone(),
             arrangement: match &self.show {
                 Show::Part(_) => Arrangement::of(&self.panes),
@@ -613,12 +623,30 @@ impl Window {
         }
     }
 
-    /// Sets the 3D camera directly (preset, normal, or saved view) and bumps
-    /// the epoch so the shader widget adopts it on the next frame.
-    fn set_aim(&mut self, aim: views::Aim) {
+    /// The camera aim we are at, or heading toward if a transition is running.
+    fn target_aim(&self) -> views::Aim {
+        self.glide.map_or(self.aim, |glide| glide.to)
+    }
+
+    /// Starts a smooth ease-out transition to `to` over `duration` seconds.
+    fn glide_to(&mut self, to: views::Aim, duration: f32) {
+        self.hovered = None;
+        if self.aim == to {
+            self.glide = None;
+            return;
+        }
+        self.glide = Some(views::Glide::to(self.aim, to, duration));
+    }
+
+    /// Advances any active camera transition by `dt` seconds.
+    fn glided(&mut self, dt: f32) {
+        let Some(mut glide) = self.glide else {
+            return;
+        };
+        let (aim, done) = glide.step(dt);
         self.aim = aim;
         self.aim_epoch = self.aim_epoch.wrapping_add(1);
-        self.hovered = None;
+        self.glide = (!done).then_some(glide);
     }
 
     /// The tool/surface normal for the chosen statement (or the active
@@ -888,16 +916,32 @@ impl Window {
                     self.views_open = open;
                     if open {
                         self.hovered = None;
+                    } else {
+                        self.nudge_draft = None;
                     }
                 }
-                views::Act::Preset(preset) => self.set_aim(preset.aim()),
+                views::Act::Preset(preset) => self.glide_to(preset.aim(), views::VIEW_GLIDE),
                 views::Act::Normal => {
                     if let Some(aim) = self.normal_direction().and_then(views::Aim::along) {
-                        self.set_aim(aim);
+                        self.glide_to(aim, views::VIEW_GLIDE);
                     }
+                }
+                views::Act::Nudge(dir) => {
+                    let target = self.target_aim().nudged(dir, self.nudge);
+                    self.glide_to(target, views::NUDGE_GLIDE);
+                }
+                views::Act::NudgeTyped(typed) => {
+                    if let Some(deg) = views::parse_nudge(&typed) {
+                        if (self.nudge - deg).abs() > 1e-4 {
+                            self.nudge = deg;
+                            self.changed = true;
+                        }
+                    }
+                    self.nudge_draft = Some(typed);
                 }
                 views::Act::Moved(aim) => {
                     self.aim = aim;
+                    self.glide = None;
                     self.hovered = None;
                 }
                 views::Act::Layer(layer) => {
@@ -913,7 +957,7 @@ impl Window {
                         let name = views::clean_name(&self.view_draft, &self.saved_views);
                         self.saved_views.push(views::Saved {
                             name,
-                            aim: self.aim,
+                            aim: self.target_aim(),
                         });
                         self.view_draft.clear();
                         self.changed = true;
@@ -921,7 +965,7 @@ impl Window {
                 }
                 views::Act::Apply(index) => {
                     if let Some(saved) = self.saved_views.get(index) {
-                        self.set_aim(saved.aim);
+                        self.glide_to(saved.aim, views::VIEW_GLIDE);
                     }
                 }
                 views::Act::Remove(index) => {
@@ -1127,7 +1171,9 @@ impl Window {
             Message::Frame(now) => {
                 let waited = now.duration_since(self.last).as_secs_f32() * 1000.0;
                 self.last = now;
-                self.played(f64::from(waited) / 1000.0);
+                let seconds = f64::from(waited) / 1000.0;
+                self.played(seconds);
+                self.glided(seconds.min(LONGEST) as f32);
                 self.counting.frames += 1;
                 self.counting.longest = self.counting.longest.max(waited);
                 if now.duration_since(self.began) >= Duration::from_secs(1) {
@@ -1434,6 +1480,8 @@ impl Window {
                         self.layers,
                         &self.saved_views,
                         &self.view_draft,
+                        self.nudge,
+                        self.nudge_draft.as_deref(),
                         self.normal_direction().is_some(),
                         self.palette,
                     )
@@ -2019,15 +2067,33 @@ mod tests {
         part.normals[2] = Some([0.0, -0.5, 0.8660254]);
         let mut window = opened(Show::Part(Arc::new(part)));
 
-        // Presets move the eye and bump the epoch.
+        // Presets start a smooth glide and arrive at the target once ticked.
         let epoch0 = window.aim_epoch;
         window.update(Message::View(views::Act::Preset(views::Preset::Top)));
-        assert_eq!(window.aim, views::Preset::Top.aim());
+        assert!(window.glide.is_some());
+        window.glided(0.05);
         assert_ne!(window.aim_epoch, epoch0);
+        assert_ne!(window.aim, views::Preset::Top.aim());
+        window.glided(1.0);
+        assert!(window.glide.is_none());
+        assert_eq!(window.aim, views::Preset::Top.aim());
 
-        // Normal aligns down the chosen statement's normal.
+        // Normal glides straight down the chosen statement's normal.
         window.update(Message::View(views::Act::Normal));
         let expected = views::Aim::along([0.0, -0.5, 0.8660254]).unwrap();
+        assert_eq!(window.target_aim(), expected);
+        window.glided(1.0);
+        assert_eq!(window.aim, expected);
+
+        // Chained nudges step from the glide target, and mouse movement cancels glide.
+        window.update(Message::View(views::Act::NudgeTyped("10".to_string())));
+        assert_eq!(window.nudge, 10.0);
+        window.update(Message::View(views::Act::Nudge(views::Nudge::Left)));
+        window.update(Message::View(views::Act::Nudge(views::Nudge::Left)));
+        let nudged_target = expected.nudged(views::Nudge::Left, 20.0);
+        assert!((window.target_aim().around - nudged_target.around).abs() < 1e-5);
+        window.update(Message::View(views::Act::Moved(expected)));
+        assert!(window.glide.is_none());
         assert_eq!(window.aim, expected);
 
         // Saving, modifying, re-applying, and removing a custom view.
@@ -2038,8 +2104,10 @@ mod tests {
         assert!(window.view_draft.is_empty());
 
         window.update(Message::View(views::Act::Preset(views::Preset::Front)));
+        window.glided(1.0);
         assert_eq!(window.aim, views::Preset::Front.aim());
         window.update(Message::View(views::Act::Apply(0)));
+        window.glided(1.0);
         assert_eq!(window.aim, expected);
 
         window.update(Message::View(views::Act::Remove(0)));
