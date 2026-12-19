@@ -14,14 +14,16 @@ use crate::look::Look;
 use crate::palette::{Hex, Role};
 use crate::panes::{Arrangement, Kind, Tabs};
 use crate::theme;
-use crate::views::{Aim, Layers, Saved, MAX_SAVED};
+use crate::views::{self, Aim, Layers, Saved, DEFAULT_NUDGE, MAX_SAVED};
 
 /// What is remembered.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Remembered {
     pub look: Look,
     /// Which layers of the 3D view are shown.
     pub layers: Layers,
+    /// Camera orbit nudge increment, in degrees.
+    pub nudge: f32,
     /// Custom camera views named and saved by the user.
     pub saved_views: Vec<Saved>,
     /// How the panes of a window on a project are arranged. Nothing until
@@ -30,6 +32,19 @@ pub struct Remembered {
     /// The projects last opened, the latest first, each by its whole
     /// path.
     pub recent: Vec<PathBuf>,
+}
+
+impl Default for Remembered {
+    fn default() -> Self {
+        Self {
+            look: Look::default(),
+            layers: Layers::default(),
+            nudge: DEFAULT_NUDGE,
+            saved_views: Vec::new(),
+            arrangement: None,
+            recent: Vec::new(),
+        }
+    }
 }
 
 /// How many of the projects last opened are remembered.
@@ -83,6 +98,8 @@ pub enum Fault {
     Panes,
     /// A saved view does not give six finite numbers and a name.
     View,
+    /// A camera nudge increment is not a positive angle up to 180 degrees.
+    Nudge,
 }
 
 impl std::fmt::Display for Unread {
@@ -102,6 +119,7 @@ impl std::fmt::Display for Unread {
             Fault::Halves => "is where the arrangement has too few halves or too many",
             Fault::Panes => "is where a place has no tab or a kind of pane stands twice",
             Fault::View => "gives a saved view that is not six numbers and a name",
+            Fault::Nudge => "gives a nudge that is not a positive angle up to 180 degrees",
         };
         write!(f, "line {} {what}", self.line)
     }
@@ -159,7 +177,7 @@ pub fn write(remembered: &Remembered) -> String {
     let look = &remembered.look;
     let layers = remembered.layers;
     let mut out = format!(
-        "theme {}\nclouds {}\ndrifting {}\nstock {}\npath {}\ntool {}\ndrawing {}\n",
+        "theme {}\nclouds {}\ndrifting {}\nstock {}\npath {}\ntool {}\ndrawing {}\nnudge {}\n",
         look.theme().name,
         look.clouds.word(),
         switch(look.drifting),
@@ -167,6 +185,7 @@ pub fn write(remembered: &Remembered) -> String {
         switch(layers.path),
         switch(layers.tool),
         switch(layers.drawing),
+        views::format_nudge(remembered.nudge),
     );
     for (role, colour) in look.own.iter() {
         out.push_str(&format!("colour {} {colour}\n", role.word()));
@@ -291,6 +310,9 @@ pub fn read(text: &str) -> Result<Remembered, Unread> {
             ["path", word] => remembered.layers.path = on(word)?,
             ["tool", word] => remembered.layers.tool = on(word)?,
             ["drawing", word] => remembered.layers.drawing = on(word)?,
+            ["nudge", word] => {
+                remembered.nudge = views::parse_nudge(word).ok_or(fault(Fault::Nudge))?;
+            }
             ["colour", role, colour] => {
                 let role = Role::named(role).ok_or(fault(Fault::Role))?;
                 let colour = Hex::read(colour).ok_or(fault(Fault::Colour))?;
@@ -307,8 +329,8 @@ pub fn read(text: &str) -> Result<Remembered, Unread> {
                 let path = written.trim().strip_prefix("recent").unwrap_or("").trim();
                 remembered.recent.push(PathBuf::from(path));
             }
-            ["clouds" | "drifting" | "stock" | "path" | "tool" | "drawing" | "colour" | "recent", ..] =>
-            {
+            ["clouds" | "drifting" | "stock" | "path" | "tool" | "drawing" | "nudge" | "colour"
+            | "recent", ..] => {
                 return Err(fault(Fault::Length));
             }
             ["split" | "tabs", ..] => arranged.push((line, words)),
@@ -462,6 +484,7 @@ mod tests {
                 tool: true,
                 drawing: false,
             },
+            nudge: 5.5,
             saved_views: vec![Saved {
                 name: "Bevel closeup".to_string(),
                 aim: Aim {
@@ -500,6 +523,7 @@ stock on
 path off
 tool on
 drawing off
+nudge 5.5
 colour behind #10203040
 colour fault #ff8000
 colour drawing-chosen #abcdef
@@ -600,6 +624,8 @@ tabs text program* report
         assert_eq!(fault("view 0 0 1 0 0 0\n"), (1, Fault::View));
         assert_eq!(fault("view nope 0 1 0 0 0 bad\n"), (1, Fault::View));
         assert_eq!(fault("view 0 0 -1 0 0 0 negback\n"), (1, Fault::View));
+        assert_eq!(fault("nudge 0\n"), (1, Fault::Nudge));
+        assert_eq!(fault("nudge 200\n"), (1, Fault::Nudge));
         assert_eq!(fault("colour glow #ffffff\n"), (1, Fault::Role));
         assert_eq!(fault("colour fault red\n"), (1, Fault::Colour));
         assert_eq!(fault("colour fault\n"), (1, Fault::Length));

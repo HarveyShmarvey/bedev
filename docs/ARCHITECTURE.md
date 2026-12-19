@@ -241,15 +241,18 @@ to one side: it may depend on any core crate and nothing depends on it.
   a frame, and the picture before stays until they all are.
 - **The 3D view's eye, views and layers.** `views.rs` holds where the eye
   looks (`Aim`: orbit, zoom, and pan in the stage's held frame), the
-  independent layer toggles (`stock`, `path`, `tool`, `drawing`), and any
-  named custom views. Left-drag turns the eye, right-drag, middle-drag or
-  Shift+left-drag pans it, and the wheel brings it nearer. `views` in the
-  3D view's top bar opens an overlay with named views (`iso`, `top`,
-  `bottom`, `front`, `back`, `left`, `right`), `normal` (looking straight
-  down the chosen statement's or playhead's tool axis), layer switches,
-  and saved custom views. Hovering a drawing item shows a tooltip naming
-  it, and the transport bar shows the playhead's live tip coordinates and
-  tool axis.
+  independent layer toggles (`stock`, `path`, `tool`, `drawing`), the
+  orbit nudge increment in degrees, and any named custom views. Left-drag
+  turns the eye, right-drag, middle-drag or Shift+left-drag pans it, and
+  the wheel brings it nearer. `views` in the 3D view's top bar opens an
+  overlay with named views (`iso`, `top`, `bottom`, `front`, `back`,
+  `left`, `right`), `normal` (looking straight down the chosen
+  statement's or playhead's tool axis), directional orbit nudges with a
+  configurable degree step, layer switches, and saved custom views.
+  Jumping to a view or nudging eases smoothly over a short transition
+  that cancels immediately on pointer input. Hovering a drawing item
+  shows a tooltip naming it, and the transport bar shows the playhead's
+  live tip coordinates and tool axis.
 - **The part is seen as it is held.** A stage with a run is drawn as the
   run's setup holds the part, the machine's Z up, so choosing a run of
   another setup turns it.
