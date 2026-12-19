@@ -4,19 +4,159 @@
 //! put in where a `+` stands. Under them stands what checking says of a
 //! run, each thing pressed to be shown where it is.
 
+use bedev_machine::{Carried, Joint, Machine};
 use bedev_math::P3;
-use bedev_project::RunReport;
+use bedev_project::{Line, Placed, RunReport, TAKES};
 use bedev_verify::{Finding, Worst};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, hover, row, scrollable, space, text, text_input};
-use iced::{Element, Fill};
+use iced::{Center, Element, Fill, Font};
 
+use crate::adding;
 use crate::edit::{self, Act, Editing, Spot};
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
+use crate::play;
+use crate::program::NoProgram;
 use crate::report::{self, Mark};
-use crate::Message;
+use crate::{Message, STATUS};
+
+/// An active run retarget: the next compatible surface picked in the 3D view
+/// or outline replaces `field` on `run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retarget {
+    pub run: usize,
+    pub field: &'static str,
+    pub kinds: &'static [&'static str],
+}
+
+impl Retarget {
+    /// True when `entry` is a surface compatible with this retarget.
+    pub fn accepts(self, entry: &Entry) -> bool {
+        entry.placed.line == Line::Surface
+            && entry
+                .placed
+                .kind
+                .as_ref()
+                .is_some_and(|k| self.kinds.contains(&k.text.as_str()))
+    }
+}
+
+/// Inputs to [`view`].
+pub struct Context<'a> {
+    pub entries: &'a [Entry],
+    pub chosen: Option<(usize, &'a Entry)>,
+    pub machine: Option<&'a Machine>,
+    pub machine_err: Option<&'a NoProgram>,
+    pub retarget: Option<Retarget>,
+    pub editing: Option<&'a Editing>,
+    pub refused: Option<&'a (Spot, String)>,
+    pub checked: Option<&'a RunReport>,
+    pub marked: Option<P3>,
+    pub palette: Palette,
+}
+
+/// Target surface(s) or hole circle(s) referenced by a run statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunTarget {
+    pub field: &'static str,
+    pub target_line: Line,
+    pub kinds: &'static [&'static str],
+    pub retargetable: bool,
+    pub names: Vec<String>,
+}
+
+/// Extracts the target field and referenced names of a run statement.
+pub fn run_target(entry: &Entry) -> Option<RunTarget> {
+    if entry.placed.line != Line::Run {
+        return None;
+    }
+    let kind = entry.placed.kind.as_ref()?.text.as_str();
+    let (field, target_line, kinds, retargetable): (
+        &'static str,
+        Line,
+        &'static [&'static str],
+        bool,
+    ) = match kind {
+        "Face" => ("on", Line::Surface, &["Region"], true),
+        "Pocket" => ("floor", Line::Surface, &["Region"], true),
+        "Side" | "Edge" => ("walls", Line::Surface, &["Extrude"], true),
+        "Drill" => ("holes", Line::Curve, &["Circle"], false),
+        _ => return None,
+    };
+    let raw = entry
+        .placed
+        .fields
+        .iter()
+        .find(|f| f.name == field)
+        .map(|f| f.value.text.as_str())
+        .unwrap_or("");
+    let names: Vec<String> = if retargetable {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Vec::new()
+        } else {
+            vec![trimmed.to_string()]
+        }
+    } else {
+        raw.split_whitespace().map(str::to_string).collect()
+    };
+    Some(RunTarget {
+        field,
+        target_line,
+        kinds,
+        retargetable,
+        names,
+    })
+}
+
+/// Indices of every run statement in `entries` that targets `target` (a
+/// surface or a `Circle` curve).
+pub fn runs_targeting(entries: &[Entry], target: &Entry) -> Vec<usize> {
+    let Some(name) = target.placed.name.as_deref() else {
+        return Vec::new();
+    };
+    let is_surface = target.placed.line == Line::Surface;
+    let is_circle = target.placed.line == Line::Curve
+        && target
+            .placed
+            .kind
+            .as_ref()
+            .is_some_and(|k| k.text == "Circle");
+    if !is_surface && !is_circle {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(at, entry)| {
+            let rt = run_target(entry)?;
+            if rt.target_line == target.placed.line && rt.names.iter().any(|n| n == name) {
+                Some(at)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Optional fields a statement may take that are not yet written on it.
+pub fn optional_fields(placed: &Placed) -> Vec<&'static str> {
+    let kind = placed.kind.as_ref().map(|k| k.text.as_str());
+    let Some(takes) = TAKES
+        .iter()
+        .find(|t| t.line == placed.line && t.kind == kind)
+    else {
+        return Vec::new();
+    };
+    takes
+        .may
+        .iter()
+        .copied()
+        .filter(|name| !placed.fields.iter().any(|f| f.name == *name))
+        .collect()
+}
 
 /// What checking found, to press: it is shown where it is in the 3D view,
 /// and the run is looked at from the step it happened on.
@@ -159,6 +299,36 @@ fn typing<'a>(editing: &'a Editing, hint: &'a str, palette: Palette) -> Element<
     lines.into()
 }
 
+/// New-field input with a dismiss mark and clickable optional-field chips.
+fn new_field<'a>(editing: &'a Editing, placed: &Placed, palette: Palette) -> Element<'a, Message> {
+    let typed = text_input(FIELD, &editing.typed)
+        .id(edit::input())
+        .on_input(|typed| Message::Edit(Act::Typed(typed)))
+        .on_submit(Message::Edit(Act::Commit))
+        .padding([0.0, INSET])
+        .width(Fill)
+        .style(move |_, status| palette.input(editing.refused.is_some(), status));
+    let dismiss = aside(TAKE, Act::Abandon, palette);
+    let mut lines = column![row![typed, dismiss].spacing(4).align_y(Center)].spacing(4);
+    if let Some(refused) = &editing.refused {
+        lines = lines.push(kept(refused, palette));
+    }
+    let may = optional_fields(placed);
+    if !may.is_empty() {
+        let mut chips = row![].spacing(4);
+        for name in may {
+            chips = chips.push(
+                button(text(name).size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::Edit(Act::PickField(name)))
+                    .padding([1, 6])
+                    .style(move |_, status| palette.small(true, status)),
+            );
+        }
+        lines = lines.push(chips.wrap().vertical_spacing(4));
+    }
+    lines.into()
+}
+
 /// One row: a name, and the value that goes by it.
 fn value<'a>(
     name: &'a str,
@@ -178,24 +348,305 @@ fn value<'a>(
     .into()
 }
 
-/// What the chosen statement says: its word and what the outline calls it,
-/// its kind, each field, each row, and what checking says of it: what was
-/// found, where the tool above its flutes went into material, and how
-/// much of the tool was in the cut. The value `editing` names is the one
-/// being typed over, and `refused` the one that was not taken out, with
-/// why. `chosen` is the statement's place in the outline, with the
-/// statement, `checked` what checking says of its run as far as it is
-/// known, when it is a run that is planned, and `marked` the place marked
-/// in the 3D view.
-pub fn view<'a>(
-    chosen: Option<(usize, &'a Entry)>,
-    editing: Option<&'a Editing>,
-    refused: Option<&'a (Spot, String)>,
-    checked: Option<&'a RunReport>,
-    marked: Option<P3>,
+/// Top target card for a run: shows the target surface(s) or hole(s) with
+/// `inspect` jumps and a `retarget` trigger for single-surface runs.
+fn run_target_card<'a>(
+    statement: usize,
+    entry: &'a Entry,
+    entries: &'a [Entry],
+    retarget: Option<Retarget>,
+    palette: Palette,
+) -> Option<Element<'a, Message>> {
+    let target = run_target(entry)?;
+    let heading = if target.retargetable {
+        "TARGET"
+    } else {
+        "HOLES"
+    };
+    let active = retarget.is_some_and(|r| r.run == statement);
+    let mut top = row![
+        text(heading)
+            .size(STATUS)
+            .color(palette.quiet)
+            .wrapping(Wrapping::None),
+        space::horizontal(),
+    ]
+    .align_y(Center);
+    if target.retargetable {
+        let (word, msg) = if active {
+            ("cancel", Message::Retarget(None))
+        } else {
+            (
+                "retarget",
+                Message::Retarget(Some(Retarget {
+                    run: statement,
+                    field: target.field,
+                    kinds: target.kinds,
+                })),
+            )
+        };
+        top = top.push(
+            button(text(word).size(STATUS).wrapping(Wrapping::None))
+                .on_press(msg)
+                .padding([1, 7])
+                .style(move |_, status| palette.switch(active, status)),
+        );
+    }
+    let mut body = column![top].spacing(4);
+    for name in target.names {
+        let found = entries.iter().enumerate().find(|(_, e)| {
+            e.placed.line == target.target_line && e.placed.name.as_deref() == Some(name.as_str())
+        });
+        let kind_tag = found.and_then(|(_, e)| e.kind_tag());
+        let mut line = row![text(name).font(crate::STRONG).wrapping(Wrapping::None)]
+            .spacing(6)
+            .align_y(Center);
+        if let Some(kind) = kind_tag {
+            line = line.push(
+                text(kind)
+                    .size(STATUS)
+                    .color(palette.quiet)
+                    .wrapping(Wrapping::None),
+            );
+        }
+        line = line.push(space::horizontal());
+        if let Some((stmt, _)) = found {
+            line = line.push(
+                button(text("inspect").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::Choose(stmt))
+                    .padding([1, 7])
+                    .style(move |_, status| palette.small(true, status)),
+            );
+        }
+        body = body.push(line);
+    }
+    if active {
+        body = body.push(
+            text("click a surface in 3D or the outline")
+                .size(STATUS)
+                .color(palette.quiet)
+                .wrapping(Wrapping::WordOrGlyph),
+        );
+    }
+    Some(
+        container(body)
+            .padding([6, 8])
+            .width(Fill)
+            .style(move |_| palette.card())
+            .into(),
+    )
+}
+
+/// Targeted-by runs section for a surface or `Circle` curve, with `edit ->`
+/// jumps and a `+ add run` action that seeds the target field.
+fn surface_runs_section<'a>(
+    entry: &'a Entry,
+    entries: &'a [Entry],
+    palette: Palette,
+) -> Option<Element<'a, Message>> {
+    let is_surface = entry.placed.line == Line::Surface;
+    let is_circle = entry.placed.line == Line::Curve
+        && entry
+            .placed
+            .kind
+            .as_ref()
+            .is_some_and(|k| k.text == "Circle");
+    if !is_surface && !is_circle {
+        return None;
+    }
+    let name = entry.placed.name.as_deref()?;
+    let kind = entry.placed.kind.as_ref()?.text.as_str();
+    let targeting = runs_targeting(entries, entry);
+    let mut section = column![report::heading("runs", palette)].spacing(5);
+    if targeting.is_empty() {
+        let empty = if is_circle {
+            "no run drills this hole yet"
+        } else {
+            "no run cuts this surface yet"
+        };
+        section = section.push(
+            text(empty)
+                .color(palette.quiet)
+                .wrapping(Wrapping::WordOrGlyph),
+        );
+    } else {
+        for run_stmt in targeting {
+            let run = &entries[run_stmt];
+            let label = run
+                .label
+                .as_deref()
+                .or_else(|| run.placed.kind.as_ref().map(|k| k.text.as_str()))
+                .unwrap_or("run");
+            let tool = run
+                .placed
+                .fields
+                .iter()
+                .find(|f| f.name == "tool")
+                .map(|f| f.value.text.as_str());
+            let mut line = row![text(label).wrapping(Wrapping::None)]
+                .spacing(6)
+                .align_y(Center);
+            if let Some(tool) = tool {
+                line = line.push(
+                    text(tool)
+                        .size(STATUS)
+                        .color(palette.quiet)
+                        .wrapping(Wrapping::None),
+                );
+            }
+            line = line.push(space::horizontal()).push(
+                button(text("edit \u{2192}").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::Choose(run_stmt))
+                    .padding([1, 7])
+                    .style(move |_, status| palette.small(true, status)),
+            );
+            section = section.push(line);
+        }
+    }
+    section = section.push(
+        button(text("+ add run").size(STATUS).wrapping(Wrapping::None))
+            .on_press(Message::Add(adding::Act::RunFor {
+                target: name.to_string(),
+                line: entry.placed.line,
+                kind: kind.to_string(),
+            }))
+            .padding([2, 8])
+            .style(move |_, status| palette.small(true, status)),
+    );
+    Some(section.into())
+}
+
+/// Machine inspector shown when the `machine` statement is chosen: spindle,
+/// work offsets, and full kinematic chain with limits and rotary pivot.
+fn machine_section<'a>(
+    machine: Option<&'a Machine>,
+    err: Option<&'a NoProgram>,
     palette: Palette,
 ) -> Element<'a, Message> {
-    let Some((statement, entry)) = chosen else {
+    let Some(machine) = machine else {
+        let msg = err
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "machine file not loaded".to_string());
+        return text(msg)
+            .color(palette.fault)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into();
+    };
+    let mut section = column![
+        report::heading("machine", palette),
+        row![
+            text("spindle")
+                .color(palette.quiet)
+                .width(NAMES)
+                .wrapping(Wrapping::None),
+            text(play::axis_label(machine.spindle))
+                .font(Font::MONOSPACE)
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(8),
+        row![
+            text("offsets")
+                .color(palette.quiet)
+                .width(NAMES)
+                .wrapping(Wrapping::None),
+            text(machine.words.offsets.join("  "))
+                .font(Font::MONOSPACE)
+                .wrapping(Wrapping::Word),
+        ]
+        .spacing(8),
+        report::heading("kinematic chain", palette),
+    ]
+    .spacing(5);
+    for joint in &machine.joints {
+        let carries = match joint.carries() {
+            Carried::Tool => "tool",
+            Carried::Part => "part",
+        };
+        match joint {
+            Joint::Linear {
+                word,
+                direction,
+                min,
+                max,
+                ..
+            } => {
+                let desc = format!(
+                    "slide \u{b7} {carries} \u{b7} {} \u{b7} [{:.0}, {:.0}] mm",
+                    play::axis_label(*direction),
+                    min,
+                    max
+                );
+                section = section.push(
+                    row![
+                        text(word.clone())
+                            .font(Font::MONOSPACE)
+                            .width(24)
+                            .wrapping(Wrapping::None),
+                        text(desc)
+                            .size(STATUS)
+                            .color(palette.quiet)
+                            .wrapping(Wrapping::Word),
+                    ]
+                    .spacing(6)
+                    .align_y(Center),
+                );
+            }
+            Joint::Rotary {
+                word,
+                axis,
+                through,
+                min,
+                max,
+                ..
+            } => {
+                let desc = format!(
+                    "turn \u{b7} {carries} \u{b7} {} \u{b7} [{:.0}\u{b0}, {:.0}\u{b0}]",
+                    play::axis_label(*axis),
+                    min,
+                    max
+                );
+                let pivot = format!(
+                    "through ({:.1}, {:.1}, {:.1}) mm",
+                    through.x, through.y, through.z
+                );
+                section = section.push(
+                    column![
+                        row![
+                            text(word.clone())
+                                .font(Font::MONOSPACE)
+                                .width(24)
+                                .wrapping(Wrapping::None),
+                            text(desc)
+                                .size(STATUS)
+                                .color(palette.text)
+                                .wrapping(Wrapping::Word),
+                        ]
+                        .spacing(6)
+                        .align_y(Center),
+                        row![
+                            space::horizontal().width(30),
+                            text(pivot)
+                                .size(STATUS)
+                                .font(Font::MONOSPACE)
+                                .color(palette.quiet)
+                                .wrapping(Wrapping::Word),
+                        ],
+                    ]
+                    .spacing(2),
+                );
+            }
+        }
+    }
+    section.into()
+}
+
+/// What the chosen statement says: its word and what the outline calls it,
+/// its target card (for runs), its kind, each field, each row, its targeted-by
+/// runs (for surfaces/circles), machine kinematics (for `machine`), and what
+/// checking says of a run.
+pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
+    let palette = ctx.palette;
+    let Some((statement, entry)) = ctx.chosen else {
         return column![
             text("nothing chosen").color(palette.quiet),
             space::vertical()
@@ -210,7 +661,7 @@ pub fn view<'a>(
     // value.
     let mut rows = column![match (&entry.label, &placed.value) {
         (None, Some(said)) =>
-            row![word, written(&said.text, Spot::Value, editing, palette)].spacing(BESIDE),
+            row![word, written(&said.text, Spot::Value, ctx.editing, palette)].spacing(BESIDE),
         (label, _) => row![
             word,
             text(label.as_deref().unwrap_or(""))
@@ -220,15 +671,18 @@ pub fn view<'a>(
         .spacing(8),
     }]
     .spacing(6);
+    if let Some(card) = run_target_card(statement, entry, ctx.entries, ctx.retarget, palette) {
+        rows = rows.push(card);
+    }
     if let (Some(_), Some(said)) = (&entry.label, &placed.value) {
-        rows = rows.push(value("", &said.text, Spot::Value, editing, palette));
+        rows = rows.push(value("", &said.text, Spot::Value, ctx.editing, palette));
     }
     if let Some(kind) = &placed.kind {
-        rows = rows.push(value("kind", &kind.text, Spot::Kind, editing, palette));
+        rows = rows.push(value("kind", &kind.text, Spot::Kind, ctx.editing, palette));
     }
-    let typed_at = |spot: &Spot| editing.filter(|editing| editing.spot == *spot);
+    let typed_at = |spot: &Spot| ctx.editing.filter(|editing| editing.spot == *spot);
     let why_kept = |spot: &Spot| {
-        let (_, why) = refused.filter(|(kept, _)| kept == spot)?;
+        let (_, why) = ctx.refused.filter(|(kept, _)| kept == spot)?;
         Some(kept(why, palette))
     };
     for field in &placed.fields {
@@ -237,7 +691,7 @@ pub fn view<'a>(
             &field.name,
             &field.value.text,
             spot.clone(),
-            editing,
+            ctx.editing,
             palette,
         );
         // A value being typed over has no mark over it.
@@ -253,7 +707,7 @@ pub fn view<'a>(
     // its fields.
     if placed.value.is_none() {
         rows = rows.push(match typed_at(&Spot::NewField) {
-            Some(editing) => typing(editing, FIELD, palette),
+            Some(editing) => new_field(editing, placed, palette),
             None => row![aside(PUT, Act::Open(Spot::NewField), palette)].into(),
         });
     }
@@ -275,7 +729,7 @@ pub fn view<'a>(
     }
     for (at, written) in placed.rows.iter().enumerate() {
         let spot = Spot::Row(at);
-        let line = value("", &written.text, spot.clone(), editing, palette);
+        let line = value("", &written.text, spot.clone(), ctx.editing, palette);
         rows = rows.push(if typed_at(&spot).is_some() {
             line
         } else {
@@ -289,12 +743,18 @@ pub fn view<'a>(
             rows = rows.push(put_in(editing, ""));
         }
     }
+    if let Some(runs) = surface_runs_section(entry, ctx.entries, palette) {
+        rows = rows.push(runs);
+    }
+    if placed.line == Line::Machine {
+        rows = rows.push(machine_section(ctx.machine, ctx.machine_err, palette));
+    }
     let quiet = |said: &'static str| {
         text(said)
             .color(palette.quiet)
             .wrapping(Wrapping::WordOrGlyph)
     };
-    let findings = checked.and_then(|checked| checked.findings.as_ref());
+    let findings = ctx.checked.and_then(|checked| checked.findings.as_ref());
     for finding in findings.into_iter().flatten() {
         let (step, at) = match *finding {
             Finding::Gouge { step, at, .. } | Finding::RepositionInMaterial { step, at, .. } => {
@@ -307,9 +767,9 @@ pub fn view<'a>(
             step,
             at: Some(at),
         };
-        rows = rows.push(found(report::finding(finding), mark, marked, palette));
+        rows = rows.push(found(report::finding(finding), mark, ctx.marked, palette));
     }
-    let body = checked.and_then(|checked| checked.body.as_ref());
+    let body = ctx.checked.and_then(|checked| checked.body.as_ref());
     if let Some(body) = body {
         for touch in &body.touches {
             let mark = Mark {
@@ -317,7 +777,7 @@ pub fn view<'a>(
                 step: Some(touch.step),
                 at: Some(touch.at),
             };
-            rows = rows.push(found(report::touch(touch), mark, marked, palette));
+            rows = rows.push(found(report::touch(touch), mark, ctx.marked, palette));
         }
         if !body.unjudged.is_empty() {
             rows = rows.push(
@@ -327,10 +787,10 @@ pub fn view<'a>(
             );
         }
     }
-    if checked.is_some() && (findings.is_none() || body.is_none()) {
+    if ctx.checked.is_some() && (findings.is_none() || body.is_none()) {
         rows = rows.push(quiet(report::CHECKING));
     }
-    match checked.map(|checked| checked.engagement.as_ref()) {
+    match ctx.checked.map(|checked| checked.engagement.as_ref()) {
         None => {}
         Some(None) => {
             rows = rows
@@ -368,4 +828,104 @@ pub fn view<'a>(
         .width(Fill)
         .height(Fill)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bedev_project::Project;
+
+    const SAMPLE: &str = "\
+units mm
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10)
+tool T2 Drill(dia=5, point=118, flute_len=30)
+setup Top(offset=G54, sits=0 0 0)
+frame F(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=F, 5 5, 55 5, 55 55, 5 55)
+curve H1 Circle(frame=F, centre=20 20, dia=5)
+curve H2 Circle(frame=F, centre=40 40, dia=5)
+surface Deck Region(loop=Rim)
+surface Walls Extrude(loop=Rim, low=-5, high=0, side=inside)
+run Face(setup=Top, tool=T1, on=Deck, stepover=6, stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T1, walls=Walls, stepdown=5, direction=climb, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Drill(setup=Top, tool=T2, holes=H1 H2, depth=8, feed=100, lift=5, spindle=2000, coolant=on)
+";
+
+    #[test]
+    fn run_target_and_surface_runs_bridge_both_ways() {
+        let project = Project::read(SAMPLE).unwrap();
+        let entries = outline::unplanned(&project);
+
+        // Run -> target
+        let face_stmt = entries
+            .iter()
+            .position(|e| e.placed.kind.as_ref().is_some_and(|k| k.text == "Face"))
+            .unwrap();
+        let rt = run_target(&entries[face_stmt]).unwrap();
+        assert_eq!(rt.field, "on");
+        assert_eq!(rt.names, ["Deck"]);
+        assert!(rt.retargetable);
+
+        let drill_stmt = entries
+            .iter()
+            .position(|e| {
+                e.placed.line == Line::Run
+                    && e.placed.kind.as_ref().is_some_and(|k| k.text == "Drill")
+            })
+            .unwrap();
+        let dt = run_target(&entries[drill_stmt]).unwrap();
+        assert_eq!(dt.field, "holes");
+        assert_eq!(dt.names, ["H1", "H2"]);
+        assert!(!dt.retargetable);
+
+        // Surface / Circle -> runs
+        let deck_stmt = entries
+            .iter()
+            .position(|e| e.placed.name.as_deref() == Some("Deck"))
+            .unwrap();
+        assert_eq!(runs_targeting(&entries, &entries[deck_stmt]), [face_stmt]);
+
+        let h2_stmt = entries
+            .iter()
+            .position(|e| e.placed.name.as_deref() == Some("H2"))
+            .unwrap();
+        assert_eq!(runs_targeting(&entries, &entries[h2_stmt]), [drill_stmt]);
+
+        // Retarget accepts only compatible surface kinds.
+        let walls_stmt = entries
+            .iter()
+            .position(|e| e.placed.name.as_deref() == Some("Walls"))
+            .unwrap();
+        let retarget = Retarget {
+            run: face_stmt,
+            field: "on",
+            kinds: &["Region"],
+        };
+        assert!(retarget.accepts(&entries[deck_stmt]));
+        assert!(!retarget.accepts(&entries[walls_stmt]));
+        assert!(!retarget.accepts(&entries[h2_stmt]));
+    }
+
+    #[test]
+    fn optional_fields_excludes_fields_already_written() {
+        let project = Project::read(SAMPLE).unwrap();
+        let entries = outline::unplanned(&project);
+        let tool = entries
+            .iter()
+            .find(|e| e.placed.name.as_deref() == Some("T1"))
+            .unwrap();
+        let may = optional_fields(&tool.placed);
+        assert!(may.contains(&"flute_len"));
+        assert!(may.contains(&"holder"));
+        assert!(!may.contains(&"dia"));
+
+        let drill = entries
+            .iter()
+            .find(|e| e.placed.name.as_deref() == Some("T2"))
+            .unwrap();
+        let drill_may = optional_fields(&drill.placed);
+        assert!(!drill_may.contains(&"flute_len"));
+        assert!(drill_may.contains(&"holder"));
+    }
 }

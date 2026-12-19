@@ -303,6 +303,8 @@ pub struct Edits {
     busy: bool,
     /// Why the last change that was no value's was not made.
     pub said: Option<String>,
+    /// A quiet notice that is not a fault (such as nothing left to undo).
+    pub notice: Option<String>,
     /// Why a value of the chosen statement was not taken out, with which.
     pub kept: Option<(Spot, String)>,
     /// True when something was refused and why has yet to be brought into
@@ -317,6 +319,7 @@ impl Edits {
         self.editing = None;
         self.follow = None;
         self.said = None;
+        self.notice = None;
         self.kept = None;
     }
 
@@ -335,6 +338,8 @@ pub enum Act {
     Open(Spot),
     /// What is typed is now this.
     Typed(String),
+    /// Fill `name=` into the new-field input and keep focus on it.
+    PickField(&'static str),
     /// Write what is typed.
     Commit,
     /// Drop what is typed.
@@ -435,10 +440,15 @@ impl Window {
     }
 
     /// The operation that keeps the keyboard on the value being typed.
-    /// Typing is abandoned once the value has lost the keyboard.
+    /// Typing is abandoned once the value has lost the keyboard, except for
+    /// [`Spot::NewField`] which stays open so optional-field chips stay
+    /// clickable.
     pub(crate) fn keep_typing(&mut self) -> Option<Box<dyn Operation>> {
         let editing = self.edits.editing.as_mut()?;
-        if editing.given && !editing.focused.load(Ordering::Relaxed) {
+        if editing.spot != Spot::NewField
+            && editing.given
+            && !editing.focused.load(Ordering::Relaxed)
+        {
             self.edits.editing = None;
             return None;
         }
@@ -467,6 +477,9 @@ impl Window {
         }
         if matches!(key, Key::Named(Named::Escape)) && self.importing.is_some() {
             return Some(Message::Import(import::Act::Abandon));
+        }
+        if matches!(key, Key::Named(Named::Escape)) && self.retarget.is_some() {
+            return Some(Message::Retarget(None));
         }
         if matches!(key, Key::Named(Named::Escape)) && self.views_open {
             return Some(Message::View(crate::views::Act::Panel(false)));
@@ -503,10 +516,19 @@ impl Window {
             Key::Named(Named::ArrowUp) if modifiers.alt() => act(Act::Move { down: false }),
             Key::Named(Named::ArrowDown) if modifiers.alt() => act(Act::Move { down: true }),
             Key::Named(Named::ArrowUp) if alone => {
-                Some(Message::Choose(self.chosen?.checked_sub(1)?))
+                let order = outline::visible(self.entries(), self.collapsed);
+                let pos = order.iter().position(|&at| Some(at) == self.chosen)?;
+                order.get(pos.checked_sub(1)?).copied().map(Message::Choose)
             }
             Key::Named(Named::ArrowDown) if alone => {
-                Some(Message::Choose(self.chosen.map_or(0, |chosen| chosen + 1)))
+                let order = outline::visible(self.entries(), self.collapsed);
+                match self
+                    .chosen
+                    .and_then(|c| order.iter().position(|&at| at == c))
+                {
+                    Some(pos) => order.get(pos + 1).copied().map(Message::Choose),
+                    None => order.first().copied().map(Message::Choose),
+                }
             }
             Key::Character("+") if !modifiers.command() => Some(Message::Add(adding::Act::Open)),
             Key::Character(c) if modifiers.command() && c.eq_ignore_ascii_case("z") => {
@@ -602,6 +624,9 @@ impl Window {
     }
 
     pub(crate) fn edit(&mut self, act: Act) {
+        if !matches!(act, Act::Done(_)) {
+            self.edits.notice = None;
+        }
         match act {
             Act::Open(spot) => {
                 let entry = self.entry();
@@ -627,6 +652,14 @@ impl Window {
                 if let Some(editing) = &mut self.edits.editing {
                     editing.typed = typed;
                     editing.refused = None;
+                }
+            }
+            Act::PickField(name) => {
+                if let Some(editing) = &mut self.edits.editing {
+                    editing.typed = format!("{name}=");
+                    editing.refused = None;
+                    editing.given = false;
+                    editing.focused.store(true, Ordering::Relaxed);
                 }
             }
             Act::Commit => self.commit(),
@@ -671,11 +704,11 @@ impl Window {
             }
             Act::Undo => match self.edits.undo.last().cloned() {
                 Some(step) => self.ask(self.ahead(), Change::Undo(step)),
-                None => self.edits.said = Some("nothing to undo".to_string()),
+                None => self.edits.notice = Some("nothing to undo".to_string()),
             },
             Act::Redo => match self.edits.redo.last().cloned() {
                 Some(step) => self.ask(self.ahead(), Change::Redo(step)),
-                None => self.edits.said = Some("nothing to redo".to_string()),
+                None => self.edits.notice = Some("nothing to redo".to_string()),
             },
             Act::Done(done) => self.done(&done),
         }
@@ -715,6 +748,7 @@ impl Window {
             }
         };
         self.edits.said = None;
+        self.edits.notice = None;
         if change.typed_at().is_some() {
             self.edits.editing = None;
         }

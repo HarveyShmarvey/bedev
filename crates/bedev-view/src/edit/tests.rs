@@ -63,6 +63,7 @@ fn part_of(text: &str) -> Arc<Part> {
         name: "a.part".to_string(),
         text: Numbered::of(text.to_string()),
         program: Err(NoProgram::Machine),
+        machine: None,
         shapes: Arc::new(Shapes(Vec::new())),
         outline: outline::entries(&project, &stages),
         stages,
@@ -204,7 +205,11 @@ fn a_value_committed_as_it_stands_writes_nothing() {
     assert_eq!(bench.typed(), None);
     assert!(!bench.work());
     bench.act(Act::Undo);
-    assert_eq!(bench.window.edits.said.as_deref(), Some("nothing to undo"));
+    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(
+        bench.window.edits.notice.as_deref(),
+        Some("nothing to undo")
+    );
 }
 
 #[test]
@@ -360,13 +365,17 @@ fn undo_puts_back_what_the_window_wrote_over_and_redo_what_undo_did() {
     bench.reload();
     bench.act(Act::Undo);
     assert!(!bench.work());
-    assert_eq!(bench.window.edits.said.as_deref(), Some("nothing to undo"));
+    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(
+        bench.window.edits.notice.as_deref(),
+        Some("nothing to undo")
+    );
 
     // Forward over both, the run chosen where the move put it.
     bench.act(Act::Redo);
     assert!(bench.work());
     assert_eq!(bench.disk(), second);
-    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(bench.window.edits.notice, None);
     bench.reload();
     bench.act(Act::Redo);
     assert!(bench.work());
@@ -375,7 +384,11 @@ fn undo_puts_back_what_the_window_wrote_over_and_redo_what_undo_did() {
     assert_eq!(bench.window.chosen, Some(FIRST_RUN + 1));
     bench.act(Act::Redo);
     assert!(!bench.work());
-    assert_eq!(bench.window.edits.said.as_deref(), Some("nothing to redo"));
+    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(
+        bench.window.edits.notice.as_deref(),
+        Some("nothing to redo")
+    );
 
     // A new change after an undo leaves nothing to redo.
     bench.act(Act::Undo);
@@ -600,9 +613,12 @@ fn keys_say_what_the_window_is_to_do() {
         named(&bench, Named::ArrowDown, Modifiers::ALT),
         edit(Act::Move { down: true })
     );
-    // The arrows alone choose the statement above or below.
+    // The arrows alone walk the visible outline order.
     assert_eq!(named(&bench, Named::ArrowUp, none), choose(FIRST_RUN + 1));
-    assert_eq!(named(&bench, Named::ArrowDown, none), choose(FIRST_RUN + 3));
+    assert_eq!(named(&bench, Named::ArrowDown, none), None);
+    bench.window.update(Message::Choose(FIRST_RUN + 1));
+    assert_eq!(named(&bench, Named::ArrowDown, none), choose(FIRST_RUN + 2));
+    bench.window.update(Message::Choose(FIRST_RUN + 2));
     assert_eq!(named(&bench, Named::Escape, none), None);
     // A key a widget took is not the window's.
     let taken = said(&bench, Key::Character("z".into()), Modifiers::COMMAND, true);
@@ -900,7 +916,11 @@ fn a_job_the_window_did_not_ask_for_is_nothing_to_it() {
     bench.act(Act::Done(Arc::new(done)));
     bench.act(Act::Undo);
     assert!(!bench.work());
-    assert_eq!(bench.window.edits.said.as_deref(), Some("nothing to undo"));
+    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(
+        bench.window.edits.notice.as_deref(),
+        Some("nothing to undo")
+    );
 }
 
 #[test]

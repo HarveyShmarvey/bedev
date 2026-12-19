@@ -12,6 +12,7 @@ bedev-tool = { path = "../bedev-tool" }
 bedev-path = { path = "../bedev-path" }
 bedev-stock = { path = "../bedev-stock" }
 bedev-verify = { path = "../bedev-verify" }
+bedev-machine = { path = "../bedev-machine" }
 bedev-project = { path = "../bedev-project" }
 iced = { version = "0.14", default-features = false, features = ["wgpu", "advanced", "thread-pool", "x11", "wayland"] }
 iced_wgpu = "0.14"

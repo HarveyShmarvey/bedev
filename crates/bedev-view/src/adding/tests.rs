@@ -405,3 +405,53 @@ fn one_asked_for_twice_goes_in_once() {
     assert!(!bench.work());
     assert_eq!(bench.disk().matches("run Pocket").count(), 1);
 }
+
+#[test]
+fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
+    let mut bench = Bench::open("add-run-for", BARE);
+
+    // Region narrows to Face and Pocket, and choosing Pocket fills `floor=Deck`
+    // while leaving every other field empty.
+    act(
+        &mut bench,
+        Act::RunFor {
+            target: "Deck".to_string(),
+            line: Line::Surface,
+            kind: "Region".to_string(),
+        },
+    );
+    let Stage::Choosing { kinds, .. } = &bench.window.adding.as_ref().unwrap().stage else {
+        panic!("expected Choosing for Region");
+    };
+    let names: Vec<_> = kinds.iter().filter_map(|t| t.kind).collect();
+    assert_eq!(names, ["Face", "Pocket"]);
+    let pocket_takes = kinds
+        .iter()
+        .copied()
+        .find(|t| t.kind == Some("Pocket"))
+        .unwrap();
+    act(&mut bench, Act::Kind(pocket_takes));
+    let Stage::Filling(form) = &bench.window.adding.as_ref().unwrap().stage else {
+        panic!("expected Filling after picking Pocket");
+    };
+    assert_eq!(form.typed(Part::Field("floor")), Some("Deck"));
+    assert_eq!(form.typed(Part::Field("setup")), Some(""));
+    assert_eq!(form.typed(Part::Field("tool")), Some(""));
+
+    // Circle jumps straight into Drill with `holes=H1` pre-filled.
+    act(&mut bench, Act::Abandon);
+    act(
+        &mut bench,
+        Act::RunFor {
+            target: "H1".to_string(),
+            line: Line::Curve,
+            kind: "Circle".to_string(),
+        },
+    );
+    let Stage::Filling(form) = &bench.window.adding.as_ref().unwrap().stage else {
+        panic!("expected direct Filling for Circle");
+    };
+    assert_eq!(form.takes.kind, Some("Drill"));
+    assert_eq!(form.typed(Part::Field("holes")), Some("H1"));
+    assert_eq!(form.typed(Part::Field("setup")), Some(""));
+}

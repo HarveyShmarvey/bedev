@@ -292,6 +292,14 @@ impl Palette {
         };
         let soft = |colour: Color, cover: f32| Color { a: cover, ..colour };
         let stock = mix(theme.pane, theme.text, if theme.dark { 0.42 } else { 0.25 });
+        // On light themes, keep lines over stock clearly legible.
+        let over_stock = |colour: Color| {
+            if theme.dark {
+                colour
+            } else {
+                readable(colour, theme.text, stock, 2.2)
+            }
+        };
         // A part of the tool is its own colour, or the nearest to it on
         // the way to the text's that stands apart from the stock.
         let tool = |colour: Color| soft(readable(colour, theme.text, stock, TOOL_APART), TOOL);
@@ -308,15 +316,15 @@ impl Palette {
             lit: soft(theme.accent, 0.12),
             fault: theme.red,
             stock,
-            cuts: theme.yellow,
-            repositions: theme.blue,
+            cuts: over_stock(theme.yellow),
+            repositions: over_stock(theme.blue),
             to_come: 0.35,
             tool_flutes: tool(theme.orange),
             tool_body: tool(mix(theme.pane, theme.text, 0.9)),
             tool_holder: tool(mix(theme.pane, theme.text, 0.68)),
-            drawn_chosen: theme.purple,
-            drawn_hovered: theme.cyan,
-            drawn: theme.green,
+            drawn_chosen: over_stock(theme.purple),
+            drawn_hovered: over_stock(theme.cyan),
+            drawn: over_stock(theme.green),
             face_chosen: 0.35,
             face_hovered: 0.22,
             face: 0.10,
@@ -538,6 +546,21 @@ impl Palette {
             border: iced::border::rounded(SMALL)
                 .color(Color {
                     a: 0.55,
+                    ..self.accent
+                })
+                .width(1),
+            ..container::Style::default()
+        }
+    }
+
+    /// A contextual card inside properties (target link, machine summary).
+    pub fn card(&self) -> container::Style {
+        container::Style {
+            background: Some(self.chosen.into()),
+            text_color: Some(self.text),
+            border: iced::border::rounded(SMALL)
+                .color(Color {
+                    a: 0.45,
                     ..self.accent
                 })
                 .width(1),

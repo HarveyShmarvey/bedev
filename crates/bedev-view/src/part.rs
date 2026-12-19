@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use bedev_machine::{Joint, Machine};
 use bedev_math::{P3, V3};
 use bedev_path::{Motion, Path};
 use bedev_project::{Line, Planned, Project, Setup};
@@ -16,7 +17,7 @@ use crate::lines::Numbered;
 use crate::outline::{self, Entry};
 use crate::palette::{floats, Palette};
 use crate::play::{Played, Playhead};
-use crate::program::{NoProgram, Program};
+use crate::program::{self, NoProgram, Program};
 use crate::revolved::{self, Of};
 use crate::scene::{Blocks, Drawn, Eye, Matrix, Shape, Shapes};
 use crate::viewport::Frame;
@@ -38,6 +39,8 @@ pub enum Paint {
     Tool(Of),
     /// What marks a place.
     Marker,
+    /// The machine's rotary axis line, lit when the machine is chosen.
+    Rotary(bool),
 }
 
 /// How much a frame, a curve or a surface is attended to.
@@ -57,9 +60,10 @@ impl Paint {
     fn width(self) -> f32 {
         match self {
             Paint::Cuts | Paint::Drawn(Regard::Hovered) => 2.0,
+            Paint::Rotary(true) => 2.2,
             Paint::Marker => 1.6,
             Paint::Drawn(Regard::Chosen) => 2.75,
-            Paint::Repositions | Paint::Drawn(Regard::Quiet) => 1.25,
+            Paint::Repositions | Paint::Drawn(Regard::Quiet) | Paint::Rotary(false) => 1.25,
             Paint::Stock | Paint::Faces(_) | Paint::Tool(_) => 1.0,
         }
     }
@@ -83,6 +87,8 @@ impl Paint {
             Paint::Tool(Of::Body) => palette.tool_body,
             Paint::Tool(Of::Holder) => palette.tool_holder,
             Paint::Marker => palette.marked,
+            Paint::Rotary(true) => palette.drawn_chosen,
+            Paint::Rotary(false) => palette.drawn_chosen.scale_alpha(0.55),
         })
     }
 }
@@ -113,6 +119,9 @@ pub struct Stage {
     pub held: Matrix,
     /// What the run's setup is called, in a project with several.
     pub setup: Option<String>,
+    /// The machine's rotary axis line in the part's frame for this stage's
+    /// setup, when the machine has a rotary joint.
+    pub rotary: Option<usize>,
 }
 
 impl Default for Stage {
@@ -124,6 +133,7 @@ impl Default for Stage {
             tool: Vec::new(),
             held: PLACED,
             setup: None,
+            rotary: None,
         }
     }
 }
@@ -150,6 +160,9 @@ pub struct Part {
     pub text: Numbered,
     /// The project's program for the machine it names, or why it has none.
     pub program: Result<Program, NoProgram>,
+    /// The parsed machine data from the file the project names, when it
+    /// could be read.
+    pub machine: Option<Arc<Machine>>,
     pub shapes: Arc<Shapes>,
     /// The blank, then the stock after each run, in the runs' order.
     pub stages: Vec<Stage>,
@@ -187,6 +200,41 @@ fn at(p: P3) -> [f32; 3] {
 
 fn dir(v: V3) -> [f32; 3] {
     [v.x as f32, v.y as f32, v.z as f32]
+}
+
+/// Builds a dashed line shape for a machine's rotary axis in the part's
+/// frame, projected closest to `centre` and spanning `±1.35 * reach`.
+fn rotary_shape(machine: &Machine, setup: &Setup, centre: [f32; 3], reach: f32) -> Option<Shape> {
+    let (axis_m, through_m) = machine.joints.iter().find_map(|joint| match joint {
+        Joint::Rotary { axis, through, .. } => Some((*axis, *through)),
+        Joint::Linear { .. } => None,
+    })?;
+    let rel = through_m - setup.sits;
+    let (axis, through) = match &setup.turned {
+        Some(t) => (t.on_part(axis_m), P3::ORIGIN + t.on_part(rel)),
+        None => (axis_m, P3::ORIGIN + rel),
+    };
+    let mid = P3::new(centre[0] as f64, centre[1] as f64, centre[2] as f64);
+    let along = (mid - through).dot(axis);
+    let anchor = through + axis * along;
+    let span = f64::from(reach).max(10.0) * 1.35;
+    let dashes = 14usize;
+    let step = (2.0 * span) / (dashes as f64);
+    let mut shape = Shape {
+        lines: true,
+        vertices: Vec::with_capacity(dashes * 2),
+        indices: Vec::with_capacity(dashes * 2),
+    };
+    for i in 0..dashes {
+        let t0 = -span + i as f64 * step;
+        let t1 = t0 + step * 0.62;
+        for t in [t0, t1] {
+            let p = at(anchor + axis * t);
+            shape.indices.push(shape.vertices.len() as u32);
+            shape.vertices.push([p[0], p[1], p[2], 0.0, 0.0, 0.0]);
+        }
+    }
+    Some(shape)
 }
 
 /// For each statement of `project`, the tool/surface normal in the part's
@@ -353,6 +401,7 @@ impl Part {
                 ),
                 // The tools' shapes are made after the drawing's.
                 tool: Vec::new(),
+                rotary: None,
                 held: turned(&project.setups[run.setup]),
                 setup: several.then(|| project.setups[run.setup].name.clone()),
             });
@@ -445,12 +494,46 @@ impl Part {
         }
         let segment = keep(revolved::segment(), prior.map(|p| p.part.segment));
         let marker = keep(revolved::marker(), prior.map(|p| p.part.marker));
+        let loaded = program::load_machine(std::path::Path::new(&name), project);
+        let (machine, program) = match loaded {
+            Ok(machine) => {
+                let program = Program::emit(&machine, project, planned);
+                (Some(Arc::new(machine)), program)
+            }
+            Err(why) => (None, Err(why)),
+        };
+        let mut hold = drawing.reach.max(reach + tallest);
+        if let Some(machine) = &machine {
+            // Build one rotary axis shape per setup that needs it.
+            let mut setup_rotary: Vec<Option<usize>> = Vec::with_capacity(project.setups.len());
+            for setup in &project.setups {
+                let added = rotary_shape(machine, setup, centre, reach).map(|shape| {
+                    for v in &shape.vertices {
+                        let d = (0..3)
+                            .map(|a| (v[a] - centre[a]).powi(2))
+                            .sum::<f32>()
+                            .sqrt();
+                        hold = hold.max(d);
+                    }
+                    shapes.push(Arc::new(shape));
+                    shapes.len() - 1
+                });
+                setup_rotary.push(added);
+            }
+            if let Some(first) = setup_rotary.first().copied().flatten() {
+                stages[0].rotary = Some(first);
+            }
+            for (run, stage) in project.runs.iter().zip(stages.iter_mut().skip(1)) {
+                stage.rotary = setup_rotary.get(run.setup).copied().flatten();
+            }
+        }
         Part {
-            hold: drawing.reach.max(reach + tallest),
+            hold,
             tools,
             segment,
             marker,
-            program: Program::of(std::path::Path::new(&name), project, planned),
+            program,
+            machine,
             text: Numbered::of(text.to_string()),
             name,
             shapes: Arc::new(Shapes(shapes)),
@@ -466,11 +549,16 @@ impl Part {
 
     /// This part with another program, and all else what it is: its
     /// shapes, stages and paths are the same ones.
-    pub fn with_program(&self, program: Result<Program, NoProgram>) -> Part {
+    pub fn with_program(
+        &self,
+        program: Result<Program, NoProgram>,
+        machine: Option<Arc<Machine>>,
+    ) -> Part {
         Part {
             name: self.name.clone(),
             text: self.text.clone(),
             program,
+            machine,
             shapes: self.shapes.clone(),
             stages: self.stages.clone(),
             outline: self.outline.clone(),
@@ -494,6 +582,9 @@ impl Part {
         let mut part = match blank {
             Some(blank) => Self::update(name, text, project, blank, &[], &[], None),
             None => Part {
+                machine: program::load_machine(std::path::Path::new(&name), project)
+                    .ok()
+                    .map(Arc::new),
                 name,
                 text: Numbered::of(text.to_string()),
                 program: Err(NoProgram::Unplanned),
@@ -1046,6 +1137,22 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
         }
         if self.layers.drawing {
             drawn.extend(self.drawn(self.hovered(camera, bounds, cursor)));
+        }
+        let machine_chosen = self
+            .chosen
+            .and_then(|at| self.part.outline.get(at))
+            .is_some_and(|e| e.placed.line == Line::Machine);
+        if self.layers.drawing || machine_chosen {
+            if let Some(shape) = self
+                .part
+                .stages
+                .get(self.stage)
+                .and_then(|stage| stage.rotary)
+            {
+                let mut one = self.one(shape, Paint::Rotary(machine_chosen));
+                one.through = machine_chosen;
+                drawn.push(one);
+            }
         }
         // The tool is seen through, so it is drawn over everything else.
         drawn.extend(tool);

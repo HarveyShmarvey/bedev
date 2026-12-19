@@ -327,8 +327,15 @@ impl Loaded {
         if self.unplanned {
             return None;
         }
-        let program = Program::of(Path::new(&self.name), &self.project, &self.planned);
-        self.part = Arc::new(self.part.with_program(program));
+        let loaded = crate::program::load_machine(Path::new(&self.name), &self.project);
+        let (machine, program) = match loaded {
+            Ok(machine) => {
+                let program = Program::emit(&machine, &self.project, &self.planned);
+                (Some(Arc::new(machine)), program)
+            }
+            Err(why) => (None, Err(why)),
+        };
+        self.part = Arc::new(self.part.with_program(program, machine));
         self.sheet.now_of(self.part.clone());
         Some(self.part.clone())
     }
