@@ -5,7 +5,7 @@
  "units": "mm",
  "box": {"max": [60.0, 40.0, 12.0], "min": [0.0, 0.0, 0.0]},
  "faces": [
-  {"covered": false, "id": "F1", "normal": [0.0, 0.0, -1.0], "open": ["x+", "x-", "y+", "y-", "z-"], "surface": "plane", "walls": [{"clear": true, "faces": ["F3", "F4", "F6", "F5"], "height": -12.0, "loop": 0, "side": "outside"}], "loops": [
+  {"covered": false, "id": "F1", "normal": [0.0, 0.0, -1.0], "open": ["x+", "x-", "y+", "y-", "z-"], "surface": "plane", "walls": [{"clear": true, "faces": ["F3", "F4", "F6", "F5"], "height": -12.0, "loop": 0, "side": "outside"}], "walls_beyond": [{"break": {"kind": "chamfer", "size": 1.0}, "breaks": [{"across": 1.0, "down": 1.0, "face": "F2", "kind": "chamfer", "wall": "F7"}], "clear": true, "faces": ["F7"], "height": -12.0, "loop": 1, "side": "inside", "trace": [{"centre": [20.0, 20.0, 0.0], "curve": "circle", "mid": [14.0, 20.0, 0.0], "to": [26.0, 20.0, 0.0]}]}], "loops": [
    [
     {"across": "F3", "curve": "line", "to": [0.0, 40.0, 0.0]},
     {"across": "F4", "curve": "line", "to": [60.0, 40.0, 0.0]},

@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn every_carried_report_accounts_for_every_face() {
         let reports = fixtures_named(".report.golden.json");
-        assert_eq!(reports.len(), 30);
+        assert_eq!(reports.len(), 31);
         for name in reports {
             let r = Report::parse(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(r.source.ends_with(".step"), "{name}");

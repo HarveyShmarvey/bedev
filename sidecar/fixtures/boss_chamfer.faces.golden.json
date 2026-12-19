@@ -72,7 +72,7 @@
     {"curve": "line", "to": [27.0, 20.0, 18.0]}
    ]
   ]},
-  {"covered": false, "id": "F9", "normal": [0.0, 0.0, 1.0], "open": ["x+", "x-", "y+", "y-", "z+"], "surface": "plane", "loops": [
+  {"covered": false, "id": "F9", "loop_beyond": [{"centre": [20.0, 20.0, 18.0], "curve": "circle", "mid": [12.0, 20.0, 18.0], "to": [28.0, 20.0, 18.0]}], "normal": [0.0, 0.0, 1.0], "open": ["x+", "x-", "y+", "y-", "z+"], "surface": "plane", "walls_beyond": [{"break": {"kind": "chamfer", "size": 1.0}, "breaks": [{"across": 1.0, "down": 1.0, "face": "F8", "kind": "chamfer", "wall": "F7"}], "clear": true, "faces": ["F7"], "height": -8.0, "loop": 0, "side": "outside", "trace": [{"centre": [20.0, 20.0, 18.0], "curve": "circle", "mid": [12.0, 20.0, 18.0], "to": [28.0, 20.0, 18.0]}]}], "loops": [
    [
     {"across": "F8", "centre": [20.0, 20.0, 18.0], "curve": "circle", "mid": [13.0, 20.0, 18.0], "to": [27.0, 20.0, 18.0]}
    ]

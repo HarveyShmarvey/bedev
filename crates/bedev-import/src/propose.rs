@@ -12,7 +12,7 @@
 use crate::faces::{About, Curve, Edge, Model, Round, Shape, Walls};
 use crate::report::{Surface, Up};
 use bedev_math::{snap, Portable, P3, V3};
-use bedev_surface::ToolSide;
+use bedev_surface::{Break, ToolSide};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -26,6 +26,10 @@ const SQUARE: f64 = 1e-6;
 
 /// How far off a plane a point must stand to be off it, millimetres.
 const OFF: f64 = 1e-3;
+
+/// How much a loop written to a tenth of a micron may seem to turn where
+/// an arc runs smoothly into the next side: the sine of the angle.
+const SMOOTH: f64 = 1e-3;
 
 /// How many decimals a length is written with: a tenth of a micron.
 const DECIMALS: usize = 4;
@@ -100,17 +104,39 @@ pub enum Kind {
     Region,
     /// The walls the loop makes between two heights above the frame's
     /// plane, with the tool on `side` of them. The frame is at the walls'
-    /// low end and looks the way the setup that cuts them does.
-    Extrude { low: f64, high: f64, side: ToolSide },
+    /// low end and looks the way the setup that cuts them does. `edge` is
+    /// what the edge at their high end is broken to.
+    Extrude {
+        low: f64,
+        high: f64,
+        side: ToolSide,
+        edge: Option<Break>,
+    },
     /// A round hole that goes into the part against the frame's normal,
-    /// from its mouth in the frame's plane. It is a curve and no
-    /// surface. `through` is whether it comes out of the part again, and
-    /// is `None` where the hole runs along none of the part's axes.
+    /// from its mouth in the frame's plane: a curve, and where `walls`
+    /// are known the surface they are. `depth` is how far its wall runs
+    /// from the mouth. `through` is whether it comes out of the part
+    /// again, and is `None` where the hole runs along none of the part's
+    /// axes.
     Hole {
         dia: f64,
         depth: f64,
         through: Option<bool>,
+        walls: Option<Drilled>,
     },
+}
+
+/// The walls of a hole: its circle carried from `low`, a height above
+/// the mouth and so below nothing, up to the mouth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drilled {
+    pub low: f64,
+    /// The angle of the cone under a hole that does not go through, in
+    /// degrees between its sides.
+    pub point: Option<f64>,
+    /// What the edge of the mouth of a hole that goes through is broken
+    /// to. The mouth is then where the unbroken walls would end.
+    pub edge: Option<Break>,
 }
 
 /// One thing the text can say: a frame, the curves drawn in it, and for a
@@ -124,8 +150,18 @@ pub struct Proposal {
     pub name: String,
     pub frame: Frame,
     pub outline: Outline,
-    /// The curves left out of a region: what stands inside its loop.
+    /// The curves left out of a region, and out of the space inside walls
+    /// with the tool inside them: what stands inside the loop.
     pub islands: Vec<Outline>,
+    /// The loop that walls with the tool outside them stand in: the space
+    /// they say is gone is between the two.
+    pub within: Option<Outline>,
+    /// Whether a region's loop is the face's own carried out to the walls
+    /// beyond its broken edges.
+    pub beyond: bool,
+    /// The ids of the faces walls' loop is closed along that are no walls
+    /// of it.
+    pub closed: Vec<String>,
     pub kind: Kind,
     /// The ids of the model's faces it is: one for a region, the wall
     /// faces in the loop's order for walls, the faces of its wall for a
@@ -154,6 +190,16 @@ impl Proposal {
     /// The name of the curve statement of an island, counted from zero.
     pub fn island_name(&self, island: usize) -> String {
         format!("{}Island{}", self.name, island + 1)
+    }
+
+    /// The name of the curve statement of the loop walls stand in.
+    pub fn within_name(&self) -> String {
+        format!("{}Within", self.name)
+    }
+
+    /// The name of the surface statement of a hole's walls.
+    pub fn walls_name(&self) -> String {
+        format!("{}Walls", self.name)
     }
 }
 
@@ -199,14 +245,36 @@ pub enum Broken {
     Rounded { radius: f64, inside: bool },
 }
 
+/// Why a face that breaks the edge at an end of proposed walls is no part
+/// of what those walls say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Apart {
+    /// The walls' edge is not broken alike all the way round.
+    Uneven,
+    /// The chamfer is not at 45 degrees.
+    Angle,
+    /// The walls have a corner that points away from the tool. A break in
+    /// the text goes round it, and the model's does not.
+    Corner,
+    /// The break is at the walls' low end, as the setup that cuts them
+    /// sees them.
+    LowEnd,
+    /// The walls are not said as far as the break, or are no higher than
+    /// it.
+    Short,
+}
+
 /// A face that breaks an edge between two others: a chamfer or a rounded
-/// edge. No surface is proposed for it. It is written beside the
-/// surfaces as a comment.
+/// edge that no proposed walls say. It is written beside the surfaces as
+/// a comment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edging {
     /// The id of the face.
     pub face: String,
     pub what: Broken,
+    /// For a break at an end of proposed walls: the walls' name, and why
+    /// they do not say it.
+    pub apart: Option<(String, Apart)>,
     /// What it lies between: a proposed surface's name between backticks,
     /// or a face's id.
     pub between: Vec<String>,
@@ -238,9 +306,26 @@ impl fmt::Display for Edging {
             )?,
         }
         match self.between.as_slice() {
-            [] => Ok(()),
-            [one] => write!(f, " beside {one}"),
-            [first, rest @ ..] => write!(f, " between {first} and {}", rest.join(" and ")),
+            [] => {}
+            [one] => write!(f, " beside {one}")?,
+            [first, rest @ ..] => write!(f, " between {first} and {}", rest.join(" and "))?,
+        }
+        match &self.apart {
+            None => Ok(()),
+            Some((walls, Apart::Uneven)) => write!(
+                f,
+                "; the edge of `{walls}` is not broken alike all the way round"
+            ),
+            Some((walls, Apart::Angle)) => write!(
+                f,
+                "; `{walls}` can state no chamfer but one at 45 degrees"
+            ),
+            Some((walls, Apart::Corner)) => write!(
+                f,
+                "; `{walls}` have a corner that points away from the tool, which a break they state would go round"
+            ),
+            Some((walls, Apart::LowEnd)) => write!(f, "; it is at the low end of `{walls}`"),
+            Some((walls, Apart::Short)) => write!(f, "; `{walls}` are not said as far as it"),
         }
     }
 }
@@ -354,7 +439,8 @@ pub struct Proposals {
     pub unsaid: Vec<Unsaid>,
 }
 
-/// A length as it is written: to a tenth of a micron.
+/// A length as it is written, or an angle in degrees: to four decimals,
+/// which of a length is a tenth of a micron.
 fn length(v: f64) -> f64 {
     let scale = 1e4;
     (snap(v) * scale).round() / scale + 0.0
@@ -458,8 +544,66 @@ fn frame_through(on: P3, out: V3, lift: f64) -> Option<Frame> {
 /// One loop of a face drawn in a frame. `None` when an edge of it is
 /// neither a line nor an arc of a circle, or it encloses no area.
 fn outline_in(frame: &Frame, shape: &Shape, of_loop: usize) -> Option<Outline> {
+    outline_of(frame, &shape.loops[of_loop])
+}
+
+/// A unit direction across a plane, or `None` for no direction.
+fn unit2(v: [f64; 2]) -> Option<[f64; 2]> {
+    let size = v[0].hypot(v[1]);
+    (size > CORNER_EPS).then(|| [v[0] / size, v[1] / size])
+}
+
+/// The direction a loop runs in at one end of the side that leaves the
+/// corner `from` for the point `to`: where it starts, or where it ends.
+fn heading(from: &Corner, to: [f64; 2], at_start: bool) -> Option<[f64; 2]> {
+    match from.bend {
+        None => unit2([to[0] - from.at[0], to[1] - from.at[1]]),
+        Some(bend) => {
+            let at = if at_start { from.at } else { to };
+            let [x, y] = unit2([at[0] - bend.centre[0], at[1] - bend.centre[1]])?;
+            Some(if bend.ccw { [-y, x] } else { [y, -x] })
+        }
+    }
+}
+
+/// Whether a break at the high end of walls round an outline is in the
+/// text what it is in a model: the outline has no corner that points away
+/// from the tool. A break in the text goes round such a corner, and a
+/// model's two breaks meet in a line there.
+fn breaks_as_modelled(outline: &Outline, side: ToolSide) -> bool {
+    let Outline::Loop(corners) = outline else {
+        return true;
+    };
+    let n = corners.len();
+    (0..n).all(|i| {
+        let (before, here, after) = (
+            &corners[(i + n - 1) % n],
+            &corners[i],
+            &corners[(i + 1) % n],
+        );
+        let (Some(a), Some(b)) = (
+            heading(before, here.at, false),
+            heading(here, after.at, true),
+        ) else {
+            return false;
+        };
+        // The loop runs counter-clockwise, so it turns left at a corner
+        // that points out of it.
+        let turn = a[0] * b[1] - a[1] * b[0];
+        match side {
+            ToolSide::Outside => turn > -SMOOTH,
+            ToolSide::Inside => turn < SMOOTH,
+        }
+    })
+}
+
+/// A loop given as its edges, drawn in a frame. `None` when an edge of it
+/// is neither a line nor an arc of a circle, or it encloses no area.
+fn outline_of(frame: &Frame, edges: &[Edge]) -> Option<Outline> {
     let mut sides = Vec::new();
-    for (start, edge) in shape.edges(of_loop) {
+    let n = edges.len();
+    for (i, edge) in edges.iter().enumerate() {
+        let start = edges[(i + n - 1) % n].to;
         let (from, to) = (frame.drawn(start), frame.drawn(edge.to));
         let arc = match (&edge.curve, edge.arc) {
             (Curve::Line, _) => None,
@@ -637,6 +781,13 @@ impl<'a> Reading<'a> {
         self.points(face).any(|p| n.dot(p - on) > OFF)
     }
 
+    /// Whether a loop inside a flat face is left out of its region: the
+    /// part stands on it, or over it.
+    fn island(&self, face: usize, of_loop: usize) -> bool {
+        let over = |flat: &crate::faces::Flat| flat.over.contains(&of_loop);
+        self.stands_on(face, of_loop) || self.shape(face).flat.as_ref().is_some_and(over)
+    }
+
     /// Whether the part stands on a loop of a flat face: a face across
     /// one of its edges rises from the face's plane.
     fn stands_on(&self, face: usize, of_loop: usize) -> bool {
@@ -689,7 +840,7 @@ impl<'a> Reading<'a> {
             return Some(Why::Covered);
         }
         for (of_loop, edges) in shape.loops.iter().enumerate() {
-            if of_loop > 0 && !self.stands_on(face, of_loop) {
+            if of_loop > 0 && !self.island(face, of_loop) {
                 continue;
             }
             if let Some(curve) = odd_edge(edges) {
@@ -963,6 +1114,10 @@ pub fn propose(model: &Model) -> Proposals {
     // An edging before its neighbours have names: the face, what it is,
     // the faces it lies between.
     let mut edged: Vec<(usize, Broken, Vec<usize>)> = Vec::new();
+    // The faces that break the edge at an end of proposed walls that the
+    // walls do not state: the face, the face the walls were found from,
+    // and why.
+    let mut kept_apart: Vec<(usize, usize, Apart)> = Vec::new();
     let mut done = vec![false; count];
 
     // Regions: the flat faces a setup faces, and the ones that lean and
@@ -971,9 +1126,12 @@ pub fn propose(model: &Model) -> Proposals {
         let shape = r.shape(face);
         let drawn = shape.flat.as_ref().and_then(|flat| {
             let frame = frame_through(shape.loops[0][0].to, flat.normal, 0.0)?;
-            let outline = outline_in(&frame, shape, 0)?;
+            let outline = match &flat.beyond {
+                Some(edges) => outline_of(&frame, edges)?,
+                None => outline_in(&frame, shape, 0)?,
+            };
             let islands: Option<Vec<Outline>> = (1..shape.loops.len())
-                .filter(|&of_loop| r.stands_on(face, of_loop))
+                .filter(|&of_loop| r.island(face, of_loop))
                 .map(|of_loop| outline_in(&frame, shape, of_loop))
                 .collect();
             Some((frame, outline, islands?))
@@ -996,6 +1154,12 @@ pub fn propose(model: &Model) -> Proposals {
                 frame,
                 outline,
                 islands,
+                within: None,
+                beyond: shape
+                    .flat
+                    .as_ref()
+                    .is_some_and(|flat| flat.beyond.is_some()),
+                closed: Vec::new(),
                 kind: Kind::Region,
                 faces: vec![shape.id.clone()],
                 setup,
@@ -1051,9 +1215,16 @@ pub fn propose(model: &Model) -> Proposals {
                 .iter()
                 .filter(|at| sees(at))
                 .min_by_key(|(ring, setup)| {
-                    // Of the faces that make them, the one they rise from.
+                    // Of the faces that make them, the one that knows how
+                    // their edge is broken, and then the one they rise
+                    // from.
                     let descends = ring.walls.height < 0.0;
-                    (setup.unwrap_or(usize::MAX), descends, ring.base)
+                    (
+                        setup.unwrap_or(usize::MAX),
+                        ring.walls.trace.is_none(),
+                        descends,
+                        ring.base,
+                    )
                 })
         else {
             // No setup sees them from an end. Walls a setup reaches from
@@ -1079,59 +1250,152 @@ pub fn propose(model: &Model) -> Proposals {
             faces: walls.faces.clone(),
             why,
         };
-        // Along the face's normal the walls run from `foot` to `head`, and
-        // the tool's side of them is free of the part from `free` up.
-        let (foot, head) = (walls.height.min(0.0), walls.height.max(0.0));
-        let free = match (walls.clear, walls.clear_above) {
-            (true, _) => foot,
-            (false, Some(above)) => above,
-            (false, None) => {
-                unsaid.push(refused(Why::ToolSideTaken(walls.side)));
-                continue;
-            }
-        };
         let shape = r.shape(ring.base);
         let Some(flat) = &shape.flat else { continue };
-        // The frame looks the way the setup does, from the walls' low end
-        // as the setup sees them.
+        // Along the face's normal the walls run from `foot` to `head`. The
+        // frame looks the way the setup does, from the walls' low end as
+        // the setup sees them.
+        let (foot, head) = (walls.height.min(0.0), walls.height.max(0.0));
         let away = setup.is_some_and(|setup| held[setup].direction().dot(flat.normal) < 0.0);
-        let (out, lift, low, high) = if away {
-            (-flat.normal, -head, 0.0, head - free)
+        let (out, lift) = if away {
+            (-flat.normal, -head)
         } else {
-            (flat.normal, foot, free - foot, head - foot)
+            (flat.normal, foot)
         };
+        // A stretch of the walls between two heights along the face's
+        // normal, as heights above the frame's plane.
+        let above = |(from, to): (f64, f64)| {
+            if away {
+                (length(head - to), length(head - from))
+            } else {
+                (length(from - foot), length(to - foot))
+            }
+        };
+        let own = match &walls.trace {
+            Some(edges) => edges.as_slice(),
+            None => shape.loops[walls.of_loop].as_slice(),
+        };
+        let (less_loops, stood_in) = (walls.less.as_slice(), walls.within.as_ref());
         let drawn = frame_through(shape.loops[0][0].to, out, lift).and_then(|frame| {
-            let outline = outline_in(&frame, shape, walls.of_loop)?;
-            Some((frame, outline))
+            let outline = outline_of(&frame, own)?;
+            let less: Option<Vec<Outline>> = less_loops
+                .iter()
+                .map(|edges| outline_of(&frame, edges))
+                .collect();
+            let within = match stood_in {
+                Some(within) => Some(outline_of(&frame, &within.edges)?),
+                None => None,
+            };
+            Some((frame, outline, less?, within))
         });
-        let Some((frame, outline)) = drawn else {
+        let Some((frame, outline, less, within)) = drawn else {
             unsaid.push(refused(Why::NoArea));
             continue;
         };
-        if !walls.clear {
-            unsaid.push(refused(Why::ToolSideTakenPartly {
-                side: walls.side,
-                low: length(low),
-                high: length(high),
-            }));
+        // The stretches of the walls that can be said, each with whether
+        // it is said of the space between the walls and the loop they
+        // stand in. The part stands on the tool's side of the rest.
+        let whole = (foot, head);
+        let mut stretches: Vec<((f64, f64), bool)> = Vec::new();
+        if walls.clear || !less.is_empty() {
+            stretches.push((whole, false));
+        } else {
+            let free = walls.clear_above.filter(|&free| free < head - OFF);
+            if let Some(free) = free {
+                stretches.push(((free, head), false));
+            }
+            if let Some(stood) = stood_in {
+                let top = free.map_or(stood.high, |free| free.min(stood.high));
+                if top > foot + OFF {
+                    stretches.push(((foot, top), true));
+                }
+            }
+            let all = stretches
+                .iter()
+                .any(|&((_, to), stood)| stood && to > free.unwrap_or(head) - OFF);
+            match stretches.first() {
+                None => {
+                    unsaid.push(refused(Why::ToolSideTaken(walls.side)));
+                    continue;
+                }
+                Some(&(stretch, _)) if !all => {
+                    let (low, high) = above(stretch);
+                    unsaid.push(refused(Why::ToolSideTakenPartly {
+                        side: walls.side,
+                        low,
+                        high,
+                    }));
+                }
+                Some(_) => {}
+            }
         }
-        drafts.push(Draft {
-            anchor: ring.base,
-            word: "Walls",
-            proposal: Proposal {
-                name: String::new(),
-                frame,
-                outline,
-                islands: Vec::new(),
-                kind: Kind::Extrude {
-                    low: length(low),
-                    high: length(high),
-                    side: walls.side,
+        // The break at the walls' high end is theirs to state when it is
+        // one break all the way round, at the end the frame's normal
+        // points to, on walls that are said as far as it and are no
+        // lower than it, round a loop with no corner a break in the text
+        // would go round.
+        let reaches = |&((from, to), _): &((f64, f64), bool)| {
+            to > head - OFF && walls.broken.is_some_and(|b| b.size() < to - from + OFF)
+        };
+        let apart = if walls.breaks.is_empty() {
+            None
+        } else if away {
+            Some(Apart::LowEnd)
+        } else if walls
+            .breaks
+            .iter()
+            .any(|b| !b.round && (b.down - b.across).abs() > OFF)
+        {
+            Some(Apart::Angle)
+        } else if walls.broken.is_none() {
+            Some(Apart::Uneven)
+        } else if !breaks_as_modelled(&outline, walls.side) {
+            Some(Apart::Corner)
+        } else if !stretches.iter().any(reaches) {
+            Some(Apart::Short)
+        } else {
+            None
+        };
+        let stated = walls.broken.filter(|_| apart.is_none());
+        let breaks: Vec<usize> = walls.breaks.iter().map(|b| r.index(&b.face)).collect();
+        match apart {
+            Some(why) => kept_apart.extend(breaks.iter().map(|&face| (face, ring.base, why))),
+            None => {
+                for &face in &breaks {
+                    done[face] = true;
+                }
+            }
+        }
+        for stretch in &stretches {
+            let &(span, stood) = stretch;
+            let (low, high) = above(span);
+            let edge = stated.filter(|_| reaches(stretch));
+            let mut faces = walls.faces.clone();
+            if edge.is_some() {
+                faces.extend(walls.breaks.iter().map(|b| b.face.clone()));
+            }
+            drafts.push(Draft {
+                anchor: ring.base,
+                word: "Walls",
+                proposal: Proposal {
+                    name: String::new(),
+                    frame,
+                    outline: outline.clone(),
+                    islands: less.clone(),
+                    within: within.clone().filter(|_| stood),
+                    beyond: false,
+                    closed: walls.closed.clone(),
+                    kind: Kind::Extrude {
+                        low,
+                        high,
+                        side: walls.side,
+                        edge,
+                    },
+                    faces,
+                    setup,
                 },
-                faces: walls.faces.clone(),
-                setup,
-            },
-        });
+            });
+        }
     }
 
     // Holes: a circle at the mouth, on a frame that looks out of it.
@@ -1155,10 +1419,74 @@ pub fn propose(model: &Model) -> Proposals {
             bottom
         };
         let on_axis = round.at + round.along * mouth;
+        let through = axis_of(round.along).map(|_| ends.len() == 2);
+        // The edge of the mouth of a hole that goes through may be
+        // broken: its wall is then the wall beyond the break of a loop of
+        // the face the mouth is in, and the mouth is in that face's plane.
+        let broken = model.faces.iter().find_map(|shape| {
+            let flat = shape.flat.as_ref()?;
+            let faces_out = flat.normal.dot(out) > 1.0 - SQUARE && through == Some(true);
+            flat.walls.iter().filter(|_| faces_out).find_map(|walls| {
+                let edge = walls.broken?;
+                let [id] = walls.faces.as_slice() else {
+                    return None;
+                };
+                let lift = out.dot(shape.loops[0][0].to - on_axis);
+                let at_mouth = walls.trace.is_some()
+                    && hole.contains(&r.index(id))
+                    && (lift - edge.size()).abs() < OFF;
+                at_mouth.then_some((edge, walls))
+            })
+        });
+        let over_mouth = broken.map_or(0.0, |(edge, _)| edge.size());
+        let on_axis = on_axis + out * over_mouth;
         let Some(frame) = frame_through(on_axis, out, 0.0) else {
             continue;
         };
         let centre = frame.drawn(on_axis);
+        // The cone a drill's point leaves under a hole that does not go
+        // through: a cone on the hole's axis with the part outside it,
+        // that meets the hole's wall and nothing else.
+        let point = hole.iter().find_map(|&face| {
+            r.across(face, |_, edge| edge.curve == Curve::Circle)
+                .into_iter()
+                .find_map(|other| {
+                    let cone = r.shape(other).round.as_ref()?;
+                    let About::Cone { half_angle } = cone.about else {
+                        return None;
+                    };
+                    let on_axis = cone.along.cross(round.along).length() < SQUARE
+                        && (cone.at - round.at).length() < OFF;
+                    let alone = r.across(other, |_, _| true) == [face];
+                    (!cone.convex && on_axis && alone && !done[other])
+                        .then_some((other, length(2.0 * half_angle)))
+                })
+        });
+        // Its walls are said when all that is inside them is known to be
+        // gone: it goes through, or it ends in a drill's point.
+        let depth = length(top - bottom + over_mouth);
+        let walls = match (through, point) {
+            (Some(true), _) => Some(Drilled {
+                low: -depth,
+                point: None,
+                edge: broken.map(|(edge, _)| edge),
+            }),
+            (Some(false), Some((_, angle))) => Some(Drilled {
+                low: -depth,
+                point: Some(angle),
+                edge: None,
+            }),
+            _ => None,
+        };
+        let mut faces = r.ids(hole);
+        if let (Some(Drilled { point: Some(_), .. }), Some((cone, _))) = (walls, point) {
+            done[cone] = true;
+            faces.push(r.id(cone));
+        }
+        for breaking in broken.iter().flat_map(|(_, walls)| &walls.breaks) {
+            done[r.index(&breaking.face)] = true;
+            faces.push(breaking.face.clone());
+        }
         drafts.push(Draft {
             anchor: hole[0],
             word: "Hole",
@@ -1170,12 +1498,16 @@ pub fn propose(model: &Model) -> Proposals {
                     dia: length(2.0 * radius),
                 },
                 islands: Vec::new(),
+                within: None,
+                beyond: false,
+                closed: Vec::new(),
                 kind: Kind::Hole {
                     dia: length(2.0 * radius),
-                    depth: length(top - bottom),
-                    through: axis_of(round.along).map(|_| ends.len() == 2),
+                    depth,
+                    through,
+                    walls,
                 },
-                faces: r.ids(hole),
+                faces,
                 setup: from.and_then(setup_of),
             },
         });
@@ -1352,6 +1684,7 @@ pub fn propose(model: &Model) -> Proposals {
             draft.word == "Hole",
             draft.anchor,
             draft.word == "Walls",
+            draft.proposal.within.is_some(),
         )
     });
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -1384,11 +1717,31 @@ pub fn propose(model: &Model) -> Proposals {
     edged.sort_by_key(|(face, _, _)| *face);
     let edgings = edged
         .into_iter()
-        .map(|(face, what, beside)| Edging {
-            face: r.id(face),
-            what,
-            between: beside.into_iter().map(named).collect(),
-            setup: seen_from(face),
+        .map(|(face, what, beside)| {
+            // The walls it breaks the edge of go by the name of the first
+            // of them that was proposed from the face they were found
+            // from.
+            let apart = kept_apart
+                .iter()
+                .find(|(broken, _, _)| *broken == face)
+                .and_then(|&(_, base, why)| {
+                    let walls = rings.iter().find(|ring| {
+                        ring.base == base
+                            && ring.walls.breaks.iter().any(|b| r.index(&b.face) == face)
+                    })?;
+                    let said = surfaces.iter().find(|p| {
+                        matches!(p.kind, Kind::Extrude { .. })
+                            && walls.walls.faces.iter().all(|id| p.faces.contains(id))
+                    })?;
+                    Some((said.name.clone(), why))
+                });
+            Edging {
+                face: r.id(face),
+                what,
+                apart,
+                between: beside.into_iter().map(named).collect(),
+                setup: seen_from(face),
+            }
         })
         .collect();
     unsaid.sort_by_key(|unsaid| unsaid.faces.iter().map(|id| face_number(id)).min());
@@ -1494,8 +1847,49 @@ impl Proposals {
                 }
                 None => writeln!(out, "\n# Cut in no setup proposed here."),
             };
-            for p in surfaces {
+            for p in &surfaces {
                 write_proposal(&mut out, p);
+            }
+            // The holes one run can drill: of one diameter, and all
+            // through or all as deep as each other. A run that drills
+            // through goes deeper than the deepest of its holes.
+            let mut alike: BTreeMap<(String, String), (f64, Vec<&str>)> = BTreeMap::new();
+            for p in &surfaces {
+                if let (
+                    Some(_),
+                    Kind::Hole {
+                        dia,
+                        depth,
+                        through,
+                        ..
+                    },
+                ) = (group, p.kind)
+                {
+                    let how = match through {
+                        Some(true) => "through".to_string(),
+                        Some(false) => format!("{} deep", number(depth, DECIMALS)),
+                        None => continue,
+                    };
+                    let group = alike.entry((number(dia, DECIMALS), how)).or_default();
+                    group.0 = group.0.max(depth);
+                    group.1.push(&p.name);
+                }
+            }
+            for ((dia, how), (deepest, names)) in &alike {
+                if names.len() < 2 {
+                    continue;
+                }
+                let names = names.join(" ");
+                let how = match how.as_str() {
+                    "through" => {
+                        format!("through, the deepest {} deep", number(*deepest, DECIMALS))
+                    }
+                    _ => how.clone(),
+                };
+                let _ = writeln!(
+                    out,
+                    "\n# {names}: holes of dia {dia}, {how}, that one `run Drill` takes with `holes={names}`"
+                );
             }
             if !edgings.is_empty() {
                 let _ = writeln!(out, "\n# Edges broken, which no surface here says:");
@@ -1518,9 +1912,10 @@ fn write_proposal(out: &mut String, p: &Proposal) {
             dia,
             depth,
             through,
+            walls,
         } => writeln!(
             out,
-            "\n# {}: a hole of dia {}, {} deep along {}{}",
+            "\n# {}: a hole of dia {}, {} deep along {}{}{}",
             p.faces.join(" "),
             number(dia, DECIMALS),
             number(depth, DECIMALS),
@@ -1529,7 +1924,22 @@ fn write_proposal(out: &mut String, p: &Proposal) {
                 Some(true) => ", through",
                 Some(false) => ", blind",
                 None => "",
+            },
+            match walls.and_then(|walls| walls.point) {
+                Some(angle) => format!(", to a point of {} degrees", number(angle, DECIMALS)),
+                None => String::new(),
             }
+        ),
+        _ if p.beyond => writeln!(
+            out,
+            "\n# {}, out to the walls beyond its broken edges",
+            p.faces.join(" ")
+        ),
+        _ if !p.closed.is_empty() => writeln!(
+            out,
+            "\n# {}, their loop closed along {}",
+            p.faces.join(" "),
+            p.closed.join(" ")
         ),
         _ => writeln!(out, "\n# {}", p.faces.join(" ")),
     };
@@ -1571,24 +1981,49 @@ fn write_proposal(out: &mut String, p: &Proposal) {
     for (i, island) in p.islands.iter().enumerate() {
         curve(out, &p.island_name(i), island);
     }
+    if let Some(within) = &p.within {
+        curve(out, &p.within_name(), within);
+    }
+    let less: Vec<String> = (0..p.islands.len()).map(|i| p.island_name(i)).collect();
+    let mut left = match less.is_empty() {
+        true => String::new(),
+        false => format!(", less={}", less.join(" ")),
+    };
+    if p.within.is_some() {
+        left.push_str(&format!(", within={}", p.within_name()));
+    }
     let _ = match p.kind {
-        Kind::Hole { .. } => Ok(()),
-        Kind::Region => {
-            let less: Vec<String> = (0..p.islands.len()).map(|i| p.island_name(i)).collect();
-            let less = match less.is_empty() {
-                true => String::new(),
-                false => format!(", less={}", less.join(" ")),
-            };
-            writeln!(
-                out,
-                "surface {} Region(loop={}{less})",
-                p.name,
-                p.loop_name()
-            )
-        }
-        Kind::Extrude { low, high, side } => writeln!(
+        Kind::Hole { walls: None, .. } => Ok(()),
+        Kind::Hole {
+            walls: Some(walls), ..
+        } => writeln!(
             out,
-            "surface {} Extrude(loop={}, low={}, high={}, side={})",
+            "surface {} Extrude(loop={}, low={}, high=0, side=inside{})",
+            p.walls_name(),
+            p.loop_name(),
+            number(walls.low, DECIMALS),
+            match (walls.point, walls.edge) {
+                (Some(angle), _) => format!(", point={}", number(angle, DECIMALS)),
+                (None, Some(how)) => {
+                    format!(", {}={}", how.word(), number(how.size(), DECIMALS))
+                }
+                (None, None) => String::new(),
+            }
+        ),
+        Kind::Region => writeln!(
+            out,
+            "surface {} Region(loop={}{left})",
+            p.name,
+            p.loop_name()
+        ),
+        Kind::Extrude {
+            low,
+            high,
+            side,
+            edge,
+        } => writeln!(
+            out,
+            "surface {} Extrude(loop={}{left}, low={}, high={}, side={}{})",
             p.name,
             p.loop_name(),
             number(low, DECIMALS),
@@ -1596,6 +2031,10 @@ fn write_proposal(out: &mut String, p: &Proposal) {
             match side {
                 ToolSide::Inside => "inside",
                 ToolSide::Outside => "outside",
+            },
+            match edge {
+                Some(how) => format!(", {}={}", how.word(), number(how.size(), DECIMALS)),
+                None => String::new(),
             }
         ),
     };
@@ -1615,7 +2054,7 @@ mod tests {
     /// Every carried model with what it proposes.
     fn carried() -> Vec<(String, Model, Proposals)> {
         let names = fixtures_named(".faces.golden.json");
-        assert_eq!(names.len(), 30);
+        assert_eq!(names.len(), 31);
         names
             .into_iter()
             .map(|name| {
@@ -1630,6 +2069,35 @@ mod tests {
         let model = Model::parse(&fixture(name)).unwrap();
         let proposals = propose(&model);
         (model, proposals)
+    }
+
+    /// The walls of the model a proposal says: the set with its wall
+    /// faces, and of two such the one found beyond the breaks of a loop.
+    fn walls_of<'a>(model: &'a Model, p: &Proposal) -> &'a Walls {
+        let mut found: Vec<&Walls> = model
+            .faces
+            .iter()
+            .flat_map(|shape| shape.flat.iter().flat_map(|flat| &flat.walls))
+            .filter(|walls| {
+                let mut theirs = walls.faces.clone();
+                theirs.sort();
+                let mut own: Vec<String> = p
+                    .faces
+                    .iter()
+                    .filter(|id| walls.faces.contains(id))
+                    .cloned()
+                    .collect();
+                own.sort();
+                own == theirs
+                    && p.faces.iter().all(|id| {
+                        walls.faces.contains(id) || walls.breaks.iter().any(|b| &b.face == id)
+                    })
+            })
+            .collect();
+        found.sort_by_key(|walls| walls.trace.is_none());
+        found
+            .first()
+            .unwrap_or_else(|| panic!("{} is no walls of the model", p.name))
     }
 
     /// The points the model gives of one loop of a face: where each edge
@@ -1658,6 +2126,14 @@ mod tests {
             curve.outline().unwrap_or_else(|e| panic!("{name}: {e:?}")),
             frame,
         )
+    }
+
+    /// A point on an outline.
+    fn on(outline: &Outline) -> [f64; 2] {
+        match outline {
+            Outline::Loop(corners) => corners[0].at,
+            Outline::Circle { centre, dia } => [centre[0] + dia / 2.0, centre[1]],
+        }
     }
 
     #[test]
@@ -1806,7 +2282,8 @@ mod tests {
 
     #[test]
     fn the_text_reads_as_a_project_with_what_is_proposed() {
-        let (mut arcs, mut circles) = (0, 0);
+        let (mut arcs, mut circles, mut bounded) = (0, 0, 0);
+        let (mut broken, mut drilled_walls, mut pointed) = (0, 0, 0);
         for (name, _, proposals) in carried() {
             let text = proposals.text();
             let project = Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
@@ -1827,29 +2304,69 @@ mod tests {
                 };
                 assert!((seen - V3::Z).length() < 1e-12, "{name}: {}", held.name);
             }
+            // A hole with walls is a surface too, written with the hole.
             let surfaces: Vec<&Proposal> = proposals
                 .surfaces
                 .iter()
-                .filter(|p| !matches!(p.kind, Kind::Hole { .. }))
+                .filter(|p| !matches!(p.kind, Kind::Hole { walls: None, .. }))
                 .collect();
             assert_eq!(project.surfaces.len(), surfaces.len(), "{name}");
             for (read, p) in project.surfaces.iter().zip(&surfaces) {
-                assert_eq!(read.name, p.name, "{name}");
                 assert_eq!(project.curves[read.curve].name, p.loop_name(), "{name}");
                 assert_eq!(read.less.len(), p.islands.len(), "{name}: {}", p.name);
+                assert_eq!(
+                    read.within.map(|c| project.curves[c].name.clone()),
+                    p.within.as_ref().map(|_| p.within_name()),
+                    "{name}: {}",
+                    p.name
+                );
+                let walls = p.kind != Kind::Region;
+                bounded += (walls && !(p.islands.is_empty() && p.within.is_none())) as usize;
                 for (i, &less) in read.less.iter().enumerate() {
                     assert_eq!(project.curves[less].name, p.island_name(i), "{name}");
                 }
                 match (&read.kind, p.kind) {
-                    (SurfaceKind::Region(_), Kind::Region) => {}
-                    (SurfaceKind::Extrude(walls), Kind::Extrude { low, high, side }) => {
+                    (SurfaceKind::Region(_), Kind::Region) => assert_eq!(read.name, p.name),
+                    (
+                        SurfaceKind::Extrude(walls),
+                        Kind::Extrude {
+                            low,
+                            high,
+                            side,
+                            edge,
+                        },
+                    ) => {
+                        assert_eq!(read.name, p.name, "{name}");
                         assert_eq!(
-                            (walls.low(), walls.high(), walls.tool_side()),
-                            (low, high, side),
+                            (walls.low(), walls.high(), walls.tool_side(), walls.broken()),
+                            (low, high, side, edge),
                             "{name}: {}",
                             p.name
                         );
                         assert!(0.0 <= low && low < high, "{name}: {}", p.name);
+                        assert!(read.point.is_none(), "{name}: {}", p.name);
+                        broken += edge.is_some() as usize;
+                    }
+                    (
+                        SurfaceKind::Extrude(walls),
+                        Kind::Hole {
+                            dia,
+                            walls: Some(drilled),
+                            ..
+                        },
+                    ) => {
+                        assert_eq!(read.name, p.walls_name(), "{name}");
+                        assert_eq!(
+                            (walls.low(), walls.high(), walls.tool_side(), walls.broken()),
+                            (drilled.low, 0.0, ToolSide::Inside, drilled.edge),
+                            "{name}: {}",
+                            p.name
+                        );
+                        assert!(drilled.low < 0.0, "{name}: {}", p.name);
+                        let point = read.point.map(|point| (point.angle, 2.0 * point.radius));
+                        assert_eq!(point, drilled.point.map(|angle| (angle, dia)), "{name}");
+                        drilled_walls += 1;
+                        pointed += drilled.point.is_some() as usize;
                     }
                     (read, _) => panic!("{name}: {} reads as a {}", p.name, read.word()),
                 }
@@ -1879,11 +2396,16 @@ mod tests {
             arcs >= 30 && circles >= 30,
             "{arcs} arcs, {circles} circles"
         );
+        assert!(bounded >= 10, "{bounded} walls bounded");
+        assert!(
+            broken >= 5 && drilled_walls >= 8 && pointed >= 2,
+            "{broken} broken, {drilled_walls} holes with walls, {pointed} with a point"
+        );
     }
 
     #[test]
     fn every_region_lies_on_its_face_with_its_normal_out_of_the_material() {
-        let (mut regions, mut islands) = (0, 0);
+        let (mut regions, mut islands, mut carried_out) = (0, 0, 0);
         for (name, model, proposals) in carried() {
             let project = Project::read(&proposals.text()).unwrap();
             for p in proposals.surfaces.iter().filter(|p| p.kind == Kind::Region) {
@@ -1897,65 +2419,136 @@ mod tests {
                 assert!(p.frame.normal.dot(flat.normal) > 1.0 - 1e-9, "{name}: {id}");
                 assert!(p.frame.normal.dot(p.frame.u).abs() < 1e-9, "{name}: {id}");
                 // Every point the model gives of the loop is on the curve
-                // that is read back, and in its plane.
-                let on_curve = |curve: &str, of_loop: usize| {
+                // that is read back, and in its plane. A loop carried out
+                // to the walls beyond the face's broken edges goes round
+                // the face's own, no farther off than the widest break.
+                let reach = flat
+                    .walls
+                    .iter()
+                    .flat_map(|walls| &walls.breaks)
+                    .map(|b| b.across)
+                    .fold(0.0, f64::max);
+                let on_curve = |curve: &str, of_loop: usize, beyond: bool| {
                     let (outline, frame) = read_outline(&project, curve);
                     for point in points_of(shape, of_loop) {
                         let height = frame.normal.dot(point - frame.origin);
                         assert!(height.abs() < NEAR, "{name}: {id} is {height} off");
-                        let off = outline.off(frame.drawn(point));
-                        assert!(off < NEAR, "{name}: {curve} is {off} off {point:?}");
+                        let at = frame.drawn(point);
+                        let off = outline.off(at);
+                        if beyond {
+                            assert!(off < reach + NEAR, "{name}: {curve} is {off} off {point:?}");
+                            assert!(off < NEAR || outline.holds(at), "{name}: {curve}");
+                        } else {
+                            assert!(off < NEAR, "{name}: {curve} is {off} off {point:?}");
+                        }
                     }
                     outline
                 };
-                let outer = on_curve(&p.loop_name(), 0);
-                // The loops left out are the ones the part stands on, each
-                // inside the outer one.
+                assert_eq!(p.beyond, flat.beyond.is_some(), "{name}: {id}");
+                carried_out += p.beyond as usize;
+                let outer = on_curve(&p.loop_name(), 0, p.beyond);
+                // The loops left out are the ones the part stands on or
+                // over, each inside the outer one.
                 let stood: Vec<usize> = (1..shape.loops.len())
                     .filter(|&of_loop| {
-                        shape.loops[of_loop].iter().any(|edge| {
-                            let other = model.face(edge.across.as_deref().unwrap()).unwrap();
-                            (0..other.loops.len())
-                                .flat_map(|l| points_of(other, l))
-                                .any(|q| flat.normal.dot(q - edge.to) > NEAR)
-                        })
+                        flat.over.contains(&of_loop)
+                            || shape.loops[of_loop].iter().any(|edge| {
+                                let other = model.face(edge.across.as_deref().unwrap()).unwrap();
+                                (0..other.loops.len())
+                                    .flat_map(|l| points_of(other, l))
+                                    .any(|q| flat.normal.dot(q - edge.to) > NEAR)
+                            })
                     })
                     .collect();
                 assert_eq!(stood.len(), p.islands.len(), "{name}: {id}");
                 for (i, &of_loop) in stood.iter().enumerate() {
                     islands += 1;
-                    let island = on_curve(&p.island_name(i), of_loop);
+                    let island = on_curve(&p.island_name(i), of_loop, false);
                     assert!(outer.holds(island.corners()[0]), "{name}: {id}");
                 }
             }
         }
         assert!(
-            regions > 120 && islands >= 8,
-            "{regions} regions, {islands}"
+            regions > 120 && islands >= 8 && carried_out >= 6,
+            "{regions} regions, {islands} islands, {carried_out} carried out"
         );
     }
 
     #[test]
     fn every_extrude_is_its_wall_faces_with_the_tool_on_their_open_side() {
-        let (mut inside_sets, mut outside_sets, mut round) = (0, 0, 0);
+        let (mut inside_sets, mut outside_sets, mut round, mut stated) = (0, 0, 0, 0);
+        let (mut less, mut within) = (0, 0);
         for (name, model, proposals) in carried() {
             let project = Project::read(&proposals.text()).unwrap();
             let mut seen = BTreeSet::new();
             for p in &proposals.surfaces {
-                let Kind::Extrude { high, side, .. } = p.kind else {
+                let Kind::Extrude {
+                    low,
+                    high,
+                    side,
+                    edge,
+                } = p.kind
+                else {
                     continue;
                 };
                 match side {
                     ToolSide::Inside => inside_sets += 1,
                     ToolSide::Outside => outside_sets += 1,
                 }
-                // One set of walls is proposed once.
-                let mut key = p.faces.clone();
+                let ring = walls_of(&model, p);
+                // One set of walls is proposed once, or once free and once
+                // in the loop it stands in.
+                let mut key = ring.faces.clone();
                 key.sort();
-                assert!(seen.insert(key), "{name}: {} twice", p.name);
+                assert!(
+                    seen.insert((key, p.within.is_some())),
+                    "{name}: {} twice",
+                    p.name
+                );
                 let (outline, frame) = read_outline(&project, &p.loop_name());
+                // What stands in the walls is inside their loop and clear
+                // of it, and the loop they stand in goes round theirs: each
+                // is a loop of the model's walls, drawn in their plane.
+                assert_eq!(p.islands.len(), ring.less.len(), "{name}: {}", p.name);
+                for (i, island) in p.islands.iter().enumerate() {
+                    assert_eq!(side, ToolSide::Inside, "{name}: {}", p.name);
+                    let (read, _) = read_outline(&project, &p.island_name(i));
+                    assert!(outline.holds(on(island)), "{name}: {}", p.name);
+                    assert!(outline.off(on(island)) > NEAR, "{name}: {}", p.name);
+                    assert!(!read.holds(on(&p.outline)), "{name}: {}", p.name);
+                    less += 1;
+                }
+                if let Some(round) = &p.within {
+                    assert_eq!(side, ToolSide::Outside, "{name}: {}", p.name);
+                    assert!(ring.within.is_some(), "{name}: {}", p.name);
+                    let (read, _) = read_outline(&project, &p.within_name());
+                    assert!(read.holds(on(&p.outline)), "{name}: {}", p.name);
+                    assert!(read.off(on(&p.outline)) > NEAR, "{name}: {}", p.name);
+                    assert!(!outline.holds(on(round)), "{name}: {}", p.name);
+                    within += 1;
+                }
+                // A break the walls state is the one break of the model's
+                // walls: its faces lie along the loop, no farther from it
+                // than the break is wide and no lower under the walls' high
+                // end.
+                assert!(edge.is_none() || edge == ring.broken, "{name}: {}", p.name);
+                for breaking in ring.breaks.iter().filter(|_| edge.is_some()) {
+                    let size = edge.map_or(0.0, Break::size);
+                    assert!(size <= high - low + NEAR, "{name}: {}", p.name);
+                    for point in points_of(model.face(&breaking.face).unwrap(), 0) {
+                        let height = frame.normal.dot(point - frame.origin);
+                        assert!(
+                            height > high - size - NEAR && height < high + NEAR,
+                            "{name}: {} is at {height}",
+                            breaking.face
+                        );
+                        let off = outline.off(frame.drawn(point));
+                        assert!(off < size + NEAR, "{name}: {} is {off} off", breaking.face);
+                    }
+                    stated += 1;
+                }
                 let mut tallest = f64::MIN;
-                for id in &p.faces {
+                for id in &ring.faces {
                     let wall = model.face(id).unwrap();
                     if wall.round.is_some() {
                         round += 1;
@@ -1993,25 +2586,33 @@ mod tests {
                         "{name}: {id}"
                     );
                 }
-                // The walls end where the shortest of them does.
-                assert!(high < tallest + NEAR, "{name}: {} to {high}", p.name);
+                // The walls end where the shortest of them does, or where
+                // it would if its edge were not broken.
+                let broken = ring.breaks.iter().map(|b| b.down).fold(0.0, f64::max);
+                assert!(
+                    high < tallest + broken + NEAR,
+                    "{name}: {} to {high}",
+                    p.name
+                );
             }
         }
         assert!(
-            inside_sets >= 10 && outside_sets >= 15 && round >= 20,
-            "{inside_sets} {outside_sets} {round}"
+            inside_sets >= 10 && outside_sets >= 15 && round >= 20 && stated >= 10,
+            "{inside_sets} {outside_sets} {round} {stated}"
         );
+        assert!(less >= 5 && within >= 5, "{less} less, {within} within");
     }
 
     #[test]
     fn every_hole_is_a_circle_on_its_axis_at_its_mouth() {
-        let mut holes = 0;
+        let (mut holes, mut with_walls, mut edged) = (0, 0, 0);
         for (name, model, proposals) in carried() {
             for p in &proposals.surfaces {
                 let Kind::Hole {
                     dia,
                     depth,
                     through,
+                    walls,
                 } = p.kind
                 else {
                     continue;
@@ -2022,15 +2623,12 @@ mod tests {
                 };
                 assert_eq!(dia, drawn, "{name}: {}", p.name);
                 let mouth = p.frame.at(centre);
+                let over_mouth = walls.and_then(|walls| walls.edge).map_or(0.0, Break::size);
                 let (mut low, mut high) = (f64::MAX, f64::MIN);
+                let mut cone = None;
                 for id in &p.faces {
                     let shape = model.face(id).unwrap();
                     let wall = shape.round.as_ref().unwrap();
-                    let About::Cylinder { radius } = wall.about else {
-                        panic!("{name}: {id} is no cylinder")
-                    };
-                    assert!(!wall.convex, "{name}: {id}");
-                    assert!((2.0 * radius - dia).abs() < NEAR, "{name}: {id}");
                     assert!(
                         p.frame.normal.cross(wall.along).length() < 1e-6,
                         "{name}: {id}"
@@ -2038,6 +2636,18 @@ mod tests {
                     let off = mouth - wall.at;
                     let beside = off - wall.along * off.dot(wall.along);
                     assert!(beside.length() < NEAR, "{name}: {id} is off its axis");
+                    let radius = match wall.about {
+                        About::Cylinder { radius } => radius,
+                        // The cone under a hole that ends in a point, or
+                        // the break of the edge of its mouth.
+                        About::Cone { half_angle } => {
+                            cone = Some(2.0 * half_angle);
+                            continue;
+                        }
+                        About::Torus { .. } => continue,
+                    };
+                    assert!(!wall.convex, "{name}: {id}");
+                    assert!((2.0 * radius - dia).abs() < NEAR, "{name}: {id}");
                     // The hole goes into the part from its mouth.
                     for point in points_of(shape, 0) {
                         let height = p.frame.normal.dot(point - mouth);
@@ -2051,9 +2661,31 @@ mod tests {
                         assert_eq!(shape.open.contains(&up.opposite()), through, "{name}: {id}");
                     }
                 }
-                assert!((high - low - depth).abs() < NEAR, "{name}: {}", p.name);
+                assert!((high + over_mouth).abs() < NEAR, "{name}: {}", p.name);
+                assert!((-low - depth).abs() < NEAR, "{name}: {}", p.name);
+                // Walls are said of a hole that goes through, and of one
+                // that ends in a point, from the mouth to where its full
+                // diameter ends.
+                if let Some(walls) = walls {
+                    with_walls += 1;
+                    assert_eq!(walls.low, -depth, "{name}: {}", p.name);
+                    match walls.point {
+                        Some(angle) => {
+                            assert_eq!(through, Some(false), "{name}: {}", p.name);
+                            assert!((cone.unwrap() - angle).abs() < 1e-4, "{name}");
+                        }
+                        None => assert_eq!(through, Some(true), "{name}: {}", p.name),
+                    }
+                    edged += walls.edge.is_some() as usize;
+                } else {
+                    assert_ne!(through, Some(true), "{name}: {}", p.name);
+                }
             }
         }
+        assert!(
+            with_walls >= 8 && edged >= 1,
+            "{with_walls} with walls, {edged} with a broken mouth"
+        );
         assert!(holes >= 8, "{holes} holes");
     }
 
@@ -2107,31 +2739,48 @@ mod tests {
                 dia: 10.0
             }]
         );
-        // Its walls are said only above the boss that stands inside them.
+        // Its walls are said whole, less the boss that stands inside them,
+        // and the boss is said within the pocket's loop.
         let walls = named("Walls3");
         assert_eq!(walls.faces.len(), 8);
         assert_eq!(
             walls.kind,
             Kind::Extrude {
-                low: 5.0,
+                low: 0.0,
                 high: 8.0,
-                side: ToolSide::Inside
+                side: ToolSide::Inside,
+                edge: None
             }
         );
-        assert!(proposals.unsaid.iter().any(|u| u.faces == walls.faces
-            && u.why
-                == Why::ToolSideTakenPartly {
-                    side: ToolSide::Inside,
-                    low: 5.0,
-                    high: 8.0
-                }));
-        // The boss has the block outside it all the way up, and is listed.
-        let boss = proposals
-            .unsaid
-            .iter()
-            .find(|u| u.faces == ["F28"])
-            .unwrap();
-        assert_eq!(boss.why, Why::ToolSideTaken(ToolSide::Outside));
+        assert_eq!(walls.islands, floor.islands);
+        let boss = named("Walls4");
+        assert_eq!(boss.faces, ["F28"]);
+        assert_eq!(
+            boss.kind,
+            Kind::Extrude {
+                low: 0.0,
+                high: 5.0,
+                side: ToolSide::Outside,
+                edge: None
+            }
+        );
+        assert_eq!(boss.within.as_ref(), Some(&walls.outline));
+        assert_eq!(boss.outline, floor.islands[0]);
+        let text = proposals.text();
+        for line in [
+            "surface Walls3 Extrude(loop=Walls3Loop, less=Walls3Island1, low=0, high=8, side=inside)",
+            "surface Walls4 Extrude(loop=Walls4Loop, within=Walls4Within, low=0, high=5, side=outside)",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+        }
+        // Nothing of the pocket or the boss is left unsaid.
+        let listed = |id: &str| {
+            proposals
+                .unsaid
+                .iter()
+                .any(|u| u.faces.iter().any(|f| f == id))
+        };
+        assert!(!listed("F28") && !walls.faces.iter().any(|id| listed(id)));
 
         // The recess in the back: its floor looks down, and its walls are
         // whole, cut in the second setup.
@@ -2139,14 +2788,15 @@ mod tests {
         assert_eq!(recess.setup, Some(1));
         assert_eq!(recess.frame.normal, -V3::Z);
         assert_eq!(recess.frame.origin, P3::new(0.0, 0.0, 3.0));
-        let back_walls = named("Walls4");
+        let back_walls = named("Walls5");
         assert_eq!(back_walls.setup, Some(1));
         assert_eq!(
             back_walls.kind,
             Kind::Extrude {
                 low: 0.0,
                 high: 3.0,
-                side: ToolSide::Inside
+                side: ToolSide::Inside,
+                edge: None
             }
         );
         assert_eq!(back_walls.outline, recess.outline);
@@ -2159,7 +2809,12 @@ mod tests {
             Kind::Hole {
                 dia: 4.0,
                 depth: 20.0,
-                through: Some(true)
+                through: Some(true),
+                walls: Some(Drilled {
+                    low: -20.0,
+                    point: None,
+                    edge: None
+                })
             }
         );
         assert_eq!(
@@ -2178,7 +2833,8 @@ mod tests {
             Kind::Extrude {
                 low: 0.0,
                 high: 6.0,
-                side: ToolSide::Inside
+                side: ToolSide::Inside,
+                edge: None
             }
         );
         assert_eq!(bore.outline, bottom.outline);
@@ -2243,6 +2899,7 @@ mod tests {
                     size: 1.0,
                     angle: 45.0
                 },
+                apart: None,
                 between: vec!["`Flat1`".to_string(), "`Walls2`".to_string()],
                 setup: Some(0),
             }
@@ -2255,6 +2912,7 @@ mod tests {
                 radius: 1.5,
                 inside,
             },
+            apart: None,
             between: vec!["F2".to_string(), "`Floor1`".to_string()],
             setup: None,
         };
@@ -2286,14 +2944,16 @@ mod tests {
 
     #[test]
     fn walls_with_the_part_on_the_tools_side_are_listed_not_proposed() {
-        // A post stands in this pocket, so inside its walls is not empty.
+        // Two posts stand in this pocket. Its walls are said less both,
+        // but neither post's walls can be: the space between a post and
+        // the pocket's loop holds the other post.
         let (_, proposals) = proposed("pocket_post.faces.golden.json");
         let taken: Vec<&Unsaid> = proposals
             .unsaid
             .iter()
             .filter(|u| matches!(u.why, Why::ToolSideTaken(_)))
             .collect();
-        assert_eq!(taken.len(), 3);
+        assert_eq!(taken.len(), 2);
         for unsaid in taken {
             let mut key = unsaid.faces.clone();
             key.sort();
@@ -2303,12 +2963,305 @@ mod tests {
                 assert_ne!(said, key, "{} is proposed", p.name);
             }
         }
-        // The pocket is still said, by its floor less what stands on it.
+        let pocket = proposals
+            .surfaces
+            .iter()
+            .find(|p| matches!(p.kind, Kind::Extrude { .. }) && p.islands.len() == 2)
+            .unwrap();
+        assert_eq!(pocket.faces, ["F7", "F8", "F9", "F10"]);
         let floor = proposals
             .surfaces
             .iter()
-            .find(|p| p.islands.len() == 2)
+            .find(|p| p.kind == Kind::Region && p.islands.len() == 2)
             .unwrap();
-        assert_eq!(floor.kind, Kind::Region);
+        assert_eq!(floor.islands, pocket.islands);
+    }
+
+    #[test]
+    fn a_break_is_as_modelled_where_no_corner_points_away_from_the_tool() {
+        let corner = |at| Corner { at, bend: None };
+        let square = Outline::Loop(vec![
+            corner([0.0, 0.0]),
+            corner([4.0, 0.0]),
+            corner([4.0, 4.0]),
+            corner([0.0, 4.0]),
+        ]);
+        // Every corner of a square points at a tool outside it and away
+        // from one inside it.
+        assert!(breaks_as_modelled(&square, ToolSide::Outside));
+        assert!(!breaks_as_modelled(&square, ToolSide::Inside));
+        // An outline that turns inward has a corner that points the other
+        // way.
+        let ell = Outline::Loop(vec![
+            corner([0.0, 0.0]),
+            corner([4.0, 0.0]),
+            corner([4.0, 2.0]),
+            corner([2.0, 2.0]),
+            corner([2.0, 4.0]),
+            corner([0.0, 4.0]),
+        ]);
+        assert!(!breaks_as_modelled(&ell, ToolSide::Outside));
+        assert!(!breaks_as_modelled(&ell, ToolSide::Inside));
+        // Arcs that run smoothly into the sides they join make no corner.
+        let arc = |at, centre| Corner {
+            at,
+            bend: Some(Bend { centre, ccw: true }),
+        };
+        let slot = Outline::Loop(vec![
+            corner([0.0, 0.0]),
+            arc([4.0, 0.0], [4.0, 1.0]),
+            corner([4.0, 2.0]),
+            arc([0.0, 2.0], [0.0, 1.0]),
+        ]);
+        assert!(breaks_as_modelled(&slot, ToolSide::Outside));
+        assert!(breaks_as_modelled(&slot, ToolSide::Inside));
+        let circle = Outline::Circle {
+            centre: [0.0, 0.0],
+            dia: 2.0,
+        };
+        assert!(breaks_as_modelled(&circle, ToolSide::Inside));
+    }
+
+    #[test]
+    fn walls_state_the_break_of_their_high_end_and_the_face_above_runs_out_to_them() {
+        let (_, proposals) = proposed("broken_edges.faces.golden.json");
+        let with = |id: &str| -> Vec<&Proposal> {
+            let has = |p: &&Proposal| p.faces.iter().any(|f| f == id);
+            proposals.surfaces.iter().filter(has).collect()
+        };
+        let edge_of = |p: &Proposal| match p.kind {
+            Kind::Extrude { edge, .. } => edge,
+            _ => None,
+        };
+
+        // The block's outline: four walls and the four chamfers of their
+        // top edge, whose corners point at the tool.
+        let [outline] = with("F17")[..] else { panic!() };
+        assert_eq!(outline.faces.len(), 8);
+        assert_eq!(
+            outline.kind,
+            Kind::Extrude {
+                low: 0.0,
+                high: 20.0,
+                side: ToolSide::Outside,
+                edge: Some(Break::Chamfer(1.0))
+            }
+        );
+        let Outline::Loop(corners) = &outline.outline else {
+            panic!()
+        };
+        let at: Vec<[f64; 2]> = corners.iter().map(|c| c.at).collect();
+        assert_eq!(at, [[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [0.0, 40.0]]);
+        // The top inside those chamfers is said out to the walls, less the
+        // mouth of the pocket, which the boss rises through.
+        // No chamfer or round of the part is left to a comment.
+        assert!(proposals.edgings.is_empty(), "{:?}", proposals.edgings);
+        // The pocket's walls go round the boss and state the round of
+        // their mouth; the boss is said again within the pocket's loop,
+        // up to where it stands clear.
+        let [pocket] = with("F24")[..] else { panic!() };
+        assert_eq!(pocket.faces.len(), 16);
+        assert_eq!(
+            pocket.kind,
+            Kind::Extrude {
+                low: 0.0,
+                high: 8.0,
+                side: ToolSide::Inside,
+                edge: Some(Break::Round(1.0))
+            }
+        );
+        let [free, stood] = with("F31")[..] else {
+            panic!()
+        };
+        assert_eq!(
+            pocket.islands.as_slice(),
+            std::slice::from_ref(&free.outline)
+        );
+        assert_eq!(
+            (free.within.as_ref(), stood.within.as_ref()),
+            (None, Some(&pocket.outline))
+        );
+        assert_eq!(
+            (free.kind, stood.kind),
+            (
+                Kind::Extrude {
+                    low: 8.0,
+                    high: 12.0,
+                    side: ToolSide::Outside,
+                    edge: Some(Break::Chamfer(1.0))
+                },
+                Kind::Extrude {
+                    low: 0.0,
+                    high: 8.0,
+                    side: ToolSide::Outside,
+                    edge: None
+                }
+            )
+        );
+        let [top] = with("F1")[..] else { panic!() };
+        assert!(top.beyond && top.kind == Kind::Region);
+        assert_eq!(top.outline, outline.outline);
+        assert_eq!(top.islands.len(), 1);
+
+        // The boss: its wall and its chamfer, above the pocket it stands
+        // in, and its top out to the wall's circle.
+        let boss: Vec<&Proposal> = with("F32");
+        let [boss] = boss[..] else { panic!() };
+        assert_eq!(boss.faces, ["F31", "F32"]);
+        assert_eq!(edge_of(boss), Some(Break::Chamfer(1.0)));
+        let wall = Outline::Circle {
+            centre: [24.0, 20.0],
+            dia: 10.0,
+        };
+        assert_eq!(boss.outline, wall);
+        let [cap] = with("F33")[..] else { panic!() };
+        assert!(cap.beyond);
+        assert_eq!(cap.outline, wall);
+        assert_eq!(cap.frame.origin, P3::new(0.0, 0.0, 24.0));
+
+        // The drilled hole ends in its point, and the other goes through.
+        let [drilled] = with("F20")[..] else { panic!() };
+        assert_eq!(
+            drilled.kind,
+            Kind::Hole {
+                dia: 3.0,
+                depth: 6.0,
+                through: Some(false),
+                walls: Some(Drilled {
+                    low: -6.0,
+                    point: Some(118.0),
+                    edge: None
+                })
+            }
+        );
+        let text = proposals.text();
+        for line in [
+            "# F1, out to the walls beyond its broken edges",
+            "# F17 F19 F18 F16 F3 F5 F4 F2",
+            "surface Walls1 Extrude(loop=Walls1Loop, low=0, high=20, side=outside, chamfer=1)",
+            "# F6 F20: a hole of dia 3, 6 deep along 0 0 -1, blind, to a point of 118 degrees",
+            "surface Hole1Walls Extrude(loop=Hole1, low=-6, high=0, side=inside, point=118)",
+            "surface Hole2Walls Extrude(loop=Hole2, low=-20, high=0, side=inside)",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_break_its_walls_cannot_state_is_a_comment_with_the_reason() {
+        // The chamfer of a pocket's mouth meets in a line at each of the
+        // pocket's sharp corners, where a break in the text goes round.
+        let (_, proposals) = proposed("chamfer_plate.faces.golden.json");
+        let apart: Vec<&Edging> = proposals
+            .edgings
+            .iter()
+            .filter(|e| e.apart.is_some())
+            .collect();
+        assert_eq!(apart.len(), 4);
+        for edging in apart {
+            let (walls, why) = edging.apart.as_ref().unwrap();
+            assert_eq!(*why, Apart::Corner, "{edging}");
+            let said = proposals
+                .surfaces
+                .iter()
+                .find(|p| &p.name == walls)
+                .unwrap();
+            assert!(
+                matches!(
+                    said.kind,
+                    Kind::Extrude {
+                        side: ToolSide::Inside,
+                        edge: None,
+                        ..
+                    }
+                ),
+                "{edging}"
+            );
+            assert!(edging.to_string().ends_with(&format!(
+                "; `{walls}` have a corner that points away from the tool, which a break they state would go round"
+            )));
+        }
+        // Chamfers of two widths round one boss.
+        let (_, proposals) = proposed("uneven_bevels.faces.golden.json");
+        let apart: Vec<Apart> = proposals
+            .edgings
+            .iter()
+            .filter_map(|e| e.apart.as_ref().map(|(_, why)| *why))
+            .collect();
+        assert_eq!(apart, [Apart::Uneven; 4]);
+        assert!(proposals
+            .text()
+            .contains("; the edge of `Walls2` is not broken alike all the way round\n"));
+        // Each of the others reads as it is written.
+        let edging = |why| Edging {
+            face: "F9".to_string(),
+            what: Broken::Chamfer {
+                size: 2.0,
+                angle: 30.0,
+            },
+            apart: Some(("Walls1".to_string(), why)),
+            between: Vec::new(),
+            setup: None,
+        };
+        assert_eq!(
+            edging(Apart::Angle).to_string(),
+            "F9: a chamfer of 2 at 30 degrees; `Walls1` can state no chamfer but one at 45 degrees"
+        );
+        assert!(edging(Apart::LowEnd)
+            .to_string()
+            .ends_with("; it is at the low end of `Walls1`"));
+        assert!(edging(Apart::Short)
+            .to_string()
+            .ends_with("; `Walls1` are not said as far as it"));
+    }
+
+    #[test]
+    fn the_mouth_of_a_hole_that_goes_through_may_be_broken() {
+        // Seen from the back, the chamfer of this hole is at its mouth.
+        let (_, proposals) = proposed("through_chamfer_back.faces.golden.json");
+        let hole = proposals
+            .surfaces
+            .iter()
+            .find(|p| matches!(p.kind, Kind::Hole { .. }))
+            .unwrap();
+        assert_eq!(hole.faces, ["F7", "F2"]);
+        assert_eq!(
+            hole.kind,
+            Kind::Hole {
+                dia: 12.0,
+                depth: 12.0,
+                through: Some(true),
+                walls: Some(Drilled {
+                    low: -12.0,
+                    point: None,
+                    edge: Some(Break::Chamfer(1.0))
+                })
+            }
+        );
+        // The mouth is in the face the chamfer runs up to.
+        assert_eq!(hole.frame.origin, P3::new(0.0, 0.0, 0.0));
+        assert!(proposals.text().contains(
+            "surface Hole1Walls Extrude(loop=Hole1, low=-12, high=0, side=inside, chamfer=1)\n"
+        ));
+        // Seen from the top it is at the far end, and a comment.
+        let (_, proposals) = proposed("through_chamfer.faces.golden.json");
+        let hole = proposals
+            .surfaces
+            .iter()
+            .find(|p| matches!(p.kind, Kind::Hole { .. }))
+            .unwrap();
+        assert_eq!(hole.faces, ["F7"]);
+        assert!(proposals.edgings.iter().any(|e| e.face == "F2"));
+    }
+
+    #[test]
+    fn holes_one_run_can_drill_are_named_together() {
+        let (_, proposals) = proposed("split_hole.faces.golden.json");
+        let text = proposals.text();
+        let line = "# Hole1 Hole2: holes of dia 4, through, the deepest 20 deep, that one `run Drill` takes with `holes=Hole1 Hole2`";
+        assert!(text.lines().any(|l| l == line), "{text}");
+        // One hole of a size is no group.
+        let (_, proposals) = proposed("round_corners.faces.golden.json");
+        assert!(!proposals.text().contains("run Drill"));
     }
 }
