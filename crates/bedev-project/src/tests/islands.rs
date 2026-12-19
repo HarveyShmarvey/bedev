@@ -176,14 +176,6 @@ fn a_loop_that_cannot_be_left_out_is_refused_by_name_with_its_line() {
             }
         ))
     );
-    // Walls have none.
-    assert_eq!(
-        refused(
-            "Region(loop=Rim, less=Post Pin)",
-            "Extrude(loop=Rim, low=0, high=2, side=inside, less=Post)"
-        ),
-        Some((24, Fault::Field("less".to_string())))
-    );
     // A pocket round an island goes round its corners.
     assert_eq!(
         refused("chord=0.01, ", ""),

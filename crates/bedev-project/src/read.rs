@@ -4,14 +4,16 @@ use bedev_math::{Portable, P3, V3};
 use bedev_ops::{Direction, Entry, Pass, Peck};
 use bedev_path::ToolId;
 use bedev_stock::Blank;
-use bedev_surface::{Break, Edge, Extrude, IslandError, Region, RegionError, ToolSide};
+use bedev_surface::{
+    BoundError, Break, Edge, Extrude, ExtrudeError, IslandError, Region, RegionError, ToolSide,
+};
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::Unit;
 use crate::{
-    wrong_kind, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed, Pointed,
-    Project, ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
+    wrong_kind, Bounded, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed,
+    Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
 };
 
 /// How far a frame's direction may be from square to its normal, as the
@@ -479,7 +481,7 @@ impl Reading {
 
     fn surface(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
         const WAY: &str =
-            "surface Name Region(loop=, less=) or surface Name Extrude(loop=, low=, high=, side=), which may have point=, chamfer= or round=";
+            "surface Name Region(loop=, less=) or surface Name Extrude(loop=, low=, high=, side=), which may have less=, within=, point=, chamfer= or round=";
         let [name, kind] = words(s, WAY)?;
         fresh(s.line, name, &self.surfaces, |t| &t.name)?;
         if matches!(kind, "Revolve" | "Patch" | "Face") {
@@ -496,7 +498,7 @@ impl Reading {
         let drawn = &self.curves[curve];
         let frame = &self.frames[drawn.frame];
         let (origin, u, v) = (frame.origin, frame.u, frame.v());
-        let (kind, point) = if walls {
+        let (kind, point, less, within) = if walls {
             let low = body.need_number(line, "low")? * self.per();
             let high = body.need_number(line, "high")? * self.per();
             let side = match body.need(line, "side")? {
@@ -551,6 +553,56 @@ impl Reading {
                     },
                 );
             }
+            // The loops that bound the space on the tool's side: those
+            // left out of it, and the one the walls stand inside, each
+            // with the line that names it.
+            let bounds = |at: usize, wanted: &str| {
+                let Some(found) = self.curves.iter().position(|c| c.name == wanted) else {
+                    return fail(
+                        at,
+                        Fault::NoSuch {
+                            what: "curve",
+                            name: wanted.to_string(),
+                        },
+                    );
+                };
+                if self.curves[found].frame != drawn.frame {
+                    let name = wanted.to_string();
+                    let why = Bounded::OtherFrame;
+                    return fail(at, Fault::Bound { name, why });
+                }
+                Ok(found)
+            };
+            let mut less: Vec<usize> = Vec::new();
+            let mut less_at = line;
+            if let Some((at, names)) = body.take("less") {
+                less_at = at;
+                if names.is_empty() {
+                    return fail(at, Fault::Value("less"));
+                }
+                if point.is_some() {
+                    return fail(at, Fault::PointedLess);
+                }
+                for wanted in names.split_whitespace() {
+                    let found = bounds(at, wanted)?;
+                    if less.contains(&found) {
+                        return fail(at, Fault::Twice(wanted.to_string()));
+                    }
+                    less.push(found);
+                }
+            }
+            let mut within_at = line;
+            let within = match body.take("within") {
+                None => None,
+                Some((at, _)) if side == ToolSide::Inside => return fail(at, Fault::WithinInside),
+                Some((at, wanted)) => {
+                    within_at = at;
+                    Some(bounds(at, wanted)?)
+                }
+            };
+            if within.is_none() && !less.is_empty() && side == ToolSide::Outside {
+                return fail(less_at, Fault::LessUnbounded);
+            }
             body.done(false)?;
             let made = drawn
                 .outline()
@@ -560,10 +612,57 @@ impl Reading {
                     Some(how) => walls.with_break(how),
                     None => Ok(walls),
                 });
-            match made {
-                Ok(walls) => (SurfaceKind::Extrude(walls), point),
+            let walls = match made {
+                Ok(walls) => walls,
                 Err(e) => return fail(line, Fault::Extrude(e)),
-            }
+            };
+            let name_of = |c: usize| self.curves[c].name.clone();
+            // A curve that is no outline bounds nothing.
+            let outline_of = |at: usize, c: usize| match self.curves[c].outline() {
+                Ok(outline) => Ok(outline),
+                Err(e) => {
+                    let why = match ExtrudeError::from(e) {
+                        ExtrudeError::Point(i) => BoundError::Point(i),
+                        ExtrudeError::Arc(i) => BoundError::Arc(i),
+                        _ => BoundError::TooFewPoints,
+                    };
+                    let (name, why) = (name_of(c), Bounded::Loop(why));
+                    fail(at, Fault::Bound { name, why })
+                }
+            };
+            let standing = less
+                .iter()
+                .map(|&c| outline_of(less_at, c))
+                .collect::<Result<Vec<_>, _>>()?;
+            let holds = match within {
+                Some(c) => Some(outline_of(within_at, c)?),
+                None => None,
+            };
+            // Why one of them cannot bound the space, by its name.
+            let said = |c: usize, why: BoundError| {
+                let why = match why {
+                    BoundError::Crosses => Bounded::Crosses,
+                    BoundError::Apart if Some(c) == within => Bounded::Holds,
+                    BoundError::Apart => Bounded::Apart,
+                    BoundError::Leaves => Bounded::Leaves(within.map(name_of).unwrap_or_default()),
+                    BoundError::Meets(other) => Bounded::Meets(name_of(less[other])),
+                    BoundError::TooFewPoints
+                    | BoundError::Point(_)
+                    | BoundError::Arc(_)
+                    | BoundError::NoArea => Bounded::Loop(why),
+                };
+                Fault::Bound {
+                    name: name_of(c),
+                    why,
+                }
+            };
+            let walls = match (walls.bounded(holds, standing), within) {
+                (Ok(walls), _) => walls,
+                (Err(ExtrudeError::Less(i, why)), _) => return fail(less_at, said(less[i], why)),
+                (Err(ExtrudeError::Within(why)), Some(c)) => return fail(within_at, said(c, why)),
+                (Err(e), _) => return fail(line, Fault::Extrude(e)),
+            };
+            (SurfaceKind::Extrude(walls), point, less, within)
         } else {
             // The curves left out of the region, and the line that names
             // them.
@@ -636,6 +735,7 @@ impl Reading {
                 name,
                 curve,
                 less,
+                within: None,
                 point: None,
                 kind: SurfaceKind::Region(region),
             });
@@ -644,7 +744,8 @@ impl Reading {
         self.surfaces.push(Surface {
             name,
             curve,
-            less: Vec::new(),
+            less,
+            within,
             point,
             kind,
         });

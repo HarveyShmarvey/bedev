@@ -4,7 +4,7 @@ use std::fmt;
 
 use bedev_math::{Portable as _, P3, V3};
 
-use crate::{both, Drawn, DrawnError, Outline, OutlineError};
+use crate::{both, sound, Drawn, DrawnError, Outline, OutlineError, TOUCH};
 
 /// Which side of a loop's walls the tool is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +54,12 @@ impl Break {
 /// The tool that cuts them stands along `axis()`, beside them, on the side
 /// `tool_side()` says. Its shank is beyond their high end, so the edge at
 /// the high end is the one a tool reaches, and the one that may be broken.
+///
+/// The space on the tool's side may be bounded by other loops drawn in
+/// the same plane, which `bounded` gives: loops that stand in it and are
+/// kept, and for a tool outside the walls a loop the walls stand inside.
+/// The walls are still the sides of the one loop. The others say only
+/// where the space ends.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Extrude {
     drawn: Drawn,
@@ -61,6 +67,12 @@ pub struct Extrude {
     high: f64,
     tool_side: ToolSide,
     broken: Option<Break>,
+    /// The loop the walls stand inside, counter-clockwise. Only with the
+    /// tool outside the walls.
+    within: Option<Outline>,
+    /// The loops that stand in the space on the tool's side and are no
+    /// part of it, each counter-clockwise.
+    less: Vec<Outline>,
 }
 
 /// Why a loop's walls could not be made.
@@ -84,6 +96,71 @@ pub enum ExtrudeError {
     /// A chamfer's width or a round's radius is not a positive length, or
     /// is more than the walls are high.
     Break,
+    /// A loop the walls stand inside is given for walls with the tool
+    /// inside them.
+    WithinInside,
+    /// Loops that stand in the space on the tool's side are given for
+    /// walls with the tool outside them and no loop they stand inside.
+    LessUnbounded,
+    /// The loop the walls stand inside cannot bound the space on the
+    /// tool's side.
+    Within(BoundError),
+    /// The loop with this number, from zero, of those that stand in the
+    /// space on the tool's side cannot be left out of it.
+    Less(usize, BoundError),
+}
+
+/// Why a loop cannot bound the space on the tool's side of walls.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BoundError {
+    /// Its outline has fewer than three points and no arc.
+    TooFewPoints,
+    /// Its outline's point with this number, from zero, is not finite.
+    Point(usize),
+    /// The edge that leaves its outline's point with this number, from
+    /// zero, is no arc.
+    Arc(usize),
+    /// Its outline encloses no area.
+    NoArea,
+    /// It crosses or touches the walls' loop.
+    Crosses,
+    /// A loop the walls should stand inside does not hold them, or a loop
+    /// that should stand on the tool's side of the walls is on the other.
+    Apart,
+    /// It crosses or touches the loop the walls stand inside, or lies
+    /// outside it.
+    Leaves,
+    /// It crosses, touches, holds or lies within the loop with this
+    /// number, from zero, of those that stand in the same space.
+    Meets(usize),
+}
+
+impl fmt::Display for BoundError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BoundError::TooFewPoints => DrawnError::TooFewPoints.fmt(f),
+            BoundError::Point(i) => DrawnError::Point(*i).fmt(f),
+            BoundError::Arc(i) => DrawnError::Arc(*i).fmt(f),
+            BoundError::NoArea => DrawnError::NoArea.fmt(f),
+            BoundError::Crosses => write!(f, "it crosses or touches the walls' loop"),
+            BoundError::Apart => write!(f, "it is not on the tool's side of the walls"),
+            BoundError::Leaves => {
+                write!(f, "it is not wholly inside the loop the walls stand inside")
+            }
+            BoundError::Meets(other) => write!(f, "it touches or overlaps loop {other}"),
+        }
+    }
+}
+
+/// A loop that bounds a space, found sound and running counter-clockwise.
+fn bound(outline: Outline) -> Result<Outline, BoundError> {
+    sound(outline).map_err(|e| match e {
+        DrawnError::Point(i) => BoundError::Point(i),
+        DrawnError::Arc(i) => BoundError::Arc(i),
+        DrawnError::NoArea => BoundError::NoArea,
+        // The frame is the walls', which was found sound.
+        DrawnError::TooFewPoints | DrawnError::Frame => BoundError::TooFewPoints,
+    })
 }
 
 impl From<DrawnError> for ExtrudeError {
@@ -120,6 +197,16 @@ impl fmt::Display for ExtrudeError {
                 f,
                 "a chamfer's width or a round's radius must be a positive length, and no more than the walls are high"
             ),
+            ExtrudeError::WithinInside => write!(
+                f,
+                "only walls with the tool outside them stand inside another loop"
+            ),
+            ExtrudeError::LessUnbounded => write!(
+                f,
+                "walls with the tool outside them have loops left out of their space only where they stand inside another loop"
+            ),
+            ExtrudeError::Within(why) => write!(f, "the loop the walls stand inside: {why}"),
+            ExtrudeError::Less(i, why) => write!(f, "loop {i} left out: {why}"),
         }
     }
 }
@@ -167,7 +254,106 @@ impl Extrude {
             high,
             tool_side,
             broken: None,
+            within: None,
+            less: Vec::new(),
         })
+    }
+
+    /// The same walls with the space on the tool's side bounded by other
+    /// loops, drawn in the walls' plane along the same two directions.
+    ///
+    /// `less` are loops that stand in that space and are no part of it:
+    /// what stands inside each is kept. With the tool inside the walls
+    /// each lies wholly inside the walls' loop. `within` is a loop the
+    /// walls stand inside, for a tool outside them: the space ends at it,
+    /// and each of `less` then lies inside it and outside the walls'
+    /// loop. No two of all these loops touch or cross, and none of `less`
+    /// holds another.
+    ///
+    /// The walls are the sides of their own loop as before. A break is of
+    /// their edge alone.
+    pub fn bounded(
+        mut self,
+        within: Option<Outline>,
+        less: Vec<Outline>,
+    ) -> Result<Extrude, ExtrudeError> {
+        let own = &self.drawn.outline;
+        let within = match (within, self.tool_side) {
+            (None, ToolSide::Outside) if !less.is_empty() => {
+                return Err(ExtrudeError::LessUnbounded)
+            }
+            (None, _) => None,
+            (Some(_), ToolSide::Inside) => return Err(ExtrudeError::WithinInside),
+            (Some(within), ToolSide::Outside) => {
+                let within = bound(within).map_err(ExtrudeError::Within)?;
+                if within.apart(own) <= TOUCH {
+                    return Err(ExtrudeError::Within(BoundError::Crosses));
+                }
+                if within.depth(own.corners()[0]) <= 0.0 {
+                    return Err(ExtrudeError::Within(BoundError::Apart));
+                }
+                Some(within)
+            }
+        };
+        let mut kept: Vec<Outline> = Vec::with_capacity(less.len());
+        for standing in less {
+            let at = kept.len();
+            let fail = |why: BoundError| Err(ExtrudeError::Less(at, why));
+            let drawn = match bound(standing) {
+                Ok(drawn) => drawn,
+                Err(why) => return fail(why),
+            };
+            if drawn.apart(own) <= TOUCH {
+                return fail(BoundError::Crosses);
+            }
+            // Inside the walls' loop for a tool inside it. For a tool
+            // outside, neither inside the walls' loop nor round it.
+            let inside = own.depth(drawn.corners()[0]) > 0.0;
+            let stands = match self.tool_side {
+                ToolSide::Inside => inside,
+                ToolSide::Outside => !inside && drawn.depth(own.corners()[0]) <= 0.0,
+            };
+            if !stands {
+                return fail(BoundError::Apart);
+            }
+            if let Some(within) = &within {
+                if drawn.apart(within) <= TOUCH || within.depth(drawn.corners()[0]) <= 0.0 {
+                    return fail(BoundError::Leaves);
+                }
+            }
+            let overlaps = |other: &Outline| {
+                drawn.apart(other) <= TOUCH
+                    || other.depth(drawn.corners()[0]) > 0.0
+                    || drawn.depth(other.corners()[0]) > 0.0
+            };
+            if let Some(other) = kept.iter().position(overlaps) {
+                return fail(BoundError::Meets(other));
+            }
+            kept.push(drawn);
+        }
+        self.within = within;
+        self.less = kept;
+        Ok(self)
+    }
+
+    /// The loop the walls stand inside, where the space on the tool's
+    /// side ends, if one bounds it: counter-clockwise seen from the
+    /// tool's shank.
+    pub fn within(&self) -> Option<&Outline> {
+        self.within.as_ref()
+    }
+
+    /// The loops that stand in the space on the tool's side and are no
+    /// part of it, each counter-clockwise seen from the tool's shank.
+    pub fn less(&self) -> &[Outline] {
+        &self.less
+    }
+
+    /// Every loop that bounds the space on the tool's side and is not
+    /// the walls' own: those that stand in it, and the one the walls
+    /// stand inside.
+    pub fn bounding(&self) -> impl Iterator<Item = &Outline> + '_ {
+        self.less.iter().chain(&self.within)
     }
 
     /// The same walls with the edge at their high end broken: the
@@ -244,10 +430,22 @@ impl Extrude {
         self.drawn.is_convex()
     }
 
+    /// The signed distance, in the plane, from a point of it to the
+    /// loops that bound the space on the tool's side and are not the
+    /// walls' own: negative where no such loop keeps the point out of
+    /// that space. Nothing where no such loop is.
+    fn kept_out(&self, uv: [f64; 2]) -> Option<f64> {
+        let standing = self.less.iter().map(|l| l.depth(uv));
+        let beyond = self.within.iter().map(|w| -w.depth(uv));
+        standing.chain(beyond).reduce(f64::max)
+    }
+
     /// The signed distance from `p` to the space the tool's side of the
     /// walls takes, between their two heights: all that lies inside the
     /// outline for a tool inside, all that lies outside it for a tool
-    /// outside. Negative inside that space.
+    /// outside, and in either case outside every loop that stands in
+    /// that space and inside the loop the walls stand inside, where
+    /// there is one. Negative inside that space.
     ///
     /// Where the edge at the high end is broken, that space takes as well
     /// what the chamfer or the round removes from the material beside the
@@ -256,15 +454,41 @@ impl Extrude {
     /// high. That is the true distance wherever the nearest point of the
     /// walls is the nearest all the way there, and nowhere more than the
     /// true distance.
+    ///
+    /// With a sharp edge the distance is the true one, bounded or not.
+    /// With a broken edge and bounding loops it is the true one inside
+    /// the space wherever the unbounded one is, nowhere more than the
+    /// true one, and the sharp walls' own wherever the break is farther
+    /// off than they are.
     pub fn distance_tool_side(&self, p: P3) -> f64 {
         let (uv, height) = self.locate(p);
         let across = match self.tool_side {
             ToolSide::Inside => self.drawn.across(uv),
             ToolSide::Outside => -self.drawn.across(uv),
         };
-        match self.broken {
-            None => both(across, (self.low - height).max(height - self.high)),
-            Some(how) => self.distance_broken(across, height, how),
+        let ends = (self.low - height).max(height - self.high);
+        match (self.broken, self.kept_out(uv)) {
+            (None, None) => both(across, ends),
+            // The bounding loops lie apart from the walls' loop and from
+            // each other, so the nearest of them all decides.
+            (None, Some(out)) => both(across.max(out), ends),
+            (Some(how), None) => self.distance_broken(across, height, how),
+            (Some(how), Some(out)) => {
+                // What the break takes lies in the material beside the
+                // walls, where no bounding loop reaches, so the space is
+                // the unbounded one where the bounding loops let it be.
+                let cut = self.distance_broken(across, height, how).max(out);
+                if cut <= 0.0 {
+                    return cut;
+                }
+                // Outside it, the nearest of the space is of the sharp
+                // walls' space or of what the break takes, and nothing
+                // the break takes is farther than its size from the edge
+                // at the high end.
+                let sharp = both(across.max(out), ends);
+                let edge = across.phypot(height - self.high) - how.size();
+                cut.max(sharp.min(edge))
+            }
         }
     }
 
@@ -697,6 +921,303 @@ mod tests {
         assert!(walls().with_break(Break::Round(5.0)).is_ok());
         assert_eq!(Break::Chamfer(2.0).word(), "chamfer");
         assert_eq!(Break::Round(2.0).word(), "round");
+    }
+
+    /// A pocket 20 by 12 from 1 to 6 above a leaning plane, and a round
+    /// boss of radius 3 about 6 6 that stands in it.
+    fn pocket() -> Outline {
+        Outline::polygon(vec![[0.0, 0.0], [20.0, 0.0], [20.0, 12.0], [0.0, 12.0]])
+    }
+
+    fn boss() -> Outline {
+        Outline::circle([6.0, 6.0], 3.0)
+    }
+
+    /// A second boss in the same pocket, 2 square.
+    fn post() -> Outline {
+        Outline::polygon(vec![[14.0, 5.0], [16.0, 5.0], [16.0, 7.0], [14.0, 7.0]])
+    }
+
+    fn sharp(outline: Outline, tool_side: ToolSide) -> Extrude {
+        let u = V3::new(0.6, 0.8, 0.0);
+        let v = V3::new(0.0, 0.0, 1.0);
+        Extrude::of(P3::new(1.0, 2.0, 3.0), u, v, outline, 1.0, 6.0, tool_side).expect("walls")
+    }
+
+    /// The pocket's walls with the boss left standing, and the boss's
+    /// walls inside the pocket.
+    fn bounded_pair() -> (Extrude, Extrude) {
+        let walls = sharp(pocket(), ToolSide::Inside)
+            .bounded(None, vec![boss()])
+            .expect("a pocket round a boss");
+        let stands = sharp(boss(), ToolSide::Outside)
+            .bounded(Some(pocket()), vec![])
+            .expect("a boss in a pocket");
+        (walls, stands)
+    }
+
+    #[test]
+    fn bounded_walls_take_the_space_between_their_loop_and_the_loops_that_bound_it() {
+        let (walls, stands) = bounded_pair();
+        assert_eq!(walls.less().len(), 1);
+        assert!(walls.within().is_none());
+        assert!(stands.within().is_some() && stands.less().is_empty());
+        assert_eq!(walls.bounding().count(), 1);
+        assert_eq!(stands.bounding().count(), 1);
+        assert!(walls.axis().z.abs() < 0.95, "the frame really leans");
+        for w in [&walls, &stands] {
+            let d = |uv, h| w.distance_tool_side(w.at(uv, h));
+            // In the boss, which is kept: from its wall.
+            near(d([6.0, 6.0], 3.5), 3.0);
+            near(d([7.0, 6.0], 3.5), 2.0);
+            // Between the boss and the pocket's wall, which is taken: the
+            // nearest of the two walls and the two ends.
+            near(d([10.5, 6.0], 3.5), -1.5);
+            near(d([9.5, 6.0], 3.5), -0.5);
+            near(d([1.0, 6.0], 3.5), -1.0);
+            near(d([12.0, 6.0], 1.25), -0.25);
+            near(d([12.0, 6.0], 5.5), -0.5);
+            near(d([9.0, 6.0], 3.5), 0.0);
+            near(d([0.0, 6.0], 3.5), 0.0);
+            // Outside the pocket, which is kept: from its wall.
+            near(d([-2.0, 6.0], 3.5), 2.0);
+            near(d([23.0, 16.0], 3.5), 5.0);
+            // Above the high end and below the low one, which are kept.
+            near(d([12.0, 6.0], 8.0), 2.0);
+            near(d([12.0, 6.0], -1.0), 2.0);
+            // Over the boss: across to its wall and along to the end.
+            near(d([6.0, 6.0], 10.0), 5.0);
+            near(d([6.0, 6.0], -3.0), 5.0);
+            // Over the pocket's surround.
+            near(d([-3.0, 6.0], 10.0), 5.0);
+        }
+    }
+
+    #[test]
+    fn a_space_is_the_same_said_from_either_of_the_loops_that_bound_it() {
+        let (walls, stands) = bounded_pair();
+        // Two bosses in one pocket, said three ways.
+        let pit = sharp(pocket(), ToolSide::Inside)
+            .bounded(None, vec![boss(), post()])
+            .expect("a pocket round two");
+        let round = sharp(boss(), ToolSide::Outside)
+            .bounded(Some(pocket()), vec![post()])
+            .expect("a boss beside a post");
+        let square = sharp(post(), ToolSide::Outside)
+            .bounded(Some(pocket()), vec![boss()])
+            .expect("a post beside a boss");
+        for i in 0..60 {
+            for j in 0..44 {
+                for k in 0..10 {
+                    let uv = [-4.0 + 0.47 * i as f64, -4.0 + 0.47 * j as f64];
+                    let p = walls.at(uv, -1.0 + 0.9 * k as f64);
+                    assert_eq!(walls.distance_tool_side(p), stands.distance_tool_side(p));
+                    let d = pit.distance_tool_side(p);
+                    assert_eq!(d, round.distance_tool_side(p));
+                    assert_eq!(d, square.distance_tool_side(p));
+                    // The post takes its own out of what the one boss left.
+                    assert!(d >= walls.distance_tool_side(p));
+                }
+            }
+        }
+        let d = |uv, h| pit.distance_tool_side(pit.at(uv, h));
+        near(d([15.0, 6.0], 3.5), 1.0);
+        near(d([12.0, 6.0], 3.5), -2.0);
+        near(d([18.0, 6.0], 3.5), -2.0);
+    }
+
+    #[test]
+    fn bounded_walls_measure_no_farther_than_points_lie_apart_broken_or_not() {
+        let breaks = [None, Some(Break::Chamfer(1.0)), Some(Break::Round(1.5))];
+        for how in breaks {
+            let (walls, stands) = bounded_pair();
+            for (was, plain) in [
+                (walls, sharp(pocket(), ToolSide::Inside)),
+                (stands, sharp(boss(), ToolSide::Outside)),
+            ] {
+                let (is, plain) = match how {
+                    None => (was.clone(), plain),
+                    Some(how) => (
+                        was.clone().with_break(how).expect("broken"),
+                        plain.with_break(how).expect("broken"),
+                    ),
+                };
+                assert_eq!(is.bounding().count(), 1, "a break keeps the bounds");
+                let size = how.map_or(0.0, Break::size);
+                let mut before: Option<(P3, f64)> = None;
+                for i in 0..58 {
+                    for j in 0..40 {
+                        for k in 0..23 {
+                            let uv = [-3.0 + 0.45 * i as f64, -3.0 + 0.45 * j as f64];
+                            let h = -0.5 + 0.35 * k as f64;
+                            let p = is.at(uv, h);
+                            let d = is.distance_tool_side(p);
+                            let (sharp, free) =
+                                (was.distance_tool_side(p), plain.distance_tool_side(p));
+                            // A break takes more than the sharp edge, and
+                            // bounds take less than none.
+                            assert!(d <= sharp + 1e-12, "{how:?} gives back at {uv:?} {h}");
+                            assert!(d >= free - 1e-12, "bounds take at {uv:?} {h}");
+                            // Where the edge at the high end is farther
+                            // off than the sharp walls, they decide.
+                            let edge = {
+                                let across = match was.tool_side() {
+                                    ToolSide::Inside => -was.true_outline().depth(uv),
+                                    ToolSide::Outside => was.true_outline().depth(uv),
+                                };
+                                across.phypot(h - 6.0) - size
+                            };
+                            if sharp > 0.0 && edge >= sharp {
+                                assert!((d - sharp).abs() < 1e-12, "{uv:?} {h}");
+                            }
+                            if let Some((q, at_q)) = before {
+                                assert!((d - at_q).abs() <= (p - q).length() + 1e-12);
+                            }
+                            before = Some((p, d));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_break_on_bounded_walls_is_along_their_own_loop() {
+        let half = 0.5f64.sqrt();
+        let (_, stands) = bounded_pair();
+        let chamfered = stands.with_break(Break::Chamfer(1.0)).expect("broken");
+        let d = |uv, h| chamfered.distance_tool_side(chamfered.at(uv, h));
+        // On the flat, in the material under it, and in what it takes.
+        near(d([6.0 + 2.5, 6.0], 5.5), 0.0);
+        near(d([6.0 + 2.0, 6.0], 5.0), half);
+        near(d([6.0 + 2.9, 6.0], 5.9), -0.1);
+        // The pocket's edge is sharp: these walls say nothing of it.
+        near(d([-0.5, 6.0], 5.9), 0.5);
+        near(d([0.5, 6.0], 5.9), -0.1);
+        let (walls, _) = bounded_pair();
+        let rounded = walls.with_break(Break::Round(1.0)).expect("broken");
+        let d = |uv, h| rounded.distance_tool_side(rounded.at(uv, h));
+        near(d([-(1.0 - half), 6.0], 5.0 + half), 0.0);
+        near(d([-1.0, 6.0], 5.0), 1.0);
+        // The boss's edge is sharp.
+        near(d([6.0 + 2.5, 6.0], 5.9), 0.5);
+        near(d([6.0 + 3.5, 6.0], 5.9), -0.1);
+    }
+
+    #[test]
+    fn loops_that_cannot_bound_the_space_are_refused() {
+        let inside = || sharp(pocket(), ToolSide::Inside);
+        let outside = || sharp(boss(), ToolSide::Outside);
+        let block = |lo: [f64; 2], hi: [f64; 2]| {
+            Outline::polygon(vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]])
+        };
+        let err = |made: Result<Extrude, ExtrudeError>| made.err();
+        // Nothing to bound it leaves the walls as they were.
+        assert_eq!(inside().bounded(None, vec![]), Ok(inside()));
+        assert_eq!(outside().bounded(None, vec![]), Ok(outside()));
+        assert_eq!(
+            err(inside().bounded(Some(block([-5.0, -5.0], [30.0, 30.0])), vec![])),
+            Some(ExtrudeError::WithinInside)
+        );
+        assert_eq!(
+            err(outside().bounded(None, vec![post()])),
+            Some(ExtrudeError::LessUnbounded)
+        );
+        // With the tool inside: outside the loop, across it, touching
+        // it, round it, and no loop.
+        let less = |l: Outline| err(inside().bounded(None, vec![l]));
+        let no = |why| Some(ExtrudeError::Less(0, why));
+        assert_eq!(less(block([22.0, 2.0], [24.0, 4.0])), no(BoundError::Apart));
+        assert_eq!(
+            less(block([18.0, 2.0], [24.0, 4.0])),
+            no(BoundError::Crosses)
+        );
+        assert_eq!(
+            less(block([18.0, 2.0], [20.0, 4.0])),
+            no(BoundError::Crosses)
+        );
+        assert_eq!(
+            less(block([-2.0, -2.0], [22.0, 14.0])),
+            no(BoundError::Apart)
+        );
+        assert_eq!(less(block([2.0, 2.0], [2.0, 4.0])), no(BoundError::NoArea));
+        assert_eq!(
+            less(Outline::polygon(vec![[2.0, 2.0], [3.0, 2.0]])),
+            no(BoundError::TooFewPoints)
+        );
+        assert_eq!(
+            less(Outline::polygon(vec![
+                [2.0, 2.0],
+                [3.0, f64::NAN],
+                [3.0, 3.0]
+            ])),
+            no(BoundError::Point(1))
+        );
+        // Two that cross, and one inside another.
+        for second in [
+            block([8.0, 5.0], [11.0, 7.0]),
+            Outline::circle([6.0, 6.0], 1.0),
+            Outline::circle([6.0, 6.0], 4.0),
+        ] {
+            assert_eq!(
+                err(inside().bounded(None, vec![boss(), second])),
+                Some(ExtrudeError::Less(1, BoundError::Meets(0)))
+            );
+        }
+        // With the tool outside: a loop that does not hold the walls',
+        // crosses it or is no loop.
+        let within = |w: Outline| err(outside().bounded(Some(w), vec![]));
+        let no = |why| Some(ExtrudeError::Within(why));
+        assert_eq!(
+            within(block([12.0, 2.0], [18.0, 10.0])),
+            no(BoundError::Apart)
+        );
+        assert_eq!(
+            within(Outline::circle([6.0, 6.0], 2.0)),
+            no(BoundError::Apart)
+        );
+        assert_eq!(
+            within(block([6.0, 0.0], [18.0, 12.0])),
+            no(BoundError::Crosses)
+        );
+        assert_eq!(
+            within(block([3.0, 0.0], [18.0, 12.0])),
+            no(BoundError::Crosses)
+        );
+        assert_eq!(
+            within(block([2.0, 2.0], [2.0, 4.0])),
+            no(BoundError::NoArea)
+        );
+        // And beside the walls, a loop inside theirs, round theirs,
+        // outside the loop they stand inside, or across it.
+        let less = |l: Outline| err(outside().bounded(Some(pocket()), vec![l]));
+        let no = |why| Some(ExtrudeError::Less(0, why));
+        assert_eq!(
+            less(Outline::circle([6.0, 6.0], 1.0)),
+            no(BoundError::Apart)
+        );
+        assert_eq!(
+            less(Outline::circle([6.0, 6.0], 5.0)),
+            no(BoundError::Apart)
+        );
+        assert_eq!(
+            less(Outline::circle([6.0, 6.0], 3.0)),
+            no(BoundError::Crosses)
+        );
+        assert_eq!(
+            less(block([22.0, 2.0], [24.0, 4.0])),
+            no(BoundError::Leaves)
+        );
+        assert_eq!(
+            less(block([18.0, 2.0], [24.0, 4.0])),
+            no(BoundError::Leaves)
+        );
+        assert!(outside()
+            .bounded(
+                Some(pocket()),
+                vec![post(), block([14.0, 9.0], [16.0, 11.0])]
+            )
+            .is_ok());
     }
 
     #[test]

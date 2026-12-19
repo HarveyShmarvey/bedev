@@ -194,6 +194,18 @@ pub enum OpsError {
     /// off the edge. Holds how deep, in millimetres, and where it goes
     /// deepest.
     Touches { depth: f64, at: P3 },
+    /// The tool does not fit between the walls and a loop that bounds
+    /// the space on the tool's side of them. Holds which of the walls'
+    /// bounding loops, from zero in the order the walls give them, where
+    /// along the pass the tool comes nearest it, at the walls' high end,
+    /// no less than how wide the gap between the two is there and how
+    /// wide the tool needs it, both in millimetres.
+    Gap {
+        bound: usize,
+        at: P3,
+        gap: f64,
+        needs: f64,
+    },
 }
 
 impl fmt::Display for OpsError {
@@ -293,6 +305,11 @@ impl fmt::Display for OpsError {
             OpsError::Touches { depth, at } => write!(
                 f,
                 "set on the edge, the tool goes {depth:.3} mm into the finished part at ({:.3}, {:.3}, {:.3})",
+                at.x, at.y, at.z
+            ),
+            OpsError::Gap { at, gap, needs, .. } => write!(
+                f,
+                "the gap between the walls and a loop that bounds their space is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
                 at.x, at.y, at.z
             ),
         }

@@ -1,0 +1,43 @@
+# chamfer_whole: the old project `chamfer` said whole. A round bore 40
+# across and 12 deep in a 120 by 100 block, its mouth chamfered 1 wide,
+# and beside it a round boss 40 across and 12 high, its top edge
+# chamfered 0.8 wide, that stands in a round moat 88 across cut round it.
+# The boss's walls say the moat they stand in, so they take the moat and
+# not the block the bore is in. A 10 mm end mill clears the bore in one
+# level and the moat in three, and a chamfer mill of 90 degrees goes once
+# round the bore's mouth and once round the boss's top edge. The old
+# project clears each in rings and then goes round its wall; here the one
+# run clears each to its wall.
+units mm
+machine "mill.machine"
+
+stock Box(w=120, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+tool T3 ChamferMill(angle=90.0, gauge_dia=8.0, gauge_z=3.75, dia=12.0, tip_dia=0.5)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Deep(origin=0 0 -12, normal=0 0 1, u=1 0 0)
+curve Mouth Circle(frame=Deck, centre=30 50, dia=40)
+curve Hole Circle(frame=Deep, centre=30 50, dia=40)
+curve Post Circle(frame=Deck, centre=90 50, dia=40)
+curve Moat Circle(frame=Deck, centre=90 50, dia=88)
+curve Foot Circle(frame=Deep, centre=90 50, dia=40)
+curve Trench Circle(frame=Deep, centre=90 50, dia=88)
+surface Floor Region(loop=Hole)
+surface Bore Extrude(loop=Mouth, low=-12, high=0, side=inside, chamfer=1)
+surface Round Region(loop=Trench, less=Foot)
+surface Boss Extrude(loop=Post, within=Moat, low=-12, high=0, side=outside,
+                     chamfer=0.8)
+
+run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=12,
+           chord=0.01, direction=climb, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on, entry=plunge)
+run Pocket(setup=Top, tool=T5, floor=Round, stepover=4.0, stepdown=4,
+           chord=0.01, direction=climb, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on, entry=plunge)
+run Edge(setup=Top, tool=T3, walls=Bore, direction=climb, chord=0.001,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Edge(setup=Top, tool=T3, walls=Boss, direction=climb, chord=0.001,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)

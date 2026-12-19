@@ -1,4 +1,5 @@
 mod arcs;
+mod bounded;
 mod drilled;
 mod edges;
 mod edits;
@@ -482,6 +483,7 @@ fn texts() -> Vec<String> {
         drilled::leaning(),
         edges::BOSS.to_string(),
         edges::rounded(),
+        bounded::BOSSED.to_string(),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();

@@ -320,7 +320,7 @@ owner's to give.
 | Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |
 | Region | The flat surface inside a loop, less its islands. |
 | Island | A loop drawn inside a region's loop and left out of the region. What stands there is kept, and its sides are walls. |
-| Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. The walls of a hole are those of its circle, with the tool inside. |
+| Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. The walls of a hole are those of its circle, with the tool inside. The space on the tool's side of walls may be bounded by other loops: those that stand in it, and for a boss the loop it stands inside. |
 | Hole | A circle drilled down its frame's normal. Its mouth is the circle, on the frame's plane. |
 | Point | The cone at a drill's end, and the cone it leaves under a hole that does not go through; and that cone's angle, between the drill's lips. |
 | Chamfer | A flat at 45 degrees in place of the sharp edge at the high end of walls; and its width. |
