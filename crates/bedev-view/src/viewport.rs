@@ -974,7 +974,7 @@ pub fn turn(axis: [f32; 3], angle: f32) -> Matrix {
 
 /// A view looking down -Z with `fov` radians from top to bottom, whose depth
 /// runs from 0 at `near` to 1 at `far`.
-fn perspective(fov: f32, aspect: f32, near: f32, far: f32) -> Matrix {
+pub(crate) fn perspective(fov: f32, aspect: f32, near: f32, far: f32) -> Matrix {
     let f = 1.0 / (fov / 2.0).tan();
     [
         [f / aspect, 0.0, 0.0, 0.0],

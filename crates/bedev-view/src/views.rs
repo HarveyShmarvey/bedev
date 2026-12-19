@@ -1,0 +1,701 @@
+//! The 3D view's camera, named and saved views, layer toggles and hover
+//! tooltip. All of it is how the window is looked at, never project state.
+
+use std::f32::consts::{FRAC_PI_2, PI};
+
+use iced::widget::text::Wrapping;
+use iced::widget::{button, column, container, opaque, row, scrollable, space, text, text_input};
+use iced::{Center, Element, Fill, Padding, Point, Size};
+
+use crate::outline;
+use crate::palette::Palette;
+use crate::part::PLACED;
+use crate::scene::{Eye, Matrix};
+use crate::viewport::{multiply, translation, turn};
+use crate::{Message, STATUS};
+
+/// Radians from the top of the picture to the bottom.
+pub const FOV: f32 = 0.7;
+
+/// Radians the eye goes round for each pixel the mouse is dragged.
+const DRAG: f32 = 0.008;
+
+/// Farthest the eye may pan from the part's centre, in multiples of reach.
+const MAX_PAN: f32 = 4.0;
+
+/// How many saved custom views the window remembers.
+pub const MAX_SAVED: usize = 24;
+
+/// Width of the Views & Layers overlay card.
+const CARD: f32 = 224.0;
+
+/// Maximum height of the saved views list inside the overlay card.
+const SAVED_HEIGHT: f32 = 136.0;
+
+/// Where the eye is, about the part, in the stage's held frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aim {
+    /// Radians round the frame's Z axis, from looking along +Y.
+    pub around: f32,
+    /// Radians above the frame's XY plane.
+    pub above: f32,
+    /// How far back the eye stands, as a share of the distance from which
+    /// the whole part is in view.
+    pub back: f32,
+    /// Where the eye looks, offset from the part's centre in the held
+    /// frame, as a share of the part's reach.
+    pub pan: [f32; 3],
+}
+
+impl Default for Aim {
+    fn default() -> Self {
+        Self {
+            around: -0.6,
+            above: 0.6,
+            back: 1.0,
+            pan: [0.0; 3],
+        }
+    }
+}
+
+impl Aim {
+    /// Camera right and up unit vectors in the held frame.
+    pub fn axes(&self) -> ([f32; 3], [f32; 3]) {
+        let (c, s) = (self.around.cos(), self.around.sin());
+        let (ca, sa) = (self.above.cos(), self.above.sin());
+        ([c, s, 0.0], [-sa * s, sa * c, ca])
+    }
+
+    /// The view looking straight down `normal` (the eye sitting on `+normal`),
+    /// reset to the part's centre. Nothing when `normal` has no direction.
+    pub fn along(normal: [f32; 3]) -> Option<Self> {
+        let len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        if !len.is_finite() || len < 1e-6 {
+            return None;
+        }
+        let [nx, ny, nz] = normal.map(|c| c / len);
+        let horiz = (nx * nx + ny * ny).sqrt();
+        let (around, above) = if horiz <= 1e-5 {
+            (0.0, if nz >= 0.0 { FRAC_PI_2 } else { -FRAC_PI_2 })
+        } else {
+            (nx.atan2(-ny), nz.clamp(-1.0, 1.0).asin())
+        };
+        Some(Self {
+            around,
+            above,
+            back: 1.0,
+            pan: [0.0; 3],
+        })
+    }
+
+    /// Half-angle the picture fits a unit sphere into, given aspect `wide`.
+    fn half(wide: f32) -> f32 {
+        let wide = if wide.is_finite() && wide > 0.0 {
+            wide
+        } else {
+            1.0
+        };
+        (FOV / 2.0).min(((FOV / 2.0).tan() * wide).atan())
+    }
+
+    /// The eye looking at `centre + pan * reach` (in the held frame) with the
+    /// frame's Z axis up the picture, which is `wide` times as wide as it is
+    /// high. `held` turns the part to the machine's frame.
+    pub fn eye(&self, centre: [f32; 3], reach: f32, hold: f32, wide: f32, held: Matrix) -> Eye {
+        let half = Self::half(wide);
+        let whole = reach / half.sin();
+        let away = whole * self.back;
+        let pan_world = self.pan.map(|c| c * reach);
+        let pan_dist = (pan_world[0] * pan_world[0]
+            + pan_world[1] * pan_world[1]
+            + pan_world[2] * pan_world[2])
+            .sqrt();
+        let hold = hold.max(reach) + pan_dist;
+        let seen = [
+            translation([0.0, 0.0, -away]),
+            turn([1.0, 0.0, 0.0], self.above - FRAC_PI_2),
+            turn([0.0, 0.0, 1.0], -self.around),
+            translation(pan_world.map(|c| -c)),
+            held,
+            translation(centre.map(|c| -c)),
+        ]
+        .into_iter()
+        .reduce(multiply)
+        .unwrap_or(PLACED);
+        Eye {
+            seen,
+            fov: FOV,
+            near: (away - hold).max(away / 50.0),
+            far: away + hold,
+        }
+    }
+
+    /// Turns the eye about the look-at point for a mouse drag of `(dx, dy)` pixels.
+    pub fn orbit(&mut self, dx: f32, dy: f32) {
+        self.around -= dx * DRAG;
+        self.above = (self.above + dy * DRAG).clamp(-FRAC_PI_2, FRAC_PI_2);
+    }
+
+    /// Pans the look-at point so the scene tracks the cursor 1:1 at the pivot
+    /// depth, for a drag of `(dx, dy)` pixels inside a view of `size`.
+    pub fn pan_by(&mut self, dx: f32, dy: f32, size: Size) {
+        if size.height <= 0.0 || size.width <= 0.0 {
+            return;
+        }
+        let half = Self::half(size.width / size.height);
+        let scale = 2.0 * (self.back / half.sin()) * (FOV / 2.0).tan() / size.height;
+        let (right, up) = self.axes();
+        for a in 0..3 {
+            self.pan[a] += (-right[a] * dx + up[a] * dy) * scale;
+        }
+        let len =
+            (self.pan[0] * self.pan[0] + self.pan[1] * self.pan[1] + self.pan[2] * self.pan[2])
+                .sqrt();
+        if len > MAX_PAN {
+            let keep = MAX_PAN / len;
+            for c in &mut self.pan {
+                *c *= keep;
+            }
+        }
+    }
+
+    /// Brings the eye nearer for `notches` of the wheel away from the user,
+    /// and takes it back for notches toward them.
+    pub fn wheel(&mut self, notches: f32) {
+        self.back = (self.back * 0.9_f32.powf(notches)).clamp(0.05, 4.0);
+    }
+
+    /// True when every component is finite and within valid bounds.
+    pub fn valid(&self) -> bool {
+        self.around.is_finite()
+            && self.above.is_finite()
+            && self.back.is_finite()
+            && self.back > 0.0
+            && self.pan.iter().all(|c| c.is_finite())
+    }
+
+    /// Clamps persisted values back into safe ranges.
+    pub fn clamped(mut self) -> Self {
+        self.above = self.above.clamp(-FRAC_PI_2, FRAC_PI_2);
+        self.back = self.back.clamp(0.05, 4.0);
+        let len =
+            (self.pan[0] * self.pan[0] + self.pan[1] * self.pan[1] + self.pan[2] * self.pan[2])
+                .sqrt();
+        if len > MAX_PAN {
+            let keep = MAX_PAN / len;
+            for c in &mut self.pan {
+                *c *= keep;
+            }
+        }
+        self
+    }
+}
+
+/// Standard orthographic-style camera directions in the held frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    Iso,
+    Top,
+    Bottom,
+    Front,
+    Back,
+    Left,
+    Right,
+}
+
+impl Preset {
+    pub const TOP_ROW: [Preset; 4] = [Preset::Iso, Preset::Top, Preset::Bottom, Preset::Front];
+    pub const BOTTOM_ROW: [Preset; 3] = [Preset::Back, Preset::Left, Preset::Right];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Preset::Iso => "iso",
+            Preset::Top => "top",
+            Preset::Bottom => "bottom",
+            Preset::Front => "front",
+            Preset::Back => "back",
+            Preset::Left => "left",
+            Preset::Right => "right",
+        }
+    }
+
+    pub fn aim(self) -> Aim {
+        match self {
+            Preset::Iso => Aim::default(),
+            Preset::Top => Aim {
+                around: 0.0,
+                above: FRAC_PI_2,
+                back: 1.0,
+                pan: [0.0; 3],
+            },
+            Preset::Bottom => Aim {
+                around: 0.0,
+                above: -FRAC_PI_2,
+                back: 1.0,
+                pan: [0.0; 3],
+            },
+            Preset::Front => Aim {
+                around: 0.0,
+                above: 0.0,
+                back: 1.0,
+                pan: [0.0; 3],
+            },
+            Preset::Back => Aim {
+                around: PI,
+                above: 0.0,
+                back: 1.0,
+                pan: [0.0; 3],
+            },
+            Preset::Left => Aim {
+                around: -FRAC_PI_2,
+                above: 0.0,
+                back: 1.0,
+                pan: [0.0; 3],
+            },
+            Preset::Right => Aim {
+                around: FRAC_PI_2,
+                above: 0.0,
+                back: 1.0,
+                pan: [0.0; 3],
+            },
+        }
+    }
+}
+
+/// Which parts of the 3D scene are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    Stock,
+    Path,
+    Tool,
+    Drawing,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 4] = [Layer::Stock, Layer::Path, Layer::Tool, Layer::Drawing];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Layer::Stock => "stock",
+            Layer::Path => "path",
+            Layer::Tool => "tool",
+            Layer::Drawing => "drawing",
+        }
+    }
+}
+
+/// Visibility switches for the 3D view's layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layers {
+    pub stock: bool,
+    pub path: bool,
+    pub tool: bool,
+    pub drawing: bool,
+}
+
+impl Default for Layers {
+    fn default() -> Self {
+        Self {
+            stock: true,
+            path: true,
+            tool: true,
+            drawing: true,
+        }
+    }
+}
+
+impl Layers {
+    pub fn get(self, layer: Layer) -> bool {
+        match layer {
+            Layer::Stock => self.stock,
+            Layer::Path => self.path,
+            Layer::Tool => self.tool,
+            Layer::Drawing => self.drawing,
+        }
+    }
+
+    pub fn set(&mut self, layer: Layer, on: bool) {
+        match layer {
+            Layer::Stock => self.stock = on,
+            Layer::Path => self.path = on,
+            Layer::Tool => self.tool = on,
+            Layer::Drawing => self.drawing = on,
+        }
+    }
+
+    pub fn toggle(&mut self, layer: Layer) {
+        self.set(layer, !self.get(layer));
+    }
+}
+
+/// A camera view named and saved by the user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saved {
+    pub name: String,
+    pub aim: Aim,
+}
+
+/// What the cursor is hovering over in the 3D view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hover {
+    /// Which item of `Part::drawing.items`.
+    pub item: usize,
+    /// Cursor position relative to the 3D view's top-left corner.
+    pub at: Point,
+    /// Size of the 3D view, so the tooltip stays within it.
+    pub size: Size,
+}
+
+/// Messages from the 3D view's camera, Views & Layers overlay and hover.
+#[derive(Debug, Clone)]
+pub enum Act {
+    /// Show or hide the Views & Layers overlay.
+    Panel(bool),
+    /// Snap the eye to a named preset.
+    Preset(Preset),
+    /// Look straight down the chosen statement's tool/surface axis.
+    Normal,
+    /// Camera moved by dragging or scrolling in the 3D view.
+    Moved(Aim),
+    /// Toggle a layer on or off.
+    Layer(Layer),
+    /// Name typed for a custom view to save.
+    Typed(String),
+    /// Save the current camera pose as a named view.
+    Save,
+    /// Jump to a saved custom view by index.
+    Apply(usize),
+    /// Delete a saved custom view by index.
+    Remove(usize),
+    /// Cursor moved onto, across, or off a drawing item in 3D.
+    Hover(Option<Hover>),
+}
+
+/// Sanitizes a saved view name to one clean single line, or gives it a
+/// numbered fallback when empty.
+pub fn clean_name(typed: &str, existing: &[Saved]) -> String {
+    let cleaned: String = typed
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    let mut n = existing.len() + 1;
+    loop {
+        let candidate = format!("view {n}");
+        if !existing.iter().any(|s| s.name == candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// A compact heading inside the Views & Layers card.
+fn heading<'a>(word: &'a str, palette: Palette) -> Element<'a, Message> {
+    text(word.to_uppercase())
+        .size(STATUS)
+        .color(palette.quiet)
+        .wrapping(Wrapping::None)
+        .into()
+}
+
+/// The floating translucent Views & Layers card anchored to the top-right
+/// of the 3D view. Wrapped in [`opaque`] so clicks and scrolls inside the
+/// card never pass through to the 3D camera underneath.
+pub fn overlay<'a>(
+    layers: Layers,
+    saved: &'a [Saved],
+    draft: &'a str,
+    has_normal: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let preset_btn = |preset: Preset| {
+        button(
+            text(preset.word())
+                .size(STATUS)
+                .width(Fill)
+                .align_x(Center)
+                .wrapping(Wrapping::None),
+        )
+        .on_press(Message::View(Act::Preset(preset)))
+        .padding([3, 4])
+        .width(Fill)
+        .style(move |_, status| palette.small(true, status))
+    };
+
+    let mut top_row = row![].spacing(4);
+    for preset in Preset::TOP_ROW {
+        top_row = top_row.push(preset_btn(preset));
+    }
+
+    let mut bottom_row = row![].spacing(4);
+    for preset in Preset::BOTTOM_ROW {
+        bottom_row = bottom_row.push(preset_btn(preset));
+    }
+    let normal_btn = button(
+        text("normal")
+            .size(STATUS)
+            .width(Fill)
+            .align_x(Center)
+            .wrapping(Wrapping::None),
+    )
+    .on_press_maybe(has_normal.then_some(Message::View(Act::Normal)))
+    .padding([3, 4])
+    .width(Fill)
+    .style(move |_, status| {
+        if has_normal {
+            palette.switch(true, status)
+        } else {
+            palette.small(false, status)
+        }
+    });
+    bottom_row = bottom_row.push(normal_btn);
+
+    let mut layer_row = row![].spacing(4);
+    for layer in Layer::ALL {
+        let on = layers.get(layer);
+        layer_row = layer_row.push(
+            button(
+                text(layer.word())
+                    .size(STATUS)
+                    .width(Fill)
+                    .align_x(Center)
+                    .wrapping(Wrapping::None),
+            )
+            .on_press(Message::View(Act::Layer(layer)))
+            .padding([3, 4])
+            .width(Fill)
+            .style(move |_, status| palette.switch(on, status)),
+        );
+    }
+
+    let mut saved_rows = column![].spacing(3);
+    if saved.is_empty() {
+        saved_rows = saved_rows.push(
+            text("none saved")
+                .size(STATUS)
+                .color(palette.quiet)
+                .wrapping(Wrapping::None),
+        );
+    } else {
+        for (at, view) in saved.iter().enumerate() {
+            let pick = button(text(&view.name).size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::View(Act::Apply(at)))
+                .padding([3, 6])
+                .width(Fill)
+                .clip(true)
+                .style(move |_, status| palette.row(false, status));
+            let del = button(text("\u{d7}").size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::View(Act::Remove(at)))
+                .padding([3, 6])
+                .style(move |_, status| palette.small(true, status));
+            saved_rows = saved_rows.push(row![pick, del].spacing(3).align_y(Center));
+        }
+    }
+    let saved_list = scrollable(saved_rows)
+        .direction(scrollable::Direction::Vertical(outline::bar()))
+        .style(move |_, status| palette.scroll(status))
+        .height(iced::Length::Shrink);
+    let saved_box = container(saved_list).max_height(SAVED_HEIGHT);
+
+    let name_input = text_input("name view\u{2026}", draft)
+        .on_input(|typed| Message::View(Act::Typed(typed)))
+        .on_submit(Message::View(Act::Save))
+        .size(STATUS)
+        .padding([3, 6])
+        .width(Fill)
+        .style(move |_, status| palette.input(false, status));
+    let save_btn = button(text("save").size(STATUS).wrapping(Wrapping::None))
+        .on_press(Message::View(Act::Save))
+        .padding([3, 8])
+        .style(move |_, status| palette.small(true, status));
+
+    let hint = text("drag orbit · right/middle/shift pan")
+        .size(10)
+        .color(palette.quiet)
+        .wrapping(Wrapping::None);
+
+    let card = container(
+        column![
+            heading("view", palette),
+            top_row,
+            bottom_row,
+            space::vertical().height(4),
+            heading("layers", palette),
+            layer_row,
+            space::vertical().height(4),
+            heading("saved views", palette),
+            saved_box,
+            row![name_input, save_btn].spacing(4).align_y(Center),
+            hint,
+        ]
+        .spacing(5),
+    )
+    .width(CARD)
+    .padding(10)
+    .style(move |_| palette.glass());
+
+    container(opaque(card))
+        .width(Fill)
+        .align_x(iced::Right)
+        .padding(Padding {
+            top: 8.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .into()
+}
+
+/// Non-interactive floating tooltip positioned near the cursor when hovering
+/// a drawing item in the 3D view.
+pub fn tooltip<'a>(label: String, hover: Hover, palette: Palette) -> Element<'a, Message> {
+    let pill = container(
+        text(label)
+            .size(STATUS)
+            .color(palette.text)
+            .wrapping(Wrapping::None),
+    )
+    .padding([3, 8])
+    .style(move |_| palette.tooltip());
+
+    // Place slightly below-right of the cursor, clamped inside the view so
+    // it never clips past the right or bottom edges.
+    let approx_w = (hover.at.x + 14.0)
+        .min((hover.size.width - 160.0).max(6.0))
+        .max(6.0);
+    let approx_h = (hover.at.y + 16.0)
+        .min((hover.size.height - 32.0).max(6.0))
+        .max(6.0);
+
+    container(pill)
+        .padding(Padding {
+            top: approx_h,
+            left: approx_w,
+            right: 0.0,
+            bottom: 0.0,
+        })
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewport::perspective;
+
+    fn apply(m: Matrix, p: [f32; 4]) -> [f32; 4] {
+        std::array::from_fn(|row| (0..4).map(|k| m[k][row] * p[k]).sum())
+    }
+
+    fn project(eye: &Eye, p: [f32; 3], size: Size) -> [f32; 2] {
+        let proj = perspective(eye.fov, size.width / size.height, eye.near, eye.far);
+        let clip = apply(multiply(proj, eye.seen), [p[0], p[1], p[2], 1.0]);
+        let ndc_x = clip[0] / clip[3];
+        let ndc_y = clip[1] / clip[3];
+        [
+            (ndc_x + 1.0) * 0.5 * size.width,
+            (1.0 - ndc_y) * 0.5 * size.height,
+        ]
+    }
+
+    #[test]
+    fn panning_tracks_the_cursor_one_to_one_at_the_pivot_plane() {
+        let size = Size::new(800.0, 600.0);
+        let centre = [30.0, -10.0, 5.0];
+        let reach = 40.0;
+        for mut aim in [
+            Aim::default(),
+            Preset::Top.aim(),
+            Preset::Front.aim(),
+            Preset::Right.aim(),
+        ] {
+            let before = project(
+                &aim.eye(centre, reach, reach, size.width / size.height, PLACED),
+                centre,
+                size,
+            );
+            let (dx, dy) = (45.0, -30.0);
+            aim.pan_by(dx, dy, size);
+            let after = project(
+                &aim.eye(centre, reach, reach, size.width / size.height, PLACED),
+                centre,
+                size,
+            );
+            assert!(
+                (after[0] - before[0] - dx).abs() < 0.25,
+                "{aim:?} x: before={before:?} after={after:?}"
+            );
+            assert!(
+                (after[1] - before[1] - dy).abs() < 0.25,
+                "{aim:?} y: before={before:?} after={after:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn aim_along_looks_straight_down_any_normal() {
+        let normals = [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -0.5, 0.8660254],
+            [0.4, 0.5, 0.7681146],
+        ];
+        for n in normals {
+            let aim = Aim::along(n).expect("unit normal has an aim");
+            let eye = aim.eye([0.0; 3], 10.0, 10.0, 1.0, PLACED);
+            let tip = apply(eye.seen, [n[0], n[1], n[2], 1.0]);
+            let origin = apply(eye.seen, [0.0, 0.0, 0.0, 1.0]);
+            // Looking down -normal means +normal points straight toward the eye (+Z in eye space).
+            let dir = [tip[0] - origin[0], tip[1] - origin[1], tip[2] - origin[2]];
+            assert!(
+                dir[0].abs() < 1e-4 && dir[1].abs() < 1e-4 && (dir[2] - 1.0).abs() < 1e-4,
+                "n={n:?} -> dir={dir:?}"
+            );
+        }
+        assert!(Aim::along([0.0, 0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn presets_face_the_expected_cardinal_directions() {
+        let cases = [
+            (Preset::Top, [0.0, 0.0, 1.0]),
+            (Preset::Bottom, [0.0, 0.0, -1.0]),
+            (Preset::Front, [0.0, -1.0, 0.0]),
+            (Preset::Back, [0.0, 1.0, 0.0]),
+            (Preset::Right, [1.0, 0.0, 0.0]),
+            (Preset::Left, [-1.0, 0.0, 0.0]),
+        ];
+        for (preset, toward_eye) in cases {
+            let eye = preset.aim().eye([0.0; 3], 10.0, 10.0, 1.0, PLACED);
+            let a = apply(eye.seen, [0.0, 0.0, 0.0, 1.0]);
+            let b = apply(eye.seen, [toward_eye[0], toward_eye[1], toward_eye[2], 1.0]);
+            let dir = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            assert!(
+                dir[0].abs() < 1e-4 && dir[1].abs() < 1e-4 && (dir[2] - 1.0).abs() < 1e-4,
+                "{preset:?} -> {dir:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clean_name_trims_and_picks_next_free_number_when_blank() {
+        let existing = vec![
+            Saved {
+                name: "view 1".to_string(),
+                aim: Aim::default(),
+            },
+            Saved {
+                name: "view 2".to_string(),
+                aim: Aim::default(),
+            },
+        ];
+        assert_eq!(clean_name("  Bevel\ncloseup  ", &existing), "Bevel closeup");
+        assert_eq!(clean_name("   ", &existing), "view 3");
+    }
+}

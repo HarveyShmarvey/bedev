@@ -14,13 +14,16 @@ use crate::look::Look;
 use crate::palette::{Hex, Role};
 use crate::panes::{Arrangement, Kind, Tabs};
 use crate::theme;
+use crate::views::{Aim, Layers, Saved, MAX_SAVED};
 
 /// What is remembered.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Remembered {
     pub look: Look,
-    /// True when the 3D view shows the drawing with the stock.
-    pub drawing: bool,
+    /// Which layers of the 3D view are shown.
+    pub layers: Layers,
+    /// Custom camera views named and saved by the user.
+    pub saved_views: Vec<Saved>,
     /// How the panes of a window on a project are arranged. Nothing until
     /// one has been.
     pub arrangement: Option<Arrangement>,
@@ -37,17 +40,6 @@ pub fn note(recent: &mut Vec<PathBuf>, opened: PathBuf) {
     recent.retain(|other| *other != opened);
     recent.insert(0, opened);
     recent.truncate(RECENT);
-}
-
-impl Default for Remembered {
-    fn default() -> Self {
-        Self {
-            look: Look::default(),
-            drawing: true,
-            arrangement: None,
-            recent: Vec::new(),
-        }
-    }
 }
 
 /// Why a text is not what a window remembered.
@@ -89,6 +81,8 @@ pub enum Fault {
     Halves,
     /// A place has no tab, or a kind of pane stands twice.
     Panes,
+    /// A saved view does not give six finite numbers and a name.
+    View,
 }
 
 impl std::fmt::Display for Unread {
@@ -107,6 +101,7 @@ impl std::fmt::Display for Unread {
             Fault::Length => "has more or less on it than it should",
             Fault::Halves => "is where the arrangement has too few halves or too many",
             Fault::Panes => "is where a place has no tab or a kind of pane stands twice",
+            Fault::View => "gives a saved view that is not six numbers and a name",
         };
         write!(f, "line {} {what}", self.line)
     }
@@ -162,15 +157,26 @@ fn arrangement(out: &mut String, arrangement: &Arrangement) {
 /// arrangement, each divided place before its two halves.
 pub fn write(remembered: &Remembered) -> String {
     let look = &remembered.look;
+    let layers = remembered.layers;
     let mut out = format!(
-        "theme {}\nclouds {}\ndrifting {}\ndrawing {}\n",
+        "theme {}\nclouds {}\ndrifting {}\nstock {}\npath {}\ntool {}\ndrawing {}\n",
         look.theme().name,
         look.clouds.word(),
         switch(look.drifting),
-        switch(remembered.drawing),
+        switch(layers.stock),
+        switch(layers.path),
+        switch(layers.tool),
+        switch(layers.drawing),
     );
     for (role, colour) in look.own.iter() {
         out.push_str(&format!("colour {} {colour}\n", role.word()));
+    }
+    for saved in remembered.saved_views.iter().take(MAX_SAVED) {
+        let a = saved.aim;
+        out.push_str(&format!(
+            "view {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} {}\n",
+            a.around, a.above, a.back, a.pan[0], a.pan[1], a.pan[2], saved.name
+        ));
     }
     for recent in &remembered.recent {
         out.push_str(&format!("recent {}\n", recent.display()));
@@ -179,6 +185,34 @@ pub fn write(remembered: &Remembered) -> String {
         self::arrangement(&mut out, arrangement);
     }
     out
+}
+
+/// Parses one `view` line: six numbers followed by a name (which may hold
+/// spaces).
+fn read_view(written: &str) -> Option<Saved> {
+    let mut rest = written.trim().strip_prefix("view")?.trim_start();
+    let mut nums = [0.0_f32; 6];
+    for slot in &mut nums {
+        let end = rest.find(char::is_whitespace)?;
+        *slot = rest[..end].parse().ok()?;
+        rest = rest[end..].trim_start();
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    let aim = Aim {
+        around: nums[0],
+        above: nums[1],
+        back: nums[2],
+        pan: [nums[3], nums[4], nums[5]],
+    };
+    if !aim.valid() {
+        return None;
+    }
+    Some(Saved {
+        name: rest.to_string(),
+        aim: aim.clamped(),
+    })
 }
 
 /// The lines of an arrangement, each with its number and its words.
@@ -253,18 +287,28 @@ pub fn read(text: &str) -> Result<Remembered, Unread> {
                 remembered.look.clouds = Clouds::named(word).ok_or(fault(Fault::Clouds))?;
             }
             ["drifting", word] => remembered.look.drifting = on(word)?,
-            ["drawing", word] => remembered.drawing = on(word)?,
+            ["stock", word] => remembered.layers.stock = on(word)?,
+            ["path", word] => remembered.layers.path = on(word)?,
+            ["tool", word] => remembered.layers.tool = on(word)?,
+            ["drawing", word] => remembered.layers.drawing = on(word)?,
             ["colour", role, colour] => {
                 let role = Role::named(role).ok_or(fault(Fault::Role))?;
                 let colour = Hex::read(colour).ok_or(fault(Fault::Colour))?;
                 remembered.look.own.set(role, Some(colour));
+            }
+            ["view", ..] => {
+                let saved = read_view(written).ok_or(fault(Fault::View))?;
+                if remembered.saved_views.len() < MAX_SAVED {
+                    remembered.saved_views.push(saved);
+                }
             }
             ["recent", _, ..] => {
                 // A path may have spaces in it.
                 let path = written.trim().strip_prefix("recent").unwrap_or("").trim();
                 remembered.recent.push(PathBuf::from(path));
             }
-            ["clouds" | "drifting" | "drawing" | "colour" | "recent", ..] => {
+            ["clouds" | "drifting" | "stock" | "path" | "tool" | "drawing" | "colour" | "recent", ..] =>
+            {
                 return Err(fault(Fault::Length));
             }
             ["split" | "tabs", ..] => arranged.push((line, words)),
@@ -412,7 +456,21 @@ mod tests {
         look.own.set(Role::DrawnChosen, Hex::read("#abcdef"));
         Remembered {
             look,
-            drawing: false,
+            layers: Layers {
+                stock: true,
+                path: false,
+                tool: true,
+                drawing: false,
+            },
+            saved_views: vec![Saved {
+                name: "Bevel closeup".to_string(),
+                aim: Aim {
+                    around: -0.25,
+                    above: 0.5,
+                    back: 0.75,
+                    pan: [0.125, -0.25, 0.0],
+                },
+            }],
             arrangement: Some(Arrangement::Split {
                 axis: Axis::Vertical,
                 ratio: 0.3125,
@@ -438,10 +496,14 @@ mod tests {
             "theme Tokyo Night
 clouds glows
 drifting off
+stock on
+path off
+tool on
 drawing off
 colour behind #10203040
 colour fault #ff8000
 colour drawing-chosen #abcdef
+view -0.2500 0.5000 0.7500 0.1250 -0.2500 0.0000 Bevel closeup
 recent /work/my parts/plate.part
 recent /work/bracket.part
 split side-by-side 0.3125
@@ -497,7 +559,8 @@ tabs text program* report
         let only = read("theme Nord\n").unwrap();
         assert_eq!(only.look.theme().name, "Nord");
         assert_eq!(only.arrangement, None);
-        assert!(only.drawing);
+        assert_eq!(only.layers, Layers::default());
+        assert!(only.saved_views.is_empty());
     }
 
     #[test]
@@ -534,6 +597,9 @@ tabs text program* report
         assert_eq!(fault("clouds\n"), (1, Fault::Length));
         assert_eq!(fault("\ndrifting maybe\n"), (2, Fault::Switch));
         assert_eq!(fault("drawing on off\n"), (1, Fault::Length));
+        assert_eq!(fault("view 0 0 1 0 0 0\n"), (1, Fault::View));
+        assert_eq!(fault("view nope 0 1 0 0 0 bad\n"), (1, Fault::View));
+        assert_eq!(fault("view 0 0 -1 0 0 0 negback\n"), (1, Fault::View));
         assert_eq!(fault("colour glow #ffffff\n"), (1, Fault::Role));
         assert_eq!(fault("colour fault red\n"), (1, Fault::Colour));
         assert_eq!(fault("colour fault\n"), (1, Fault::Length));
