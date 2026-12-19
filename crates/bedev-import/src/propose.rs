@@ -618,8 +618,9 @@ fn heading(from: &Corner, to: [f64; 2], at_start: bool) -> Option<[f64; 2]> {
 /// Whether a break at the high end of walls round an outline is in the
 /// text what it is in a model: the outline has no corner that points away
 /// from the tool. A break in the text goes round such a corner, and a
-/// model's two breaks meet in a line there.
-fn breaks_as_modelled(outline: &Outline, side: ToolSide) -> bool {
+/// model's two breaks meet in a line there. `gone` are corners inside
+/// walls where the model has nothing to break.
+fn breaks_as_modelled(outline: &Outline, side: ToolSide, gone: &[[f64; 2]]) -> bool {
     let Outline::Loop(corners) = outline else {
         return true;
     };
@@ -630,6 +631,10 @@ fn breaks_as_modelled(outline: &Outline, side: ToolSide) -> bool {
             &corners[i],
             &corners[(i + 1) % n],
         );
+        let near = |at: &[f64; 2]| (at[0] - here.at[0]).phypot(at[1] - here.at[1]) < OFF;
+        if side == ToolSide::Inside && gone.iter().any(near) {
+            return true;
+        }
         let (Some(a), Some(b)) = (
             heading(before, here.at, false),
             heading(here, after.at, true),
@@ -1475,6 +1480,12 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
         let reaches = |&((from, to), _): &((f64, f64), bool)| {
             to > head - OFF && walls.broken.is_some_and(|b| b.size() < to - from + OFF)
         };
+        let gone: Vec<[f64; 2]> = walls
+            .nothing_along
+            .iter()
+            .flat_map(|&at| [own[(at + own.len() - 1) % own.len()].to, own[at].to])
+            .map(|p| frame.drawn(p))
+            .collect();
         let apart = if walls.breaks.is_empty() {
             None
         } else if away {
@@ -1487,7 +1498,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
             Some(Apart::Angle)
         } else if walls.broken.is_none() {
             Some(Apart::Uneven)
-        } else if !breaks_as_modelled(&outline, walls.side) {
+        } else if !breaks_as_modelled(&outline, walls.side, &gone) {
             Some(Apart::Corner)
         } else if !stretches.iter().any(reaches) {
             Some(Apart::Short)
@@ -2354,7 +2365,7 @@ mod tests {
     /// Every carried model with what it proposes.
     fn carried() -> Vec<(String, Model, Proposals)> {
         let names = fixtures_named(".faces.golden.json");
-        assert_eq!(names.len(), 33);
+        assert_eq!(names.len(), 34);
         names
             .into_iter()
             .map(|name| {
@@ -2727,12 +2738,13 @@ mod tests {
                 // Every point the model gives of the loop is on the curve
                 // that is read back, and in its plane. A loop carried out
                 // to the walls beyond the face's broken edges goes round
-                // the face's own, no farther off than the widest break.
+                // the face's own, no farther off than the widest break, or
+                // its diagonal where two breaks meet at a sharp corner.
                 let reach = flat
                     .walls
                     .iter()
                     .flat_map(|walls| &walls.breaks)
-                    .map(|b| b.across)
+                    .map(|b| b.across * std::f64::consts::SQRT_2)
                     .fold(0.0, f64::max);
                 let on_curve = |curve: &str, of_loop: usize, beyond: bool| {
                     let (outline, frame) = read_outline(&project, curve);
@@ -3520,6 +3532,47 @@ mod tests {
     }
 
     #[test]
+    fn a_round_that_a_slope_cuts_short_is_stated_all_the_way() {
+        let model = Model::parse(&fixture("sloped_rim.faces.golden.json")).unwrap();
+        let proposals = propose(&model);
+        let round = Some(Break::Round(1.0));
+        let rounded: Vec<&Proposal> = proposals
+            .surfaces
+            .iter()
+            .filter(|p| matches!(p.kind, Kind::Extrude { edge, .. } if edge == round))
+            .collect();
+        assert_eq!(rounded.len(), 2, "the block's own walls and the pocket's");
+        assert!(proposals.edgings.is_empty(), "{:?}", proposals.edgings);
+
+        // Under the top at 20 by a tenth of a millimetre a round of 1
+        // stands back from its wall by 1 less the root of 1 less 0.9
+        // squared, 0.564. Round the block and round the pocket, whose
+        // walls stand at y 10 and 30 and at x 40, a point either side of
+        // that; and past the slope's top edge at x 10, where nothing is
+        // broken, the part is whole between the two.
+        let project = Project::read(&proposals.text()).unwrap();
+        for (x, y, inside) in [
+            (30.0, 0.5, false),
+            (30.0, 0.63, true),
+            (30.0, 39.5, false),
+            (30.0, 39.37, true),
+            (59.5, 20.0, false),
+            (59.37, 20.0, true),
+            (30.0, 9.5, false),
+            (30.0, 9.37, true),
+            (30.0, 30.5, false),
+            (30.0, 30.63, true),
+            (40.5, 20.0, false),
+            (40.63, 20.0, true),
+            (10.2, 5.0, true),
+            (9.8, 5.0, false),
+        ] {
+            let p = P3::new(x, y, 19.9);
+            assert_eq!(project.finished(p) < 0.0, inside, "{p:?}");
+        }
+    }
+
+    #[test]
     fn setups_that_have_to_share_a_work_offset_are_said_to() {
         let mut proposals =
             propose(&Model::parse(&fixture("sloped_block.faces.golden.json")).unwrap());
@@ -3578,8 +3631,8 @@ mod tests {
         ]);
         // Every corner of a square points at a tool outside it and away
         // from one inside it.
-        assert!(breaks_as_modelled(&square, ToolSide::Outside));
-        assert!(!breaks_as_modelled(&square, ToolSide::Inside));
+        assert!(breaks_as_modelled(&square, ToolSide::Outside, &[]));
+        assert!(!breaks_as_modelled(&square, ToolSide::Inside, &[]));
         // An outline that turns inward has a corner that points the other
         // way.
         let ell = Outline::Loop(vec![
@@ -3590,8 +3643,8 @@ mod tests {
             corner([2.0, 4.0]),
             corner([0.0, 4.0]),
         ]);
-        assert!(!breaks_as_modelled(&ell, ToolSide::Outside));
-        assert!(!breaks_as_modelled(&ell, ToolSide::Inside));
+        assert!(!breaks_as_modelled(&ell, ToolSide::Outside, &[]));
+        assert!(!breaks_as_modelled(&ell, ToolSide::Inside, &[]));
         // Arcs that run smoothly into the sides they join make no corner.
         let arc = |at, centre| Corner {
             at,
@@ -3603,13 +3656,13 @@ mod tests {
             corner([4.0, 2.0]),
             arc([0.0, 2.0], [0.0, 1.0]),
         ]);
-        assert!(breaks_as_modelled(&slot, ToolSide::Outside));
-        assert!(breaks_as_modelled(&slot, ToolSide::Inside));
+        assert!(breaks_as_modelled(&slot, ToolSide::Outside, &[]));
+        assert!(breaks_as_modelled(&slot, ToolSide::Inside, &[]));
         let circle = Outline::Circle {
             centre: [0.0, 0.0],
             dia: 2.0,
         };
-        assert!(breaks_as_modelled(&circle, ToolSide::Inside));
+        assert!(breaks_as_modelled(&circle, ToolSide::Inside, &[]));
     }
 
     #[test]

@@ -1,0 +1,196 @@
+{
+  "faces": [
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F1",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0, edge_round=1.0, chamfer_angle=90.0\n    0.0 0.0 chamfer_depth=10.0\n    0.0 40.0 chamfer_depth=0.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "outer profile under top cap F7: vertical wall loop F1 F4 F8 F5, top at z=20.0, base at z=0.0, material inside the loop; top edge rounded R1.0 (F3 F10 F15) -- proposed as edge_round, the loop read at the walls; beveled instead where a strip stands (F2: 10.0 deep at 90.0deg included) -- that edge's first point carries chamfer_depth, and 0 on the next goes back to the round"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F2",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0, edge_round=1.0, chamfer_angle=90.0\n    0.0 0.0 chamfer_depth=10.0\n    0.0 40.0 chamfer_depth=0.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "top-edge bevel of recognized outer profile F1_Profile (top cap F7): a strip between the cap and the wall under it, 10.0 deep, on a loop whose other edges are rounded -- proposed as chamfer_depth on that edge's first point"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F3",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0, edge_round=1.0, chamfer_angle=90.0\n    0.0 0.0 chamfer_depth=10.0\n    0.0 40.0 chamfer_depth=0.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "top-edge round of recognized outer profile F1_Profile (top cap F7): a quarter-round between the cap and the wall under it -- proposed as the boss's edge_round, not a standalone face"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F4",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0, edge_round=1.0, chamfer_angle=90.0\n    0.0 0.0 chamfer_depth=10.0\n    0.0 40.0 chamfer_depth=0.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized outer profile F1_Profile (top cap F7)"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F5",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0, edge_round=1.0, chamfer_angle=90.0\n    0.0 0.0 chamfer_depth=10.0\n    0.0 40.0 chamfer_depth=0.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized outer profile F1_Profile (top cap F7)"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "plane_downward",
+      "id": "F6",
+      "reason": "downward-facing planar face -- unreachable from above (undercut relative to the tool axis)",
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "1.1",
+      "id": "F7",
+      "part": "feature F7_Top Plane(z=20.0)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "planar, normal +Z, topmost planar face"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F8",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0, edge_round=1.0, chamfer_angle=90.0\n    0.0 0.0 chamfer_depth=10.0\n    0.0 40.0 chamfer_depth=0.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized outer profile F1_Profile (top cap F7)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F9",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "mouth round of recognized pocket F12_Pocket (floor F12): a quarter-round between the walls' tops and the surrounding plane -- proposed as the pocket's edge_round, not a standalone face"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F10",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0, edge_round=1.0, chamfer_angle=90.0\n    0.0 0.0 chamfer_depth=10.0\n    0.0 40.0 chamfer_depth=0.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "top-edge round of recognized outer profile F1_Profile (top cap F7): a quarter-round between the cap and the wall under it -- proposed as the boss's edge_round, not a standalone face"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F11",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F12_Pocket (floor F12)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F12",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "pocket floor at z=14.0; vertical wall loop F14 F11 F19 F21 F20, mouth at z=20.0, depth 6.0, opens upward; the floor runs out onto F2, which falls away from it -- that side is open, the loop drawn straight out past the blank; mouth rounded R1.0 (F9 F13 F16 F17 F18) -- proposed as edge_round, the mouth at the round's top"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F13",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "mouth round of recognized pocket F12_Pocket (floor F12): a quarter-round between the walls' tops and the surrounding plane -- proposed as the pocket's edge_round, not a standalone face"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F14",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F12_Pocket (floor F12)"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F15",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0, edge_round=1.0, chamfer_angle=90.0\n    0.0 0.0 chamfer_depth=10.0\n    0.0 40.0 chamfer_depth=0.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "top-edge round of recognized outer profile F1_Profile (top cap F7): a quarter-round between the cap and the wall under it -- proposed as the boss's edge_round, not a standalone face"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F16",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "torus",
+      "why": "mouth round of recognized pocket F12_Pocket (floor F12): a quarter-round between the walls' tops and the surrounding plane -- proposed as the pocket's edge_round, not a standalone face"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F17",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "mouth round of recognized pocket F12_Pocket (floor F12): a quarter-round between the walls' tops and the surrounding plane -- proposed as the pocket's edge_round, not a standalone face"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F18",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "torus",
+      "why": "mouth round of recognized pocket F12_Pocket (floor F12): a quarter-round between the walls' tops and the surrounding plane -- proposed as the pocket's edge_round, not a standalone face"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F19",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F12_Pocket (floor F12)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F20",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F12_Pocket (floor F12)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F12_Pocket",
+      "id": "F21",
+      "part": "feature F12_Pocket ProfilePocket(z=20.0, extent=6.0, edge_round=1.0\n    -0.02 10.0\n    35.0 10.0\n    35.603 10.036\n    36.197 10.145\n    36.773 10.325\n    37.324 10.573\n    37.84 10.885\n    38.316 11.257\n    38.743 11.684\n    39.115 12.16\n    39.427 12.676\n    39.675 13.227\n    39.855 13.803\n    39.964 14.397\n    40.0 15.0\n    40.0 25.0\n    39.964 25.603\n    39.855 26.197\n    39.675 26.773\n    39.427 27.324\n    39.115 27.84\n    38.743 28.316\n    38.316 28.743\n    37.84 29.115\n    37.324 29.427\n    36.773 29.675\n    36.197 29.855\n    35.603 29.964\n    35.0 30.0\n    -0.02 30.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F12_Pocket (floor F12)"
+    }
+  ],
+  "faces_total": 21,
+  "schema": "bedev-recognition-report",
+  "source": "sloped_rim.step",
+  "units": "mm",
+  "version": 1
+}
