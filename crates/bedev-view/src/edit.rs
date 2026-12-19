@@ -313,6 +313,16 @@ pub struct Edits {
 }
 
 impl Edits {
+    /// True when at least one change can be undone.
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// True when at least one undone change can be redone.
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     /// What choosing a statement does: the value half typed is dropped, no
     /// run is waited for, and what was last said is said no longer.
     pub fn chose(&mut self) {
@@ -704,11 +714,17 @@ impl Window {
             }
             Act::Undo => match self.edits.undo.last().cloned() {
                 Some(step) => self.ask(self.ahead(), Change::Undo(step)),
-                None => self.edits.notice = Some("nothing to undo".to_string()),
+                None => {
+                    self.edits.notice = Some("nothing to undo".to_string());
+                    self.show_toast("nothing to undo");
+                }
             },
             Act::Redo => match self.edits.redo.last().cloned() {
                 Some(step) => self.ask(self.ahead(), Change::Redo(step)),
-                None => self.edits.notice = Some("nothing to redo".to_string()),
+                None => {
+                    self.edits.notice = Some("nothing to redo".to_string());
+                    self.show_toast("nothing to redo");
+                }
             },
             Act::Done(done) => self.done(&done),
         }

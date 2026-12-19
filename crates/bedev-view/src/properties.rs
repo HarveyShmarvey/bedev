@@ -10,8 +10,10 @@ use bedev_project::{Line, Placed, RunReport, TAKES};
 use bedev_verify::{Finding, Worst};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, hover, row, scrollable, space, text, text_input};
-use iced::{Center, Element, Fill, Font};
+use iced::widget::{
+    button, column, container, hover, row, scrollable, space, stack, text, text_input,
+};
+use iced::{Center, Element, Fill, Font, Length};
 
 use crate::adding;
 use crate::edit::{self, Act, Editing, Spot};
@@ -156,6 +158,87 @@ pub fn optional_fields(placed: &Placed) -> Vec<&'static str> {
         .copied()
         .filter(|name| !placed.fields.iter().any(|f| f.name == *name))
         .collect()
+}
+
+/// Fractional position of machine zero (`0`) along `[min, max]`, or `None`
+/// when `0` lies outside the joint's travel.
+pub fn zero_position(min: f64, max: f64) -> Option<f32> {
+    let span = max - min;
+    if span <= 0.0 || min > 0.0 || max < 0.0 {
+        return None;
+    }
+    Some((-min / span).clamp(0.0, 1.0) as f32)
+}
+
+/// True when `entries` holds at least one compatible surface other than the
+/// run's current target.
+pub fn has_retarget_alternative(entries: &[Entry], target: &RunTarget) -> bool {
+    if !target.retargetable {
+        return false;
+    }
+    let current = target.names.first().map(String::as_str);
+    entries.iter().any(|e| {
+        e.placed.line == target.target_line
+            && e.placed
+                .kind
+                .as_ref()
+                .is_some_and(|k| target.kinds.contains(&k.text.as_str()))
+            && e.placed.name.as_deref() != current
+    })
+}
+
+/// Horizontal stroke bar showing `[min, max]` with a crisp tick mark at
+/// machine zero (`0`) wherever zero falls along the travel.
+fn stroke_bar<'a>(
+    min: f64,
+    max: f64,
+    unit: &'static str,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let min_label = text(format!("{min:.0}{unit}"))
+        .size(STATUS)
+        .font(Font::MONOSPACE)
+        .color(palette.quiet)
+        .wrapping(Wrapping::None);
+    let max_label = text(format!("{max:.0}{unit}"))
+        .size(STATUS)
+        .font(Font::MONOSPACE)
+        .color(palette.quiet)
+        .wrapping(Wrapping::None);
+    let rail = container(space::horizontal().height(4))
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(palette.edge.into()),
+            border: iced::border::rounded(2),
+            ..container::Style::default()
+        });
+    let track: Element<'a, Message> = match zero_position(min, max) {
+        Some(frac) => {
+            let left = (frac * 1000.0).round() as u16;
+            let right = 1000u16.saturating_sub(left);
+            let tick = container(space::horizontal().width(3).height(10)).style(move |_| {
+                container::Style {
+                    background: Some(palette.accent.into()),
+                    border: iced::border::rounded(1),
+                    ..container::Style::default()
+                }
+            });
+            let mut marker = row![].width(Fill).align_y(Center);
+            if left > 0 {
+                marker = marker.push(space::horizontal().width(Length::FillPortion(left)));
+            }
+            marker = marker.push(tick);
+            if right > 0 {
+                marker = marker.push(space::horizontal().width(Length::FillPortion(right)));
+            }
+            stack![container(rail).height(10).align_y(Center), marker].into()
+        }
+        None => container(rail).height(10).align_y(Center).into(),
+    };
+    row![min_label, track, max_label]
+        .spacing(6)
+        .align_y(Center)
+        .into()
 }
 
 /// What checking found, to press: it is shown where it is in the 3D view,
@@ -373,23 +456,30 @@ fn run_target_card<'a>(
     ]
     .align_y(Center);
     if target.retargetable {
+        let can_retarget = active || has_retarget_alternative(entries, &target);
         let (word, msg) = if active {
-            ("cancel", Message::Retarget(None))
+            ("cancel", Some(Message::Retarget(None)))
         } else {
             (
                 "retarget",
-                Message::Retarget(Some(Retarget {
+                can_retarget.then_some(Message::Retarget(Some(Retarget {
                     run: statement,
                     field: target.field,
                     kinds: target.kinds,
-                })),
+                }))),
             )
         };
         top = top.push(
             button(text(word).size(STATUS).wrapping(Wrapping::None))
-                .on_press(msg)
+                .on_press_maybe(msg)
                 .padding([1, 7])
-                .style(move |_, status| palette.switch(active, status)),
+                .style(move |_, status| {
+                    if can_retarget {
+                        palette.switch(active, status)
+                    } else {
+                        palette.small(false, status)
+                    }
+                }),
         );
     }
     let mut body = column![top].spacing(4);
@@ -570,25 +660,31 @@ fn machine_section<'a>(
                 max,
                 ..
             } => {
+                let stroke = max - min;
                 let desc = format!(
-                    "slide \u{b7} {carries} \u{b7} {} \u{b7} [{:.0}, {:.0}] mm",
+                    "slide \u{b7} {carries} \u{b7} {} \u{b7} stroke {stroke:.0} mm",
                     play::axis_label(*direction),
-                    min,
-                    max
                 );
                 section = section.push(
-                    row![
-                        text(word.clone())
-                            .font(Font::MONOSPACE)
-                            .width(24)
-                            .wrapping(Wrapping::None),
-                        text(desc)
-                            .size(STATUS)
-                            .color(palette.quiet)
-                            .wrapping(Wrapping::Word),
+                    column![
+                        row![
+                            text(word.clone())
+                                .font(Font::MONOSPACE)
+                                .width(24)
+                                .wrapping(Wrapping::None),
+                            text(desc)
+                                .size(STATUS)
+                                .color(palette.quiet)
+                                .wrapping(Wrapping::Word),
+                        ]
+                        .spacing(6)
+                        .align_y(Center),
+                        row![
+                            space::horizontal().width(30),
+                            stroke_bar(*min, *max, "", palette),
+                        ],
                     ]
-                    .spacing(6)
-                    .align_y(Center),
+                    .spacing(2),
                 );
             }
             Joint::Rotary {
@@ -599,11 +695,10 @@ fn machine_section<'a>(
                 max,
                 ..
             } => {
+                let stroke = max - min;
                 let desc = format!(
-                    "turn \u{b7} {carries} \u{b7} {} \u{b7} [{:.0}\u{b0}, {:.0}\u{b0}]",
+                    "turn \u{b7} {carries} \u{b7} {} \u{b7} stroke {stroke:.0}\u{b0}",
                     play::axis_label(*axis),
-                    min,
-                    max
                 );
                 let pivot = format!(
                     "through ({:.1}, {:.1}, {:.1}) mm",
@@ -623,6 +718,10 @@ fn machine_section<'a>(
                         ]
                         .spacing(6)
                         .align_y(Center),
+                        row![
+                            space::horizontal().width(30),
+                            stroke_bar(*min, *max, "\u{b0}", palette),
+                        ],
                         row![
                             space::horizontal().width(30),
                             text(pivot)
@@ -927,5 +1026,36 @@ run Drill(setup=Top, tool=T2, holes=H1 H2, depth=8, feed=100, lift=5, spindle=20
         let drill_may = optional_fields(&drill.placed);
         assert!(!drill_may.contains(&"flute_len"));
         assert!(drill_may.contains(&"holder"));
+    }
+
+    #[test]
+    fn zero_position_tracks_zero_at_ends_middle_asymmetric_and_outside() {
+        assert_eq!(zero_position(0.0, 500.0), Some(0.0));
+        assert_eq!(zero_position(-400.0, 0.0), Some(1.0));
+        assert_eq!(zero_position(-120.0, 120.0), Some(0.5));
+        assert!((zero_position(-100.0, 400.0).unwrap() - 0.2).abs() < 1e-6);
+        assert_eq!(zero_position(10.0, 100.0), None);
+        assert_eq!(zero_position(-100.0, -10.0), None);
+    }
+
+    #[test]
+    fn retarget_alternative_is_false_when_only_one_compatible_surface_exists() {
+        let project = Project::read(SAMPLE).unwrap();
+        let entries = outline::unplanned(&project);
+        let face_stmt = entries
+            .iter()
+            .position(|e| {
+                e.placed.line == Line::Run
+                    && e.placed.kind.as_ref().is_some_and(|k| k.text == "Face")
+            })
+            .unwrap();
+        let rt = run_target(&entries[face_stmt]).unwrap();
+        // SAMPLE has only one Region (`Deck`), so there is no alternative to retarget to.
+        assert!(!has_retarget_alternative(&entries, &rt));
+
+        let with_second = format!("{SAMPLE}\nsurface Deck2 Region(loop=Rim)\n");
+        let project2 = Project::read(&with_second).unwrap();
+        let entries2 = outline::unplanned(&project2);
+        assert!(has_retarget_alternative(&entries2, &rt));
     }
 }

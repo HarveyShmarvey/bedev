@@ -568,6 +568,72 @@ impl Palette {
         }
     }
 
+    /// A collapsible section header in the outline: tinted with the accent so
+    /// sections stand out clearly when scanning uncolored item rows.
+    pub fn section_header(&self, status: button::Status) -> button::Style {
+        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(if over { self.chosen } else { self.lit }.into()),
+            text_color: self.text,
+            border: iced::border::rounded(SMALL)
+                .color(Color {
+                    a: if over { 0.50 } else { 0.28 },
+                    ..self.accent
+                })
+                .width(1),
+            ..button::Style::default()
+        }
+    }
+
+    /// An item row in the outline: uncolored at rest so section headers and
+    /// the chosen row carry the visual highlight.
+    pub fn outline_row(&self, chosen: bool, status: button::Status) -> button::Style {
+        let background = match (chosen, status) {
+            (true, _) => Some(self.chosen.into()),
+            (false, button::Status::Hovered | button::Status::Pressed) => Some(self.hovered.into()),
+            (false, _) => None,
+        };
+        let line = if chosen {
+            Color {
+                a: 0.55,
+                ..self.accent
+            }
+        } else {
+            Color::TRANSPARENT
+        };
+        button::Style {
+            background,
+            text_color: self.text,
+            border: iced::border::rounded(SMALL).color(line).width(1),
+            ..button::Style::default()
+        }
+    }
+
+    /// A fading informational pill overlaid on the 3D viewport.
+    pub fn toast(&self, alpha: f32) -> container::Style {
+        let alpha = alpha.clamp(0.0, 1.0);
+        container::Style {
+            background: Some(
+                Color {
+                    a: 0.88 * alpha,
+                    ..self.pane
+                }
+                .into(),
+            ),
+            text_color: Some(Color {
+                a: alpha,
+                ..self.text
+            }),
+            border: iced::border::rounded(SMALL)
+                .color(Color {
+                    a: 0.40 * alpha,
+                    ..self.accent
+                })
+                .width(1),
+            ..container::Style::default()
+        }
+    }
+
     /// A value while it is typed over. `wrong` is true when what is typed
     /// cannot stand.
     pub fn input(&self, wrong: bool, status: text_input::Status) -> text_input::Style {
