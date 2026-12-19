@@ -278,7 +278,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   `Cut::surface` say what kind of run a run is and which surface it cuts,
   whatever kinds there are. A run that drills cuts no surface:
   `Cut::holes` says which curves it drills, and `Project::cut_names` the
-  names of what any run is pointed at.
+  names of what any run is pointed at. `TAKES` lists what every kind of
+  statement is written with, and `Takes::begun` begins one.
 - **What is kept.** When the text changes, `kept_runs` counts the leading
   runs that are still what they were, whose paths `Project::plan_from`
   keeps, and `kept_findings` the ones whose reports

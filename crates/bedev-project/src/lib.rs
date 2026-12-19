@@ -18,6 +18,7 @@ mod machine;
 mod nearby;
 mod read;
 mod report;
+mod takes;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -50,6 +51,7 @@ pub use kept::{kept_findings, kept_runs};
 pub use machine::machine;
 use nearby::Nearby;
 pub use report::{Checks, Report, RunReport};
+pub use takes::{Takes, TAKES};
 pub use through::{between, through};
 
 /// A tool a project declares.
