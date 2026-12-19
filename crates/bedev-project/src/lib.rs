@@ -626,8 +626,21 @@ pub struct ProjectError {
 /// What is wrong on a line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fault {
-    /// A bracket is not closed, closes twice, or has something after it.
+    /// A bracket opens twice, closes twice, or has something after it.
     Bracket,
+    /// A statement's bracket is never closed. Holds the line below that
+    /// opens another, if one does.
+    Open { by: Option<usize> },
+    /// The statement is of no kind there is. Holds what it should be a
+    /// kind of, the word it has, and the kinds there are.
+    Kind {
+        what: &'static str,
+        name: String,
+        kinds: &'static str,
+    },
+    /// A field the statement must have is absent, and one it does not
+    /// have is nearly named as it is.
+    Misspelt { name: String, meant: &'static str },
     /// The line begins with a word that begins no line of a project.
     Line(String),
     /// The statement is not written the way its kind is. Holds the way.
@@ -775,6 +788,17 @@ impl fmt::Display for ProjectError {
                 f,
                 "a bracket must open once, close once and end its statement"
             ),
+            Fault::Open { by: Some(line) } => write!(
+                f,
+                "the bracket that opens here is not closed before line {line} opens another"
+            ),
+            Fault::Open { by: None } => write!(f, "the bracket that opens here is never closed"),
+            Fault::Kind { what, name, kinds } => {
+                write!(f, "there is no {what} `{name}`: the kinds are {kinds}")
+            }
+            Fault::Misspelt { name, meant } => {
+                write!(f, "there is no `{name}` here: is it `{meant}`?")
+            }
             Fault::Line(word) => write!(f, "no line of a project begins with `{word}`"),
             Fault::Written(way) => write!(f, "this is written `{way}`"),
             Fault::NotRead(word) => write!(f, "`{word}` is not read yet"),

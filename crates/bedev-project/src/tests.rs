@@ -251,7 +251,7 @@ fn what_is_not_a_project_is_refused_with_its_line() {
     );
     assert!(matches!(
         fault("run Pocket", "run Clear"),
-        Some((19, Fault::Written(_)))
+        Some((19, Fault::Kind { what: "run", .. }))
     ));
     assert!(matches!(
         fault("machine \"mill.machine\"", "machine mill.machine"),
@@ -712,7 +712,7 @@ fn a_value_that_is_not_there_or_does_not_read_is_refused() {
         assert_eq!(feed("5)"), read(20, Fault::Bracket));
         assert_eq!(feed("5, rapid=2"), Err(EditError::NotOneValue));
         // A comment would hide the rest of the line, bracket and all.
-        assert_eq!(feed("5 # slow"), read(19, Fault::Bracket));
+        assert_eq!(feed("5 # slow"), read(19, Fault::Open { by: None }));
         assert_eq!(
             set(&text, 8, Spot::Field("direction"), "climb # up"),
             Err(EditError::NotOneValue)
@@ -1993,4 +1993,57 @@ fn a_run_whose_entry_or_lead_changes_is_not_kept() {
     assert_eq!(kept_runs(&plain, &led("4")), 0);
     assert_eq!(kept_runs(&led("4"), &led("5")), 0);
     assert_eq!(kept_runs(&led("4"), &led("4")), 1);
+}
+
+#[test]
+fn a_slip_in_the_text_is_named_where_it_is() {
+    const TEXT: &str = "\
+units mm
+stock Box(w=36, l=36, h=12, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+setup Top(offset=G54,
+          sits=0 0 0)
+";
+    let said = |from: &str, to: &str| {
+        assert_eq!(TEXT.matches(from).count(), 1, "{from}");
+        Project::read(&TEXT.replace(from, to))
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(Project::read(TEXT).is_ok());
+    for (from, to, says) in [
+        (
+            "Endmill",
+            "Endmil",
+            "line 3: there is no tool `Endmil`: the kinds are `Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `CornerRounder` and `ChamferMill`",
+        ),
+        ("offset", "ofset", "line 4: there is no `ofset` here: is it `offset`?"),
+        // The field's own line, where it is not the statement's.
+        ("sits", "stis", "line 4: `sits` is not given"),
+        ("sits", "sit", "line 5: there is no `sit` here: is it `sits`?"),
+        ("dia=", "di=", "line 3: `dia` is not given"),
+        ("dia=", "diam=", "line 3: there is no `diam` here: is it `dia`?"),
+        (
+            "z=0)",
+            "z=0",
+            "line 2: the bracket that opens here is not closed before line 3 opens another",
+        ),
+        ("0 0 0)", "0 0 0", "line 4: the bracket that opens here is never closed"),
+        (
+            "T1 Endmill(",
+            "T1 Endmill((",
+            "line 3: a bracket must open once, close once and end its statement",
+        ),
+    ] {
+        assert_eq!(said(from, to), says);
+    }
+
+    // A byte order mark is no part of the first word, and an edit leaves
+    // it where it is.
+    let marked = format!("\u{feff}{TEXT}");
+    let read = Project::read(&marked).expect("reads");
+    assert_eq!(read.tools, Project::read(TEXT).unwrap().tools);
+    let tool = &read.statements[2];
+    let at = tool.fields[0].value.at.clone();
+    assert_eq!(&marked[at], "10.0");
 }
