@@ -706,11 +706,11 @@ impl Window {
                 operations.push(Box::new(self.places.back(scrolled(*kind))));
             }
         }
-        let (now, later) = std::mem::take(&mut self.unrevealed)
+        let (now, later): (Vec<Kind>, Vec<Kind>) = std::mem::take(&mut self.unrevealed)
             .into_iter()
             .partition(|kind| front.contains(kind));
         self.unrevealed = later;
-        for kind in Vec::<Kind>::from(now) {
+        for kind in now {
             let lit = match kind {
                 Kind::Outline => {
                     if let Some(chosen) = self.chosen {

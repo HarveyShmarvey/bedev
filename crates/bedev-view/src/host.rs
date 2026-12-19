@@ -357,7 +357,7 @@ fn file_work(
             let _ = said.send_event(Update::Filing(Some(doing)));
         };
         let update = match file::carry_out(want, &mut dialogs, &sidecar, &mut doing) {
-            Ok(Some(Came::Opened(opened))) => Update::Opened(Box::new(opened)),
+            Ok(Some(Came::Opened(opened))) => Update::Opened(opened),
             Ok(Some(Came::Wrote(path))) => Update::Wrote(path),
             Ok(None) => Update::Filing(None),
             Err(why) => Update::Unopened(Arc::new(why)),

@@ -223,7 +223,7 @@ pub fn whole(path: &Path) -> PathBuf {
 
 fn open(path: &Path, unsaid: Vec<String>) -> Result<Option<Came>, FileError> {
     let source = Source::open(&whole(path)).map_err(FileError::Open)?;
-    Ok(Some(Came::Opened(Opened { source, unsaid })))
+    Ok(Some(Came::Opened(Box::new(Opened { source, unsaid }))))
 }
 
 fn write(path: &Path, text: &str) -> Result<(), FileError> {
@@ -248,7 +248,7 @@ fn import(sidecar: &Sidecar, step: &Path) -> Result<(String, Vec<String>), Impor
 #[derive(Debug)]
 pub enum Came {
     /// A project was opened.
-    Opened(Opened),
+    Opened(Box<Opened>),
     /// A program was written to this file.
     Wrote(PathBuf),
 }
@@ -408,7 +408,7 @@ mod tests {
     ) -> Result<Option<Opened>, FileError> {
         let nowhere = std::env::temp_dir().join("bedev-file-no-sidecar");
         match carry_out(want, told, &nowhere, &mut |doing| said.push(doing))? {
-            Some(Came::Opened(opened)) => Ok(Some(opened)),
+            Some(Came::Opened(opened)) => Ok(Some(*opened)),
             Some(Came::Wrote(path)) => panic!("{} was written", path.display()),
             None => Ok(None),
         }
