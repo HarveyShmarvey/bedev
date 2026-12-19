@@ -90,8 +90,9 @@ impl Blank {
         }
     }
 
-    /// The corners of a box that holds the blank.
-    fn bounds(&self) -> ([f64; 3], [f64; 3]) {
+    /// The corners of a box that holds the blank, its edges along the
+    /// frame's axes: the least and the greatest.
+    pub fn bounds(&self) -> ([f64; 3], [f64; 3]) {
         match self {
             Blank::Box { min, max } => (to_array(*min), to_array(*max)),
             Blank::Cylinder {
@@ -179,6 +180,14 @@ impl fmt::Display for StockError {
 }
 
 impl std::error::Error for StockError {}
+
+/// As many sweeps as make a cut worth more than one thread.
+const MANY_SWEEPS: usize = 32;
+
+/// How much farther than its place says a sweep's box is taken to reach
+/// when a sweep is passed over by it, in millimetres: far over what
+/// rounding puts into either.
+const BOX_SLACK: f64 = 1e-6;
 
 fn to_array(p: P3) -> [f64; 3] {
     [p.x, p.y, p.z]
@@ -282,6 +291,14 @@ pub struct Stock {
     cuts: usize,
 }
 
+/// The stock a cut is made in, as the stock it leaves is built from it.
+struct Before {
+    /// Where the cut changes it.
+    changed: Changed,
+    /// How many sweeps it has. The cut's own come after them.
+    stamps: usize,
+}
+
 impl Stock {
     /// An uncut blank. `cell` is the greatest cell size wanted, in
     /// millimetres; the cells divide the blank's longest edge by a power of
@@ -327,20 +344,28 @@ impl Stock {
             ..self.clone()
         };
         let all: Vec<usize> = (0..next.stamps.len()).collect();
-        let changed = Changed(Some(added));
-        next.root = next.build_node(next.origin, next.cells, &all, Some((&self.root, &changed)));
+        let before = Before {
+            changed: Changed(Some(added)),
+            stamps: self.stamps.len(),
+        };
+        next.root = next.build_node(next.origin, next.cells, &all, Some((&self.root, &before)));
         Ok(next)
+    }
+
+    /// The ball round the cube the field is kept in.
+    fn reach(&self) -> Reach {
+        let half = 0.5 * self.cells as f64 * self.cell;
+        Reach {
+            centre: to_point(self.origin.map(|o| o + half)),
+            radius: half * 3f64.sqrt(),
+            cell: self.cell,
+        }
     }
 
     /// The sweep of `cutter` for each step of `path`, as this stock's next
     /// cut would stamp them.
     fn stamps_of(&self, cutter: Arc<Cutter>, path: &Path) -> Result<Vec<Stamp>, StockError> {
-        let half = 0.5 * self.cells as f64 * self.cell;
-        let reach = Reach {
-            centre: to_point(self.origin.map(|o| o + half)),
-            radius: half * 3f64.sqrt(),
-            cell: self.cell,
-        };
+        let reach = self.reach();
         let mut stamps = Vec::with_capacity(path.steps.len());
         for (i, step) in path.steps.iter().enumerate() {
             let pose = &step.pose;
@@ -410,21 +435,42 @@ impl Stock {
         f
     }
 
-    /// `old` is the same cube of an earlier stock with where the two
-    /// differ: a cube out of reach of every difference is the earlier
-    /// stock's, shared.
+    /// The value kept for a cell centred at `p` that held `value` before
+    /// the sweeps listed: the greatest of that and each negated sweep
+    /// distance, clamped to the band.
+    fn stored(&self, value: f32, p: P3, which: &[usize]) -> f32 {
+        let most = self.tau as f32;
+        let mut value = value;
+        for &i in which {
+            if value >= most {
+                return most;
+            }
+            let swept = -self.stamps[i].distance(p);
+            value = value.max(swept.clamp(-self.tau, self.tau) as f32);
+        }
+        value
+    }
+
+    /// `old` is the same cube of the stock this one is cut from, with
+    /// what the cut adds. A cube out of reach of all of that is the
+    /// earlier stock's, shared. In any other, what the earlier stock
+    /// holds for a cell is the greatest of the blank and every sweep it
+    /// had, so only the sweeps added are measured. Clamping and rounding
+    /// keep the order of two values, so the greatest of stored values is
+    /// the stored greatest, to the bit.
     fn build_node(
         &self,
         min: [f64; 3],
         node_cells: usize,
         stamps: &[usize],
-        old: Option<(&Node, &Changed)>,
+        old: Option<(&Node, &Before)>,
     ) -> Node {
         let side = node_cells as f64 * self.cell;
         let half_diag = side * 0.5 * 3f64.sqrt();
         let hi = min.map(|v| v + side);
-        if let Some((node, changed)) = old {
-            if !changed.touches(min, hi, self.tau) {
+        if let Some((node, before)) = old {
+            // What is air stays air.
+            if matches!(node, Node::Air) || !before.changed.touches(min, hi, self.tau) {
                 return node.clone();
             }
         }
@@ -451,14 +497,26 @@ impl Stock {
             return Node::Material;
         }
         if node_cells == 8 {
+            let (held, added) = match old {
+                Some((Node::Leaf(held), before)) => (Some(&**held), before.stamps),
+                Some((Node::Material, before)) => (Some(&[-self.tau as f32; 512]), before.stamps),
+                _ => (None, 0),
+            };
+            let measured = &local[local.partition_point(|&i| i < added)..];
             let mut brick = [0f32; 512];
             for k in 0..8 {
                 for j in 0..8 {
                     for i in 0..8 {
                         let p = [i, j, k].map(|n| (n as f64 + 0.5) * self.cell);
                         let p = to_point([min[0] + p[0], min[1] + p[1], min[2] + p[2]]);
-                        brick[(k * 8 + j) * 8 + i] =
-                            self.raw_value(p, &local).clamp(-self.tau, self.tau) as f32;
+                        let at = (k * 8 + j) * 8 + i;
+                        brick[at] = match held {
+                            Some(held) => self.stored(held[at], p, measured),
+                            None => {
+                                let blank = self.blank.distance(p).clamp(-self.tau, self.tau);
+                                self.stored(blank as f32, p, measured)
+                            }
+                        };
                     }
                 }
             }
@@ -466,14 +524,33 @@ impl Stock {
         }
         let half_cells = node_cells / 2;
         let hs = half_cells as f64 * self.cell;
-        let children: [Node; 8] = std::array::from_fn(|oct| {
+        let child = |oct: usize| {
             let omin = [0, 1, 2].map(|a| min[a] + if oct & (1 << a) != 0 { hs } else { 0.0 });
             let old = match old {
-                Some((Node::Branch(ch), changed)) => Some((&ch[oct], changed)),
-                _ => None,
+                Some((Node::Branch(ch), before)) => Some((&ch[oct], before)),
+                // A cube of one value is that value in each eighth.
+                Some((whole, before)) => Some((whole, before)),
+                None => None,
             };
             self.build_node(omin, half_cells, &local, old)
-        });
+        };
+        // The eighths of the whole cube are built at once when there is
+        // enough to build: none depends on another.
+        let added = local.len() - old.map_or(0, |(_, b)| local.partition_point(|&i| i < b.stamps));
+        let children: [Node; 8] = if node_cells == self.cells && added >= MANY_SWEEPS {
+            std::thread::scope(|scope| {
+                let built = [0, 1, 2, 3, 4, 5, 6, 7].map(|oct| {
+                    let child = &child;
+                    scope.spawn(move || child(oct))
+                });
+                built.map(|one| {
+                    one.join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+            })
+        } else {
+            std::array::from_fn(child)
+        };
         Node::Branch(Arc::new(children))
     }
 
@@ -637,8 +714,17 @@ impl Stock {
         if (0..3).any(|a| q[a] < self.origin[a] || q[a] > self.origin[a] + side) {
             return self.blank.distance(p);
         }
-        let all: Vec<usize> = (0..self.stamps.len()).collect();
-        self.raw_value(p, &all)
+        // A sweep is no nearer than the box that holds it. So a point
+        // outside the box is outside the sweep, by the distance to the box
+        // at least, and where that is more than the depth in material found
+        // so far the sweep does not decide.
+        self.stamps.iter().fold(self.blank.distance(p), |f, s| {
+            if s.box_distance(q) > s.eps + BOX_SLACK - f.min(0.0) {
+                f
+            } else {
+                f.max(-s.distance(p))
+            }
+        })
     }
 
     /// How far along the unit direction `axis` from `p` the stock's top
@@ -652,18 +738,34 @@ impl Stock {
     /// meets the blank's side from outside goes on through what a cut has
     /// taken behind it.
     pub fn top_above(&self, p: P3, axis: V3) -> f64 {
-        let all: Vec<usize> = (0..self.stamps.len()).collect();
         let (lo, hi) = self.blank.bounds();
         let mut h = 0.0_f64;
         for corner in 0..8 {
             let c = [0, 1, 2].map(|a| if corner >> a & 1 == 0 { lo[a] } else { hi[a] });
             h = h.max((to_point(c) - p).dot(axis));
         }
+        // Until the top is met the distance at a stop is more than nothing,
+        // so a sweep decides there only if it holds the stop: one whose
+        // box the way down does not meet never does. A sweep without a
+        // top goes on past its box beyond the field.
+        let (start, end) = (to_array(p + axis * h), to_array(p));
+        let least = [0, 1, 2].map(|a| start[a].min(end[a]));
+        let most = [0, 1, 2].map(|a| start[a].max(end[a]));
+        let reach = self.reach();
+        let in_field = [p, p + axis * h]
+            .iter()
+            .all(|&q| (q - reach.centre).length() <= reach.radius);
+        let met: Vec<usize> = (0..self.stamps.len())
+            .filter(|&i| {
+                let s = &self.stamps[i];
+                (!in_field && !s.ends()) || s.intersects(least, most, s.eps + BOX_SLACK)
+            })
+            .collect();
         for _ in 0..TOP_STOPS {
             if h <= 0.0 {
                 return 0.0;
             }
-            let d = self.raw_value(p + axis * h, &all);
+            let d = self.raw_value(p + axis * h, &met);
             if d <= TOP_EPS {
                 return h;
             }
@@ -803,7 +905,7 @@ impl Stock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sweep::tests::{ball, flat, lcg, pose};
+    use crate::sweep::tests::{ball, flat, fluted, lcg, pose};
     use bedev_math::Portable as _;
     use bedev_path::{Contact, Motion, Pose, SetupId, Step, ToolId};
 
@@ -964,6 +1066,53 @@ mod tests {
             bricks > 1000,
             "the comparison read the band, not only the clamps"
         );
+    }
+
+    #[test]
+    fn a_point_is_answered_as_measuring_every_sweep_answers_it() {
+        let lean = V3::new(0.0, -0.6, 0.8);
+        let turned = path(&[pose([4.0, 4.0, -2.0], V3::Z), pose([9.0, 8.0, -3.0], lean)]);
+        let stopped = fluted(1.5, false, 5.0);
+        assert!(stopped.cutting_top().is_some());
+        let stock = Stock::new(block(), Some(0.5)).unwrap();
+        let cut = stock.cut(&ball(2.0), &slot()).unwrap();
+        let cut = cut.cut(&stopped, &turned).unwrap();
+        let all: Vec<usize> = (0..cut.stamps.len()).collect();
+        let (lo, hi) = cut.blank.bounds();
+        let mut state = 7;
+        let mut rng = || lcg(&mut state);
+        let mut tops = 0;
+        for _ in 0..4000 {
+            let p = P3::new(rng() * 18.0 - 1.0, rng() * 14.0 - 1.0, rng() * 10.0 - 9.0);
+            let q = to_array(p);
+            let side = cut.cells as f64 * cut.cell;
+            if (0..3).all(|a| q[a] >= cut.origin[a] && q[a] <= cut.origin[a] + side) {
+                let whole = cut.raw_value(p, &all);
+                assert_eq!(cut.distance_at(p).to_bits(), whole.to_bits(), "{p:?}");
+            }
+            for axis in [V3::Z, V3::X, lean] {
+                // The way down, with every sweep measured at every stop.
+                let mut h = 0.0_f64;
+                for corner in 0..8 {
+                    let c = [0, 1, 2].map(|a| if corner >> a & 1 == 0 { lo[a] } else { hi[a] });
+                    h = h.max((to_point(c) - p).dot(axis));
+                }
+                for _ in 0..TOP_STOPS {
+                    if h <= 0.0 {
+                        break;
+                    }
+                    let d = cut.raw_value(p + axis * h, &all);
+                    if d <= TOP_EPS {
+                        break;
+                    }
+                    h -= d;
+                }
+                let h = h.max(0.0);
+                assert_eq!(cut.top_above(p, axis).to_bits(), h.to_bits(), "{p:?}");
+                tops += usize::from(h > 0.0);
+            }
+        }
+        assert!(tops > 1000, "{tops} ways down met material");
     }
 
     #[test]

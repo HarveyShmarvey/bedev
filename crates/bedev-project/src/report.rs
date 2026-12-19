@@ -3,6 +3,8 @@
 //! the tool above its flutes went into material, and what the last stock
 //! holds that the finished part does not keep.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use bedev_math::P3;
 use bedev_tool::Silhouette;
 use bedev_verify::{
@@ -10,6 +12,7 @@ use bedev_verify::{
     VerifyError,
 };
 
+use crate::nearby::Nearby;
 use crate::{Planned, Project};
 
 /// The most places of leftover a report lists.
@@ -75,6 +78,57 @@ pub struct Report {
     pub leftover: Option<Leftover>,
 }
 
+/// One part of a report to make, with the run it is of.
+enum Work {
+    Findings(usize),
+    Engagement(usize),
+    Body(usize),
+    Leftover,
+}
+
+/// What a piece of [`Work`] gave.
+enum Did {
+    Findings(usize, Vec<Finding>),
+    Engagement(usize, Engagement),
+    Body(usize, BodyChecked),
+    Leftover(Leftover),
+}
+
+/// Does `count` pieces of work, each by its number from zero, on as many
+/// threads as the computer runs at once, and gives what each gave in the
+/// order of their numbers.
+pub(crate) fn side_by_side<T: Send>(count: usize, piece: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(count);
+    if threads < 2 {
+        return (0..count).map(piece).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let one = || {
+        let mut did = Vec::new();
+        loop {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            if n >= count {
+                return did;
+            }
+            did.push((n, piece(n)));
+        }
+    };
+    let mut did: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(one)).collect();
+        workers
+            .into_iter()
+            .flat_map(|w| {
+                w.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    did.sort_by_key(|(n, _)| *n);
+    did.into_iter().map(|(_, done)| done).collect()
+}
+
 impl Project {
     /// Checks every run's path and reports the parts `checks` asks for.
     /// Nothing shallower than `tolerance`, in millimetres, is reported.
@@ -106,55 +160,65 @@ impl Project {
         if !(tolerance.is_finite() && tolerance > 0.0) {
             return Err(VerifyError::Tolerance);
         }
-        let part = |p: P3| self.finished(p);
+        let nearby = Nearby::new(self);
+        let part = |p: P3| nearby.finished(p);
         let count = self.runs.len().min(planned.len());
         kept.truncate(count);
         kept.resize_with(count, RunReport::default);
-        // The blank is made only if something of the first run is wanted.
-        let mut blank = None;
-        for (i, (run, report)) in self.runs.iter().zip(&mut kept).enumerate() {
-            let wanted = (checks.findings && report.findings.is_none())
-                || (checks.engagement && report.engagement.is_none())
-                || (checks.body && report.body.is_none());
-            if !wanted {
-                continue;
-            }
-            let before = match i.checked_sub(1) {
-                Some(last) => &planned[last].after,
-                None => {
-                    if blank.is_none() {
-                        blank = Some(self.stock().map_err(VerifyError::Stock)?);
-                    }
-                    blank.as_ref().expect("made above")
-                }
-            };
-            let cut = &planned[i];
-            let tool = Silhouette::of(&self.tools[run.tool].tool);
+        let blank = self.stock().map_err(VerifyError::Stock)?;
+        // Each part of each run still wanted is a piece of work of its
+        // own: what one finds does not depend on another.
+        let mut work = Vec::new();
+        for (i, report) in kept.iter().enumerate() {
             if checks.findings && report.findings.is_none() {
-                report.findings = Some(check_cut(
-                    &part, before, &cut.after, &tool, &cut.path, tolerance,
-                )?);
+                work.push(Work::Findings(i));
             }
             if checks.engagement && report.engagement.is_none() {
-                report.engagement = Some(engagement(before, &tool, &cut.path)?);
+                work.push(Work::Engagement(i));
             }
             if checks.body && report.body.is_none() {
-                report.body = Some(check_body(&part, before, &tool, &cut.path, tolerance)?);
+                work.push(Work::Body(i));
             }
         }
-        let left = if checks.leftover {
-            let made;
-            let last = match planned.last() {
-                Some(last) => &last.after,
-                None => {
-                    made = self.stock().map_err(VerifyError::Stock)?;
-                    &made
-                }
+        if checks.leftover {
+            work.push(Work::Leftover);
+        }
+        let did = side_by_side(work.len(), |n| {
+            let of = |i: usize| {
+                let before = i.checked_sub(1).map_or(&blank, |last| &planned[last].after);
+                let tool = Silhouette::of(&self.tools[self.runs[i].tool].tool);
+                (before, &planned[i], tool)
             };
-            Some(leftover(&part, last, tolerance, LEFTOVER_PLACES)?)
-        } else {
-            None
-        };
+            Ok(match work[n] {
+                Work::Findings(i) => {
+                    let (before, cut, tool) = of(i);
+                    let (after, path) = (&cut.after, &cut.path);
+                    Did::Findings(i, check_cut(&part, before, after, &tool, path, tolerance)?)
+                }
+                Work::Engagement(i) => {
+                    let (before, cut, tool) = of(i);
+                    Did::Engagement(i, engagement(before, &tool, &cut.path)?)
+                }
+                Work::Body(i) => {
+                    let (before, cut, tool) = of(i);
+                    Did::Body(i, check_body(&part, before, &tool, &cut.path, tolerance)?)
+                }
+                Work::Leftover => {
+                    let last = planned.last().map_or(&blank, |last| &last.after);
+                    Did::Leftover(leftover(&part, last, tolerance, LEFTOVER_PLACES)?)
+                }
+            })
+        });
+        // The first that went wrong, in the runs' order, is what is said.
+        let mut left = None;
+        for did in did {
+            match did? {
+                Did::Findings(i, found) => kept[i].findings = Some(found),
+                Did::Engagement(i, found) => kept[i].engagement = Some(found),
+                Did::Body(i, found) => kept[i].body = Some(found),
+                Did::Leftover(found) => left = Some(found),
+            }
+        }
         Ok(Report {
             runs: kept,
             leftover: left,

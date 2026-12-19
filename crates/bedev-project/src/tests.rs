@@ -457,7 +457,7 @@ surface Floor Region(loop=Rim)
 
 /// Every case's text, each also with the other line end, and the texts
 /// above.
-fn texts() -> Vec<String> {
+pub(crate) fn texts() -> Vec<String> {
     let cases = concat!(env!("CARGO_MANIFEST_DIR"), "/../bedev-oracle/cases");
     let mut found: Vec<String> = std::fs::read_dir(cases)
         .expect("the cases")
