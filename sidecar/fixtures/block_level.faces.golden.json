@@ -5,7 +5,7 @@
  "units": "mm",
  "box": {"max": [60.0, 40.0, 26.0], "min": [0.0, 0.0, 0.0]},
  "faces": [
-  {"covered": false, "id": "F1", "normal": [-0.707106781, 0.0, 0.707106781], "open": ["x-", "y+", "y-", "z+"], "surface": "plane", "loops": [
+  {"covered": false, "id": "F1", "normal": [-0.707106781, 0.0, 0.707106781], "open": ["x-", "y+", "y-", "z+"], "outermost": true, "surface": "plane", "loops": [
    [
     {"across": "F4", "curve": "line", "to": [8.0, 0.0, 20.0]},
     {"across": "F2", "curve": "line", "to": [8.0, 7.0, 20.0]},

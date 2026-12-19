@@ -16,19 +16,23 @@
 //! statement in the sidecar's own text form and is carried as text.
 //!
 //! `propose` turns a `Model` into the statements of a `.part` file that
-//! say its surfaces, and `Proposals::text` writes them.
+//! say its surfaces, cut from a blank that is the box that bounds it, and
+//! `propose_from` does for a blank that is larger. `Proposals::text`
+//! writes them.
 
+mod blank;
 mod faces;
 mod propose;
 mod report;
 
+pub use blank::{Allowance, AllowanceError, Bounds};
 pub use faces::{
     About, Arc, Breaking, Curve, Edge, Flat, Model, ModelError, Round, Shape, Walls, Within,
     FACES_SCHEMA, FACES_VERSION,
 };
 pub use propose::{
-    propose, Apart, Bend, Bounds, Broken, Corner, Drilled, Edging, Frame, Held, Kind, Outline,
-    Proposal, Proposals, Unsaid, Why,
+    propose, propose_from, Apart, Bend, Broken, Corner, Drilled, Edging, Frame, Held, Kind,
+    Outline, Proposal, Proposals, Raised, Unsaid, Why,
 };
 pub use report::{Face, Outcome, Report, ReportError, SolidChoice, Surface, Up, SCHEMA, VERSION};
 
@@ -138,7 +142,9 @@ pub struct Setup {
     /// Which axis of the model points along the setup's +z.
     pub up: Up,
     /// How far the blank stands above the model's top and outside its
-    /// plan, millimetres.
+    /// plan, millimetres, as the sidecar's own proposals take it. The
+    /// faces are read alike whatever it is, and what `propose_from` makes
+    /// of them has an `Allowance` of its own.
     pub allowance: Option<f64>,
 }
 
@@ -454,7 +460,7 @@ mod tests {
     fn every_step_file_has_the_script_that_made_it() {
         let scripts: String = fixtures_named(".py").iter().map(|n| fixture(n)).collect();
         let steps = fixtures_named(".step");
-        assert_eq!(steps.len(), 36);
+        assert_eq!(steps.len(), 37);
         for step in steps {
             assert!(
                 scripts.contains(&format!("\"{step}\"")),
@@ -525,6 +531,7 @@ mod tests {
             "round_corners",
             "broken_edges",
             "side_groove",
+            "sloped_block",
         ]
         .into_iter()
         .map(|name| (name, plain, name))

@@ -276,6 +276,9 @@ A flat face (`plane`) has as well:
   face carried along its normal past the whole part shares volume with
   the solid, or a ray along the normal from a point of the face meets the
   part.
+- `outermost` — present, and `true`, when the face leans along none of the
+  axes, is not `covered`, and the whole solid lies behind its plane,
+  measured on the solid's surfaces and not only at its corners.
 - `walls` — present when a loop of the face makes walls: every edge of the
   loop is a line or an arc of a circle, and the face across each is flat
   and square to the face, or a cylinder about a line along the face's

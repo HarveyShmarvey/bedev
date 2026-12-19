@@ -4,13 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use bedev_import::{Allowance, AllowanceError};
 use bedev_project::{Checks, Line, Project};
 use bedev_verify::{BodyPart, Engagement, Leftover};
 
 const COMMANDS: &[(&str, &str)] = &[
     (
         "import",
-        "a STEP file -> the statements that say its surfaces. `--up z-` and `--solid 2` say how the model sits",
+        "a STEP file -> the statements that say its surfaces. `--up z-` and `--solid 2` say how the model sits, and `--allowance 2` how far the blank stands past it",
     ),
     ("plan", "surfaces, tools and runs -> paths"),
     ("simulate", "paths -> material state"),
@@ -157,37 +158,66 @@ fn emit(path: &Path, engagement: bool) -> Result<Emitted, String> {
 const SIDECAR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sidecar");
 
 const IMPORT_USAGE: &str =
-    "usage: cargo bedev import <file.step> [--up x+|x-|y+|y-|z+|z-] [--solid N]";
+    "usage: cargo bedev import <file.step> [--up x+|x-|y+|y-|z+|z-] [--solid N] [--allowance MM[,SIDE=MM...]]";
 
-/// What follows `import` on the command line: the STEP file and how the
-/// model sits. `None` when it is not written that way.
-fn import_words(words: &[String]) -> Option<(PathBuf, bedev_import::Setup)> {
+/// What follows `import` on the command line.
+#[derive(Debug, PartialEq)]
+struct Asked {
+    /// The STEP file.
+    file: PathBuf,
+    /// How the model sits.
+    setup: bedev_import::Setup,
+    /// How far the blank stands past the model.
+    allowance: Allowance,
+}
+
+/// Why what follows `import` is not read.
+#[derive(Debug, PartialEq)]
+enum Unread {
+    /// It is not written as `IMPORT_USAGE` says.
+    Usage,
+    Allowance(AllowanceError),
+}
+
+/// Reads what follows `import` on the command line.
+fn import_words(words: &[String]) -> Result<Asked, Unread> {
     let mut setup = bedev_import::Setup::default();
+    let mut allowance = Allowance::default();
     let mut file = None;
     let mut words = words.iter();
     while let Some(word) = words.next() {
+        let mut value = || words.next().ok_or(Unread::Usage);
         match word.as_str() {
-            "--up" => setup.up = bedev_import::Up::from_word(words.next()?)?,
-            "--solid" => setup.solid = Some(words.next()?.parse().ok()?),
+            "--up" => {
+                setup.up = bedev_import::Up::from_word(value()?).ok_or(Unread::Usage)?;
+            }
+            "--solid" => setup.solid = Some(value()?.parse().map_err(|_| Unread::Usage)?),
+            "--allowance" => {
+                allowance = Allowance::parse(value()?).map_err(Unread::Allowance)?;
+            }
             path if !path.starts_with('-') && file.is_none() => file = Some(PathBuf::from(path)),
-            _ => return None,
+            _ => return Err(Unread::Usage),
         }
     }
-    Some((file?, setup))
+    Ok(Asked {
+        file: file.ok_or(Unread::Usage)?,
+        setup,
+        allowance,
+    })
 }
 
 /// Runs the sidecar on a STEP file and gives the text that says the
 /// model's surfaces, with a line for each thing the text cannot say.
-fn import(path: &Path, setup: &bedev_import::Setup) -> Result<(String, Vec<String>), String> {
-    let at = path.display();
+fn import(asked: &Asked) -> Result<(String, Vec<String>), String> {
+    let at = asked.file.display();
     let sidecar = bedev_import::Sidecar::at(SIDECAR).map_err(|e| e.to_string())?;
     // The sidecar's files go to a folder of this run's own, removed after.
     let out = std::env::temp_dir().join(format!("bedev_import_{}", std::process::id()));
-    let imported = sidecar.import_step(path, &out, setup);
+    let imported = sidecar.import_step(&asked.file, &out, &asked.setup);
     // A folder left behind is not worth failing the import for.
     let _ = std::fs::remove_dir_all(&out);
     let imported = imported.map_err(|e| format!("{at}: {e}"))?;
-    let proposals = bedev_import::propose(&imported.faces);
+    let proposals = bedev_import::propose_from(&imported.faces, &asked.allowance);
     let unsaid = proposals
         .unsaid
         .iter()
@@ -245,11 +275,17 @@ fn main() -> ExitCode {
         }
         Some("import") => {
             let words: Vec<String> = std::env::args().skip(2).collect();
-            let Some((path, setup)) = import_words(&words) else {
-                eprintln!("{IMPORT_USAGE}");
-                return ExitCode::from(2);
+            let asked = match import_words(&words) {
+                Ok(asked) => asked,
+                Err(why) => {
+                    if let Unread::Allowance(why) = why {
+                        eprintln!("bedev import: {why}");
+                    }
+                    eprintln!("{IMPORT_USAGE}");
+                    return ExitCode::from(2);
+                }
             };
-            match import(&path, &setup) {
+            match import(&asked) {
                 Ok((text, unsaid)) => {
                     for line in unsaid {
                         eprintln!("not said: {line}");
@@ -295,6 +331,42 @@ fn main() -> ExitCode {
         Some(cmd) => {
             eprintln!("bedev: unknown command `{cmd}`. Try `cargo bedev help`.");
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_import_is_asked_for_with_how_the_model_sits_and_its_blank() {
+        let read = |line: &str| {
+            let words: Vec<String> = line.split(' ').map(str::to_string).collect();
+            import_words(&words)
+        };
+        let asked = read("a.step").unwrap();
+        assert_eq!(
+            (asked.setup, asked.allowance),
+            (Default::default(), Default::default())
+        );
+        let asked = read("--up z- a.step --solid 2 --allowance 2,bottom=5").unwrap();
+        assert_eq!(asked.file, PathBuf::from("a.step"));
+        assert_eq!(asked.setup.up, bedev_import::Up::ZMinus);
+        assert_eq!(asked.setup.solid, Some(2));
+        assert_eq!(asked.setup.allowance, None);
+        assert_eq!(asked.allowance, Allowance::parse("2,bottom=5").unwrap());
+        assert_eq!(
+            read("a.step --allowance -2"),
+            Err(Unread::Allowance(AllowanceError::Word("-2".to_string())))
+        );
+        for line in [
+            "--up z-",
+            "a.step --allowance",
+            "a.step b.step",
+            "a.step --on",
+        ] {
+            assert_eq!(read(line), Err(Unread::Usage), "{line}");
         }
     }
 }

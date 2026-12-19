@@ -9,6 +9,7 @@
 //! What today's text cannot say is not proposed and not approximated. It
 //! is listed, each face with the reason by name.
 
+use crate::blank::{Allowance, Bounds};
 use crate::faces::{About, Curve, Edge, Model, Round, Shape, Walls};
 use crate::report::{Surface, Up};
 use bedev_math::{snap, Portable, P3, V3};
@@ -30,6 +31,10 @@ const OFF: f64 = 1e-3;
 /// How much a loop written to a tenth of a micron may seem to turn where
 /// an arc runs smoothly into the next side: the sine of the angle.
 const SMOOTH: f64 = 1e-3;
+
+/// How wide a leaning flat face may be and still be a chamfer, where no
+/// walls state it, millimetres. A wider one is a slope.
+const CHAMFER_MOST: f64 = 5.0;
 
 /// How many decimals a length is written with: a tenth of a micron.
 const DECIMALS: usize = 4;
@@ -61,7 +66,7 @@ impl Frame {
     }
 
     /// Where a point is along the frame's two directions.
-    fn drawn(&self, p: P3) -> [f64; 2] {
+    pub(crate) fn drawn(&self, p: P3) -> [f64; 2] {
         let d = p - self.origin;
         [d.dot(self.u), d.dot(self.v())]
     }
@@ -159,6 +164,10 @@ pub struct Proposal {
     /// Whether a region's loop is the face's own carried out to the walls
     /// beyond its broken edges.
     pub beyond: bool,
+    /// Whether a region's loop is no face's own but is drawn past the
+    /// blank: the whole model lies behind its plane, so all that stands
+    /// over the plane is gone.
+    pub past: bool,
     /// The ids of the faces walls' loop is closed along that are no walls
     /// of it.
     pub closed: Vec<String>,
@@ -166,12 +175,13 @@ pub struct Proposal {
     /// that comes along them reaches them: a groove in the part's side.
     pub overhung: bool,
     pub kind: Kind,
-    /// The ids of the model's faces it is: one for a region, the wall
-    /// faces in the loop's order for walls, the faces of its wall for a
-    /// hole.
+    /// The ids of the model's faces it is: one for a region, or for one
+    /// whose loop is drawn past the blank every face in its plane; the
+    /// wall faces in the loop's order for walls; the faces of its wall for
+    /// a hole.
     pub faces: Vec<String>,
     /// Which of the proposed setups it is cut in, from zero. `None` when
-    /// it faces along none of the part's axes, or no setup faces it.
+    /// no setup faces it.
     pub setup: Option<usize>,
 }
 
@@ -206,25 +216,57 @@ impl Proposal {
     }
 }
 
-/// One way the part is held: the direction of the part's frame that
-/// points along the machine's z in it.
+/// The direction of the part's frame that points along the machine's z.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Raised {
+    /// One of the part's axes.
+    Axis(Up),
+    /// A direction, of unit length, along none of them.
+    Leaning(V3),
+}
+
+impl Raised {
+    pub fn direction(self) -> V3 {
+        match self {
+            Raised::Axis(up) => up.direction(),
+            Raised::Leaning(out) => out,
+        }
+    }
+}
+
+/// One way the part is held.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Held {
     pub name: String,
-    /// The axis of the part that is up.
-    pub up: Up,
+    /// What of the part is up.
+    pub up: Raised,
     /// The work offset proposed for it.
     pub offset: String,
 }
 
 impl Held {
-    /// The directions the part's x and z axes point along on the machine:
-    /// the part turned a quarter or a half turn so that `up` is the
-    /// machine's z, about the part's x where that does it and about its y
-    /// where it does not. `None` when the part's z is up, and it is not
-    /// turned.
+    /// The directions the part's x and z axes point along on the machine.
+    /// With one of the part's axes up it is turned a quarter or a half
+    /// turn, about the part's x where that does it and about its y where
+    /// it does not. With a leaning direction up, what of the part's x is
+    /// square to that direction points along the machine's x: a turn about
+    /// the part's x or its y alone where one does it. `None` when the
+    /// part's z is up, and it is not turned.
     pub fn turned(&self) -> Option<(V3, V3)> {
-        let (x, z) = match self.up {
+        let up = match self.up {
+            Raised::Axis(up) => up,
+            Raised::Leaning(out) => {
+                // The part's directions that point along the machine's x
+                // and y.
+                let across = (V3::X - out * out.dot(V3::X)).unit()?;
+                let beside = out.cross(across);
+                return Some((
+                    V3::new(across.x, beside.x, out.x),
+                    V3::new(across.z, beside.z, out.z),
+                ));
+            }
+        };
+        let (x, z) = match up {
             Up::ZPlus => return None,
             Up::ZMinus => (V3::X, -V3::Z),
             Up::YPlus => (V3::X, -V3::Y),
@@ -417,22 +459,20 @@ impl fmt::Display for Unsaid {
     }
 }
 
-/// The box that bounds the model, along the part's axes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bounds {
-    pub min: P3,
-    pub max: P3,
-}
-
 /// Everything an imported model proposes for a project's text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proposals {
     /// The name of the STEP file.
     pub source: String,
-    /// The box that bounds the model, proposed as the stock. It is not
-    /// the blank: only its owner knows that.
+    /// The blank proposed as the stock: the box that bounds the model,
+    /// with the allowance past each side of it. Only its owner knows the
+    /// true one.
     pub stock: Bounds,
-    /// The ways the part is held, the first with the part's z up.
+    /// How far the stock stands past the box that bounds the model.
+    pub allowance: Allowance,
+    /// The ways the part is held: the first with the part's z up, then
+    /// the others with one of its axes up, then those with a leaning
+    /// direction up.
     pub setups: Vec<Held>,
     /// The surfaces and the holes, setup by setup in the order of the
     /// faces they come from, a setup's holes after its surfaces. Those in
@@ -447,7 +487,7 @@ pub struct Proposals {
 
 /// A length as it is written, or an angle in degrees: to four decimals,
 /// which of a length is a tenth of a micron.
-fn length(v: f64) -> f64 {
+pub(crate) fn length(v: f64) -> f64 {
     let scale = 1e4;
     (snap(v) * scale).round() / scale + 0.0
 }
@@ -907,6 +947,59 @@ impl<'a> Reading<'a> {
         }
         best
     }
+
+    /// How wide a flat face that leans is: across it from the one to the
+    /// other of two faces it lies between as a chamfer does, and failing
+    /// that between the two points of its boundary farthest apart.
+    fn lean_width(&self, face: usize) -> f64 {
+        if let Some((_, _, apart, _)) = self.chamfer_plane(face) {
+            return apart;
+        }
+        let points: Vec<P3> = self.points(face).collect();
+        points
+            .iter()
+            .flat_map(|&a| points.iter().map(move |&b| (b - a).length()))
+            .fold(0.0, f64::max)
+    }
+
+    /// The slopes, in the order of their faces: each plane the whole model
+    /// lies behind that has leaning faces in it which pass `unsaid`, one
+    /// of them at least too wide for a chamfer.
+    fn slopes(&self, unsaid: impl Fn(usize) -> bool) -> Vec<Slope> {
+        let mut slopes: Vec<Slope> = Vec::new();
+        for face in (0..self.model.faces.len()).filter(|&face| unsaid(face)) {
+            let shape = self.shape(face);
+            let Some(flat) = shape.flat.as_ref().filter(|flat| flat.outermost) else {
+                continue;
+            };
+            // Two faces the whole model lies behind that look the same way
+            // are in one plane.
+            let same = slopes
+                .iter_mut()
+                .find(|slope| (slope.normal - flat.normal).length() < SQUARE);
+            match same {
+                Some(slope) => slope.faces.push(face),
+                None => slopes.push(Slope {
+                    on: shape.loops[0][0].to,
+                    normal: flat.normal,
+                    faces: vec![face],
+                }),
+            }
+        }
+        slopes.retain(|slope| {
+            let wide = |&face: &usize| self.lean_width(face) > CHAMFER_MOST + OFF;
+            slope.faces.iter().any(wide)
+        });
+        slopes
+    }
+}
+
+/// A plane that leans along none of the part's axes with the whole model
+/// behind it, and the faces of the model in it that nothing else says.
+struct Slope {
+    on: P3,
+    normal: V3,
+    faces: Vec<usize>,
 }
 
 /// One set of walls as the model gives it: the face whose loop makes
@@ -937,6 +1030,10 @@ struct Draft {
 ///   under the part at both ends, ask for no setup, and neither does one
 ///   that lies in a side of the box that bounds the model: that one is a
 ///   region in no setup when nothing reaches it.
+/// - A flat face that leans along none of the axes, with the whole model
+///   behind its plane, that no walls cut in a setup state and that is too
+///   wide for a chamfer, is a slope: a region whose loop is drawn past the
+///   blank, in a setup that faces it. Those setups come after the others.
 /// - A flat face that a setup faces, with nothing of the part over it, is
 ///   a region. Each loop inside it that the part stands on is an island.
 /// - The walls a loop makes are an extrude over as much of their height
@@ -946,10 +1043,31 @@ struct Draft {
 ///   the others, so that the finished part is without what they bound.
 /// - A round hole is a circle at its mouth.
 /// - A chamfer or a rounded edge is listed and no surface.
-/// - Names are `Floor`, `Flat`, `Walls` and `Hole` with a number, each
-///   counted from one in the order they are written. A floor is a region
-///   with the part rising from an edge of its loop.
+/// - Names are `Floor`, `Flat`, `Slope`, `Walls` and `Hole` with a number,
+///   each counted from one in the order they are written. A floor is a
+///   region with the part rising from an edge of its loop.
+///
+/// The blank is the box that bounds the model. `propose_from` takes a
+/// larger one.
 pub fn propose(model: &Model) -> Proposals {
+    propose_from(model, &Allowance::default())
+}
+
+/// What `propose` gives, for a blank that stands past the box that bounds
+/// the model.
+///
+/// Each side the blank stands past is one more region, `Outer` with a
+/// number. Its loop is drawn past the blank, and as the whole model lies
+/// behind its plane it takes none of it. The faces that lie in that side
+/// are then no regions of their own. It is cut in the setup that faces it.
+/// No setup is proposed for it alone: where none faces it, it is in none,
+/// and the finished part is without what stands past it all the same.
+pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
+    let bounds = Bounds {
+        min: model.min,
+        max: model.max,
+    };
+    let blank = bounds.with(allowance);
     let r = Reading { model };
     let count = model.faces.len();
 
@@ -1167,6 +1285,7 @@ pub fn propose(model: &Model) -> Proposals {
                     .flat
                     .as_ref()
                     .is_some_and(|flat| flat.beyond.is_some()),
+                past: false,
                 closed: Vec::new(),
                 overhung: false,
                 kind: Kind::Region,
@@ -1400,6 +1519,7 @@ pub fn propose(model: &Model) -> Proposals {
                     islands: less.clone(),
                     within: within.clone().filter(|_| stood),
                     beyond: false,
+                    past: false,
                     closed: walls.closed.clone(),
                     overhung,
                     kind: Kind::Extrude {
@@ -1517,6 +1637,7 @@ pub fn propose(model: &Model) -> Proposals {
                 islands: Vec::new(),
                 within: None,
                 beyond: false,
+                past: false,
                 closed: Vec::new(),
                 overhung: false,
                 kind: Kind::Hole {
@@ -1529,6 +1650,50 @@ pub fn propose(model: &Model) -> Proposals {
                 setup: from.and_then(setup_of),
             },
         });
+    }
+
+    // A region that all of the blank on the outer side of a plane stands
+    // over, for a plane the whole model lies behind.
+    let past = |word, on: P3, out: V3, faces: &[usize], setup| -> Option<Draft> {
+        let frame = frame_through(on, out, 0.0)?;
+        Some(Draft {
+            anchor: faces.first().copied().unwrap_or(0),
+            word,
+            proposal: Proposal {
+                name: String::new(),
+                frame,
+                outline: blank.passed(&frame),
+                islands: Vec::new(),
+                within: None,
+                beyond: false,
+                past: true,
+                closed: Vec::new(),
+                overhung: false,
+                kind: Kind::Region,
+                faces: r.ids(faces),
+                setup,
+            },
+        })
+    };
+    // The faces such a region says.
+    let mut passed: BTreeSet<usize> = BTreeSet::new();
+
+    // Slopes, each in a setup of its own after the ones held along an
+    // axis.
+    let stated: BTreeSet<usize> = drafts
+        .iter()
+        .filter(|draft| matches!(draft.proposal.kind, Kind::Extrude { .. }))
+        .filter(|draft| draft.proposal.setup.is_some())
+        .flat_map(|draft| draft.proposal.faces.iter().map(|id| r.index(id)))
+        .collect();
+    let slopes = r.slopes(|face| !stated.contains(&face));
+    for (i, slope) in slopes.iter().enumerate() {
+        let setup = Some(held.len() + i);
+        for &face in &slope.faces {
+            done[face] = true;
+            passed.insert(face);
+        }
+        drafts.extend(past("Slope", slope.on, slope.normal, &slope.faces, setup));
     }
 
     // Walls the part stands over at both ends.
@@ -1694,11 +1859,62 @@ pub fn propose(model: &Model) -> Proposals {
         });
     }
 
-    // Setup by setup, the surfaces in the order of their faces and then
-    // the holes; and each kind of name counted in that order.
+    // The sides of the model's box that the blank stands past.
+    for (side, _) in allowance.sides() {
+        let faces: Vec<usize> = (0..count)
+            .filter(|&face| on_box[face] && r.facing(face) == Some(side))
+            .collect();
+        passed.extend(&faces);
+        let on = match faces.first() {
+            Some(&face) => r.shape(face).loops[0][0].to,
+            None if side.positive() => bounds.max,
+            None => bounds.min,
+        };
+        drafts.extend(past("Outer", on, side.direction(), &faces, setup_of(side)));
+    }
+    // A face such a region says is no region of its own and is not unsaid.
+    drafts.retain(|draft| {
+        let own = draft.proposal.kind == Kind::Region && !draft.proposal.past;
+        !(own && passed.contains(&draft.anchor))
+    });
+    unsaid.retain_mut(|unsaid| {
+        let said = |id: &String| passed.contains(&r.index(id));
+        if unsaid.faces.iter().all(said) {
+            return matches!(unsaid.why, Why::ToolSideTakenPartly { .. });
+        }
+        if matches!(unsaid.why, Why::OpenWalls | Why::Overhung) {
+            unsaid.faces.retain(|id| !said(id));
+        }
+        true
+    });
+    // What else looks the way a slope does and lies open from over it is
+    // cut in the slope's setup: a region, and walls that end at the slope.
+    for draft in &mut drafts {
+        let p = &mut draft.proposal;
+        let ends = match p.kind {
+            Kind::Region => None,
+            Kind::Extrude { high, .. } => Some(high),
+            Kind::Hole { .. } => continue,
+        };
+        if p.setup.is_some() {
+            continue;
+        }
+        p.setup = slopes
+            .iter()
+            .position(|slope| {
+                let under = slope.normal.dot(slope.on - p.frame.origin);
+                (slope.normal - p.frame.normal).length() < SQUARE
+                    && ends.is_none_or(|high| (under - high).abs() < OFF)
+            })
+            .map(|i| held.len() + i);
+    }
+
+    // Setup by setup, the sides the blank stands past, the surfaces in the
+    // order of their faces and then the holes; and each kind of name counted in that order.
     drafts.sort_by_key(|draft| {
         (
             draft.proposal.setup.unwrap_or(usize::MAX),
+            draft.word != "Outer",
             draft.word == "Hole",
             draft.anchor,
             draft.word == "Walls",
@@ -1763,29 +1979,36 @@ pub fn propose(model: &Model) -> Proposals {
         })
         .collect();
     unsaid.sort_by_key(|unsaid| unsaid.faces.iter().map(|id| face_number(id)).min());
-    let mut sides = 0;
-    let setups = held
+    let (mut sides, mut tilts) = (0, 0);
+    let ways = held
         .iter()
+        .map(|&up| Raised::Axis(up))
+        .chain(slopes.iter().map(|slope| Raised::Leaning(slope.normal)));
+    let setups = ways
         .enumerate()
-        .map(|(i, &up)| Held {
+        .map(|(i, up)| Held {
             name: match up {
-                Up::ZPlus => "Top".to_string(),
-                Up::ZMinus => "Back".to_string(),
-                _ => {
+                Raised::Axis(Up::ZPlus) => "Top".to_string(),
+                Raised::Axis(Up::ZMinus) => "Back".to_string(),
+                Raised::Axis(_) => {
                     sides += 1;
                     format!("Side{sides}")
                 }
+                Raised::Leaning(_) => {
+                    tilts += 1;
+                    format!("Tilt{tilts}")
+                }
             },
             up,
-            offset: format!("G{}", 54 + i),
+            // `G59` is the last word of the kind, and a setup past it has
+            // that one too.
+            offset: format!("G{}", (54 + i).min(59)),
         })
         .collect();
     Proposals {
         source: model.source.clone(),
-        stock: Bounds {
-            min: model.min,
-            max: model.max,
-        },
+        stock: blank,
+        allowance: *allowance,
         setups,
         surfaces,
         edgings,
@@ -1815,9 +2038,18 @@ impl Proposals {
             "# The surfaces of {}, as `cargo bedev import` reads them.\nunits mm\n",
             self.source
         );
+        let past: Vec<String> = self
+            .allowance
+            .sides()
+            .map(|(side, past)| format!("{} {}", side.word(), size(past)))
+            .collect();
+        let past = match past.is_empty() {
+            true => String::new(),
+            false => format!(", and past it {}", past.join(", ")),
+        };
         let _ = writeln!(
             out,
-            "# The box that bounds the model. The blank is yours to say.\n\
+            "# The box that bounds the model{past}. The blank is yours to say.\n\
              stock Box(w={}, l={}, h={}, x={}, y={}, z={})",
             size(max.x - min.x),
             size(max.y - min.y),
@@ -1835,8 +2067,8 @@ impl Proposals {
             let turned = held.turned().map_or(String::new(), |(x, z)| {
                 format!(
                     ", x={}, z={}",
-                    triple(x.x, x.y, x.z, 0),
-                    triple(z.x, z.y, z.z, 0)
+                    triple(x.x, x.y, x.z, 9),
+                    triple(z.x, z.y, z.z, 9)
                 )
             });
             let _ = writeln!(
@@ -1856,17 +2088,18 @@ impl Proposals {
             let _ = match group {
                 Some(setup) => {
                     let held = &self.setups[setup];
-                    writeln!(
-                        out,
-                        "\n# Cut in {}, the part's {} up.",
-                        held.name,
-                        held.up.word()
-                    )
+                    let up = match held.up {
+                        Raised::Axis(up) => up.word().to_string(),
+                        Raised::Leaning(V3 { x, y, z }) => {
+                            format!("direction {}", triple(x, y, z, 9))
+                        }
+                    };
+                    writeln!(out, "\n# Cut in {}, the part's {up} up.", held.name)
                 }
                 None => writeln!(out, "\n# Cut in no setup proposed here."),
             };
             for p in &surfaces {
-                write_proposal(&mut out, p);
+                write_proposal(&mut out, p, &self.said_past(p));
             }
             // The holes one run can drill: of one diameter, and all
             // through or all as deep as each other. A run that drills
@@ -1920,8 +2153,40 @@ impl Proposals {
     }
 }
 
-/// One proposal's statements, under a comment that names its faces.
-fn write_proposal(out: &mut String, p: &Proposal) {
+impl Proposals {
+    /// What the comment over a region whose loop is drawn past the blank
+    /// says of it. Nothing for any other proposal.
+    fn said_past(&self, p: &Proposal) -> String {
+        if !p.past {
+            return String::new();
+        }
+        let faces = p.faces.join(" ");
+        let Some(side) = axis_of(p.frame.normal) else {
+            return format!("{faces}, out past the blank");
+        };
+        let mut said = format!("The model's {} side", side.word());
+        if !faces.is_empty() {
+            said.push_str(&format!(" with {faces} in it"));
+        }
+        said.push_str(", out past the blank");
+        // A side no setup faces may be cut as walls all the same.
+        let walls = self.surfaces.iter().find_map(|walls| {
+            let stand = matches!(walls.kind, Kind::Extrude { .. })
+                && !walls.overhung
+                && walls.faces.iter().any(|id| p.faces.contains(id));
+            let setup = walls.setup.filter(|_| stand && p.setup.is_none())?;
+            Some((&walls.name, &self.setups[setup].name))
+        });
+        if let Some((walls, setup)) = walls {
+            said.push_str(&format!(": `{walls}`, cut in {setup}, stand in it"));
+        }
+        said
+    }
+}
+
+/// One proposal's statements, under a comment that names its faces. `past`
+/// is that comment for a region whose loop is drawn past the blank.
+fn write_proposal(out: &mut String, p: &Proposal, past: &str) {
     use fmt::Write;
     let Frame { origin, normal, u } = p.frame;
     // Writing to a `String` cannot fail.
@@ -1948,6 +2213,7 @@ fn write_proposal(out: &mut String, p: &Proposal) {
                 None => String::new(),
             }
         ),
+        _ if p.past => writeln!(out, "\n# {past}"),
         _ if p.beyond => writeln!(
             out,
             "\n# {}, out to the walls beyond its broken edges",
@@ -2078,7 +2344,7 @@ mod tests {
     /// Every carried model with what it proposes.
     fn carried() -> Vec<(String, Model, Proposals)> {
         let names = fixtures_named(".faces.golden.json");
-        assert_eq!(names.len(), 32);
+        assert_eq!(names.len(), 33);
         names
             .into_iter()
             .map(|name| {
@@ -2200,7 +2466,7 @@ mod tests {
             .enumerate()
             .map(|(i, up)| Held {
                 name: format!("S{i}"),
-                up,
+                up: Raised::Axis(up),
                 offset: format!("G{}", 54 + i),
             })
             .collect();
@@ -2210,6 +2476,7 @@ mod tests {
                 min: P3::ORIGIN,
                 max: P3::new(1.0, 1.0, 1.0),
             },
+            allowance: Allowance::default(),
             setups: setups.clone(),
             surfaces: Vec::new(),
             edgings: Vec::new(),
@@ -2223,12 +2490,8 @@ mod tests {
                 Some(turned) => turned.on_machine(held.up.direction()),
                 None => held.up.direction(),
             };
-            assert!(
-                (seen - V3::Z).length() < 1e-12,
-                "{}: {seen:?}",
-                held.up.word()
-            );
-            assert_eq!(read.turned.is_none(), held.up == Up::ZPlus);
+            assert!((seen - V3::Z).length() < 1e-12, "{}: {seen:?}", held.name);
+            assert_eq!(read.turned.is_none(), held.up == Raised::Axis(Up::ZPlus));
         }
     }
 
@@ -2286,7 +2549,7 @@ mod tests {
                         }
                         Why::NoSetup => {
                             let normal = shape.flat.as_ref().unwrap().normal;
-                            let up = axis_of(normal).unwrap();
+                            let up = Raised::Axis(axis_of(normal).unwrap());
                             assert!(proposals.setups.iter().all(|s| s.up != up), "{name}: {id}");
                         }
                         _ => {}
@@ -2295,9 +2558,12 @@ mod tests {
             }
             // A setup is proposed once, the first with the part's z up, and
             // each is the first setup of something.
-            assert_eq!(proposals.setups[0].up, Up::ZPlus, "{name}");
-            let ups: BTreeSet<&str> = proposals.setups.iter().map(|s| s.up.word()).collect();
-            assert_eq!(ups.len(), proposals.setups.len(), "{name}");
+            assert_eq!(proposals.setups[0].up, Raised::Axis(Up::ZPlus), "{name}");
+            for (i, held) in proposals.setups.iter().enumerate() {
+                let same =
+                    |other: &Held| (other.up.direction() - held.up.direction()).length() < SQUARE;
+                assert!(!proposals.setups[..i].iter().any(same), "{name}");
+            }
             for p in &proposals.surfaces {
                 assert!(p.setup.is_none_or(|s| s < proposals.setups.len()), "{name}");
             }
@@ -2326,7 +2592,12 @@ mod tests {
                     Some(turned) => turned.on_machine(held.up.direction()),
                     None => held.up.direction(),
                 };
-                assert!((seen - V3::Z).length() < 1e-12, "{name}: {}", held.name);
+                // A leaning direction is written to nine decimals.
+                let near = match held.up {
+                    Raised::Axis(_) => 1e-12,
+                    Raised::Leaning(_) => 1e-8,
+                };
+                assert!((seen - V3::Z).length() < near, "{name}: {}", held.name);
             }
             // A hole with walls is a surface too, written with the hole.
             let surfaces: Vec<&Proposal> = proposals
@@ -2398,7 +2669,7 @@ mod tests {
                 // surface is cut in.
                 if let Some(setup) = p.setup {
                     let up = proposals.setups[setup].up.direction();
-                    assert!((read.axis() - up).length() < 1e-9, "{name}: {}", p.name);
+                    assert!((read.axis() - up).length() < 1e-8, "{name}: {}", p.name);
                 }
             }
             for p in &proposals.surfaces {
@@ -2432,7 +2703,8 @@ mod tests {
         let (mut regions, mut islands, mut carried_out) = (0, 0, 0);
         for (name, model, proposals) in carried() {
             let project = Project::read(&proposals.text()).unwrap();
-            for p in proposals.surfaces.iter().filter(|p| p.kind == Kind::Region) {
+            let own = |p: &&Proposal| p.kind == Kind::Region && !p.past;
+            for p in proposals.surfaces.iter().filter(own) {
                 regions += 1;
                 let [id] = p.faces.as_slice() else {
                     panic!("{name}: {} is of {:?}", p.name, p.faces)
@@ -2680,7 +2952,9 @@ mod tests {
                         high = high.max(height);
                     }
                     if let (Some(setup), Some(through)) = (p.setup, through) {
-                        let up = proposals.setups[setup].up;
+                        let Raised::Axis(up) = proposals.setups[setup].up else {
+                            panic!("{name}: {id}")
+                        };
                         assert!(shape.open.contains(&up), "{name}: {id}");
                         assert_eq!(shape.open.contains(&up.opposite()), through, "{name}: {id}");
                     }
@@ -2716,12 +2990,18 @@ mod tests {
     #[test]
     fn a_block_cut_from_two_sides_is_two_setups_with_arcs_in_its_loops() {
         let (_, proposals) = proposed("round_corners.faces.golden.json");
-        let setups: Vec<(&str, Up)> = proposals
+        let setups: Vec<(&str, Raised)> = proposals
             .setups
             .iter()
             .map(|s| (s.name.as_str(), s.up))
             .collect();
-        assert_eq!(setups, [("Top", Up::ZPlus), ("Back", Up::ZMinus)]);
+        assert_eq!(
+            setups,
+            [
+                ("Top", Raised::Axis(Up::ZPlus)),
+                ("Back", Raised::Axis(Up::ZMinus))
+            ]
+        );
         let named = |name: &str| proposals.surfaces.iter().find(|p| p.name == name).unwrap();
         let on = |faces: &[&str]| {
             let mut wanted: Vec<String> = faces.iter().map(|id| id.to_string()).collect();
@@ -3040,6 +3320,230 @@ mod tests {
             assert_eq!(project.finished(p) < 0.0, inside, "{p:?}");
         }
         assert_eq!(model.faces.len(), 22);
+    }
+
+    /// Points spread through a box and off its sides by the same steps,
+    /// none of them on a round number of millimetres.
+    fn spread(within: &Bounds, each: usize) -> Vec<P3> {
+        let along =
+            |low: f64, high: f64, i: usize| low + (high - low) * (i as f64 + 0.4871) / each as f64;
+        let Bounds { min, max } = within;
+        (0..each * each * each)
+            .map(|i| {
+                P3::new(
+                    along(min.x, max.x, i % each),
+                    along(min.y, max.y, i / each % each),
+                    along(min.z, max.z, i / each / each),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_larger_blank_leaves_the_same_finished_part() {
+        let allowance = Allowance::parse("2,bottom=3,x+=5.5").unwrap();
+        for (name, model, plain) in carried() {
+            assert_eq!(propose_from(&model, &Allowance::default()), plain, "{name}");
+            let grown = propose_from(&model, &allowance);
+            assert_eq!(grown.setups, plain.setups, "{name}");
+            let text = grown.text();
+            let read = Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+            let (min, max) = (model.min, model.max);
+            assert_eq!(
+                read.stock,
+                Blank::Box {
+                    min: min + V3::new(-2.0, -2.0, -3.0),
+                    max: max + V3::new(5.5, 2.0, 2.0),
+                },
+                "{name}"
+            );
+            // One region for each side, in the setup that faces it.
+            for side in Up::ALL {
+                let outer: Vec<&Proposal> = grown
+                    .surfaces
+                    .iter()
+                    .filter(|p| p.name.starts_with("Outer"))
+                    .filter(|p| p.frame.normal == side.direction())
+                    .collect();
+                assert_eq!(outer.len(), 1, "{name} {}", side.word());
+                let faced = grown
+                    .setups
+                    .iter()
+                    .position(|held| held.up == Raised::Axis(side));
+                assert_eq!(outer[0].setup, faced, "{name} {}", side.word());
+            }
+            // Every face is accounted for as it was.
+            for shape in &model.faces {
+                let said = grown.surfaces.iter().any(|p| p.faces.contains(&shape.id))
+                    || grown.edgings.iter().any(|e| e.face == shape.id)
+                    || grown.unsaid.iter().any(|u| u.faces.contains(&shape.id));
+                assert!(said, "{name}: {}", shape.id);
+            }
+
+            // Between the model and the blank nothing is the finished
+            // part, and in the model's box it is what it was.
+            let before = Project::read(&plain.text()).unwrap();
+            let (mut past, mut kept) = (0, 0);
+            for p in spread(&grown.stock, 17) {
+                let in_box = min.x < p.x
+                    && p.x < max.x
+                    && min.y < p.y
+                    && p.y < max.y
+                    && min.z < p.z
+                    && p.z < max.z;
+                let finished = read.finished(p) < 0.0;
+                if in_box {
+                    assert_eq!(finished, before.finished(p) < 0.0, "{name}: {p:?}");
+                    kept += finished as usize;
+                } else {
+                    assert!(!finished, "{name}: {p:?} is left standing");
+                    past += 1;
+                }
+            }
+            assert!(past > 100 && kept > 0, "{name}: {past} past, {kept} kept");
+        }
+    }
+
+    /// A point of a flat face a little way in from one of its corners, or
+    /// from the edge of a round one.
+    fn near_corner(shape: &Shape) -> P3 {
+        let points = points_of(shape, 0);
+        points[1] + ((points[0] - points[1]) + (points[2 % points.len()] - points[1])) * 0.08
+    }
+
+    #[test]
+    fn the_part_ends_at_its_slopes_and_at_the_sides_of_its_box() {
+        let names = [
+            "sloped_block",
+            "block_level",
+            "block_outline",
+            "open_pocket",
+            "trim_wire",
+        ];
+        for name in names {
+            let model = Model::parse(&fixture(&format!("{name}.faces.golden.json"))).unwrap();
+            for words in ["0", "4"] {
+                let allowance = Allowance::parse(words).unwrap();
+                let proposals = propose_from(&model, &allowance);
+                let project = Project::read(&proposals.text()).unwrap();
+                let slopes: Vec<&Proposal> = proposals
+                    .surfaces
+                    .iter()
+                    .filter(|p| p.name.starts_with("Slope"))
+                    .collect();
+                assert!(!slopes.is_empty(), "{name}");
+                for p in proposals.surfaces.iter().filter(|p| p.past) {
+                    // The whole model is behind the plane.
+                    for shape in &model.faces {
+                        for of_loop in 0..shape.loops.len() {
+                            for q in points_of(shape, of_loop) {
+                                let over = p.frame.normal.dot(q - p.frame.origin);
+                                assert!(over < NEAR, "{name}: {} under {q:?}", p.name);
+                            }
+                        }
+                    }
+                    for id in &p.faces {
+                        let at = near_corner(model.face(id).unwrap());
+                        let out = p.frame.normal * 0.02;
+                        assert!(project.finished(at + out) > 0.0, "{name}: {} {id}", p.name);
+                        assert!(project.finished(at + -out) < 0.0, "{name}: {} {id}", p.name);
+                    }
+                }
+                // Each slope has a setup that faces it, after the others.
+                let leaning = |held: &Held| matches!(held.up, Raised::Leaning(_));
+                let first = proposals.setups.iter().position(leaning).unwrap();
+                assert!(proposals.setups[first..].iter().all(leaning), "{name}");
+                let cut_in: Vec<Option<usize>> = slopes.iter().map(|p| p.setup).collect();
+                let in_turn: Vec<Option<usize>> =
+                    (first..proposals.setups.len()).map(Some).collect();
+                assert_eq!(cut_in, in_turn, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_slope_the_whole_part_lies_behind_has_a_setup_and_a_chamfer_has_none() {
+        let (_, proposals) = proposed("sloped_block.faces.golden.json");
+        let setups: Vec<&str> = proposals.setups.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(setups, ["Top", "Tilt1", "Tilt2"]);
+        let named = |name: &str| proposals.surfaces.iter().find(|p| p.name == name).unwrap();
+        let slope = named("Slope2");
+        assert_eq!((slope.faces.len(), slope.setup), (2, Some(2)));
+        // The pocket in the slope is cut in the slope's setup too.
+        let floor = named("Floor1");
+        assert_eq!((floor.kind, floor.setup), (Kind::Region, Some(2)));
+        assert_eq!(floor.frame.normal, slope.frame.normal);
+        let walls: Vec<&Proposal> = proposals
+            .surfaces
+            .iter()
+            .filter(|p| matches!(p.kind, Kind::Extrude { .. }) && p.setup == Some(2))
+            .collect();
+        assert_eq!(walls.len(), 1);
+        assert_eq!(walls[0].outline, floor.outline);
+        // The chamfer under the block is a comment and no setup.
+        assert!(proposals.edgings.iter().any(|e| e.what
+            == Broken::Chamfer {
+                size: 1.0,
+                angle: 45.0
+            }));
+        // Chamfers the whole part lies behind that its walls state are no
+        // slopes either.
+        let (_, proposals) = proposed("broken_edges.faces.golden.json");
+        assert!(!proposals.surfaces.iter().any(|p| p.past));
+
+        // A slope turned about the part's y alone.
+        let text = propose_from(
+            &Model::parse(&fixture("sloped_block.faces.golden.json")).unwrap(),
+            &Allowance::parse("2").unwrap(),
+        )
+        .text();
+        for line in [
+            "# The box that bounds the model, and past it z+ 2, z- 2, x- 2, x+ 2, y- 2, y+ 2. The blank is yours to say.",
+            "stock Box(w=84, l=54, h=34, x=-2, y=-2, z=32)",
+            "setup Tilt2(offset=G56, sits=0 0 0, x=0.707106781 0 0.707106781, z=-0.707106781 0 0.707106781)",
+            "# Cut in Tilt2, the part's direction 0.707106781 0 0.707106781 up.",
+            "# The model's z+ side with F4 in it, out past the blank",
+            "# The model's x- side with F1 in it, out past the blank: `Walls1`, cut in Top, stand in it",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn each_region_past_the_blank_is_faced_with_nothing_gouged() {
+        for name in ["sloped_block", "side_groove"] {
+            let model = Model::parse(&fixture(&format!("{name}.faces.golden.json"))).unwrap();
+            let proposals = propose_from(&model, &Allowance::parse("2").unwrap());
+            let past: Vec<&Proposal> = proposals.surfaces.iter().filter(|p| p.past).collect();
+            let mut text = proposals.text();
+            text.push_str("\ntool T1 Endmill(dia=20)\n");
+            for p in &past {
+                let setup = &proposals.setups[p.setup.unwrap_or(0)].name;
+                text.push_str(&format!(
+                    "run Face(setup={setup}, tool=T1, on={}, stepover=14, stepdown=30, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)\n",
+                    p.name
+                ));
+            }
+            let project = Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+            let planned = project
+                .plan()
+                .unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+            assert_eq!(planned.len(), past.len(), "{name}");
+            let found = project.check(&planned, 0.05).unwrap();
+            assert!(found.iter().all(Vec::is_empty), "{name}: {found:?}");
+            // Nothing stands any more between the model and the blank.
+            let after = &planned.last().unwrap().after;
+            for p in spread(&proposals.stock, 13) {
+                let over = past
+                    .iter()
+                    .map(|past| past.frame.normal.dot(p - past.frame.origin))
+                    .fold(f64::MIN, f64::max);
+                if over > 0.5 {
+                    assert!(after.distance_at(p) > 0.0, "{name}: {p:?} is left standing");
+                }
+            }
+        }
     }
 
     #[test]
