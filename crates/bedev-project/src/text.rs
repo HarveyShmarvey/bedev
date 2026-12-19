@@ -84,13 +84,41 @@ fn uncommented(line: &str) -> &str {
     line
 }
 
-/// Cuts a project's text into its statements.
+/// Whether a word was most likely meant to be another: they differ by a
+/// letter added, left out or changed, or by two where the other has more
+/// than four. Words of one or two letters are too short to tell.
+fn near(word: &str, meant: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (word.chars().collect(), meant.chars().collect());
+    if a.len() < 3 || b.len() < 3 {
+        return false;
+    }
+    // How many letters apart the start of `a` so far is from each start
+    // of `b`.
+    let mut apart: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut before = apart[0];
+        apart[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let changed = before + usize::from(x != y);
+            before = apart[j + 1];
+            apart[j + 1] = changed.min(before + 1).min(apart[j] + 1);
+        }
+    }
+    apart[b.len()] <= if b.len() > 4 { 2 } else { 1 }
+}
+
+/// Cuts a project's text into its statements. A byte order mark before
+/// the first of them is passed over.
 pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
     let mut out: Vec<Statement> = Vec::new();
     // The statement whose bracket is still open.
     let mut open: Option<Statement> = None;
     for (n, raw) in text.lines().enumerate() {
         let line = n + 1;
+        let raw = match n {
+            0 => raw.strip_prefix('\u{feff}').unwrap_or(raw),
+            _ => raw,
+        };
         let mut rest = uncommented(raw).trim();
         if open.is_none() {
             if rest.is_empty() {
@@ -143,7 +171,12 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
             None => (rest, false),
         };
         if inside.contains('(') {
-            return fail(line, Fault::Bracket);
+            // On a line below, it is the next statement's: the one it
+            // was read into was never closed.
+            return match statement.line == line {
+                true => fail(line, Fault::Bracket),
+                false => fail(statement.line, Fault::Open { by: Some(line) }),
+            };
         }
         let body = statement.body.get_or_insert_with(Body::default);
         for item in inside.split(',').map(str::trim).filter(|i| !i.is_empty()) {
@@ -179,7 +212,7 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
         }
     }
     match open {
-        Some(statement) => fail(statement.line, Fault::Bracket),
+        Some(statement) => fail(statement.line, Fault::Open { by: None }),
         None => Ok(out),
     }
 }
@@ -251,8 +284,28 @@ impl Body {
     /// The value of a field the statement must have. `line` is the
     /// statement's, to blame when the field is absent.
     pub fn need(&mut self, line: usize, name: &'static str) -> Result<(usize, &str), ProjectError> {
-        match self.take(name) {
-            Some(found) => Ok(found),
+        match self.fields.iter().position(|f| f.name == name) {
+            Some(at) => {
+                let field = &mut self.fields[at];
+                field.read = true;
+                Ok((field.line, &field.value))
+            }
+            None => self.missing(line, name),
+        }
+    }
+
+    /// The fault of a field that is not there: a field nothing has read
+    /// whose name is nearly its own is most likely it, misspelt.
+    pub fn missing<T>(&self, line: usize, name: &'static str) -> Result<T, ProjectError> {
+        let meant = self.fields.iter().find(|f| !f.read && near(&f.name, name));
+        match meant {
+            Some(field) => fail(
+                field.line,
+                Fault::Misspelt {
+                    name: field.name.clone(),
+                    meant: name,
+                },
+            ),
             None => fail(line, Fault::Missing(name)),
         }
     }
@@ -272,7 +325,7 @@ impl Body {
     pub fn need_number(&mut self, line: usize, name: &'static str) -> Result<f64, ProjectError> {
         match self.number(name)? {
             Some(v) => Ok(v),
-            None => fail(line, Fault::Missing(name)),
+            None => self.missing(line, name),
         }
     }
 
@@ -389,7 +442,12 @@ run Face(tool=T1, lift=5,
         let fault = |text: &str| statements(text).err().map(|e| (e.line, e.fault));
         assert_eq!(
             fault("units mm\nrun Face(tool=T1\n"),
-            Some((2, Fault::Bracket))
+            Some((2, Fault::Open { by: None }))
+        );
+        // The bracket left open is the fault, not the next that opens.
+        assert_eq!(
+            fault("units mm\nrun Face(tool=T1\n\nrun Face(tool=T2)"),
+            Some((2, Fault::Open { by: Some(4) }))
         );
         assert_eq!(fault("run Face(tool=T1) more"), Some((1, Fault::Bracket)));
         assert_eq!(fault("run Face(tool=(T1))"), Some((1, Fault::Bracket)));

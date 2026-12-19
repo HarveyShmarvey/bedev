@@ -105,7 +105,7 @@ fn a_round_blank_that_is_not_written_right_is_refused_with_its_line() {
     );
     assert!(matches!(
         fault("stock Cylinder", "stock Sphere"),
-        Some((3, Fault::Written(_)))
+        Some((3, Fault::Kind { what: "stock", .. }))
     ));
     assert_eq!(
         fault("stock Cylinder", "stock Profile"),

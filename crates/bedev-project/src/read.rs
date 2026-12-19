@@ -57,6 +57,10 @@ fn midway(centre: [f64; 2], from: [f64; 2], to: [f64; 2]) -> [f64; 2] {
     [centre[0] - along[0] * off, centre[1] - along[1] * off]
 }
 
+/// The kinds of tool there are, as a fault names them.
+const TOOL_KINDS: &str =
+    "`Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `CornerRounder` and `ChamferMill`";
+
 /// Everything read so far.
 #[derive(Default)]
 struct Reading {
@@ -176,7 +180,14 @@ impl Reading {
             return fail(s.line, Fault::NotRead(kind.to_string()));
         }
         if !matches!(kind, "Box" | "Cylinder") {
-            return fail(s.line, Fault::Written(WAY));
+            return fail(
+                s.line,
+                Fault::Kind {
+                    what: "stock",
+                    name: kind.to_string(),
+                    kinds: "`Box` and `Cylinder`",
+                },
+            );
         }
         let round = kind == "Cylinder";
         let per = self.per();
@@ -236,11 +247,23 @@ impl Reading {
             "CornerRounder" => Kind::CornerRounder,
             "ChamferMill" => Kind::ChamferMill,
             "FormTool" => return fail(s.line, Fault::NotRead(kind.to_string())),
-            _ => return fail(s.line, Fault::Written(WAY)),
+            _ => {
+                return fail(
+                    s.line,
+                    Fault::Kind {
+                        what: "tool",
+                        name: kind.to_string(),
+                        kinds: TOOL_KINDS,
+                    },
+                )
+            }
         };
         let name = name.to_string();
         let mut body = bracket(s, WAY)?;
         let per = self.per();
+        if body.field_at("dia").is_none() {
+            return body.missing(s.line, "dia");
+        }
         let mut length = |name| body.number(name).map(|v| v.map(|v| v * per));
         let Some(dia) = length("dia")? else {
             return fail(s.line, Fault::Missing("dia"));
@@ -393,7 +416,14 @@ impl Reading {
             return fail(s.line, Fault::NotRead(kind.to_string()));
         }
         if !matches!(kind, "Loop" | "Circle") {
-            return fail(s.line, Fault::Written(WAY));
+            return fail(
+                s.line,
+                Fault::Kind {
+                    what: "curve",
+                    name: kind.to_string(),
+                    kinds: "`Loop` and `Circle`",
+                },
+            );
         }
         let (name, round) = (name.to_string(), kind == "Circle");
         let mut body = bracket(s, WAY)?;
@@ -488,7 +518,14 @@ impl Reading {
             return fail(s.line, Fault::NotRead(kind.to_string()));
         }
         if !matches!(kind, "Region" | "Extrude") {
-            return fail(s.line, Fault::Written(WAY));
+            return fail(
+                s.line,
+                Fault::Kind {
+                    what: "surface",
+                    name: kind.to_string(),
+                    kinds: "`Region` and `Extrude`",
+                },
+            );
         }
         let walls = kind == "Extrude";
         let name = name.to_string();
@@ -761,7 +798,16 @@ impl Reading {
             ["Pocket"] => "Pocket",
             ["Side"] => "Side",
             ["Edge"] => "Edge",
-            _ => return fail(s.line, Fault::Written(WAY)),
+            [other] => {
+                return fail(
+                    s.line,
+                    Fault::Kind {
+                        what: "run",
+                        name: other.to_string(),
+                        kinds: "`Face`, `Pocket`, `Side`, `Edge` and `Drill`",
+                    },
+                )
+            }
         };
         let line = s.line;
         let per = self.per();
