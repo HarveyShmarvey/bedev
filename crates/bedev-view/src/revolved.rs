@@ -25,7 +25,8 @@ impl Of {
 /// How many flat sides the round of a tool is drawn with.
 const SIDES: usize = 48;
 
-/// How many straight stretches a ball's quarter round is drawn with.
+/// How many straight stretches the quarter round of a ball or of a round
+/// corner is drawn with.
 const ROUND: usize = 12;
 
 /// How many of its greatest diameters a tool is drawn standing above the
@@ -55,10 +56,12 @@ pub struct Stretch {
 pub fn outline(tool: &Tool) -> Vec<Stretch> {
     let solid = Silhouette::of(tool);
     let cut_top = solid.cutting_top();
-    let (ball, holder) = match &solid {
+    // The radius of what round the tool's end has.
+    let (round, holder) = match &solid {
         Silhouette::Flat { body, .. } | Silhouette::Pointed { body, .. } => {
             (None, body.and_then(|b| b.holder))
         }
+        Silhouette::Cornered { corner, body, .. } => (Some(*corner), body.and_then(|b| b.holder)),
         Silhouette::Ball { r, body } => (Some(*r), body.and_then(|b| b.holder)),
         _ => (None, None),
     };
@@ -68,7 +71,7 @@ pub fn outline(tool: &Tool) -> Vec<Stretch> {
     let mut turns = vec![0.0];
     turns.extend(solid.rung_heights());
     turns.extend(cut_top);
-    if let Some(r) = ball {
+    if let Some(r) = round {
         let quarter = std::f64::consts::FRAC_PI_2;
         turns.extend((1..=ROUND).map(|n| r * (1.0 - (quarter * n as f64 / ROUND as f64).pcos())));
     }

@@ -268,6 +268,7 @@ fn rungs_of(tool: &Silhouette) -> (Vec<Rung>, Vec<BodyPart>) {
     };
     match tool {
         Silhouette::Flat { body, .. }
+        | Silhouette::Cornered { body, .. }
         | Silhouette::Ball { body, .. }
         | Silhouette::Pointed { body, .. } => {
             let shank = body.and_then(|b| b.shank);

@@ -280,6 +280,7 @@ impl Reading {
         tool.holder_body_dia = length("holder_body_dia")?;
         // An angle, whatever unit the lengths are in.
         tool.point = body.number("point")?;
+        tool.corner_radius = body.number("corner_radius")?.map(|v| v * per);
         // What is ground into a tool that cuts with its form. An error
         // or a trail-off that is not stated is none.
         match kind {
@@ -579,6 +580,12 @@ impl Reading {
                 },
                 (None, None) => None,
             };
+            // The round where the walls meet what lies at their low end.
+            let foot = match body.field_at("foot_round") {
+                None => None,
+                Some(_) if point.is_some() => return fail(line, Fault::PointedFoot),
+                Some(_) => body.number("foot_round")?.map(|v| v * self.per()),
+            };
             // Walls that end in a drill's point are a hole's, whose mouth
             // no run of these breaks.
             if let (Some(_), Some(how)) = (&point, broken) {
@@ -647,6 +654,10 @@ impl Reading {
                 .and_then(|outline| Extrude::of(origin, u, v, outline, low, high, side))
                 .and_then(|walls| match broken {
                     Some(how) => walls.with_break(how),
+                    None => Ok(walls),
+                })
+                .and_then(|walls| match foot {
+                    Some(radius) => walls.with_foot(radius),
                     None => Ok(walls),
                 });
             let walls = match made {
@@ -962,6 +973,39 @@ impl Reading {
 }
 
 impl Reading {
+    /// Has every surface keep the rounds at the foot of the walls that
+    /// stand on it. Refuses a surface that would take one away, on the
+    /// line it is declared on.
+    fn feet(&mut self, placed: &[Placed]) -> Result<(), ProjectError> {
+        for at in 0..self.surfaces.len() {
+            let Some(walls) = self.surfaces[at].extrude().filter(|w| w.foot() > 0.0) else {
+                continue;
+            };
+            let walls = walls.clone();
+            for other in (0..self.surfaces.len()).filter(|&other| other != at) {
+                let told = match &mut self.surfaces[other].kind {
+                    SurfaceKind::Region(region) => region.keep_foot(&walls),
+                    SurfaceKind::Extrude(beside) => beside.keep_foot(&walls),
+                };
+                if let Err(why) = told {
+                    let mut lines = placed.iter().filter(|p| p.line == Line::Surface);
+                    let line = lines.nth(other).map_or(1, |p| p.first);
+                    let walls = self.surfaces[at].name.clone();
+                    let surface = self.surfaces[other].name.clone();
+                    return fail(
+                        line,
+                        Fault::Foot {
+                            walls,
+                            surface,
+                            why,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A run that drills holes: the circles it names, in their order.
     fn drill(&mut self, s: &mut Statement, way: &'static str) -> Result<(), ProjectError> {
         let line = s.line;
@@ -1121,6 +1165,7 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
             Line::Run => reading.run(&mut s)?,
         }
     }
+    reading.feet(&placed)?;
     let end = text.lines().count().max(1);
     let Some(units) = reading.units else {
         return fail(end, Fault::Lacks("units"));

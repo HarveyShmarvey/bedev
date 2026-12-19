@@ -84,6 +84,11 @@ pub enum ToolError {
     EmptyCut { bottom: f64, top: f64 },
     /// A drill's point is longer than its flutes.
     PointPastFlutes { point_len: f64, flute_len: f64 },
+    /// An end mill's corner is as wide as half its diameter or wider, so
+    /// no flat is left at its end.
+    NoFlatLeft { corner_radius: f64, dia: f64 },
+    /// The flutes end inside the round of the corner.
+    FlutesEndInsideCorner { flute_len: f64, corner_radius: f64 },
     /// A drawn outline with no points.
     ProfileEmpty,
     /// A drawn outline whose points are not in order of height.
@@ -216,6 +221,17 @@ impl fmt::Display for ToolError {
                 f,
                 "the point is {point_len} long, longer than flute_len ({flute_len})"
             ),
+            NoFlatLeft { corner_radius, dia } => write!(
+                f,
+                "corner_radius ({corner_radius}) is not under half of dia ({dia}), which leaves no flat at the end: a cutter that is round all the way is a Ballmill"
+            ),
+            FlutesEndInsideCorner {
+                flute_len,
+                corner_radius,
+            } => write!(
+                f,
+                "flute_len ({flute_len}) is shorter than corner_radius ({corner_radius}): the flutes cannot end inside the corner"
+            ),
             ProfileEmpty => write!(f, "the drawn outline has no points"),
             ProfileNotSorted => write!(f, "the drawn outline's points are not in order of height"),
             ProfileHasNoWidth => write!(f, "the drawn outline is nowhere off the tool axis"),
@@ -248,6 +264,7 @@ impl Tool {
         }
         self.check_body()?;
         self.check_point()?;
+        self.check_corner()?;
         self.check_cut()
     }
 
@@ -281,11 +298,41 @@ impl Tool {
         }
     }
 
+    /// An end mill's round corner: a flat is left inside it, and the
+    /// flutes go past it.
+    fn check_corner(&self) -> Result<(), ToolError> {
+        let Some(corner_radius) = self.corner_radius else {
+            return Ok(());
+        };
+        let field = "corner_radius";
+        if self.kind != Kind::Endmill {
+            let with = self.kind.name();
+            return Err(ToolError::Conflicts { field, with });
+        }
+        if self.profile.is_some() {
+            let with = "profile";
+            return Err(ToolError::Conflicts { field, with });
+        }
+        positive(field, corner_radius)?;
+        if 2.0 * corner_radius >= self.dia {
+            let dia = self.dia;
+            return Err(ToolError::NoFlatLeft { corner_radius, dia });
+        }
+        match self.flute_len {
+            Some(flute_len) if flute_len < corner_radius => Err(ToolError::FlutesEndInsideCorner {
+                flute_len,
+                corner_radius,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// Every declared number is finite.
     fn check_finite(&self) -> Result<(), ToolError> {
         let mut numbers = vec![
             ("dia", Some(self.dia)),
             ("point", self.point),
+            ("corner_radius", self.corner_radius),
             ("flute_len", self.flute_len),
             ("shank_dia", self.shank_dia),
             ("neck_dia", self.neck_dia),
@@ -795,6 +842,58 @@ mod tests {
 
     fn conflicts(field: &'static str, with: &'static str) -> ToolError {
         ToolError::Conflicts { field, with }
+    }
+
+    #[test]
+    fn a_round_corner_is_an_end_mills_and_leaves_a_flat_inside_it() {
+        let cornered = || Tool {
+            corner_radius: Some(1.0),
+            flute_len: Some(20.0),
+            ..endmill()
+        };
+        assert_eq!(cornered().check(), Ok(()));
+        assert_eq!(
+            refused(cornered(), |t| t.kind = Kind::Ballmill),
+            conflicts("corner_radius", "Ballmill")
+        );
+        assert_eq!(
+            refused(cornered(), |t| {
+                t.flute_len = None;
+                t.profile = drawn().profile;
+            }),
+            conflicts("corner_radius", "profile")
+        );
+        for value in [0.0, -1.0] {
+            assert_eq!(
+                refused(cornered(), |t| t.corner_radius = Some(value)),
+                ToolError::NotPositive {
+                    field: "corner_radius",
+                    value
+                }
+            );
+        }
+        for corner_radius in [5.0, 6.0] {
+            assert_eq!(
+                refused(cornered(), |t| t.corner_radius = Some(corner_radius)),
+                ToolError::NoFlatLeft {
+                    corner_radius,
+                    dia: 10.0
+                }
+            );
+        }
+        assert_eq!(
+            refused(cornered(), |t| t.corner_radius = Some(f64::INFINITY)),
+            ToolError::NotFinite {
+                field: "corner_radius"
+            }
+        );
+        assert_eq!(
+            refused(cornered(), |t| t.flute_len = Some(0.5)),
+            ToolError::FlutesEndInsideCorner {
+                flute_len: 0.5,
+                corner_radius: 1.0
+            }
+        );
     }
 
     #[test]

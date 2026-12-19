@@ -162,6 +162,24 @@ so:
 # F1, out to the walls beyond its broken edges
 ```
 
+A floor that runs out through a slope ends at the slope in the model, with
+nothing of the part beyond that edge. While the slope is not yet cut the
+blank stands there, and an edge drawn at the slope would be a wall the
+tool stays inside of. So the edge is drawn out past the blank, under a
+comment that names the slope's faces. The part stands nowhere over what
+that adds, since all of it lies behind the slope's plane:
+
+```
+# F12, out past the blank through F2
+```
+
+An edge of a floor with straight sides that never turns inward is then
+open, as `docs/PART.md` says. In a floor with an arc or an island no edge
+is, and the tool leaves its own radius in the corners at the drawn edge:
+past the blank, or in what the slope's own setup cuts away, unless the
+tool's radius is more than the distance from the model's edge to the drawn
+one.
+
 **Walls** (`Extrude`) are written for a loop of a flat face when every
 edge of the loop is a line or an arc and the face across each is flat and
 square to the face, or a cylinder about a line along its normal: round a
@@ -221,6 +239,36 @@ with the reason:
 | `` `Walls2` have a corner that points away from the tool, which a break they state would go round `` | The loop has a sharp corner the model's break meets in a line at, where the text's would go round. |
 | `` it is at the low end of `Walls2` `` | The break is where the walls end farthest from the tool. |
 | `` `Walls2` are not said as far as it `` | The walls are written over a part of their height that stops short of the break. |
+
+### Walls with a round at their foot
+
+Where a floor meets its walls in a round of one radius all the way along a
+loop of the floor, the walls state it as `foot_round=`. They then run from
+the floor's plane, and the floor's loop and theirs are both drawn where
+the two would meet without the round. An island in a floor is a loop of
+its own and states its own round:
+
+```
+# F9, out to the walls beyond the rounds at their foot
+surface Floor1 Region(loop=Floor1Loop, less=Floor1Island1)
+
+# F47 F48 F30 F31
+surface Walls4 Extrude(loop=Walls4Loop, within=Walls4Within, low=0, high=9, side=outside, foot_round=1.5)
+```
+
+The edge the floor runs out through, where a slope or the part's side has
+taken the wall, has no round and keeps none away: both loops are drawn out
+past the blank there. Where any other edge of the loop has no round or
+another radius, the floor and the walls are written as the model's own
+faces end, with each round a comment, `an inside corner rounded by 1`. So
+they are where:
+
+- two rounds meet in a sharp line at a corner that points at the floor,
+  which a round in the text would go round;
+- two or more things stand on one floor, for their rounds: `within=` says
+  one thing in a loop. The round of the floor's own loop is still stated;
+- the edge at the walls' high end is broken in a way they could state
+  without the round and cannot with it.
 
 Walls a face's loop comes back to, as the part's side is where a pocket
 runs out through it, close the loop of the walls on either side of them.
@@ -282,7 +330,7 @@ walls the circle makes.
 ## Chamfers and rounded edges
 
 No surface is written for a chamfer or a rounded edge. One at the high
-end of walls is stated by the walls, as above. Each other is a comment
+end of walls, and a round at their foot, is stated by the walls, as above. Each other is a comment
 in the setup that first sees it:
 
 ```
@@ -298,7 +346,8 @@ in the setup that first sees it:
   leans from that axis.
 - A **rounded edge** is a cylinder or a torus with the part inside it,
   between the two faces whose edge it rounds. An **inside corner** is one
-  with the part outside it, as where a floor meets a wall.
+  with the part outside it, as where a floor meets a wall that does not
+  state the round.
 - What it lies between is a surface's name between backticks, or a face's
   id where the face is no surface here.
 
@@ -315,7 +364,8 @@ the wall says it if a run must cut there.
 - Its `origin` is the point of the plane nearest the part's origin, so a
   plane square to one of the part's axes is drawn in the part's own
   coordinates.
-- A loop's corners are vertices of the model. They run counter-clockwise
+- A loop's corners are vertices of the model, or where its faces would
+  meet without the breaks and rounds between them. They run counter-clockwise
   seen from the tool, from the corner least along `u`, then along `v`. A
   vertex on a straight side, which turns nothing, is not a corner. An
   `arc` row after a corner says the side that leaves it is an arc. A loop

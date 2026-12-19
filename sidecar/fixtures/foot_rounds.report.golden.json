@@ -1,0 +1,583 @@
+{
+  "faces": [
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F1",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "1.1",
+      "id": "F2",
+      "part": "feature F2_Top Plane(z=24.0)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "planar, normal +Z, topmost planar face"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F3",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "2.8",
+      "feature": "F4_Trim",
+      "id": "F4",
+      "part": "feature F4_Trim ContourBoss(extent=24.0\n    0.0 0.0 10.0\n    0.0 50.0 10.0\n    14.0 50.0 24.0\n    80.0 50.0 24.0\n    80.0 0.0 24.0\n    14.0 0.0 24.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "through-trim wall loop F6 F8 F14 F4 on part-bottom anchor F24: straight top edges form a closed 3D wire (z 10.0..24.0), walls descend to the part bottom at z=0.0, material inside the loop"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F5",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "2.8",
+      "feature": "F4_Trim",
+      "id": "F6",
+      "part": "feature F4_Trim ContourBoss(extent=24.0\n    0.0 0.0 10.0\n    0.0 50.0 10.0\n    14.0 50.0 24.0\n    80.0 50.0 24.0\n    80.0 0.0 24.0\n    14.0 0.0 24.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized trim wire F4_Trim (part-bottom anchor F24)"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F7",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "2.8",
+      "feature": "F4_Trim",
+      "id": "F8",
+      "part": "feature F4_Trim ContourBoss(extent=24.0\n    0.0 0.0 10.0\n    0.0 50.0 10.0\n    14.0 50.0 24.0\n    80.0 50.0 24.0\n    80.0 0.0 24.0\n    14.0 0.0 24.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized trim wire F4_Trim (part-bottom anchor F24)"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "pocket_capped",
+      "id": "F9",
+      "reason": "pocket does not open upward (capped above) -- unreachable (undercut relative to the tool axis)",
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F10",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F11",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F12",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F13",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "2.8",
+      "feature": "F4_Trim",
+      "id": "F14",
+      "part": "feature F4_Trim ContourBoss(extent=24.0\n    0.0 0.0 10.0\n    0.0 50.0 10.0\n    14.0 50.0 24.0\n    80.0 50.0 24.0\n    80.0 0.0 24.0\n    14.0 0.0 24.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized trim wire F4_Trim (part-bottom anchor F24)"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F15",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F16",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "2.3",
+      "id": "F17",
+      "part": "feature F17_Bore CylinderBore(dia=14.0, extent=4.0, x=62.0, y=13.0)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "cylindrical, axis +Z, full revolution, material outside (a bore), opens upward; bottom is not a flat floor or drill point -- proposed wall-only as a milled bore"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F18",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F40_Pocket (floor F40)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F19",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F40_Pocket (floor F40)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F20",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F40_Pocket (floor F40)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F21",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F40_Pocket (floor F40)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F22",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F40_Pocket (floor F40)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F23",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F40_Pocket (floor F40)"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "trim_wire_anchor_bottom",
+      "id": "F24",
+      "reason": "part-bottom anchor of recognized trim wire(s) F4_Trim -- the through-trim walls descend to it; a downward face has no proposal of its own (unreachable from above)",
+      "refs": [
+        "F4_Trim"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F25",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "torus_partial",
+      "id": "F26",
+      "reason": "partial-revolution toroidal face (an edge blend / fillet) -- part of a larger region, not a standalone ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "torus_partial",
+      "id": "F27",
+      "reason": "partial-revolution toroidal face (an edge blend / fillet) -- part of a larger region, not a standalone ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F28",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "torus_partial",
+      "id": "F29",
+      "reason": "partial-revolution toroidal face (an edge blend / fillet) -- part of a larger region, not a standalone ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F30",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F31",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "torus_partial",
+      "id": "F32",
+      "reason": "partial-revolution toroidal face (an edge blend / fillet) -- part of a larger region, not a standalone ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "torus_partial",
+      "id": "F33",
+      "reason": "partial-revolution toroidal face (an edge blend / fillet) -- part of a larger region, not a standalone ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F34",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F35",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "torus_partial",
+      "id": "F36",
+      "reason": "partial-revolution toroidal face (an edge blend / fillet) -- part of a larger region, not a standalone ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F37",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/chamfer_uneven",
+      "id": "F38",
+      "reason": "wall of refused outer-profile candidate under cap F2: the top edges under this cap do not carry one round (a radius differs, or some walls have none) -- one feature carries one edge_round",
+      "refs": [
+        "F2",
+        "F3",
+        "F11",
+        "F13",
+        "F15",
+        "F16"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "3.14",
+      "code": "torus_lip_blend",
+      "id": "F39",
+      "reason": "toroidal blend riding a cylindrical wall (a lip round) -- recognized as a declared edge_round only on a graduated bore's mouth; a boss lip waits for the cap-anchored grouping to step across a tangent ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F40",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "pocket floor at z=19.0; vertical wall loop F18 F19 F20 F21 F22 F23, mouth at z=24.0, depth 5.0, opens upward; floor fillet R1.0 (F41 F43 F44 F45 F42) -- the loop is drawn at the walls, the sharp corner"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F41",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "floor fillet R1.0 of recognized pocket F40_Pocket (floor F40): the pocket is drawn to the wall behind it; an endmill with a 1.0 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F42",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "floor fillet R1.0 of recognized pocket F40_Pocket (floor F40): the pocket is drawn to the wall behind it; an endmill with a 1.0 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F43",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "torus",
+      "why": "floor fillet R1.0 of recognized pocket F40_Pocket (floor F40): the pocket is drawn to the wall behind it; an endmill with a 1.0 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F44",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "floor fillet R1.0 of recognized pocket F40_Pocket (floor F40): the pocket is drawn to the wall behind it; an endmill with a 1.0 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F40_Pocket",
+      "id": "F45",
+      "part": "feature F40_Pocket ProfilePocket(z=24.0, extent=5.0\n    54.0 28.0\n    73.0 28.0\n    74.0 38.0\n    73.966 38.522\n    73.864 39.035\n    73.696 39.531\n    73.464 40.0\n    73.173 40.435\n    72.828 40.828\n    72.435 41.173\n    72.0 41.464\n    71.531 41.696\n    71.035 41.864\n    70.522 41.966\n    70.0 42.0\n    58.0 42.0\n    57.478 41.966\n    56.965 41.864\n    56.469 41.696\n    56.0 41.464\n    55.565 41.173\n    55.172 40.828\n    54.827 40.435\n    54.536 40.0\n    54.304 39.531\n    54.136 39.035\n    54.034 38.522\n    54.0 38.0\n)",
+      "status": "proposed",
+      "surface": "torus",
+      "why": "floor fillet R1.0 of recognized pocket F40_Pocket (floor F40): the pocket is drawn to the wall behind it; an endmill with a 1.0 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F46",
+      "reason": "wall of refused outer-profile candidate under cap F55: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F55"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F47",
+      "reason": "wall of refused outer-profile candidate under cap F55: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F55"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F48",
+      "reason": "wall of refused outer-profile candidate under cap F55: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F55"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F49",
+      "reason": "wall of refused outer-profile candidate under cap F55: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F55"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F50",
+      "reason": "wall of refused outer-profile candidate under cap F55: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F55"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F51",
+      "reason": "wall of refused outer-profile candidate under cap F55: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F55"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F52",
+      "reason": "wall of refused outer-profile candidate under cap F55: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F55"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F53",
+      "reason": "wall of refused outer-profile candidate under cap F55: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F55"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "2.3",
+      "code": "pocket_floor_of_bore",
+      "id": "F54",
+      "reason": "floor of a full-revolution cylindrical bore (wall F17) -- the bore wall has its own report entry (CHECKLIST row 2.3); a circular floor is not a pocket boundary",
+      "refs": [
+        "F17"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "1.1",
+      "id": "F55",
+      "part": "feature F55_Top Plane(z=24.0)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "planar, normal +Z, topmost planar face"
+    }
+  ],
+  "faces_total": 55,
+  "schema": "bedev-recognition-report",
+  "source": "foot_rounds.step",
+  "units": "mm",
+  "version": 1
+}

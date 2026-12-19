@@ -315,7 +315,7 @@ A flat face (`plane`) has as well:
   across it that rises from the face. Each entry has what an entry of
   `walls` has, the height measured from the face's plane, and:
   - `trace` — the loop the walls make, carried out to them: edges in the
-    face's plane, with no `across`.
+    face's plane, with no `across` but where `foot` says.
   - `breaks` — one for each broken edge, and empty for a part of a loop: `face`, the chamfer or the
     round; `wall`, the wall beyond it; `kind`, `chamfer` or `round`;
     `down`, how far below the face's plane the wall begins; and `across`,
@@ -327,6 +327,20 @@ A flat face (`plane`) has as well:
     them would take none of the part, as where a slope has taken the edge
     already: it then has `nothing_along`, their places in `trace`, and
     `breaks` lists only the breaks that are alike.
+  - `foot` — present for walls that rise from rounds: every edge of the
+    loop has across it a quarter of a cylinder or of a torus with the part
+    outside it, all of one radius, between the face and such a wall.
+    `radius`, and `faces`, the rounds in the loop's order. `trace` is then
+    where the walls would meet the face without the rounds. The face may
+    run out along straight edges of its outer loop through flat faces the
+    whole part lies behind: those are in `closed`, and the edge of `trace`
+    along one, and of a `within` that is that loop, has `across`.
+    `height` is as far as the walls rise, or to the plane of the face
+    above them whose edge they are found under, whose `breaks` and `break`
+    the entry then has. `clear`, `clear_above`, `less` and `within` are
+    said from `radius` above the face up, and a loop in `less` with a
+    `foot` of its own is that entry's `trace`. The same walls may have an
+    entry without `foot` at another face.
   - `closed` — the walls the loop is closed along that are no walls of
     the set. A wall the face's loop comes back to cuts it in two, each
     part closed along that wall; where the wall's material is on the

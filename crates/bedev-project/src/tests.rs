@@ -3,6 +3,7 @@ mod bounded;
 mod drilled;
 mod edges;
 mod edits;
+mod foot;
 mod islands;
 mod round;
 mod setups;
@@ -486,6 +487,7 @@ pub(crate) fn texts() -> Vec<String> {
         edges::rounded(),
         bounded::BOSSED.to_string(),
         under::GROOVED.to_string(),
+        foot::FOOTED.to_string(),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
@@ -643,7 +645,12 @@ fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
                     continue;
                 };
                 let new = format!("{}", old + 0.25);
-                let out = set(&text, at, spot, &new).expect("set");
+                // Surfaces that share a round at the foot of walls have one
+                // loop on one plane: either alone may not change.
+                let out = match set(&text, at, spot, &new) {
+                    Err(EditError::Read(e)) if matches!(e.fault, Fault::Foot { .. }) => continue,
+                    out => out.expect("set"),
+                };
                 let (from, to) = (value.at.start, value.at.end);
                 assert_eq!(out[..from], text[..from]);
                 assert_eq!(out[from..from + new.len()], new);

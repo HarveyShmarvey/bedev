@@ -228,9 +228,10 @@ impl Stretch {
 /// The widest the cutting part of a tool gets.
 fn cutting_radius(tool: &Silhouette) -> f64 {
     match tool {
-        Silhouette::Flat { r, .. } | Silhouette::Ball { r, .. } | Silhouette::Pointed { r, .. } => {
-            *r
-        }
+        Silhouette::Flat { r, .. }
+        | Silhouette::Cornered { r, .. }
+        | Silhouette::Ball { r, .. }
+        | Silhouette::Pointed { r, .. } => *r,
         Silhouette::Profile { pts, .. }
         | Silhouette::Rounder { pts, .. }
         | Silhouette::Chamfer { pts, .. } => pts.iter().map(|p| p.r).fold(0.0, f64::max),

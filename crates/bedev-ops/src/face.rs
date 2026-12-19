@@ -7,17 +7,19 @@ use bedev_tool::Tool;
 
 use crate::curved::spans_in_band;
 use crate::outline::{grid, off_edge, reach_in_band};
-use crate::{flat_radius, levels, stands, top, Cutting, OpsError, Steps, EPS};
+use crate::{flat_radius, levels, stands, top, Cutting, End, OpsError, Steps, EPS};
 
 /// Where the rows of a facing path lie across a region that reaches from
-/// `lo` to `hi`, for a tool of radius `r`.
+/// `lo` to `hi`, for a tool with this end.
 ///
 /// The first row takes a strip one stepover wide off the low edge, the
-/// last has the tool's far side on the high edge, and the rows between
-/// are evenly apart and no farther than the stepover. So no row cuts
-/// wider than the stepover.
-fn rows(lo: f64, hi: f64, r: f64, stepover: f64) -> Vec<f64> {
-    let (first, last) = (lo - r + stepover, hi - r);
+/// last has the far side of the flat of the tool's end on the high edge,
+/// and the rows between are evenly apart and no farther than the stepover
+/// or the width of that flat. So no row cuts wider than the stepover, and
+/// none leaves a cusp beside it.
+fn rows(lo: f64, hi: f64, end: End, stepover: f64) -> Vec<f64> {
+    let stepover = stepover.min(2.0 * end.flat());
+    let (first, last) = (lo - end.r + stepover, hi - end.flat());
     if last - first <= EPS {
         return vec![last];
     }
@@ -75,7 +77,15 @@ struct Stroke {
 /// such a row, so it cuts nothing between them. Between two rows of one
 /// stretch each the tool goes at the feed, at the level's height.
 ///
-/// Only a flat-ended tool is planned for.
+/// Only a flat-ended tool is planned for. Its corner may be round: the
+/// rows then lie no farther apart than the flat inside the corner is
+/// wide, whatever the stepover, and the last covers the high edge with
+/// that flat, so the region comes out flat.
+///
+/// Where the walls of an island have a round at their foot that is larger
+/// than the tool's corner, the rows stop as much farther from the island,
+/// and never cut into the round. A region whose outline has such walls on
+/// it is refused, because the rows run past the outline.
 pub fn face(
     flat: &Region,
     tool: &Tool,
@@ -84,7 +94,11 @@ pub fn face(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let (r, leave) = flat_radius(tool, how)?;
+    let (end, leave) = flat_radius(tool, how)?;
+    let r = end.r;
+    if flat.foot() > 0.0 {
+        return Err(OpsError::FacedFoot { foot: flat.foot() });
+    }
     let outline = flat.true_outline();
     let (lo, hi) = outline.bounds();
     // Whether every band between the outline's low and high sides
@@ -95,7 +109,7 @@ pub fn face(
     let mut strokes: Vec<Stroke> = Vec::new();
     // Whether the row before was cut in one stroke.
     let mut whole = false;
-    for (i, &row) in rows(lo[1], hi[1], r, how.stepover).iter().enumerate() {
+    for (i, &row) in rows(lo[1], hi[1], end, how.stepover).iter().enumerate() {
         let mut spans = if plain {
             // An outline that never turns inward is crossed by every
             // band between its low and high sides, and its whole width
@@ -116,15 +130,18 @@ pub fn face(
             }
             // The tool's side comes up to an island the row's band meets
             // and no farther.
-            for island in flat.true_islands() {
-                for (low, high) in spans_in_band(island, row - r, row + r) {
+            for (island, &foot) in flat.true_islands().iter().zip(flat.island_feet()) {
+                // How near the island the tool's centre may come. Its
+                // side is on the island, whatever the stock to leave.
+                let off = r + end.clears(foot, 0.0);
+                for (low, high) in spans_in_band(island, row - off, row + off) {
                     apart = apart
                         .into_iter()
                         .flat_map(|(from, to)| {
                             // Where the tool's centre runs, short of the
                             // island and beyond it.
                             let (start, end) = (from - r, to + r);
-                            [(start, end.min(low - r)), (start.max(high + r), end)]
+                            [(start, end.min(low - off)), (start.max(high + off), end)]
                         })
                         .filter(|(start, end)| end - start > EPS)
                         .map(|(start, end)| (start + r, end - r))
@@ -219,6 +236,11 @@ mod tests {
         vec![[0.0, 0.0], [w, 0.0], [w, l], [0.0, l]]
     }
 
+    /// The end of a tool of this radius with a sharp corner.
+    fn sharp(r: f64) -> End {
+        End { r, corner: 0.0 }
+    }
+
     fn ids() -> (SetupId, ToolId) {
         (SetupId(0), ToolId(1))
     }
@@ -239,7 +261,7 @@ mod tests {
             (-3.0, 4.0, 5.0, 2.5),
             (0.0, 2.0, 5.0, 6.0),
         ] {
-            let rows = rows(lo, hi, r, s);
+            let rows = rows(lo, hi, sharp(r), s);
             assert!((rows[rows.len() - 1] - (hi - r)).abs() < 1e-12);
             // The first row's low side is no more than a stepover inside.
             assert!(rows[0] + r - lo <= s + 1e-9 || rows.len() == 1);
@@ -248,8 +270,25 @@ mod tests {
                 assert!(w[1] > w[0] && w[1] - w[0] <= s + 1e-9);
             }
         }
-        assert_eq!(rows(0.0, 60.0, 5.0, 6.0).len(), 10);
-        assert_eq!(rows(0.0, 60.0, 5.0, 6.0)[0], 1.0);
+        // With a round corner the flats of the rows lie side by side and
+        // cover the whole of it.
+        for (lo, hi, r, corner, s) in [
+            (0.0, 60.0, 5.0, 2.0, 9.0),
+            (0.0, 61.0, 5.0, 4.0, 6.0),
+            (-3.0, 4.0, 5.0, 1.0, 2.5),
+            (0.0, 2.0, 5.0, 2.0, 6.0),
+            (0.0, 7.5, 5.0, 2.0, 10.0),
+        ] {
+            let rows = rows(lo, hi, End { r, corner }, s);
+            let flat = r - corner;
+            assert!(rows[0] - flat <= lo + 1e-9, "the low edge");
+            assert!(rows[rows.len() - 1] + flat >= hi - 1e-9, "the high edge");
+            for w in rows.windows(2) {
+                assert!(w[1] - w[0] <= s.min(2.0 * flat) + 1e-9, "{w:?}");
+            }
+        }
+        assert_eq!(rows(0.0, 60.0, sharp(5.0), 6.0).len(), 10);
+        assert_eq!(rows(0.0, 60.0, sharp(5.0), 6.0)[0], 1.0);
     }
 
     #[test]

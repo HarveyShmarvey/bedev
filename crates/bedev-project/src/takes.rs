@@ -31,13 +31,22 @@ macro_rules! tool {
             kind: Some($kind),
             named: true,
             needs: &["dia", $($needs),*],
-            may: &[
-                $($may,)*
-                "shank_dia", "stickout", "gauge_len", "holder", "holder_nose_dia",
-                "holder_nose_len", "holder_body_dia", "flute_count", "point",
-            ],
+            may: &[$($may,)* "shank_dia", "stickout", "gauge_len", "holder", "flute_count"],
             rows: false,
         }
+    };
+}
+
+/// A kind of tool whose sides stand straight above its cutter, which may
+/// say where they step in and how wide its holder is, as one ground to a
+/// form may not.
+macro_rules! rod {
+    ($kind:literal, [$($needs:literal),*], [$($may:literal),*]) => {
+        tool!(
+            $kind,
+            [$($needs),*],
+            [$($may,)* "holder_nose_dia", "holder_nose_len", "holder_body_dia"]
+        )
     };
 }
 
@@ -77,26 +86,23 @@ pub const TAKES: [Takes; 21] = [
         &["dia", "h", "base", "axis"],
         &[],
     ),
-    tool!("Endmill", [], ["flute_len", "neck_dia", "neck_len"]),
-    tool!("Ballmill", [], ["flute_len", "neck_dia", "neck_len"]),
-    tool!("Drill", [], ["flute_len", "neck_dia", "neck_len"]),
-    tool!("TSlotCutter", ["flute_len", "neck_dia", "neck_len"], []),
+    rod!(
+        "Endmill",
+        [],
+        ["corner_radius", "flute_len", "neck_dia", "neck_len"]
+    ),
+    rod!("Ballmill", [], ["flute_len", "neck_dia", "neck_len"]),
+    rod!("Drill", [], ["point", "flute_len", "neck_dia", "neck_len"]),
+    rod!("TSlotCutter", ["flute_len", "neck_dia", "neck_len"], []),
     tool!(
         "CornerRounder",
         ["radius", "effective_dia", "gauge_z", "pilot"],
-        [
-            "radius_error",
-            "trail_wall",
-            "trail_face",
-            "flute_len",
-            "neck_dia",
-            "neck_len"
-        ]
+        ["radius_error", "trail_wall", "trail_face"]
     ),
     tool!(
         "ChamferMill",
         ["angle", "gauge_dia", "gauge_z", "tip_dia"],
-        ["angle_error", "flute_len", "neck_dia", "neck_len"]
+        ["angle_error"]
     ),
     takes(Line::Setup, None, &["offset", "sits"], &["x", "z"]),
     takes(Line::Frame, None, &["origin", "normal", "u"], &[]),
@@ -115,7 +121,7 @@ pub const TAKES: [Takes; 21] = [
         Line::Surface,
         Some("Extrude"),
         &["loop", "low", "high", "side"],
-        &["less", "within", "point", "chamfer", "round"],
+        &["less", "within", "point", "chamfer", "round", "foot_round"],
     ),
     takes(
         Line::Run,
@@ -212,6 +218,7 @@ impl Takes {
 mod tests {
     use super::*;
     use crate::{Fault, Project};
+    use bedev_tool::ToolError;
 
     /// A project with something of everything a statement may name.
     const BASE: &str = "\
@@ -272,7 +279,7 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
             (_, _, "flute_count") => "2",
             (_, _, "angle_error" | "radius_error" | "trail_wall" | "trail_face") => "0",
             (_, _, "neck_len" | "stickout" | "gauge_len") => "30",
-            (_, _, "radius" | "chamfer" | "round") => "1",
+            (_, _, "radius" | "chamfer" | "round" | "foot_round" | "corner_radius") => "1",
             _ => "10",
         }
     }
@@ -343,10 +350,24 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
                 }
                 let mut fields = takes.needs.to_vec();
                 fields.push(field);
-                let unknown = matches!(
-                    reading(takes, &fields),
-                    Err(Fault::Field(name)) if name == *field
-                );
+                // A field no such statement has, or a tool's that tools of
+                // another kind have.
+                let mut read = reading(takes, &fields);
+                // What it goes only beside is put beside it.
+                while let Err(Fault::Tool(ToolError::Needs { field: beside, .. })) = read {
+                    if fields.contains(&beside) {
+                        break;
+                    }
+                    fields.push(beside);
+                    read = reading(takes, &fields);
+                }
+                let unknown = match read {
+                    Err(Fault::Field(name)) => name == *field,
+                    Err(Fault::Tool(ToolError::Conflicts { field: name, with })) => {
+                        fields.contains(&name) && Some(with) == takes.kind
+                    }
+                    _ => false,
+                };
                 assert_eq!(unknown, !takes.may.contains(field), "{takes:?} {field}");
             }
         }

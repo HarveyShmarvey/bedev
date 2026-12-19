@@ -342,7 +342,7 @@ pub fn edge(
         };
         // Beside the walls the tool is widest at their high end, where
         // its form reaches across the break.
-        fits_between(walls, &pass, led, off + how_broken.size())?;
+        fits_between(walls, &pass, led, |_| off + how_broken.size())?;
         let tip = walls.high() - setting.below;
         let points = off_the_edge(tool, setting.band);
         let deepest = probes(&pass)

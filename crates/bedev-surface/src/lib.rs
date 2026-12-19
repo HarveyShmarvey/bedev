@@ -4,6 +4,7 @@
 //! which tool cuts it or how.
 
 mod extrude;
+mod foot;
 mod outline;
 
 use std::fmt;
@@ -11,6 +12,7 @@ use std::fmt;
 use bedev_math::{P3, V3};
 
 pub use extrude::{BoundError, Break, Extrude, ExtrudeError, ToolSide};
+pub use foot::FootError;
 pub use outline::{carriers_meet, Edge, Outline, OutlineError, Piece};
 
 /// How far a frame's directions may be from unit length and from square
@@ -169,6 +171,11 @@ pub struct Region {
     islands: Vec<Outline>,
     /// The corners of each island's outline.
     island_corners: Vec<Vec<[f64; 2]>>,
+    /// The radius of the round at the foot of the walls that stand on the
+    /// outline, nothing where they have none, and of those on each
+    /// island.
+    foot: f64,
+    island_feet: Vec<f64>,
 }
 
 /// Why a flat region could not be made.
@@ -280,6 +287,8 @@ impl Region {
             drawn: Drawn::new(origin, u, v, outline)?,
             islands: Vec::new(),
             island_corners: Vec::new(),
+            foot: 0.0,
+            island_feet: Vec::new(),
         })
     }
 
@@ -323,8 +332,54 @@ impl Region {
             }
             self.island_corners.push(drawn.corners().to_vec());
             self.islands.push(drawn);
+            self.island_feet.push(0.0);
         }
         Ok(self)
+    }
+
+    /// Tells the region of walls: where they state a round at their foot,
+    /// their low end is in the region's plane, and their loop is the
+    /// region's outline or one of its islands, the round stands on the
+    /// region and is no part of the space over it. Walls that state none,
+    /// and walls that stand elsewhere, change nothing.
+    pub fn keep_foot(&mut self, walls: &Extrude) -> Result<(), FootError> {
+        let Region {
+            drawn,
+            islands,
+            foot,
+            island_feet,
+            ..
+        } = self;
+        let mut bounds = vec![foot::Bound {
+            outline: &drawn.outline,
+            side: ToolSide::Inside,
+            foot,
+        }];
+        for (outline, foot) in islands.iter().zip(island_feet) {
+            let side = ToolSide::Outside;
+            bounds.push(foot::Bound {
+                outline,
+                side,
+                foot,
+            });
+        }
+        walls.tell(foot::Space {
+            axis: drawn.axis(),
+            locate: &|p| drawn.locate(p),
+            bounds,
+        })
+    }
+
+    /// The radius of the round at the foot of the walls that stand on the
+    /// outline: nothing where they have none.
+    pub fn foot(&self) -> f64 {
+        self.foot
+    }
+
+    /// The radius of the round at the foot of the walls that stand on
+    /// each island, in the islands' order: nothing where they have none.
+    pub fn island_feet(&self) -> &[f64] {
+        &self.island_feet
     }
 
     /// The direction a tool cutting this region stands along: out of the
@@ -397,10 +452,23 @@ impl Region {
 
     /// The signed distance from `p` to the space over the region: all
     /// that lies inside the outline, outside every island and above the
-    /// plane, however high. Negative inside that space.
+    /// plane, however high, less the rounds at the foot of the walls that
+    /// stand on its loops. Negative inside that space. With such a round
+    /// it is nowhere more than the true distance.
     pub fn distance_above(&self, p: P3) -> f64 {
         let (uv, height) = self.locate(p);
-        both(self.across(uv), -height)
+        let mut distance = both(self.across(uv), -height);
+        if height < self.foot {
+            let round = foot::round(self.drawn.across(uv), height, self.foot);
+            distance = distance.max(round.unwrap_or(distance));
+        }
+        for (island, &radius) in self.islands.iter().zip(&self.island_feet) {
+            if height < radius {
+                let round = foot::round(island.depth(uv), height, radius);
+                distance = distance.max(round.unwrap_or(distance));
+            }
+        }
+        distance
     }
 }
 

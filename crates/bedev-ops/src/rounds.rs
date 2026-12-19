@@ -109,7 +109,7 @@ fn bitten() -> Outline {
 
 /// A floor on a leaning frame, 4 deep in a round blank, with these
 /// islands left out of it.
-fn floor(outline: Outline, islands: Vec<Outline>) -> (Region, Stock) {
+pub(crate) fn floor(outline: Outline, islands: Vec<Outline>) -> (Region, Stock) {
     let (origin, u, v) = leaning();
     let flat = Region::of(origin, u, v, outline)
         .expect("flat")
@@ -123,7 +123,7 @@ fn floor(outline: Outline, islands: Vec<Outline>) -> (Region, Stock) {
 /// than the tool and one rounded narrower, one an arc turns into, a
 /// circle with a round post off its middle and a rounded rectangle with
 /// a post that has corners.
-fn floors() -> Vec<(Region, Stock)> {
+pub(crate) fn floors() -> Vec<(Region, Stock)> {
     let post = Outline::polygon(vec![[-9.5, -3.0], [-3.5, -3.0], [-3.5, 3.0], [-9.5, 3.0]]);
     vec![
         floor(circle(), vec![]),

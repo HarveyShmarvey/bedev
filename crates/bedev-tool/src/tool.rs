@@ -73,6 +73,10 @@ pub struct Tool {
     /// The included angle of a drill's point, in degrees: the cone its two
     /// lips sweep. Only a `Drill` declares it, and with it `flute_len`.
     pub point: Option<f64>,
+    /// The radius of the round between an end mill's flat end and its
+    /// side. Only an `Endmill` declares it, and it is under half the
+    /// diameter. Absent means the corner is sharp.
+    pub corner_radius: Option<f64>,
     /// Where the flutes end. Only a rod declares it: a drawn outline's top
     /// point and a ground form's run-out already say where cutting stops.
     pub flute_len: Option<f64>,
@@ -125,6 +129,7 @@ impl Tool {
             rounder: None,
             chamfer: None,
             point: None,
+            corner_radius: None,
             flute_len: None,
             shank_dia: None,
             neck_dia: None,

@@ -32,6 +32,8 @@ mod edge;
 mod entry;
 mod face;
 #[cfg(test)]
+mod feet;
+#[cfg(test)]
 mod islands;
 mod open;
 mod outline;
@@ -212,6 +214,14 @@ pub enum OpsError {
         gap: f64,
         needs: f64,
     },
+    /// The walls have a round at their foot, and the corner of the tool's
+    /// end is tighter than it by more than the stock to leave, so where
+    /// the tool must go it would cut into the round. Holds the radius of
+    /// each, nothing for a sharp corner, in millimetres.
+    Foot { corner: f64, foot: f64 },
+    /// A facing path runs past the region's outline, and walls with a
+    /// round of this radius, in millimetres, stand on it.
+    FacedFoot { foot: f64 },
     /// A cutter on a neck is thicker than the walls it is to cut are
     /// high, so it would cut into the part over them. Both in
     /// millimetres.
@@ -333,6 +343,14 @@ impl fmt::Display for OpsError {
                 "the gap between the walls and a loop that bounds their space is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
                 at.x, at.y, at.z
             ),
+            OpsError::Foot { corner, foot } => write!(
+                f,
+                "the round at the foot of the walls has a radius of {foot:.3} mm and the corner of the tool's end one of {corner:.3} mm, so the tool would cut into the round"
+            ),
+            OpsError::FacedFoot { foot } => write!(
+                f,
+                "a facing path runs past the region's edge, and walls with a round of {foot:.3} mm at their foot stand on it"
+            ),
             OpsError::Thick { cutter, walls } => write!(
                 f,
                 "the cutter is {cutter:.3} mm thick and the walls are {walls:.3} mm high, so it would cut into the part over them"
@@ -389,12 +407,43 @@ fn positive(v: f64) -> bool {
     v.is_finite() && v > 0.0
 }
 
-/// The radius of the flat-ended tool these paths are planned for, once
-/// the tool has been found sound.
-fn flat_end(tool: &Tool) -> Result<f64, OpsError> {
+/// The end of a flat-ended tool these paths are planned for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct End {
+    /// The tool's radius.
+    r: f64,
+    /// The radius of the round between its end and its side, nothing when
+    /// the corner is sharp.
+    corner: f64,
+}
+
+impl End {
+    /// The radius of the flat inside the corner: how far from its axis
+    /// the tool leaves a floor flat.
+    fn flat(self) -> f64 {
+        self.r - self.corner
+    }
+
+    /// How much farther than `leave` from walls the tool's side must stay
+    /// to cut nothing of a round of radius `foot` at their foot, when its
+    /// tip goes `leave` above the plane the round stands on.
+    ///
+    /// Grown by the stock to leave, the part has a round of as much less
+    /// about the same middle. A corner no tighter than that lies in it
+    /// against the walls, and one that is tighter lies in it once its own
+    /// middle is under the round's.
+    fn clears(self, foot: f64, leave: f64) -> f64 {
+        (foot - leave - self.corner).max(0.0)
+    }
+}
+
+/// The end of the flat-ended tool these paths are planned for, once the
+/// tool has been found sound.
+fn flat_end(tool: &Tool) -> Result<End, OpsError> {
     tool.check().map_err(OpsError::BadTool)?;
     match Silhouette::of(tool) {
-        Silhouette::Flat { r, .. } => Ok(r),
+        Silhouette::Flat { r, .. } => Ok(End { r, corner: 0.0 }),
+        Silhouette::Cornered { r, corner, .. } => Ok(End { r, corner }),
         _ => Err(OpsError::Tool(tool.kind)),
     }
 }
@@ -425,16 +474,16 @@ fn moves(
     }
 }
 
-/// The radius of the flat-ended tool a flat region is cut with and the
+/// The end of the flat-ended tool a flat region is cut with and the
 /// stock to leave as a length, once the tool and the choices have been
 /// found sound.
-fn flat_radius(tool: &Tool, how: &Cutting) -> Result<(f64, f64), OpsError> {
-    let r = flat_end(tool)?;
-    if !(positive(how.stepover) && how.stepover <= 2.0 * r + EPS) {
+fn flat_radius(tool: &Tool, how: &Cutting) -> Result<(End, f64), OpsError> {
+    let end = flat_end(tool)?;
+    if !(positive(how.stepover) && how.stepover <= 2.0 * end.r + EPS) {
         return Err(OpsError::Stepover);
     }
     let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
-    Ok((r, leave))
+    Ok((end, leave))
 }
 
 /// How far the stock's top stands above a height over the surface's
@@ -786,7 +835,7 @@ pub(crate) mod tests {
         let with = |change: fn(&mut Cutting)| {
             let mut how = HOW;
             change(&mut how);
-            flat_radius(&endmill(6.0), &how)
+            flat_radius(&endmill(6.0), &how).map(|(end, leave)| (end.r, leave))
         };
         assert_eq!(with(|_| {}), Ok((3.0, 0.0)));
         assert_eq!(with(|h| h.leave = Some(0.0)), Ok((3.0, 0.0)));
