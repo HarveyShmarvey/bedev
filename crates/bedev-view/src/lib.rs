@@ -6,6 +6,7 @@ mod edit;
 mod file;
 mod glass;
 mod host;
+mod import;
 mod ladder;
 mod lines;
 mod look;
@@ -174,6 +175,8 @@ struct Window {
     recent: Vec<PathBuf>,
     /// What has yet to be asked for of a file.
     want: Option<file::Want>,
+    /// How the STEP file that was picked is to be imported, until it is.
+    importing: Option<import::Importing>,
     /// What is being done of what was asked for of a file, while it is:
     /// nothing said while the person is asked for a file.
     filing: Option<String>,
@@ -234,6 +237,11 @@ enum Message {
     Planning(watch::Planning),
     /// The program was written to this file.
     Wrote(PathBuf),
+    /// This STEP file was picked to be imported.
+    Picked(PathBuf),
+    /// Say how the STEP file that was picked is to be imported, or import
+    /// it.
+    Import(import::Act),
     /// A pane was pressed.
     Pressed(pane_grid::Pane),
     /// More of what checking says of a part is known.
@@ -288,6 +296,7 @@ impl Window {
             marked: None,
             recent: remembered.recent,
             want: None,
+            importing: None,
             filing: None,
             unopened: None,
             wrote: None,
@@ -414,6 +423,7 @@ impl Window {
         self.places = lines::Places::default();
         self.replaced = true;
         self.filing = None;
+        self.importing = None;
         self.unopened = None;
         self.unsaid = unsaid.to_vec();
         remembered::note(&mut self.recent, path);
@@ -700,6 +710,7 @@ impl Window {
     fn operations(&mut self) -> Vec<Box<dyn Operation>> {
         let mut operations: Vec<Box<dyn Operation>> = Vec::new();
         operations.extend(self.keep_typing());
+        operations.extend(self.importing.as_mut().and_then(|asked| asked.give()));
         let front: Vec<Kind> = self.panes.iter().map(|(_, tabs)| tabs.shown()).collect();
         if std::mem::take(&mut self.replaced) {
             for kind in &front {
@@ -910,6 +921,11 @@ impl Window {
             }
             Message::Filing(doing) => self.filing = doing,
             Message::Opened(part, path, unsaid) => self.opened(part, path, &unsaid),
+            Message::Picked(step) => {
+                self.filing = None;
+                self.importing = Some(import::Importing::of(step));
+            }
+            Message::Import(act) => self.import(act),
             Message::Wrote(path) => {
                 println!("wrote: {}", path.display());
                 self.filing = None;
@@ -927,6 +943,13 @@ impl Window {
             Message::Unopened(why) => {
                 println!("not opened: {why}");
                 self.filing = None;
+                // Why a model was not imported is said where it was asked
+                // for how.
+                if let (file::FileError::Import(..), Some(importing)) = (&*why, &mut self.importing)
+                {
+                    importing.refuse(import::Refused::Import(why));
+                    return;
+                }
                 // A project whose file is gone is offered no longer.
                 if let file::FileError::Open(ViewError::File(path, e)) = &*why {
                     if e.kind() == std::io::ErrorKind::NotFound {
@@ -1131,12 +1154,15 @@ impl Window {
             .clip(true)
             .style(move |_| palette.status());
         // Why a file was not opened is said in full, over the strip.
-        match &self.unopened {
-            Some(why) => column![self.said(why.to_string()), strip]
-                .spacing(GAP)
-                .into(),
-            None => strip.into(),
-        }
+        let said = self.unopened.as_ref().map(|why| self.said(why.to_string()));
+        let free = self.filing.is_none();
+        let importing = self.importing.as_ref();
+        column![]
+            .push(said)
+            .push(importing.map(|importing| import::view(importing, free, palette)))
+            .push(strip)
+            .spacing(GAP)
+            .into()
     }
 
     /// What is pressed to open a project, make one or import one, and
@@ -1155,7 +1181,7 @@ impl Window {
         let mut all = row![
             asks("open\u{2026}".to_string(), file::Want::Open),
             asks("new\u{2026}".to_string(), file::Want::New),
-            asks("import STEP\u{2026}".to_string(), file::Want::Import),
+            asks("import STEP\u{2026}".to_string(), file::Want::Model),
         ]
         .spacing(4)
         .align_y(Center);
@@ -2619,9 +2645,9 @@ mod tests {
         assert!(window.filing.is_none() && window.unopened.is_some());
         // What is asked for next takes what went wrong away, and a dialog
         // closed without a file leaves the window free to ask again.
-        window.update(Message::File(file::Want::Import));
+        window.update(Message::File(file::Want::Model));
         assert!(window.unopened.is_none());
-        assert_eq!(window.take_want(), Some(file::Want::Import));
+        assert_eq!(window.take_want(), Some(file::Want::Model));
         window.update(Message::Filing(None));
         window.update(Message::File(file::Want::New));
         assert_eq!(window.take_want(), Some(file::Want::New));

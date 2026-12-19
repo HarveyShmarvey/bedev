@@ -110,7 +110,8 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **A change is written to the file.** A value of the chosen statement is
   typed over in the properties. A field or a row is put into it there,
   typed as it is written in the text, and taken out by the mark that
-  shows beside it under the cursor. From the outline a statement is typed
+  shows beside it under the cursor. A curve with no rows yet is given its
+  first there too. From the outline a statement is typed
   whole and put in under the chosen one, the chosen one is taken out or
   written again under itself, and a run is moved among the runs
   (`edit.rs`). The window knows no name a statement may hold: what is
@@ -147,14 +148,20 @@ to one side: it may depend on any core crate and nothing depends on it.
   A dialog stands over the window: the window names itself to the system
   only on the thread that draws, so its name is taken there and carried
   to the dialog's thread.
-  An import runs what `cargo bedev import` runs, writes the project where
-  the person says, and lists what the text could not say of the model in
-  the report pane. The project opened is shown in the place of the one
+  An import runs what `cargo bedev import` runs, `Sidecar::propose` of
+  `bedev-import`, writes the project where the person says, and lists
+  what the text could not say of the model in the report pane. The project opened is shown in the place of the one
   that was: the watch is changed to its file (`watch.rs`), what was
   chosen, played, changed and found goes, and how the window is looked at
   stays. What is still to come of the project that was is counted as its
   own and dropped. `BEDEV_DIALOG` names the files the dialogs are to
   give, in the place of the dialogs, for a test that must not show one.
+- **An import is asked for before it is run.** Once a STEP file is picked,
+  what stands over the strip asks for the allowance, the axis that is up
+  and the solid, in the words of `cargo bedev import` and with its
+  defaults (`import.rs`). What does not read is refused there before
+  anything runs, and so is what the sidecar refuses, with what was typed
+  kept to be typed over. It goes when the project is opened.
 - **Keys are the window's after the widgets.** `host.rs` gives each key
   pressed to the widgets and then to `Window::key`, which answers the keys
   no widget took. While a widget that is typed in has the keyboard no key

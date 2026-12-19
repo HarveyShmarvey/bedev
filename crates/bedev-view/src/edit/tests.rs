@@ -698,6 +698,29 @@ fn a_field_refused_says_why_where_it_was_asked_for_and_writes_nothing() {
 }
 
 #[test]
+fn a_curve_put_in_with_no_rows_is_given_its_first() {
+    let mut bench = Bench::open("first-row", &two());
+    bench.window.update(Message::Choose(OUTER));
+    assert!(!bench.window.entry().unwrap().lacks_rows());
+    let mut put = |spot, typed: &str| {
+        bench.act(Act::Open(spot));
+        bench.act(Act::Typed(typed.to_string()));
+        bench.act(Act::Commit);
+        assert!(bench.work());
+        bench.reload();
+        let entry = bench.window.entry().unwrap();
+        (entry.lacks_rows(), entry.placed.rows.len())
+    };
+    // One drawn by its fields has what it draws already.
+    let circle = "curve Ring Circle(frame=Skim, centre=9 9, dia=4)";
+    assert_eq!(put(Spot::NewStatement, circle), (false, 0));
+    let bare = "curve Bare Loop(frame=Skim)";
+    assert_eq!(put(Spot::NewStatement, bare), (true, 0));
+    assert_eq!(put(Spot::NewRow(0), "1 2"), (false, 1));
+    assert_eq!(put(Spot::NewRow(1), "9 2"), (false, 2));
+}
+
+#[test]
 fn a_row_is_put_in_under_another_and_taken_out_again() {
     let mut bench = Bench::open("row", &two());
     bench.window.update(Message::Choose(OUTER));

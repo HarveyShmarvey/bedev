@@ -15,6 +15,7 @@ use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::{key::Named, Key, Modifiers};
 use iced::Rectangle;
 
+use crate::import;
 use crate::outline::{self, Entry};
 use crate::panes::Kind;
 use crate::watch::Unplanned;
@@ -458,6 +459,9 @@ impl Window {
                 Key::Named(Named::Escape) => act(Act::Abandon),
                 _ => None,
             };
+        }
+        if matches!(key, Key::Named(Named::Escape)) && self.importing.is_some() {
+            return Some(Message::Import(import::Act::Abandon));
         }
         if captured || self.part().is_none() {
             return None;

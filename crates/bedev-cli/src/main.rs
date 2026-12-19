@@ -211,13 +211,9 @@ fn import_words(words: &[String]) -> Result<Asked, Unread> {
 fn import(asked: &Asked) -> Result<(String, Vec<String>), String> {
     let at = asked.file.display();
     let sidecar = bedev_import::Sidecar::at(SIDECAR).map_err(|e| e.to_string())?;
-    // The sidecar's files go to a folder of this run's own, removed after.
-    let out = std::env::temp_dir().join(format!("bedev_import_{}", std::process::id()));
-    let imported = sidecar.import_step(&asked.file, &out, &asked.setup);
-    // A folder left behind is not worth failing the import for.
-    let _ = std::fs::remove_dir_all(&out);
-    let imported = imported.map_err(|e| format!("{at}: {e}"))?;
-    let proposals = bedev_import::propose_from(&imported.faces, &asked.allowance);
+    let proposals = sidecar
+        .propose(&asked.file, &asked.setup, &asked.allowance)
+        .map_err(|e| format!("{at}: {e}"))?;
     let unsaid = proposals
         .unsaid
         .iter()

@@ -83,6 +83,9 @@ const TAKE: &str = "\u{d7}";
 /// What stands where a field is typed until something is.
 const FIELD: &str = "name=value";
 
+/// What stands where a curve's first row is typed until something is.
+const ROW: &str = "u v";
+
 /// A value at a spot: as it is written, to press; or, when it is the one
 /// typed over, what is typed, with why that was refused under it.
 fn written<'a>(
@@ -254,6 +257,22 @@ pub fn view<'a>(
             None => row![aside(PUT, Act::Open(Spot::NewField), palette)].into(),
         });
     }
+    // A row is typed in the column the rows stand in.
+    let put_in = |editing: &'a Editing, hint: &'a str| {
+        let name = space::horizontal().width(NAMES);
+        row![name, typing(editing, hint, palette)].spacing(BESIDE)
+    };
+    // Every other row is put in under one that is there.
+    if entry.lacks_rows() {
+        rows = rows.push(match typed_at(&Spot::NewRow(0)) {
+            Some(editing) => put_in(editing, ROW),
+            None => row![
+                space::horizontal().width(NAMES),
+                aside(PUT, Act::Open(Spot::NewRow(0)), palette)
+            ]
+            .spacing(BESIDE),
+        });
+    }
     for (at, written) in placed.rows.iter().enumerate() {
         let spot = Spot::Row(at);
         let line = value("", &written.text, spot.clone(), editing, palette);
@@ -267,11 +286,7 @@ pub fn view<'a>(
         rows = rows.push(why_kept(&spot));
         // A row is put in under the row whose mark was pressed.
         if let Some(editing) = typed_at(&Spot::NewRow(at + 1)) {
-            let under = row![
-                space::horizontal().width(NAMES),
-                typing(editing, "", palette)
-            ];
-            rows = rows.push(under.spacing(BESIDE));
+            rows = rows.push(put_in(editing, ""));
         }
     }
     let quiet = |said: &'static str| {
