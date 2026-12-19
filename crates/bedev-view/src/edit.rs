@@ -15,6 +15,7 @@ use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::{key::Named, Key, Modifiers};
 use iced::Rectangle;
 
+use crate::adding;
 use crate::import;
 use crate::outline::{self, Entry};
 use crate::panes::Kind;
@@ -39,9 +40,6 @@ pub enum Spot {
     /// A row to be put into the chosen statement's bracket, to be the row
     /// at this place among its rows.
     NewRow(usize),
-    /// A whole statement to be put in under the chosen one, or at the
-    /// text's end when none is chosen.
-    NewStatement,
 }
 
 impl Spot {
@@ -53,7 +51,7 @@ impl Spot {
             Spot::Value => Some(bedev_project::Spot::Value),
             Spot::Field(name) => Some(bedev_project::Spot::Field(name)),
             Spot::Row(at) => Some(bedev_project::Spot::Row(*at)),
-            Spot::NewField | Spot::NewRow(_) | Spot::NewStatement => None,
+            Spot::NewField | Spot::NewRow(_) => None,
         }
     }
 
@@ -75,7 +73,7 @@ impl Spot {
                 .find(|f| f.name == *name)
                 .map(|f| &f.value),
             Spot::Row(at) => placed.rows.get(*at),
-            Spot::NewField | Spot::NewRow(_) | Spot::NewStatement => None,
+            Spot::NewField | Spot::NewRow(_) => None,
         };
         value.map(|v| v.text.as_str())
     }
@@ -187,7 +185,6 @@ impl Change {
             Change::Set { spot, .. } => Some(spot.clone()),
             Change::InsertField { .. } => Some(Spot::NewField),
             Change::InsertRow { index, .. } => Some(Spot::NewRow(*index)),
-            Change::Insert { .. } => Some(Spot::NewStatement),
             _ => None,
         }
     }
@@ -460,11 +457,28 @@ impl Window {
                 _ => None,
             };
         }
+        if let Some(adding) = &self.adding {
+            if let Some(act) = adding.key(key, modifiers) {
+                return Some(Message::Add(act));
+            }
+            if adding.typing() {
+                return None;
+            }
+        }
         if matches!(key, Key::Named(Named::Escape)) && self.importing.is_some() {
             return Some(Message::Import(import::Act::Abandon));
         }
         if captured || self.part().is_none() {
             return None;
+        }
+        // A statement being put in is dropped whether or not it has the
+        // keyboard, and is given it back.
+        if self.adding.is_some() {
+            match key {
+                Key::Named(Named::Escape) => return Some(Message::Add(adding::Act::Abandon)),
+                Key::Named(Named::Tab) => return Some(Message::Add(adding::Act::Back)),
+                _ => {}
+            }
         }
         let alone = modifiers.is_empty();
         // The keys that play a run are the 3D view's: they are heard when
@@ -491,6 +505,7 @@ impl Window {
             Key::Named(Named::ArrowDown) if alone => {
                 Some(Message::Choose(self.chosen.map_or(0, |chosen| chosen + 1)))
             }
+            Key::Character("+") if !modifiers.command() => Some(Message::Add(adding::Act::Open)),
             Key::Character(c) if modifiers.command() && c.eq_ignore_ascii_case("z") => {
                 act(if modifiers.shift() {
                     Act::Redo
@@ -506,7 +521,7 @@ impl Window {
     }
 
     /// Asks for a change to `base`, unless one is still being made.
-    fn ask(&mut self, base: Option<String>, change: Change) {
+    pub(crate) fn ask(&mut self, base: Option<String>, change: Change) {
         if self.edits.busy {
             return;
         }
@@ -549,7 +564,6 @@ impl Window {
             return;
         }
         let change = match (&spot, self.chosen) {
-            (Spot::NewStatement, after) => Change::Insert { after, new: typed },
             (_, None) => return,
             (Spot::NewField, Some(statement)) => match typed.split_once('=') {
                 Some((name, value)) => Change::InsertField {
@@ -588,10 +602,9 @@ impl Window {
         match act {
             Act::Open(spot) => {
                 let entry = self.entry();
-                // Something new is typed from nothing, and a field or a
-                // row is put into the chosen statement.
+                // A field or a row that is put into the chosen statement
+                // is typed from nothing.
                 let typed = match &spot {
-                    Spot::NewStatement => Some(""),
                     Spot::NewField | Spot::NewRow(_) => entry.map(|_| ""),
                     spot => entry.and_then(|entry| spot.written(entry)),
                 };
@@ -680,6 +693,11 @@ impl Window {
                 // was typed, on the value it would take out, or else at
                 // the outline's foot.
                 self.edits.refused = true;
+                let saying = matches!(change, Change::Insert { .. });
+                if let Some(adding) = self.adding.as_mut().filter(|_| saying) {
+                    adding.refuse(refused);
+                    return;
+                }
                 let why = refused.to_string();
                 let typed_at = change.typed_at();
                 let typing = self.edits.editing.as_mut();
@@ -696,6 +714,9 @@ impl Window {
         self.edits.said = None;
         if change.typed_at().is_some() {
             self.edits.editing = None;
+        }
+        if matches!(change, Change::Insert { .. }) {
+            self.adding = None;
         }
         if text == base {
             return;
@@ -795,4 +816,4 @@ impl Window {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
