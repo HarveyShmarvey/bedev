@@ -5085,12 +5085,79 @@ def faces_text(step_path, solid, entries):
             found.append(ring)
         return whole, found
 
+    def walls_between(i, k):
+        """The walls that rise from part of a loop of a flat face, from
+        where the loop leaves one flat wall to where it comes back to it:
+        a pocket that runs out through the part's side, or a groove round
+        the part that does. Each set is closed along that wall, which is
+        no wall of it. Every edge of the part is a line or an arc, and the
+        face across each rises from the face. Returns the sets, each a
+        dict."""
+        n, loop = normals[i], loops[i][k]
+        base = loop[0][0]
+        stands = upright(n)
+
+        def rise(edge):
+            """How far the whole of the wall across an edge rises, or
+            None when the face there is no wall that only rises."""
+            other = edge[3]
+            if edge[2] not in line_or_arc or other is None or not stands(other):
+                return None
+            hs = lifts(other, base, n)
+            above = [h for h in hs if h > 2.0 * LIN_TOL]
+            return min(above) if above and min(hs) > -2.0 * LIN_TOL else None
+
+        rises = [rise(edge) for edge in loop]
+        if all(h is None for h in rises) or all(h is not None for h in rises):
+            return []
+        first = next(m for m, h in enumerate(rises) if h is None)
+        order = [(m + first) % len(loop) for m in range(len(loop) + 1)]
+        found, part = [], []
+        before = order[0]
+        for m in order[1:]:
+            if rises[m] is not None:
+                part.append(m)
+                continue
+            last, part, start = part, [], before
+            before = m
+            if not last:
+                continue
+            wall = loop[start][3]
+            if wall is None or wall != loop[m][3] or wall not in normals or not stands(wall):
+                continue
+            trace = [loop[e] for e in last]
+            a, b = trace[-1][1], trace[0][0]
+            if math.dist(a, b) < LIN_TOL or \
+                    any(abs(dot([q[x] - rims[wall][0][x] for x in range(3)], normals[wall])) > LIN_TOL
+                        for q in (a, b)):
+                continue
+            sides = []
+            for edge in trace:
+                if edge[3] not in sides:
+                    sides.append(edge[3])
+            trace = [(s, e, kind, None, arc) for s, e, kind, _, arc in trace]
+            trace.append((a, b, GeomAbs_CurveType.GeomAbs_Line, None, None))
+            try:
+                cq.Face.makeFromWires(ring_of(trace, n))
+            except Exception:
+                continue
+            polygon, flat = drawn(trace, n, base)
+            boss = {material_inside((loop[e][3],), edge, polygon, flat, n)
+                    for e, edge in zip(last, trace)}
+            if len(boss) != 1:
+                continue
+            found.append(dict(loop=k, faces=sides, height=min(rises[e] for e in last),
+                              side="outside" if boss.pop() else "inside", trace=trace, breaks=[],
+                              closed=[wall]))
+        return found
+
     inter = IntCurvesFace_ShapeIntersector()
     inter.Load(solid.wrapped, LIN_TOL)
     opens = open_from(inter, faces)
 
     # Every set of walls: the ones a loop makes of the faces across its
-    # edges, and the ones that stand beyond the breaks of its edges. Each is
+    # edges, the ones that stand beyond the breaks of its edges, and the
+    # ones that rise from a part of it between two ends at one wall. Each is
     # (face, the loop the walls make, the entry to write).
     rings = []
     carried_out = {}
@@ -5109,6 +5176,7 @@ def faces_text(step_path, solid, entries):
                 continue
             found = walls_beyond(i, k)
             if found is None:
+                rings += [(i, ring["trace"], ring) for ring in walls_between(i, k)]
                 continue
             whole, sets = found
             if whole is not None:

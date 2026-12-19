@@ -222,7 +222,7 @@
     {"across": "F23", "curve": "line", "to": [0.0, 40.0, 0.0]}
    ]
   ]},
-  {"covered": true, "id": "F25", "normal": [0.0, 0.0, 1.0], "open": ["x+", "x-"], "surface": "plane", "loops": [
+  {"covered": true, "id": "F25", "normal": [0.0, 0.0, 1.0], "open": ["x+", "x-"], "surface": "plane", "walls_beyond": [{"breaks": [], "clear": true, "closed": ["F6"], "faces": ["F19", "F18", "F17"], "height": 4.0, "loop": 0, "side": "outside", "trace": [{"curve": "line", "to": [56.0, 36.0, 10.0]}, {"curve": "line", "to": [56.0, 4.0, 10.0]}, {"curve": "line", "to": [0.0, 4.0, 10.0]}, {"curve": "line", "to": [0.0, 36.0, 10.0]}]}], "loops": [
    [
     {"across": "F22", "curve": "line", "to": [60.0, 0.0, 10.0]},
     {"across": "F28", "curve": "line", "to": [60.0, 40.0, 10.0]},
