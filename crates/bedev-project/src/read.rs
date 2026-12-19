@@ -880,6 +880,12 @@ impl Reading {
                 direction: direction(&mut body)?,
                 chord: scaled(body.number("chord")?),
                 lead: scaled(body.number("lead")?),
+                // Only a cutter on a neck goes round more than once.
+                stepover: if self.tools[tool].tool.kind == Kind::TSlotCutter {
+                    scaled(body.number("stepover")?)
+                } else {
+                    None
+                },
             },
         };
         // An edge is broken in one pass at one height: it has no

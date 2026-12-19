@@ -6,6 +6,7 @@ mod edits;
 mod islands;
 mod round;
 mod setups;
+mod under;
 mod units;
 
 use super::*;
@@ -484,6 +485,7 @@ pub(crate) fn texts() -> Vec<String> {
         edges::BOSS.to_string(),
         edges::rounded(),
         bounded::BOSSED.to_string(),
+        under::GROOVED.to_string(),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
@@ -1027,6 +1029,7 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
                 direction: Direction::Conventional,
                 chord: None,
                 lead: None,
+                stepover: None,
             },
             how: Pass {
                 feed: 600.0,
@@ -1060,6 +1063,7 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
             direction: Direction::Climb,
             chord: Some(0.01),
             lead: None,
+            stepover: None,
         }
     );
 }
@@ -1258,6 +1262,7 @@ fn a_run_pointed_at_a_surface_it_does_not_cut_is_not_planned() {
         direction: Direction::Climb,
         chord: None,
         lead: None,
+        stepover: None,
     };
     assert_eq!(
         project.plan().err(),
@@ -1485,6 +1490,7 @@ fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_
             direction: Direction::Conventional,
             chord: Some(0.01),
             lead: None,
+            stepover: None,
         }
     );
     assert_eq!(

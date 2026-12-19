@@ -4,7 +4,7 @@
 use bedev_path::{Contact, Path, SetupId, ToolId};
 use bedev_stock::Stock;
 use bedev_surface::{Extrude, Outline, Piece, ToolSide};
-use bedev_tool::Tool;
+use bedev_tool::{Kind, Tool};
 
 use crate::curved::{clear_between, offset};
 use crate::outline::{deepest, from_nearest, grid, off_edge};
@@ -54,7 +54,8 @@ use crate::{flat_end, levels, moves, positive, stands, Direction, OpsError, Pass
 /// Where the walls stand too near each other for the tool to pass, no
 /// one pass follows the whole of them, and none is planned.
 ///
-/// Only a flat-ended tool is planned for.
+/// Only a flat-ended tool is planned for, and not a cutter wider than its
+/// neck, which comes to walls from beside them: [`crate::side_under`].
 #[allow(clippy::too_many_arguments)]
 pub fn side(
     walls: &Extrude,
@@ -67,6 +68,61 @@ pub fn side(
     id: ToolId,
 ) -> Result<Path, OpsError> {
     side_led(walls, tool, stock, how, chord, None, direction, setup, id)
+}
+
+/// Whether a chord tolerance, where one is stated, is one a tool of
+/// radius `r` can go round a corner with. One too small to change the
+/// radius it is added to is none.
+pub(crate) fn holds(chord: Option<f64>, r: f64) -> Result<(), OpsError> {
+    if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
+        return Err(OpsError::Chord);
+    }
+    Ok(())
+}
+
+/// Whether walls have an outline with straight edges that never turns
+/// inward.
+fn plain(walls: &Extrude) -> bool {
+    walls.is_convex() && !walls.has_arc()
+}
+
+/// Whether a pass beside walls goes round no corner and along no arc.
+fn sharp(walls: &Extrude) -> bool {
+    plain(walls) && walls.tool_side() == ToolSide::Inside
+}
+
+/// The closed pass a tool's centre makes round walls, `off` from them on
+/// the tool's side, in the direction it is cut and from where it starts.
+pub(crate) fn pass_round(
+    walls: &Extrude,
+    off: f64,
+    chord: Option<f64>,
+    direction: Direction,
+) -> Result<Vec<[f64; 2]>, OpsError> {
+    let outline = walls.true_outline();
+    if sharp(walls) && deepest(outline.corners()) <= off + EPS {
+        return Err(OpsError::NoRoom);
+    }
+    // Counter-clockwise.
+    let mut passes = offset(outline, off, walls.tool_side(), chord)?;
+    let mut pass = match (passes.pop(), passes.is_empty()) {
+        (None, _) => return Err(OpsError::NoRoom),
+        (Some(pass), true) => pass,
+        (Some(_), false) => return Err(OpsError::Parted),
+    };
+    // Set out from an outline that never turns inward, the pass already
+    // starts square off the first point.
+    if !(plain(walls) && walls.tool_side() == ToolSide::Outside) {
+        pass = from_nearest(pass, outline.corners()[0]);
+    }
+    // A cutter turning clockwise climbs with the material on its right:
+    // counter-clockwise inside walls, clockwise outside them.
+    let counter_clockwise =
+        (direction == Direction::Climb) == (walls.tool_side() == ToolSide::Inside);
+    if !counter_clockwise {
+        pass[1..].reverse();
+    }
+    Ok(pass)
 }
 
 /// Where a pass's lead stands: `lead` from the pass's start, square to
@@ -245,48 +301,27 @@ pub fn side_led(
     id: ToolId,
 ) -> Result<Path, OpsError> {
     let r = flat_end(tool)?;
+    // A disc with teeth on its rim alone cannot come down onto the walls.
+    if tool.kind == Kind::TSlotCutter {
+        return Err(OpsError::Tool(tool.kind));
+    }
     let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
     // How far from the walls the tool's centre goes.
     let off = r + leave;
-    // A tolerance too small to change the radius it is added to is none.
-    if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
-        return Err(OpsError::Chord);
-    }
+    holds(chord, r)?;
     if lead.is_some_and(|lead| !positive(lead)) {
         return Err(OpsError::Lead);
     }
     let outline = walls.true_outline();
     let (lo, hi) = outline.bounds();
-    // Whether the outline never turns inward and has straight edges.
-    let plain = walls.is_convex() && !walls.has_arc();
-    // Whether the pass goes round no corner and along no arc.
-    let sharp = plain && walls.tool_side() == ToolSide::Inside;
-    if sharp && deepest(outline.corners()) <= off + EPS {
-        return Err(OpsError::NoRoom);
-    }
-
-    // The pass, counter-clockwise, and how far from the walls the tool's
-    // far side reaches along it.
-    let mut passes = offset(outline, off, walls.tool_side(), chord)?;
-    let mut pass = match (passes.pop(), passes.is_empty()) {
-        (None, _) => return Err(OpsError::NoRoom),
-        (Some(pass), true) => pass,
-        (Some(_), false) => return Err(OpsError::Parted),
+    let pass = pass_round(walls, off, chord, direction)?;
+    // How far from the walls the tool's far side reaches along it.
+    let chords = if sharp(walls) {
+        0.0
+    } else {
+        chord.unwrap_or(0.0)
     };
-    // Set out from an outline that never turns inward, the pass already
-    // starts square off the first point.
-    if !(plain && walls.tool_side() == ToolSide::Outside) {
-        pass = from_nearest(pass, outline.corners()[0]);
-    }
-    let reach = leave + 2.0 * r + if sharp { 0.0 } else { chord.unwrap_or(0.0) };
-
-    // A cutter turning clockwise climbs with the material on its right:
-    // counter-clockwise inside walls, clockwise outside them.
-    let counter_clockwise =
-        (direction == Direction::Climb) == (walls.tool_side() == ToolSide::Inside);
-    if !counter_clockwise {
-        pass[1..].reverse();
-    }
+    let reach = leave + 2.0 * r + chords;
 
     // Where the tool comes down, when it is led in. A climb cut keeps
     // the walls on the tool's right, so away from them is to its left.
@@ -373,7 +408,7 @@ mod tests {
     use bedev_math::{Portable, P3, V3};
     use bedev_path::Motion;
     use bedev_surface::{Outline, Region};
-    use bedev_tool::{Kind, Silhouette};
+    use bedev_tool::Silhouette;
 
     const PASS: Pass = Pass {
         feed: 800.0,

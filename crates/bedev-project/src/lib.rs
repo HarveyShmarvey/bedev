@@ -31,8 +31,8 @@ use bedev_machine::{emit_lines_in, EmitError, Machine, MachineError};
 pub use bedev_machine::{Lines, Unit};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
-    drill, edge, face, pocket_entered, side_led, Cutting, Direction, Drilling, Entry, Feeds, Hole,
-    OpsError, Pass, Peck, DRILL_WITHIN,
+    drill, edge, face, pocket_entered, side_led, side_under, Cutting, Direction, Drilling, Entry,
+    Feeds, Hole, OpsError, Pass, Peck, DRILL_WITHIN,
 };
 use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
@@ -40,7 +40,7 @@ use bedev_surface::{
     BoundError, Extrude, ExtrudeError, Outline, OutlineError, Region, RegionError,
 };
 pub use bedev_surface::{Break, Edge};
-use bedev_tool::{Silhouette, Tool, ToolError};
+use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{
     insert_after, insert_before, insert_field, insert_row, move_after, move_before, remove_field,
@@ -351,7 +351,8 @@ pub enum Cut {
         entry: Entry,
     },
     /// Walls cut with the tool's flank, in a pass round them at each
-    /// level.
+    /// level. A cutter on a neck, a `TSlotCutter`, comes to them from
+    /// beside the stock, so that the part may stand over them.
     Side {
         /// Which of the project's surfaces.
         walls: usize,
@@ -363,8 +364,13 @@ pub enum Cut {
         chord: Option<f64>,
         /// How far from the pass's start the tool comes down and feeds
         /// in from, and feeds out to after the pass, in millimetres.
-        /// With none it comes straight down onto the start.
+        /// With none it comes straight down onto the start, and a cutter
+        /// on a neck as near as is clear of the stock by the lift.
         lead: Option<f64>,
+        /// The most a cutter on a neck takes across at a time, in
+        /// millimetres: it goes round farther from the walls first. With
+        /// none it goes round once. No other tool states one.
+        stepover: Option<f64>,
     },
     /// Round holes drilled down their axes, in the order they are named.
     Drill {
@@ -1146,6 +1152,25 @@ impl Project {
                     direction,
                     chord,
                     entry,
+                    setup,
+                    named.id,
+                ),
+                Cut::Side {
+                    direction,
+                    chord,
+                    lead,
+                    stepover,
+                    ..
+                } if named.tool.kind == Kind::TSlotCutter => side_under(
+                    self.walls(&run.cut).map_err(wrong)?,
+                    &named.tool,
+                    &stock,
+                    &|p| self.finished(p),
+                    &run.how,
+                    stepover,
+                    chord,
+                    lead,
+                    direction,
                     setup,
                     named.id,
                 ),

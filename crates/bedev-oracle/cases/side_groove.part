@@ -1,0 +1,52 @@
+# side_groove: a block 90 by 56 and 24 high with a groove 6 high and 6
+# deep round three of its sides, 7 under its top. The corners between the
+# three sides are rounded to 16 and the groove's to 10 about the same
+# centres. A 16 mm end mill goes round the block and takes the 2 mm the
+# blank is larger by. A cutter 25 across and 4 thick on a neck 10 across
+# then comes down beside the block, feeds in under the part that stands
+# over the groove, goes round 3 off the groove's walls and round them, and
+# feeds out again, at each of two levels. The groove's loop is closed
+# along the side it runs out through, and there the cutter goes round in
+# air. No project of the previous engine's.
+units mm
+machine "mill.machine"
+
+stock Box(w=94, l=60, h=24, x=-2, y=-2, z=0)
+tool T1 Endmill(dia=16.0, flute_len=30, shank_dia=16, stickout=45,
+                holder_nose_dia=40)
+tool T8 TSlotCutter(dia=25.0, flute_len=4, neck_dia=10, neck_len=20,
+                    shank_dia=12, stickout=45, holder_nose_dia=40)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Shelf(origin=0 0 -13, normal=0 0 1, u=1 0 0)
+curve Sides Loop(frame=Deck
+    0 0
+    74 0
+    arc 74 16 ccw
+    90 16
+    90 40
+    arc 74 40 ccw
+    74 56
+    0 56
+)
+curve Groove Loop(frame=Shelf
+    0 6
+    74 6
+    arc 74 16 ccw
+    84 16
+    84 40
+    arc 74 40 ccw
+    74 50
+    0 50
+)
+surface Outside Extrude(loop=Sides, low=-24, high=0, side=outside)
+surface GrooveWalls Extrude(loop=Groove, low=0, high=6, side=outside)
+
+run Side(setup=Top, tool=T1, walls=Outside, stepdown=12, direction=climb,
+         chord=0.001, lead=12, feed=800, plunge=300, lift=5, spindle=3000,
+         coolant=on)
+run Side(setup=Top, tool=T8, walls=GrooveWalls, stepover=3, stepdown=4,
+         direction=climb, chord=0.001, feed=300, plunge=200, lift=5,
+         spindle=1200, coolant=on)

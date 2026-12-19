@@ -358,11 +358,11 @@ owner's to give.
 | Reposition | A move that does not cut. |
 | Contact | Which part of the tool meets the surface: tip, face or flank. |
 | Pass | One stretch of a path that cuts without lifting. |
-| Face, Pocket, Side, Edge, Drill | The kinds of run: a region cut down to past its edges, a region cleared between its walls and out to its open edges, walls cut with the tool's flank in a pass round them at each level, the edge at the high end of walls broken by a chamfer or a round in one pass along it, and holes drilled down their axes. |
+| Face, Pocket, Side, Edge, Drill | The kinds of run: a region cut down to past its edges, a region cleared between its walls and out to its open edges, walls cut with the tool's flank in a pass round them at each level, from beside the stock where the tool is a cutter on a neck and the part may stand over them, the edge at the high end of walls broken by a chamfer or a round in one pass along it, and holes drilled down their axes. |
 | Depth | How far below its mouth a hole is drilled at its full diameter, along its axis. The point goes deeper. |
 | Peck | The most a drill goes deeper at a time before it comes right out; and one such bite. The bites of a hole are evenly deep. |
 | Back | How far above where it left off a drill comes back down to, not at a feed, before it feeds again. |
-| Stepover | The most that neighbouring passes may lie apart. |
+| Stepover | The most that neighbouring passes may lie apart; and for walls, the most a cutter on a neck takes across at a time. |
 | Stepdown | The most a run takes along the tool axis in one level. |
 | Level | One height a run cuts at, and all it cuts there. What stands is cut in levels from the top down, evenly deep, the last at the surface or the stock to leave short of it. |
 | Chord | A straight move that stands for part of an arc. A run that goes round corners states how far its chords may lie from the arc. |

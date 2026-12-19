@@ -61,7 +61,7 @@ that, in one level.
 | `machine "file"` | The machine's data file, looked for beside the project's. `docs/MACHINE.md` says what one holds. A project with none still reads, and no program is written for it. |
 | `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
 | `stock Cylinder(dia=, h=, base=x y z, axis=x y z)` | The blank, round: a cylinder `dia` across that stands on the centre of its base and runs `h` along `axis`, a direction of any length. In place of the box. |
-| `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. |
+| `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. |
 | `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder` and `flute_count`. |
 | `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder` and `flute_count`. |
 | `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned. |
@@ -72,7 +72,7 @@ that, in one level.
 | `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. Walls with no `point` may have `chamfer=` or `round=`, which break the edge at their high end. Walls may have `less=` as well, the loops that stand in the space on the tool's side and are kept, and walls with the tool outside them `within=`, the loop they stand inside. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
 | `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
-| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. |
+| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and may have `stepover=`. |
 | `run Edge(setup=, tool=, walls=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that breaks the edge at the high end of walls, as the walls state it, in one pass along it with a `ChamferMill` or a `CornerRounder`. It may have `lead=` as well, and it has `chord=` where a `Side` run round the same walls has it. It has no `stepdown` and no `leave`. |
 | `run Drill(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that drills round holes, each down its own axis. `holes` names one or more `Circle` curves, with spaces between them. It may have `peck=` as well, and with it `back=`. |
 
@@ -277,6 +277,73 @@ every level. The lead leaves the pass square to it, or at a corner midway
 between square to the two moves that meet there. A lead the tool cannot
 come in from without cutting the walls is refused. With no `lead` the tool
 comes down onto the pass's start.
+
+## Walls the part stands over
+
+```
+tool T8 TSlotCutter(dia=25, flute_len=4, neck_dia=10, neck_len=20, shank_dia=12)
+
+frame Shelf(origin=0 0 -13, normal=0 0 1, u=1 0 0)
+curve Groove Loop(frame=Shelf
+    0 6
+    74 6
+    arc 74 16 ccw
+    84 16
+    84 40
+    arc 74 40 ccw
+    74 50
+    0 50
+)
+surface GrooveWalls Extrude(loop=Groove, low=0, high=6, side=outside)
+
+run Side(setup=Top, tool=T8, walls=GrooveWalls, stepover=3, stepdown=4,
+         direction=climb, chord=0.001, feed=300, plunge=200, lift=5,
+         spindle=1200, coolant=on)
+```
+
+The walls of a groove 6 high and 6 deep round three sides of a block 90
+by 56, and a cutter that goes round them in two levels. The groove runs
+out through the fourth side, and its loop is closed along it: there the
+cutter goes round outside the block.
+
+The part stands over both ends of such walls, so no tool comes down to
+them. A `Side` run whose tool is a `TSlotCutter` comes to its walls from
+beside the stock, and nothing in the text but the tool says so. At every
+level the tool comes straight down where all of it is clear of what
+stands, feeds straight in to the pass, goes round, feeds straight back
+out the same way, and lifts there. It never lifts under the part.
+
+With no `lead` the way in is as short as puts the tool `lift` clear of
+the stock beside it, to within a cell of the stock. `lead` states how
+long it is instead, from the pass's start, and is refused when the tool
+would not come down clear of the stock there. The pass starts where any
+`Side` run's does, or where no way in is found there, at the first corner
+of the pass after it from which one is.
+
+`stepover` is the most the cutter takes across at a time. What stands
+beside the walls between their two ends may reach farther from them than
+that: the groove is deep, or the blank is larger than the part. Then the
+tool goes round that much farther off the walls first, as many times as
+it takes, and each time round begins on the way in. Where the walls'
+loop turns inward, or the tool is inside it, the times round lie no
+farther apart than the tool's radius. With no `stepover` it goes round
+once, at the walls. No other tool's `Side` run has a `stepover`.
+
+The levels go from the walls' high end to their low. The cutter takes
+its own thickness in the first, with its top at the high end, so
+`stepdown` is no less than it is thick. Walls higher than that are cut in
+more levels, and a level deeper than the cutter is thick is refused. So
+is a cutter thicker than the walls are high, with both lengths: it would
+cut into the part over them or under them.
+
+The neck goes round beside what the part has over the walls, half of
+`dia` less `neck_dia` from them, and the stock to leave more. A part that
+stands out that far over the walls is refused, with how far it does,
+where, and how far from the walls the neck goes. At a sharp corner of the
+part over walls whose corner is round it stands out farther than
+anywhere else. A neck that meets stock the part does not keep, or too
+short a one, so that the shank or the holder meets something, is found
+when the run is checked, as it is for any tool.
 
 ## Walls that stand inside other walls
 

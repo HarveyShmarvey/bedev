@@ -1,5 +1,7 @@
 //! What of an earlier plan a changed project may keep.
 
+use bedev_tool::Kind;
+
 use crate::{Cut, Project, Run};
 
 /// Whether a run of one project and a run of another plan the same path
@@ -55,15 +57,22 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                 direction: da,
                 chord: ca,
                 lead: la,
+                stepover: sa,
                 ..
             },
             Cut::Side {
                 direction: db,
                 chord: cb,
                 lead: lb,
+                stepover: sb,
                 ..
             },
-        ) => da == db && ca == cb && la == lb,
+        ) => {
+            // A cutter on a neck is held to the finished part over the
+            // walls, which every surface shapes.
+            let under = old.tools[a.tool].tool.kind == Kind::TSlotCutter;
+            da == db && ca == cb && la == lb && sa == sb && (!under || old.surfaces == new.surfaces)
+        }
         (
             Cut::Drill {
                 holes: ha,

@@ -151,6 +151,7 @@ fn every_length_and_feed_written_in_inches_is_read_into_millimetres() {
             direction: Direction::Climb,
             chord: Some(mm(0.0005)),
             lead: Some(3.175),
+            stepover: None,
         }
     );
     // A round blank is read so too.
