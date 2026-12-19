@@ -361,6 +361,8 @@ owner's to give.
 | Point | The cone at a drill's end, and the cone it leaves under a hole that does not go through; and that cone's angle, between the drill's lips. |
 | Chamfer | A flat at 45 degrees in place of the sharp edge at the high end of walls; and its width. |
 | Round | A convex quarter-round in place of the sharp edge at the high end of walls; and its radius. |
+| Foot round | A concave quarter-round in the corner between walls and the plane of their low end; and its radius. The walls state it, and every surface on that plane keeps it. |
+| Corner radius | The radius of the round between an end mill's flat end and its side. |
 | Floor | A region whose edges are walls or open: what a pocket is cut down to. |
 | Open edge | An edge of a floor with no stock beyond it, anywhere along it, when the run starts. The tool crosses it, and comes in over it from the air. The stock says which edges are open, not the text. |
 | Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. An extrude is walls and nothing else. |

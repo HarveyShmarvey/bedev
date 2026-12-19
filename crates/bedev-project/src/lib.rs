@@ -38,7 +38,7 @@ use bedev_ops::{
 use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{
-    BoundError, Extrude, ExtrudeError, Outline, OutlineError, Region, RegionError,
+    BoundError, Extrude, ExtrudeError, FootError, Outline, OutlineError, Region, RegionError,
 };
 pub use bedev_surface::{Break, Edge};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
@@ -706,6 +706,16 @@ pub enum Fault {
     LessUnbounded,
     /// `less` is given on walls that state a `point`.
     PointedLess,
+    /// `foot_round` is given on walls that state a `point`.
+    PointedFoot,
+    /// Walls state a round at their foot, and another surface that stands
+    /// on the plane of their low end does not keep it. Holds the names of
+    /// the two.
+    Foot {
+        walls: String,
+        surface: String,
+        why: FootError,
+    },
     /// A run is pointed at a surface of a kind it does not cut.
     WrongKind(WrongKind),
     /// A surface states both of two things it may state one of. Holds
@@ -900,6 +910,18 @@ impl fmt::Display for ProjectError {
             Fault::PointedLess => write!(
                 f,
                 "`less` is given on walls that state a `point`, and nothing stands in a drilled hole"
+            ),
+            Fault::PointedFoot => write!(
+                f,
+                "`foot_round` is given on walls that state a `point`, which says what is at the foot of a drilled hole"
+            ),
+            Fault::Foot {
+                walls,
+                surface,
+                why,
+            } => write!(
+                f,
+                "`{walls}` has a round at its foot, and `{surface}` stands on the same plane there: {why}"
             ),
             Fault::WrongKind(e) => write!(f, "{e}"),
             Fault::NotBoth { one, other } => write!(

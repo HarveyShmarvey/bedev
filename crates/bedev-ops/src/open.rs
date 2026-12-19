@@ -18,7 +18,7 @@ const SAME: f64 = 1e-9;
 pub(crate) struct Opened {
     /// The outline the loops are set in from. A wall is where the floor's
     /// outline has it. An open edge is moved to stand a tool's diameter
-    /// and the stock to leave beyond the material, so the loop along it
+    /// and what its side keeps off the walls beyond the material, so the loop along it
     /// runs a radius clear of everything there is to cut.
     pub outline: Vec<[f64; 2]>,
     /// Each open edge of that outline: a point on it and the unit
@@ -71,7 +71,8 @@ fn middles(length: f64, gap: f64) -> impl Iterator<Item = f64> {
 }
 
 /// The open edges of a floor cut down to `leave` above its plane by a
-/// tool of radius `r`, and the outline its loops are set in from. `None`
+/// tool of radius `r` that keeps its side `aside` from the walls, and the
+/// outline its loops are set in from. `None`
 /// when no edge is open: then every edge is a wall and the outline is the
 /// floor's own.
 ///
@@ -96,7 +97,13 @@ fn middles(length: f64, gap: f64) -> impl Iterator<Item = f64> {
 /// Beyond open edges the tool's end goes outside the floor's outline.
 /// If material stands above the path's height anywhere it would go
 /// there, read the same way, no edge is taken as open.
-pub(crate) fn opened(flat: &Region, stock: &Stock, r: f64, leave: f64) -> Option<Opened> {
+pub(crate) fn opened(
+    flat: &Region,
+    stock: &Stock,
+    r: f64,
+    leave: f64,
+    aside: f64,
+) -> Option<Opened> {
     if !flat.is_convex() || flat.has_arc() {
         return None;
     }
@@ -129,7 +136,7 @@ pub(crate) fn opened(flat: &Region, stock: &Stock, r: f64, leave: f64) -> Option
 
     // How far the loop along an open edge runs beyond the material: the
     // tool's radius, so its side clears it.
-    let beyond = 2.0 * r + leave;
+    let beyond = 2.0 * r + aside;
     let far = 2.0 * (beyond + (hi[0] - lo[0]) + (hi[1] - lo[1]));
     let mut extended = vec![
         [lo[0] - far, lo[1] - far],
@@ -159,7 +166,7 @@ pub(crate) fn opened(flat: &Region, stock: &Stock, r: f64, leave: f64) -> Option
     // Everywhere the tool's end goes outside the floor's own outline.
     let (lo, hi) = bounds(&extended);
     let outside = grid(lo, hi, cell).filter(|&uv| {
-        depth_inside(&extended, uv) > leave + SAME && depth_inside(outline, uv) < -SAME
+        depth_inside(&extended, uv) > aside + SAME && depth_inside(outline, uv) < -SAME
     });
     for uv in outside {
         if stands(uv) {
@@ -319,7 +326,7 @@ mod tests {
         // Three edges beyond the blank. The fourth crosses it: material
         // stands beyond its middle and none beyond its ends.
         let (flat, stock) = shoulder(30.0, 5.0);
-        let open = opened(&flat, &stock, 3.0, 0.0).expect("open edges");
+        let open = opened(&flat, &stock, 3.0, 0.0, 0.0).expect("open edges");
         assert_eq!(open.edges.len(), 3);
         // The open edges are taken to lie where the material begins, the
         // blank's rim, and stand a tool's diameter beyond it.
@@ -327,7 +334,7 @@ mod tests {
         assert!((lo[0] + 26.0).abs() < 0.01 && (lo[1] + 26.0).abs() < 0.01);
         assert!((hi[0] - 5.0).abs() < 1e-9 && (hi[1] - 26.0).abs() < 0.01);
         // And the stock to leave beyond that.
-        let open = opened(&flat, &stock, 3.0, 0.5).expect("open edges");
+        let open = opened(&flat, &stock, 3.0, 0.5, 0.5).expect("open edges");
         let (lo, _) = bounds(&open.outline);
         assert!((lo[0] + 26.5).abs() < 0.01 && (lo[1] + 26.5).abs() < 0.01);
 
@@ -337,17 +344,20 @@ mod tests {
         let strip = vec![[-10.0, -30.0], [5.0, -30.0], [5.0, 30.0], [-10.0, 30.0]];
         let across = Region::new(origin, u, v, strip).expect("flat");
         assert_eq!(
-            opened(&across, &stock, 3.0, 0.0).expect("open").edges.len(),
+            opened(&across, &stock, 3.0, 0.0, 0.0)
+                .expect("open")
+                .edges
+                .len(),
             2
         );
         let pit = vec![[-8.0, -6.0], [8.0, -6.0], [8.0, 6.0], [-8.0, 6.0]];
         let closed = Region::new(origin, u, v, pit).expect("flat");
-        assert!(opened(&closed, &stock, 3.0, 0.0).is_none());
+        assert!(opened(&closed, &stock, 3.0, 0.0, 0.0).is_none());
         // So is an edge a little short of the rim: material stands
         // beyond it.
         let near = vec![[-8.0, -15.0], [8.0, -15.0], [8.0, 6.0], [-8.0, 6.0]];
         let near = Region::new(origin, u, v, near).expect("flat");
-        assert!(opened(&near, &stock, 3.0, 0.0).is_none());
+        assert!(opened(&near, &stock, 3.0, 0.0, 0.0).is_none());
     }
 
     #[test]
@@ -363,7 +373,7 @@ mod tests {
         ];
         let flat = Region::new(origin, u, v, l).expect("flat");
         let stock = round_blank(&flat, 20.0, 8.0, 4.0);
-        assert!(opened(&flat, &stock, 3.0, 0.0).is_none());
+        assert!(opened(&flat, &stock, 3.0, 0.0, 0.0).is_none());
     }
 
     #[test]

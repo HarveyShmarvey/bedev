@@ -205,11 +205,43 @@ fn rod_d_capped(plan_d: f64, below: f64, above: f64) -> f64 {
     }
 }
 
+/// The least of `of` over [0, 1], for a function that falls and then
+/// rises, and how far it may be over the true least of a function that
+/// changes no faster than the distance a step travels, in millimetres,
+/// for a step as long as any machine's.
+///
+/// The distance to a solid with no hollow, read from a point while the
+/// solid moves along a line, is such a function.
+fn least_along(of: impl Fn(f64) -> f64) -> (f64, f64) {
+    const GOLDEN: f64 = 0.618_033_988_749_894_9;
+    let (mut lo, mut hi) = (0.0, 1.0);
+    let mut a = hi - GOLDEN * (hi - lo);
+    let mut b = lo + GOLDEN * (hi - lo);
+    let (mut at_a, mut at_b) = (of(a), of(b));
+    let mut least = of(lo).min(of(hi)).min(at_a).min(at_b);
+    for _ in 0..52 {
+        if at_a <= at_b {
+            (hi, b, at_b) = (b, a, at_a);
+            a = hi - GOLDEN * (hi - lo);
+            at_a = of(a);
+            least = least.min(at_a);
+        } else {
+            (lo, a, at_a) = (a, b, at_b);
+            b = lo + GOLDEN * (hi - lo);
+            at_b = of(b);
+            least = least.min(at_b);
+        }
+    }
+    (least, 1e-6)
+}
+
 /// The part of a tool that removes material, measured from its reference
 /// point on the axis: the tip, or a ball's centre.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Cutter {
-    /// A rod of radius `r`, flat or ball ended. `cap` is the height above
+    /// A rod of radius `r`, flat or ball ended. `corner` is the radius of
+    /// the round between a flat end and the side, nothing when the corner
+    /// is sharp, and no more than the height of the cap. `cap` is the height above
     /// the reference point at which it stops cutting; without one it cuts
     /// as far up as it reaches. `base` is how far above the tip its foot
     /// stands: nothing for a cutter, and the height a rung of the tool's
@@ -217,6 +249,7 @@ pub(crate) enum Cutter {
     Rod {
         r: f64,
         ball: bool,
+        corner: f64,
         cap: Option<f64>,
         base: f64,
     },
@@ -230,12 +263,21 @@ impl Cutter {
             Silhouette::Flat { r, .. } => Cutter::Rod {
                 r: *r,
                 ball: false,
+                corner: 0.0,
+                cap: tool.cutting_top(),
+                base: 0.0,
+            },
+            Silhouette::Cornered { r, corner, .. } => Cutter::Rod {
+                r: *r,
+                ball: false,
+                corner: *corner,
                 cap: tool.cutting_top(),
                 base: 0.0,
             },
             Silhouette::Ball { r, .. } => Cutter::Rod {
                 r: *r,
                 ball: true,
+                corner: 0.0,
                 cap: tool.cutting_top().map(|top| top - r),
                 base: 0.0,
             },
@@ -268,6 +310,7 @@ impl Cutter {
         Cutter::Rod {
             r,
             ball: false,
+            corner: 0.0,
             cap: top.map(|top| top - bottom),
             base: bottom,
         }
@@ -319,6 +362,15 @@ impl Cutter {
     /// axis by that much for a cutter that never narrows going up.
     fn at_rest(&self, rho: f64, h: f64, lift: f64) -> f64 {
         match self {
+            // Under the round of a corner and outside its centre the
+            // nearest of the cutter is the round. A cap stands above all
+            // of the round.
+            Cutter::Rod { r, corner, cap, .. }
+                if *corner > 0.0 && rho > r - corner && h < *corner =>
+            {
+                let round = (rho - (r - corner)).phypot(corner - h) - corner;
+                cap.map_or(round, |c| round.max(h - (lift + c)))
+            }
             Cutter::Rod { r, ball, cap, .. } => {
                 let plan = rho - r;
                 match cap {
@@ -608,7 +660,13 @@ impl Stamp {
                 let gap = (z_lo - p[2]).max(p[2] - (z_hi + top)).max(0.0);
                 (outline_slope_inside(p, e, pts), wide.phypot(gap))
             }
-            Cutter::Rod { r, ball, cap, .. } => {
+            Cutter::Rod {
+                r,
+                ball,
+                corner,
+                cap,
+                ..
+            } => {
                 // The instances whose rod covers the point across the axis
                 // are one interval of the step, from one quadratic. The
                 // reference height is linear over it, so the lowest floor
@@ -665,6 +723,14 @@ impl Stamp {
                     None => rod_d((plan - r).max(0.0), bottom - p[2]),
                     Some(c) => rod_d_capped((plan - r).max(0.0), bottom - p[2], p[2] - (z_hi + c)),
                 };
+                if inside_rod && *corner > 0.0 {
+                    // Inside the sweep with the corner sharp, and perhaps
+                    // not with it round.
+                    let (least, within) = least_along(inst);
+                    best = best.min(least);
+                    let outside = (least - within).max(hull).max(f64::EPSILON);
+                    return if best > 0.0 { outside } else { best };
+                }
                 (inside_rod || inside_ball, hull)
             }
         };
@@ -713,6 +779,20 @@ pub(crate) mod tests {
         } else {
             Silhouette::Flat { r, body }
         }
+    }
+
+    /// A flat-ended rod with a round corner, whose flutes may end `fl`
+    /// above the tip.
+    pub(crate) fn cornered(r: f64, corner: f64, fl: Option<f64>) -> Silhouette {
+        let body = fl.map(|flute_top| bedev_tool::BodyLadder {
+            shank: Some(bedev_tool::ShankRung {
+                flute_top,
+                shank_r: r,
+                neck: None,
+            }),
+            holder: None,
+        });
+        Silhouette::Cornered { r, corner, body }
     }
 
     fn outline(pts: &[(f64, f64)]) -> Silhouette {
@@ -875,6 +955,7 @@ pub(crate) mod tests {
             flat(3.0),
             ball(3.0),
             fluted(3.0, true, 5.0),
+            cornered(3.0, 1.0, Some(5.0)),
             cone(),
             mushroom(),
         ];
@@ -926,6 +1007,8 @@ pub(crate) mod tests {
             flat(3.0),
             ball(3.0),
             fluted(3.0, false, 4.0),
+            cornered(3.0, 2.0, None),
+            cornered(3.0, 1.0, Some(4.0)),
             cone(),
             mushroom(),
         ] {
@@ -957,7 +1040,11 @@ pub(crate) mod tests {
             tip: to.tip + tilted() * -8.0,
             ..to
         };
-        for tool in [fluted(3.0, false, 4.0), cone()] {
+        for tool in [
+            fluted(3.0, false, 4.0),
+            cornered(3.0, 1.0, Some(4.0)),
+            cone(),
+        ] {
             assert_eq!(stamp(&tool, from, to).eps, 0.0, "a closed form");
             never_overclaims(&tool, from, to, 5, 0.01, Hold::Outside);
             never_overclaims(&tool, to, from, 6, 0.01, Hold::Outside);
@@ -1027,6 +1114,8 @@ pub(crate) mod tests {
                 fluted(3.0, true, 2.0),
                 cone(),
                 mushroom(),
+                cornered(3.0, 1.0, None),
+                cornered(3.0, 2.5, Some(3.0)),
             ]
             .iter()
             .enumerate()
@@ -1042,9 +1131,15 @@ pub(crate) mod tests {
     fn a_turning_step_never_overclaims_and_misses_less_than_its_eps() {
         let from = pose([-3.0, 0.0, 2.0], V3::Z);
         let to = pose([4.0, 1.0, 1.0], V3::new(0.3, 0.1, 1.0));
-        for (n, tool) in [flat(3.0), ball(3.0), fluted(3.0, true, 6.0), cone()]
-            .iter()
-            .enumerate()
+        for (n, tool) in [
+            flat(3.0),
+            ball(3.0),
+            fluted(3.0, true, 6.0),
+            cone(),
+            cornered(3.0, 1.0, None),
+        ]
+        .iter()
+        .enumerate()
         {
             let s = stamp(tool, from, to);
             assert!(
@@ -1058,6 +1153,36 @@ pub(crate) mod tests {
             let hold = if n == 2 { Hold::Sign } else { Hold::Both };
             never_overclaims(tool, from, to, 60 + n as u64, s.eps + 0.02, hold);
         }
+    }
+
+    #[test]
+    fn a_sloped_step_of_a_round_corner_leaves_its_round() {
+        // What the dense union has between the sharp corner and the round
+        // one is outside the sweep, and what it has in the round is in it,
+        // however shallow.
+        let (from, to) = (
+            pose([-6.0, -2.0, 2.0], tilted()),
+            pose([7.0, 3.0, -1.0], tilted()),
+        );
+        let tool = cornered(3.0, 2.0, None);
+        let (round, sharp) = (stamp(&tool, from, to), stamp(&flat(3.0), from, to));
+        let (mut between, mut state) = (0, 11u64);
+        for _ in 0..4000 {
+            let p = P3::ORIGIN
+                + V3::new(1.0, 0.0, 0.0) * ((lcg(&mut state) - 0.5) * 20.0)
+                + V3::new(0.0, 1.0, 0.0) * ((lcg(&mut state) - 0.5) * 12.0)
+                + V3::Z * ((lcg(&mut state) - 0.5) * 8.0);
+            if sharp.distance(p) >= 0.0 {
+                assert!(round.distance(p) > 0.0);
+                continue;
+            }
+            let truth = dense(&tool, from, to, p);
+            if truth.abs() > 0.005 {
+                assert_eq!(round.distance(p) > 0.0, truth > 0.0, "{p:?} {truth}");
+                between += usize::from(truth > 0.0);
+            }
+        }
+        assert!(between > 20, "{between} in the corner");
     }
 
     #[test]

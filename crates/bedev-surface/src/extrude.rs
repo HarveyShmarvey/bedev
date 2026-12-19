@@ -4,7 +4,7 @@ use std::fmt;
 
 use bedev_math::{Portable as _, P3, V3};
 
-use crate::{both, sound, Drawn, DrawnError, Outline, OutlineError, TOUCH};
+use crate::{both, foot, sound, Drawn, DrawnError, FootError, Outline, OutlineError, TOUCH};
 
 /// Which side of a loop's walls the tool is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,12 @@ pub struct Extrude {
     /// The loops that stand in the space on the tool's side and are no
     /// part of it, each counter-clockwise.
     less: Vec<Outline>,
+    /// The radius of the round at the foot of the walls, nothing when
+    /// they have none, and of those at the foot of the walls that stand
+    /// on the loop the walls stand inside and on each of `less`.
+    foot: f64,
+    within_foot: f64,
+    less_feet: Vec<f64>,
 }
 
 /// Why a loop's walls could not be made.
@@ -96,6 +102,10 @@ pub enum ExtrudeError {
     /// A chamfer's width or a round's radius is not a positive length, or
     /// is more than the walls are high.
     Break,
+    /// The radius of the round at the foot of the walls is not a positive
+    /// length, or with what the break at the high end takes is more than
+    /// the walls are high.
+    Foot,
     /// A loop the walls stand inside is given for walls with the tool
     /// inside them.
     WithinInside,
@@ -197,6 +207,10 @@ impl fmt::Display for ExtrudeError {
                 f,
                 "a chamfer's width or a round's radius must be a positive length, and no more than the walls are high"
             ),
+            ExtrudeError::Foot => write!(
+                f,
+                "the radius of the round at the foot of walls must be a positive length, and with the chamfer or the round at their high end no more than the walls are high"
+            ),
             ExtrudeError::WithinInside => write!(
                 f,
                 "only walls with the tool outside them stand inside another loop"
@@ -256,6 +270,9 @@ impl Extrude {
             broken: None,
             within: None,
             less: Vec::new(),
+            foot: 0.0,
+            within_foot: 0.0,
+            less_feet: Vec::new(),
         })
     }
 
@@ -332,6 +349,8 @@ impl Extrude {
             kept.push(drawn);
         }
         self.within = within;
+        self.within_foot = 0.0;
+        self.less_feet = vec![0.0; kept.len()];
         self.less = kept;
         Ok(self)
     }
@@ -364,8 +383,103 @@ impl Extrude {
         if !(size.is_finite() && size > 0.0 && size <= self.high - self.low) {
             return Err(ExtrudeError::Break);
         }
+        if self.foot > 0.0 && size + self.foot > self.high - self.low {
+            return Err(ExtrudeError::Foot);
+        }
         self.broken = Some(how);
         Ok(self)
+    }
+
+    /// The same walls with a round of this radius at their foot: where
+    /// they meet what lies at their low end the finished part has a
+    /// concave quarter-round that both touch, in the space on the tool's
+    /// side.
+    pub fn with_foot(mut self, radius: f64) -> Result<Extrude, ExtrudeError> {
+        let broken = self.broken.map_or(0.0, Break::size);
+        if !(radius.is_finite() && radius > 0.0 && radius + broken <= self.high - self.low) {
+            return Err(ExtrudeError::Foot);
+        }
+        self.foot = radius;
+        Ok(self)
+    }
+
+    /// The radius of the round at the foot of the walls: nothing where
+    /// they have none.
+    pub fn foot(&self) -> f64 {
+        self.foot
+    }
+
+    /// Every loop of `bounding`, each with the radius of the round at the
+    /// foot of the walls that stand on it: nothing where they have none.
+    pub fn bounding_feet(&self) -> impl Iterator<Item = (&Outline, f64)> + '_ {
+        let less = self.less.iter().zip(self.less_feet.iter().copied());
+        less.chain(self.within.iter().map(|w| (w, self.within_foot)))
+    }
+
+    /// Tells the walls of others: where the others state a round at their
+    /// foot, their low end is in the plane of these walls' low end, and
+    /// their loop is these walls' own or one that bounds the space on the
+    /// tool's side of these, the round stands in that space and is no part
+    /// of it. Others that state none, and others that stand elsewhere,
+    /// change nothing.
+    pub fn keep_foot(&mut self, walls: &Extrude) -> Result<(), FootError> {
+        let Extrude {
+            drawn,
+            low,
+            tool_side,
+            within,
+            less,
+            foot,
+            within_foot,
+            less_feet,
+            ..
+        } = self;
+        let mut bounds = vec![foot::Bound {
+            outline: &drawn.outline,
+            side: *tool_side,
+            foot,
+        }];
+        if let Some(outline) = within {
+            bounds.push(foot::Bound {
+                outline,
+                side: ToolSide::Inside,
+                foot: within_foot,
+            });
+        }
+        for (outline, foot) in less.iter().zip(less_feet) {
+            let side = ToolSide::Outside;
+            bounds.push(foot::Bound {
+                outline,
+                side,
+                foot,
+            });
+        }
+        walls.tell(foot::Space {
+            axis: drawn.axis(),
+            locate: &|p| {
+                let (uv, height) = drawn.locate(p);
+                (uv, height - *low)
+            },
+            bounds,
+        })
+    }
+
+    /// Tells a space of the round at the foot of these walls.
+    pub(crate) fn tell(&self, space: foot::Space) -> Result<(), FootError> {
+        if self.foot <= 0.0 {
+            return Ok(());
+        }
+        foot::told(
+            space,
+            &foot::Walls {
+                radius: self.foot,
+                axis: self.axis(),
+                side: self.tool_side,
+                outline: &self.drawn.outline,
+                at: &|uv| self.at(uv, self.low),
+                kept_out: &|uv| self.kept_out(uv),
+            },
+        )
     }
 
     /// How the edge at the walls' high end is broken, if it is.
@@ -460,8 +574,45 @@ impl Extrude {
     /// the space wherever the unbounded one is, nowhere more than the
     /// true one, and the sharp walls' own wherever the break is farther
     /// off than they are.
+    ///
+    /// The round at the foot of the walls, and those at the foot of the
+    /// walls on the loops that bound the space, are no part of it. Beside
+    /// one the distance is measured as it is beside a break.
     pub fn distance_tool_side(&self, p: P3) -> f64 {
         let (uv, height) = self.locate(p);
+        let mut distance = self.distance_no_foot(uv, height);
+        let h = height - self.low;
+        if h < self.foot {
+            let s = match self.tool_side {
+                ToolSide::Inside => self.drawn.across(uv),
+                ToolSide::Outside => -self.drawn.across(uv),
+            };
+            if let Some(round) = foot::round(s, h, self.foot) {
+                // Outside the space the nearest of it may be of what the
+                // break takes, which is no farther than its size from the
+                // edge at the high end.
+                let edge = self
+                    .broken
+                    .map(|how| s.phypot(height - self.high) - how.size());
+                distance = distance.max(edge.map_or(round, |edge| round.min(edge)));
+            }
+        }
+        for (standing, &radius) in self.less.iter().zip(&self.less_feet) {
+            if h < radius {
+                let round = foot::round(standing.depth(uv), h, radius);
+                distance = distance.max(round.unwrap_or(distance));
+            }
+        }
+        if let Some(within) = self.within.as_ref().filter(|_| h < self.within_foot) {
+            let round = foot::round(-within.depth(uv), h, self.within_foot);
+            distance = distance.max(round.unwrap_or(distance));
+        }
+        distance
+    }
+
+    /// What `distance_tool_side` is where nothing has a round at its
+    /// foot.
+    fn distance_no_foot(&self, uv: [f64; 2], height: f64) -> f64 {
         let across = match self.tool_side {
             ToolSide::Inside => self.drawn.across(uv),
             ToolSide::Outside => -self.drawn.across(uv),

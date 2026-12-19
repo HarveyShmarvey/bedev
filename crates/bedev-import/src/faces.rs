@@ -85,10 +85,20 @@ pub struct Within {
     pub high: f64,
 }
 
+/// The rounds between a flat face and walls that rise from them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Foot {
+    /// The one radius they all have.
+    pub radius: f64,
+    /// The ids of the faces that are the rounds.
+    pub faces: Vec<String>,
+}
+
 /// The walls one loop of a flat face makes: the faces across its edges,
 /// when each is flat and square to the face or round about a line along
 /// its normal, and all lie to one side of it. Or the walls that stand
-/// beyond the breaks of the loop's edges, which descend from the face.
+/// beyond the breaks of the loop's edges, which descend from the face. Or
+/// the walls that rise from rounds along the loop's edges.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walls {
     /// Which of the face's loops, from zero.
@@ -108,10 +118,16 @@ pub struct Walls {
     /// the part as far as the walls' end the normal points to. `None`
     /// when the side is clear, and when no part of it is.
     pub clear_above: Option<f64>,
-    /// For walls beyond the breaks of a loop's edges: the loop the walls
-    /// make in the face's plane. `None` for walls across the loop's own
-    /// edges, whose loop is the face's.
+    /// For walls beyond the breaks or the rounds of a loop's edges: the
+    /// loop the walls make in the face's plane. `None` for walls across
+    /// the loop's own edges, whose loop is the face's. With `foot`, an edge
+    /// of it has a face across it where the flat face runs out through a
+    /// plane the whole model lies behind, and no other edge has.
     pub trace: Option<Vec<Edge>>,
+    /// For walls that rise from rounds all the way round the loop: the
+    /// rounds. What is said of the side that is not the part's material is
+    /// then said from their radius above the face's plane up.
+    pub foot: Option<Foot>,
     /// The faces that break the edge between the face and these walls.
     pub breaks: Vec<Breaking>,
     /// The one break every edge of the walls has, where they all have the
@@ -398,11 +414,22 @@ impl Model {
                 reference: reference.to_string(),
             };
             let walls = shape.flat.iter().flat_map(|flat| &flat.walls);
+            let traces = walls.clone().flat_map(|walls| {
+                let within = walls.within.iter().flat_map(|within| &within.edges);
+                walls.trace.iter().flatten().chain(within)
+            });
             let named = shape
                 .loops
                 .iter()
                 .flatten()
+                .chain(traces)
                 .filter_map(|edge| edge.across.as_ref())
+                .chain(
+                    walls
+                        .clone()
+                        .filter_map(|walls| walls.foot.as_ref())
+                        .flat_map(|foot| &foot.faces),
+                )
                 .chain(walls.clone().flat_map(|walls| &walls.faces))
                 .chain(walls.clone().flat_map(|walls| &walls.closed))
                 .chain(
@@ -636,6 +663,21 @@ fn walls(value: &Value, face: Option<usize>, field: &'static str) -> Result<Wall
             ids.ok_or(entry.missing("closed"))?
         }
     };
+    let foot = match entry.map.get("foot") {
+        None => None,
+        Some(value) => {
+            let f = Entry::of(value, face, "foot")?;
+            let ids: Option<Vec<String>> = f
+                .list("faces")?
+                .iter()
+                .map(|id| id.as_str().map(str::to_string))
+                .collect();
+            Some(Foot {
+                radius: f.number("radius")?,
+                faces: ids.ok_or(f.missing("faces"))?,
+            })
+        }
+    };
     let mut less = Vec::new();
     if entry.map.contains_key("less") {
         for value in entry.list("less")? {
@@ -660,6 +702,7 @@ fn walls(value: &Value, face: Option<usize>, field: &'static str) -> Result<Wall
         clear: entry.flag("clear")?,
         clear_above,
         trace,
+        foot,
         breaks,
         broken,
         nothing_along,
@@ -880,6 +923,46 @@ mod tests {
     }
 
     #[test]
+    fn walls_that_rise_from_rounds_read_with_the_rounds_and_where_the_face_runs_out() {
+        let walls = r#""trace": [{"#;
+        let footed = r#""foot": {"radius": 0.5, "faces": ["F3"]},
+                  "trace": [{"across": "F2", "#;
+        let text = broken().replacen(walls, footed, 1);
+        let m = Model::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let read = &m.face("F1").unwrap().flat.as_ref().unwrap().walls[0];
+        let foot = Foot {
+            radius: 0.5,
+            faces: vec!["F3".to_string()],
+        };
+        assert_eq!(read.foot, Some(foot));
+        let trace = read.trace.as_ref().unwrap();
+        assert_eq!(trace[0].across.as_deref(), Some("F2"));
+        let refused = |from: &str, to: &str| {
+            assert!(text.contains(from), "{from}");
+            Model::parse(&text.replacen(from, to, 1)).expect_err("the change must be refused")
+        };
+        let dangling = ModelError::Dangling {
+            face: "F1".to_string(),
+            reference: "F9".to_string(),
+        };
+        assert_eq!(
+            refused(r#""faces": ["F3"]}"#, r#""faces": ["F9"]}"#),
+            dangling
+        );
+        assert_eq!(
+            refused(r#"{"across": "F2", "#, r#"{"across": "F9", "#),
+            dangling
+        );
+        assert_eq!(
+            refused(r#""radius": 0.5, "#, ""),
+            ModelError::Field {
+                face: Some(0),
+                field: "radius"
+            }
+        );
+    }
+
+    #[test]
     fn a_file_that_breaks_its_contract_is_refused_with_the_reason() {
         assert!(matches!(Model::parse("[]"), Err(ModelError::NotJson(_))));
         assert_eq!(
@@ -969,7 +1052,7 @@ mod tests {
     #[test]
     fn every_carried_faces_file_holds_its_reports_faces() {
         let files = fixtures_named(".faces.golden.json");
-        assert_eq!(files.len(), 34);
+        assert_eq!(files.len(), 35);
         for name in files {
             let model = Model::parse(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let report = name.replace(".faces.", ".report.");

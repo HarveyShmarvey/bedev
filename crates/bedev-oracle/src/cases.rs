@@ -89,6 +89,11 @@
 //! `side_groove` is no project of the previous engine's: a block with a
 //! groove round three of its sides, the part over it and under it, cut by
 //! a cutter wider than its neck that comes down beside the block.
+//!
+//! `pocket_foot` is no project of the previous engine's: a pocket with a
+//! boss standing in it and a round all the way along the foot of the
+//! walls of both, kept out of by a tool with a sharp corner and cut to
+//! its form by one whose corner is as large.
 
 use std::fmt;
 
@@ -202,12 +207,13 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 10] = [
+pub const OWN: [&str; 11] = [
     "chamfer_boss",
     "chamfer_post",
     "chamfer_post_arcs",
     "drilled_plate",
     "pocket_boss",
+    "pocket_foot",
     "profile_boss_arcs",
     "round_pocket",
     "side_groove",
@@ -286,6 +292,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "edge_round_whole" => (include_str!("../cases/edge_round_whole.part"), machine()),
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
+        "pocket_foot" => (include_str!("../cases/pocket_foot.part"), machine()),
         "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
         "pocket_levels_helix" => (include_str!("../cases/pocket_levels_helix.part"), machine()),
         "pocket_levels_inch" => (
@@ -956,6 +963,51 @@ mod tests {
         assert!(!last.material_at(P3::new(115.0, 50.0, -6.0)));
         assert!(last.material_at(P3::new(30.0, 85.0, -6.0)));
         assert!(whole.project.finished(P3::new(30.0, 85.0, -6.0)) < -5.0);
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn rounds_at_the_foot_of_walls_are_kept_out_of_and_then_cut_with_nothing_left() {
+        let case = case("pocket_foot").expect("a case").expect("plans");
+        let report = reported(&case.project, &case.planned);
+        for run in &report.runs {
+            assert_eq!(run.findings.as_deref(), Some(&[][..]));
+        }
+        assert_eq!(report.leftover.expect("the leftover").cells, 0);
+        // The round is in the part beside the pocket's wall and beside
+        // the boss's, and the stock has it once it is cut.
+        let after = &case.planned.last().expect("a run").after;
+        for (x, y) in [(50.0, 15.0), (80.0, 40.0), (52.0, 51.0)] {
+            let way = match (x, y) {
+                (50.0, _) => V3::Y,
+                (80.0, _) => -V3::X,
+                _ => V3::Y,
+            };
+            for (out, stands) in [(0.3, true), (0.6, false)] {
+                let p = P3::new(x, y, -6.0) + (way + V3::Z) * out;
+                assert_eq!(case.project.finished(p) < 0.0, stands, "{x} {y} {out}");
+                assert_eq!(after.material_at(p), stands, "{x} {y} {out}");
+            }
+        }
+        // The same runs with a sharp corner at the walls are refused, and
+        // with a larger one what it leaves is found.
+        let text = include_str!("../cases/pocket_foot.part");
+        let sharp = Project::read(&text.replace(", corner_radius=1.5", "")).expect("read");
+        let refused = sharp.plan().expect_err("into the round").to_string();
+        assert!(
+            refused.contains("1.500 mm") && refused.contains("0.000 mm"),
+            "{refused}"
+        );
+        let large = text.replace("corner_radius=1.5", "corner_radius=3");
+        let large = Project::read(&large).expect("read");
+        let report = reported(&large, &large.plan().expect("plans"));
+        assert!(report.leftover.expect("the leftover").cells > 0);
+        assert!(report
+            .runs
+            .iter()
+            .all(|r| r.findings.as_deref() == Some(&[][..])));
+        let text = case.program().expect("written");
+        bedev_machine::read(&case.machine, &text).expect("read back");
     }
 
     #[test]

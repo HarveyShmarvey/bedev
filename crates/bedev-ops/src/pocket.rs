@@ -12,26 +12,26 @@ use crate::outline::{deepest, depth_inside, from_nearest, grid, inset};
 use crate::{flat_radius, levels, positive, stands, top, Cutting, Direction, OpsError, Steps, EPS};
 
 /// How far inside the walls each loop of a pocket path runs, innermost
-/// first, for a tool of radius `r` in an outline that never turns inward
-/// and whose deepest point is `deepest` inside.
+/// first, for a tool whose end is flat to `r` from its axis in an outline
+/// that never turns inward and whose deepest point is `deepest` inside.
 ///
-/// The outermost loop runs `first` inside the walls: a radius, so the
-/// tool's side is on them, or farther by the stock to leave. The others
-/// step in from it by the stepover.
+/// The outermost loop runs `first` inside the walls: the tool's radius,
+/// so its side is on them, or farther. The others step in from it by the
+/// stepover.
 ///
-/// A loop cuts everything from itself to a radius farther in, and the
-/// next loop in cuts everything within a radius of itself. Along the
+/// A loop cuts everything from itself to `r` farther in, and the
+/// next loop in cuts everything within `r` of itself. Along the
 /// straight sides those meet whatever the stepover. At a corner they may
 /// not: the next loop's corner lies farther from this one's than the
 /// stepover, the more so the sharper the corner. `clears` says whether
 /// two loops, the outer then the inner, leave nothing standing between
-/// them. Where a loop a stepover in would not, it is put a radius in
+/// them. Where a loop a stepover in would not, it is put `r` in
 /// instead, which always does, and the stepover is counted on from
 /// there.
 ///
 /// The tool must go over the deepest point and not only up to it. If the
-/// last of those loops is a radius or more short of it, one more is
-/// added half a radius short of it.
+/// last of those loops is `r` or more short of it, one more is
+/// added half of `r` short of it.
 fn loops(
     first: f64,
     r: f64,
@@ -41,7 +41,7 @@ fn loops(
 ) -> Vec<f64> {
     let mut out: Vec<f64> = Vec::new();
     // Whether two loops leave something standing between them. Loops no
-    // more than a radius apart never do.
+    // more than `r` apart never do.
     let parted = |outer: f64, inner: f64| inner - outer > r + EPS && !clears(outer, inner);
     // The loops step in from `from`, and `k` of them have.
     let (mut from, mut k) = (first, 0.0);
@@ -71,14 +71,14 @@ fn loops(
     out
 }
 
-/// Whether a tool of radius `r` that goes round the loops `outer` and
+/// Whether a tool whose end is flat to `r` from its axis that goes round the loops `outer` and
 /// `inner` inside an outline that never turns inward leaves nothing
 /// standing between them.
 ///
-/// From the outer loop the tool cuts everything less than a radius
-/// farther in. What is left is the outline set in by `outer + r`, and the
+/// From the outer loop the tool cuts everything less than `r` farther
+/// in. What is left is the outline set in by `outer + r`, and the
 /// farthest of it from the inner loop is one of its corners. From the
-/// inner loop the tool cuts everything less than a radius from it.
+/// inner loop the tool cuts everything less than `r` from it.
 fn clears(outline: &[[f64; 2]], r: f64, outer: f64, inner: f64) -> bool {
     let within = inset(outline, inner);
     inset(outline, outer + r)
@@ -161,7 +161,22 @@ pub fn pocket(
 /// island and the outline, or between two islands, what stands there is
 /// left and the rest is cut.
 ///
-/// Only a flat-ended tool is planned for.
+/// Only a flat-ended tool is planned for. Its corner may be round: then
+/// it leaves a floor flat only as far from its axis as the flat inside
+/// the corner reaches, so wherever loops would lie too far apart for a
+/// tool of that flat's radius they are put as near as one needs, and no
+/// cusp is left between them. Along the walls it leaves what its corner
+/// does not reach.
+///
+/// Where walls that stand on the floor have a round at their foot, the
+/// tool never cuts into it. With a corner as large as the round, or no
+/// smaller than it by more than the stock to leave, the loops along the
+/// walls run where they would without the round. With a smaller one they
+/// run as much farther from the walls as the round is larger than the
+/// corner and the stock to leave together, and what that leaves beside
+/// the walls is for another tool. They do so all round the floor, by what
+/// the largest round of its walls needs. A floor the tool fits on only
+/// nearer the walls than that is refused.
 #[allow(clippy::too_many_arguments)]
 pub fn pocket_round(
     flat: &Region,
@@ -255,13 +270,31 @@ pub fn pocket_entered(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let (r, leave) = flat_radius(tool, how)?;
+    let (end, leave) = flat_radius(tool, how)?;
+    let r = end.r;
     // A tolerance too small to change the radius it is added to is none.
     if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
         return Err(OpsError::Chord);
     }
     entry.check(chord)?;
-    let opened = opened(flat, stock, r, leave);
+    // How far off the walls the tool's side stays: the stock to leave,
+    // and as much more as the rounds at their foot need.
+    let foot = flat
+        .island_feet()
+        .iter()
+        .copied()
+        .fold(flat.foot(), f64::max);
+    let aside = leave + end.clears(foot, leave);
+    // What is said of a floor the tool does not fit on.
+    let no_room = || {
+        if aside > leave {
+            let corner = end.corner;
+            OpsError::Foot { corner, foot }
+        } else {
+            OpsError::NoRoom
+        }
+    };
+    let opened = opened(flat, stock, r, leave, aside);
     // The outline the loops are set in from: the floor's own, or the
     // one its open edges give.
     let extended = opened
@@ -273,7 +306,9 @@ pub fn pocket_entered(
     // never turns inward and has straight edges, and no island is in it.
     let sharp = flat.is_convex() && !flat.has_arc();
     // How far inside the walls the loops along them run.
-    let first = r + leave;
+    let first = r + aside;
+    // How far from its axis the tool leaves a floor flat.
+    let reach = end.flat();
 
     // How far inside the walls each loop runs, innermost first, and the
     // loops that run there.
@@ -282,18 +317,20 @@ pub fn pocket_entered(
         let corners = outline.corners();
         let deepest = deepest(corners);
         if deepest <= first + EPS {
-            return Err(OpsError::NoRoom);
+            return Err(no_room());
         }
-        let clears = |outer, inner| clears(corners, r, outer, inner);
-        for by in loops(first, r, how.stepover, deepest, clears) {
+        let clears = |outer, inner| clears(corners, reach, outer, inner);
+        // No farther apart than the flat of the tool's end is wide.
+        let stepover = how.stepover.min(2.0 * reach);
+        for by in loops(first, reach, stepover, deepest, clears) {
             rings.push((by, vec![inset(corners, by)]));
         }
     } else {
-        // A loop cuts everything from itself to a radius farther in, so
-        // loops a radius apart or less leave nothing between them. A
-        // chord no longer than the radius leaves nothing between itself
-        // and its arc.
-        let (step, chord) = (how.stepover.min(r), chord.map(|c| c.min(r)));
+        // A loop cuts everything from itself to as far in as the tool's
+        // end is flat, so loops no farther apart than that leave nothing
+        // between them. A chord no farther from its arc than that leaves
+        // nothing between the two.
+        let (step, chord) = (how.stepover.min(reach), chord.map(|c| c.min(reach)));
         for k in 0.. {
             let by = first + k as f64 * step;
             let at = offset_within(outline, islands, by, chord)?;
@@ -303,14 +340,14 @@ pub fn pocket_entered(
             rings.push((by, at));
         }
         if rings.is_empty() {
-            return Err(OpsError::NoRoom);
+            return Err(no_room());
         }
         rings.reverse();
     }
 
     let (lo, hi) = outline.bounds();
     let inside =
-        grid(lo, hi, stock.cell()).filter(|&uv| depth_within(outline, islands, uv) >= leave);
+        grid(lo, hi, stock.cell()).filter(|&uv| depth_within(outline, islands, uv) >= aside);
     let stands = stands(flat, leave, stock, inside)?;
     let levels = levels(stands, how.stepdown, tool)?;
     let mut clear = leave + stands;

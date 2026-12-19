@@ -200,8 +200,10 @@ fn tightest(walls: &Extrude, bound: usize, a: [f64; 2], b: [f64; 2]) -> [f64; 2]
 /// on the tool's side of them: those that stand in it and the one the
 /// walls stand inside. They are walls of the part as well, so the tool's
 /// axis, going round the closed `pass` and along the way in from `led`,
-/// may come no nearer any of them than `needs`, which is how wide the
-/// tool is about its axis where it is widest beside them.
+/// may come no nearer any of them than `needs` says for the radius of the
+/// round at its foot, which is nothing where it has none: how wide the
+/// tool is about its axis where it is widest beside them, and as much
+/// more as keeps it out of the round.
 ///
 /// A tool that does not fit is refused for the loop it comes nearest,
 /// with the place on its way where that is, at the walls' high end, and
@@ -212,7 +214,7 @@ pub(crate) fn fits_between(
     walls: &Extrude,
     pass: &[[f64; 2]],
     led: Option<[f64; 2]>,
-    needs: f64,
+    needs: impl Fn(f64) -> f64,
 ) -> Result<(), OpsError> {
     let own = walls.true_outline();
     // The moves of the pass, and the way in before them.
@@ -224,7 +226,8 @@ pub(crate) fn fits_between(
     // way: how near the way comes to it, or less than nothing where the
     // way is beyond it.
     let mut worst: Option<(f64, usize, [f64; 2], [f64; 2])> = None;
-    for (bound, outline) in walls.bounding().enumerate() {
+    for (bound, (outline, foot)) in walls.bounding_feet().enumerate() {
+        let needs = needs(foot);
         for (a, b) in ways() {
             let near = apart(outline, a, b);
             let room = if room(walls, bound, a) < 0.0 || room(walls, bound, b) < 0.0 {
@@ -232,8 +235,8 @@ pub(crate) fn fits_between(
             } else {
                 near
             };
-            if room < needs - EPS && worst.is_none_or(|(least, ..)| room < least) {
-                worst = Some((room, bound, a, b));
+            if room < needs - EPS && worst.is_none_or(|(least, ..)| room - needs < least) {
+                worst = Some((room - needs, bound, a, b));
             }
         }
     }
@@ -242,6 +245,10 @@ pub(crate) fn fits_between(
     };
     let uv = tightest(walls, bound, a, b);
     let from_walls = own.off(uv);
+    let needs = walls
+        .bounding_feet()
+        .nth(bound)
+        .map_or(0.0, |(_, f)| needs(f));
     Err(OpsError::Gap {
         bound,
         at: walls.at(uv, walls.high()),
@@ -285,6 +292,15 @@ fn apart(outline: &Outline, a: [f64; 2], b: [f64; 2]) -> f64 {
 /// not fit beside are refused, as [`OpsError::Gap`] says. The stock to
 /// leave is left on the walls and not on the loops that bound them.
 ///
+/// Where the walls have a round at their foot, a tool whose corner is as
+/// large as the round cuts it to its form, and a larger one leaves what
+/// it does not reach. A tool with a sharp or a smaller corner would cut
+/// into the round, since a pass goes round at the walls down to their low
+/// end. It is refused with the radius of each, unless the stock to leave
+/// makes up the difference. A round at the foot of a wall that bounds the
+/// space needs a tool with a smaller corner to stay as much farther from
+/// that wall.
+///
 /// What stands where the tool comes down and along the way in is cut in
 /// the same levels as the pass, and is counted with what stands along
 /// the pass.
@@ -300,12 +316,17 @@ pub fn side_led(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let r = flat_end(tool)?;
+    let end = flat_end(tool)?;
+    let r = end.r;
     // A disc with teeth on its rim alone cannot come down onto the walls.
     if tool.kind == Kind::TSlotCutter {
         return Err(OpsError::Tool(tool.kind));
     }
     let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
+    if end.clears(walls.foot(), leave) > 0.0 {
+        let (corner, foot) = (end.corner, walls.foot());
+        return Err(OpsError::Foot { corner, foot });
+    }
     // How far from the walls the tool's centre goes.
     let off = r + leave;
     holds(chord, r)?;
@@ -335,7 +356,7 @@ pub fn side_led(
             Some(from)
         }
     };
-    fits_between(walls, &pass, led, r)?;
+    fits_between(walls, &pass, led, |foot| r + end.clears(foot, 0.0))?;
     // How far from the walls the tool's end reaches on the way in.
     let led_reach = lead.map_or(0.0, |lead| off + lead + r);
     let start = pass[0];

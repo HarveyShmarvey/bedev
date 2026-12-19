@@ -113,12 +113,14 @@ pub enum Kind {
     /// The walls the loop makes between two heights above the frame's
     /// plane, with the tool on `side` of them. The frame is at the walls'
     /// low end and looks the way the setup that cuts them does. `edge` is
-    /// what the edge at their high end is broken to.
+    /// what the edge at their high end is broken to, and `foot` the radius
+    /// of the round between them and the floor at their low end.
     Extrude {
         low: f64,
         high: f64,
         side: ToolSide,
         edge: Option<Break>,
+        foot: Option<f64>,
     },
     /// A round hole that goes into the part against the frame's normal,
     /// from its mouth in the frame's plane: a curve, and where `walls`
@@ -167,6 +169,12 @@ pub struct Proposal {
     /// Whether a region's loop is the face's own carried out to the walls
     /// beyond its broken edges.
     pub beyond: bool,
+    /// Whether a loop of a region is drawn out to walls that state the
+    /// round between it and them.
+    pub footed: bool,
+    /// The ids of the faces a floor runs out through, where its loop, or
+    /// that of the walls round it, is drawn past the blank.
+    pub out: Vec<String>,
     /// Whether a region's loop is no face's own but is drawn past the
     /// blank: the whole model lies behind its plane, so all that stands
     /// over the plane is gone.
@@ -745,6 +753,119 @@ fn outline_of(frame: &Frame, edges: &[Edge]) -> Option<Outline> {
     Some(Outline::Loop(corners))
 }
 
+/// A loop of a flat face with the edges marked in `out` drawn past the
+/// blank, and `more` beyond that: the loop's edges, and every corner of it
+/// on what was added.
+///
+/// The whole model lies behind a plane through each marked edge, and so
+/// does the face, so none of the model is over what is added. The sides
+/// beside a run of marked edges go on as they ran, or square to the edge
+/// where they run along it or are no straight line.
+fn drawn_out(
+    frame: &Frame,
+    edges: &[Edge],
+    out: &[bool],
+    blank: &Bounds,
+    more: f64,
+) -> (Vec<Edge>, Vec<[f64; 2]>) {
+    let n = edges.len();
+    let Outline::Loop(past) = blank.passed(frame) else {
+        return (edges.to_vec(), Vec::new());
+    };
+    let end = |i: usize| frame.drawn(edges[i % n].to);
+    let start = |i: usize| end(i + n - 1);
+    let round: Vec<[f64; 2]> = (0..n)
+        .flat_map(|i| {
+            let mid = edges[i].arc.map(|arc| frame.drawn(arc.mid));
+            mid.into_iter().chain([end(i)])
+        })
+        .collect();
+    let turn = twice_area(&round).signum();
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    let less = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let on = |a: [f64; 2], d: [f64; 2], by: f64| [a[0] + d[0] * by, a[1] + d[1] * by];
+    // A straight edge's direction, and for a marked one the way out of the
+    // loop across it and how far that way it is drawn.
+    let along = |i: usize| match edges[i % n].arc {
+        Some(_) => None,
+        None => unit2(less(end(i), start(i))),
+    };
+    let moved = |i: usize| -> Option<([f64; 2], f64)> {
+        let run = along(i)?;
+        let away = [run[1] * turn, -run[0] * turn];
+        let far = past.iter().map(|c| dot(away, less(c.at, start(i))));
+        Some((away, far.fold(0.0, f64::max) + more))
+    };
+    // Where one marked edge and the next meet once they are drawn out. Two
+    // on one line have no corner between them.
+    let corner = |i: usize| -> Option<[f64; 2]> {
+        let ((a, far_a), (b, far_b)) = (moved(i)?, moved(i + 1)?);
+        let across = a[0] * b[1] - a[1] * b[0];
+        let by = [far_a * b[1] - far_b * a[1], far_b * a[0] - far_a * b[0]];
+        (across.abs() > SMOOTH).then(|| on(end(i), by, 1.0 / across))
+    };
+    // How a side beside a marked edge, that runs to it along `run`, goes
+    // on to where that edge is drawn.
+    let goes_on = |run: Option<[f64; 2]>, (away, far): ([f64; 2], f64)| {
+        let rises = run.map(|d| (d, dot(d, away))).filter(|&(_, r)| r > 0.1);
+        let (d, rise) = rises.unwrap_or((away, 1.0));
+        [d[0] * far / rise, d[1] * far / rise]
+    };
+    // The points added for a run of marked edges, from the first one's
+    // start to the last one's end.
+    let added = |first: usize, last: usize| -> Option<Vec<[f64; 2]>> {
+        let (from, to) = (moved(first)?, moved(last)?);
+        let (a, b) = (start(first), end(last));
+        let back = along(last + 1).map(|d| [-d[0], -d[1]]);
+        let (mut by_a, mut by_b) = (goes_on(along(first + n - 1), from), goes_on(back, to));
+        // Two sides that would meet before they are past the blank go out
+        // square to the edge instead.
+        let between = less(on(b, by_b, 1.0), on(a, by_a, 1.0));
+        if first == last && along(first).is_some_and(|run| dot(between, run) < OFF) {
+            by_a = on([0.0; 2], from.0, from.1);
+            by_b = by_a;
+        }
+        let mut points = vec![a, on(a, by_a, 1.0)];
+        points.extend((first..last).filter_map(corner));
+        points.extend([on(b, by_b, 1.0), b]);
+        Some(points)
+    };
+    let lines = |points: &[[f64; 2]]| -> Vec<Edge> {
+        let line = |&to: &[f64; 2]| Edge {
+            curve: Curve::Line,
+            to: frame.at(to),
+            across: None,
+            arc: None,
+        };
+        points.iter().map(line).collect()
+    };
+    // The loop from a marked edge with one that is not before it.
+    let Some(first) = (0..n).find(|&i| out[i] && !out[(i + n - 1) % n]) else {
+        if !out[0] {
+            return (edges.to_vec(), Vec::new());
+        }
+        let corners: Vec<[f64; 2]> = (0..n).filter_map(corner).collect();
+        return (lines(&corners), corners);
+    };
+    let (mut drawn, mut corners) = (Vec::new(), Vec::new());
+    let mut i = first;
+    while i < first + n {
+        let mut last = i;
+        while out[i % n] && out[(last + 1) % n] {
+            last += 1;
+        }
+        match added(i, last).filter(|_| out[i % n]) {
+            Some(points) => {
+                drawn.extend(lines(&points[1..]));
+                corners.extend(points);
+            }
+            None => drawn.extend((i..=last).map(|k| edges[k % n].clone())),
+        }
+        i = last + 1;
+    }
+    (drawn, corners)
+}
+
 /// A face's number, for putting ids in order.
 fn face_number(id: &str) -> usize {
     id.strip_prefix('F')
@@ -1091,6 +1212,50 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
             });
         }
     }
+    // Walls that rise from rounds are said from a floor that is a region
+    // and that a tool which comes down on it sees all of them from. The
+    // rounds of a face are said together or not at all: the face is drawn
+    // out to the walls that state them.
+    let footed: BTreeSet<usize> = rings
+        .iter()
+        .filter(|ring| ring.walls.foot.is_some())
+        .map(|ring| ring.base)
+        .filter(|&base| {
+            r.no_region(base).is_none()
+                && match r.facing(base) {
+                    Some(up) => rings
+                        .iter()
+                        .filter(|ring| ring.base == base && ring.walls.foot.is_some())
+                        .all(|ring| ring.members.iter().all(|&face| r.open(face, up))),
+                    None => r.chamfer_plane(base).is_none(),
+                }
+        })
+        .collect();
+    rings.retain(|ring| ring.walls.foot.is_none() || footed.contains(&ring.base));
+    // The walls that rise from rounds on a loop of a face.
+    let foot_walls = |face: usize, of_loop: usize| -> Option<&Walls> {
+        model.faces[face]
+            .flat
+            .iter()
+            .filter(|_| footed.contains(&face))
+            .flat_map(|flat| &flat.walls)
+            .find(|walls| walls.of_loop == of_loop && walls.foot.is_some())
+    };
+    // A loop of walls that rise from rounds, or the one they stand in, with
+    // the edges a face runs out through drawn past the blank, and the
+    // corners that adds. It goes farther than the largest of the face's
+    // rounds, so that none of them along those edges stands in the blank.
+    let run_out = |frame: &Frame, face: usize, edges: &[Edge]| {
+        let out: Vec<bool> = edges.iter().map(|edge| edge.across.is_some()).collect();
+        let most = model.faces[face]
+            .flat
+            .iter()
+            .flat_map(|flat| &flat.walls)
+            .filter_map(|walls| walls.foot.as_ref())
+            .map(|foot| foot.radius)
+            .fold(0.0, f64::max);
+        drawn_out(frame, edges, &out, &blank, most)
+    };
     // A whole cylinder with the part outside it is a hole, unless it
     // rises from a floor of its own: then it is the wall of a round
     // pocket.
@@ -1260,13 +1425,19 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
         let shape = r.shape(face);
         let drawn = shape.flat.as_ref().and_then(|flat| {
             let frame = frame_through(shape.loops[0][0].to, flat.normal, 0.0)?;
+            let drawn = |of_loop: usize| match foot_walls(face, of_loop) {
+                Some(Walls {
+                    trace: Some(edges), ..
+                }) => outline_of(&frame, &run_out(&frame, face, edges).0),
+                _ => outline_in(&frame, shape, of_loop),
+            };
             let outline = match &flat.beyond {
                 Some(edges) => outline_of(&frame, edges)?,
-                None => outline_in(&frame, shape, 0)?,
+                None => drawn(0)?,
             };
             let islands: Option<Vec<Outline>> = (1..shape.loops.len())
                 .filter(|&of_loop| r.island(face, of_loop))
-                .map(|of_loop| outline_in(&frame, shape, of_loop))
+                .map(drawn)
                 .collect();
             Some((frame, outline, islands?))
         });
@@ -1293,6 +1464,8 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                     .flat
                     .as_ref()
                     .is_some_and(|flat| flat.beyond.is_some()),
+                footed: footed.contains(&face),
+                out: foot_walls(face, 0).map_or(Vec::new(), |walls| walls.closed.clone()),
                 past: false,
                 closed: Vec::new(),
                 overhung: false,
@@ -1341,7 +1514,9 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
         for ring in found {
             match r.facing(ring.base) {
                 Some(up) => {
-                    let setups = [up, up.opposite()].into_iter().filter_map(setup_of);
+                    // Walls that rise from rounds are cut from above them.
+                    let below = ring.walls.foot.is_none().then_some(up.opposite());
+                    let setups = [Some(up), below].into_iter().flatten().filter_map(setup_of);
                     looked.extend(setups.map(|setup| (*ring, Some(setup))));
                 }
                 None => looked.push((*ring, None)),
@@ -1369,11 +1544,12 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 .iter()
                 .filter(|at| overhung || sees(at))
                 .min_by_key(|(ring, setup)| {
-                    // Of the faces that make them, the one that knows how
-                    // their edge is broken, and then the one they rise
-                    // from.
+                    // Of the faces that make them, the one they rise from
+                    // in a round, then the one that knows how their edge is
+                    // broken, and then the one they rise from.
                     let descends = ring.walls.height < 0.0;
                     (
+                        ring.walls.foot.is_none(),
                         setup.unwrap_or(usize::MAX),
                         ring.walls.trace.is_none(),
                         descends,
@@ -1419,19 +1595,25 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
             None => shape.loops[walls.of_loop].as_slice(),
         };
         let (less_loops, stood_in) = (walls.less.as_slice(), walls.within.as_ref());
+        let round = walls.foot.as_ref();
         let drawn = frame_through(shape.loops[0][0].to, out, lift).and_then(|frame| {
-            let outline = outline_of(&frame, own)?;
+            let run_out = |edges: &[Edge]| match round {
+                Some(_) => run_out(&frame, ring.base, edges),
+                None => (edges.to_vec(), Vec::new()),
+            };
+            let (own, added) = run_out(own);
+            let outline = outline_of(&frame, &own)?;
             let less: Option<Vec<Outline>> = less_loops
                 .iter()
                 .map(|edges| outline_of(&frame, edges))
                 .collect();
             let within = match stood_in {
-                Some(within) => Some(outline_of(&frame, &within.edges)?),
+                Some(within) => Some(outline_of(&frame, &run_out(&within.edges).0)?),
                 None => None,
             };
-            Some((frame, outline, less?, within))
+            Some((frame, outline, less?, within, added))
         });
-        let Some((frame, outline, less, within)) = drawn else {
+        let Some((frame, outline, less, within, added)) = drawn else {
             unsaid.push(refused(Why::NoArea));
             continue;
         };
@@ -1485,6 +1667,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
             .iter()
             .flat_map(|&at| [own[(at + own.len() - 1) % own.len()].to, own[at].to])
             .map(|p| frame.drawn(p))
+            .chain(added)
             .collect();
         let apart = if walls.breaks.is_empty() {
             None
@@ -1523,6 +1706,16 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
             if edge.is_some() {
                 faces.extend(walls.breaks.iter().map(|b| b.face.clone()));
             }
+            let round = round.filter(|_| span.0 < foot + OFF);
+            for id in round.iter().flat_map(|round| &round.faces) {
+                done[r.index(id)] = true;
+                faces.push(id.clone());
+            }
+            let closed = walls.closed.clone();
+            let (closed, run_out) = match round {
+                Some(_) => (Vec::new(), closed),
+                None => (closed, Vec::new()),
+            };
             drafts.push(Draft {
                 anchor: ring.base,
                 word: "Walls",
@@ -1533,14 +1726,17 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                     islands: less.clone(),
                     within: within.clone().filter(|_| stood),
                     beyond: false,
+                    footed: false,
+                    out: run_out,
                     past: false,
-                    closed: walls.closed.clone(),
+                    closed,
                     overhung,
                     kind: Kind::Extrude {
                         low,
                         high,
                         side: walls.side,
                         edge,
+                        foot: round.map(|round| length(round.radius)),
                     },
                     faces,
                     setup,
@@ -1651,6 +1847,8 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 islands: Vec::new(),
                 within: None,
                 beyond: false,
+                footed: false,
+                out: Vec::new(),
                 past: false,
                 closed: Vec::new(),
                 overhung: false,
@@ -1680,6 +1878,8 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 islands: Vec::new(),
                 within: None,
                 beyond: false,
+                footed: false,
+                out: Vec::new(),
                 past: true,
                 closed: Vec::new(),
                 overhung: false,
@@ -1708,6 +1908,33 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
             passed.insert(face);
         }
         drafts.extend(past("Slope", slope.on, slope.normal, &slope.faces, setup));
+    }
+    // A floor that runs out through a slope: no more of the part stands
+    // beyond the edge there, and the blank that does is for the slope's own
+    // setup to cut.
+    for draft in drafts.iter_mut().filter(|draft| draft.word == "Floor") {
+        let p = &mut draft.proposal;
+        let edges = &r.shape(draft.anchor).loops[0];
+        let slope_at = |edge: &Edge| {
+            let face = r.index(edge.across.as_ref()?);
+            let faces_out = |slope: &&Slope| {
+                slope.faces.contains(&face) && slope.normal.dot(p.frame.normal) > -SQUARE
+            };
+            let straight = edge.curve == Curve::Line;
+            straight.then(|| slopes.iter().find(faces_out))??;
+            edge.across.clone()
+        };
+        let through: Vec<Option<String>> = edges.iter().map(slope_at).collect();
+        if p.beyond || !p.out.is_empty() || through.iter().all(Option::is_none) {
+            continue;
+        }
+        let out: Vec<bool> = through.iter().map(Option::is_some).collect();
+        let (edges, _) = drawn_out(&p.frame, edges, &out, &blank, 0.0);
+        if let Some(outline) = outline_of(&p.frame, &edges) {
+            p.outline = outline;
+            p.out = through.into_iter().flatten().collect();
+            p.out.dedup();
+        }
     }
 
     // Walls the part stands over at both ends.
@@ -2242,11 +2469,19 @@ fn write_proposal(out: &mut String, p: &Proposal, past: &str) {
         ),
         _ => writeln!(
             out,
-            "\n# {}{}{}",
+            "\n# {}{}{}{}{}",
             p.faces.join(" "),
+            match p.footed {
+                true => ", out to the walls beyond the rounds at their foot",
+                false => "",
+            },
             match p.closed.is_empty() {
                 true => String::new(),
                 false => format!(", their loop closed along {}", p.closed.join(" ")),
+            },
+            match p.out.is_empty() {
+                true => String::new(),
+                false => format!(", out past the blank through {}", p.out.join(" ")),
             },
             match p.overhung {
                 true => ", with the part over both of their ends: no tool comes down to them",
@@ -2332,9 +2567,10 @@ fn write_proposal(out: &mut String, p: &Proposal, past: &str) {
             high,
             side,
             edge,
+            foot,
         } => writeln!(
             out,
-            "surface {} Extrude(loop={}{left}, low={}, high={}, side={}{})",
+            "surface {} Extrude(loop={}{left}, low={}, high={}, side={}{}{})",
             p.name,
             p.loop_name(),
             number(low, DECIMALS),
@@ -2345,6 +2581,10 @@ fn write_proposal(out: &mut String, p: &Proposal, past: &str) {
             },
             match edge {
                 Some(how) => format!(", {}={}", how.word(), number(how.size(), DECIMALS)),
+                None => String::new(),
+            },
+            match foot {
+                Some(radius) => format!(", foot_round={}", number(radius, DECIMALS)),
                 None => String::new(),
             }
         ),
@@ -2365,7 +2605,7 @@ mod tests {
     /// Every carried model with what it proposes.
     fn carried() -> Vec<(String, Model, Proposals)> {
         let names = fixtures_named(".faces.golden.json");
-        assert_eq!(names.len(), 34);
+        assert_eq!(names.len(), 35);
         names
             .into_iter()
             .map(|name| {
@@ -2401,8 +2641,11 @@ mod tests {
                 own.sort();
                 own == theirs
                     && p.faces.iter().all(|id| {
-                        walls.faces.contains(id) || walls.breaks.iter().any(|b| &b.face == id)
+                        walls.faces.contains(id)
+                            || walls.breaks.iter().any(|b| &b.face == id)
+                            || walls.foot.iter().any(|foot| foot.faces.contains(id))
                     })
+                    && walls.foot.is_some() == matches!(p.kind, Kind::Extrude { foot: Some(_), .. })
             })
             .collect();
         found.sort_by_key(|walls| walls.trace.is_none());
@@ -2650,6 +2893,7 @@ mod tests {
                             high,
                             side,
                             edge,
+                            foot,
                         },
                     ) => {
                         assert_eq!(read.name, p.name, "{name}");
@@ -2659,6 +2903,7 @@ mod tests {
                             "{name}: {}",
                             p.name
                         );
+                        assert_eq!(walls.foot(), foot.unwrap_or(0.0), "{name}: {}", p.name);
                         assert!(0.0 <= low && low < high, "{name}: {}", p.name);
                         assert!(read.point.is_none(), "{name}: {}", p.name);
                         broken += edge.is_some() as usize;
@@ -2721,7 +2966,7 @@ mod tests {
 
     #[test]
     fn every_region_lies_on_its_face_with_its_normal_out_of_the_material() {
-        let (mut regions, mut islands, mut carried_out) = (0, 0, 0);
+        let (mut regions, mut islands, mut carried_out, mut rounds) = (0, 0, 0, 0);
         for (name, model, proposals) in carried() {
             let project = Project::read(&proposals.text()).unwrap();
             let own = |p: &&Proposal| p.kind == Kind::Region && !p.past;
@@ -2746,14 +2991,26 @@ mod tests {
                     .flat_map(|walls| &walls.breaks)
                     .map(|b| b.across * std::f64::consts::SQRT_2)
                     .fold(0.0, f64::max);
-                let on_curve = |curve: &str, of_loop: usize, beyond: bool| {
+                // Walls that rise from rounds stand no farther off than the
+                // rounds' radius, round the face or within an island of it.
+                let foot = |of_loop: usize| {
+                    let feet = flat.walls.iter().filter(|walls| walls.of_loop == of_loop);
+                    feet.filter_map(|walls| walls.foot.as_ref())
+                        .map(|foot| foot.radius)
+                        .find(|_| p.footed)
+                };
+                let mut on_curve = |curve: &str, of_loop: usize, beyond: bool| {
                     let (outline, frame) = read_outline(&project, curve);
                     for point in points_of(shape, of_loop) {
                         let height = frame.normal.dot(point - frame.origin);
                         assert!(height.abs() < NEAR, "{name}: {id} is {height} off");
                         let at = frame.drawn(point);
                         let off = outline.off(at);
-                        if beyond {
+                        if let Some(radius) = foot(of_loop) {
+                            assert!((off - radius).abs() < NEAR, "{name}: {curve} is {off} off");
+                            assert_eq!(outline.holds(at), of_loop == 0, "{name}: {curve}");
+                            rounds += 1;
+                        } else if beyond {
                             assert!(off < reach + NEAR, "{name}: {curve} is {off} off {point:?}");
                             assert!(off < NEAR || outline.holds(at), "{name}: {curve}");
                         } else {
@@ -2790,6 +3047,7 @@ mod tests {
             regions > 120 && islands >= 8 && carried_out >= 6,
             "{regions} regions, {islands} islands, {carried_out} carried out"
         );
+        assert!(rounds >= 20, "{rounds} points where a round begins");
     }
 
     #[test]
@@ -2805,6 +3063,7 @@ mod tests {
                     high,
                     side,
                     edge,
+                    foot,
                 } = p.kind
                 else {
                     continue;
@@ -2845,6 +3104,8 @@ mod tests {
                     assert!(!outline.holds(on(round)), "{name}: {}", p.name);
                     within += 1;
                 }
+                let radius = ring.foot.as_ref().map(|foot| foot.radius);
+                assert_eq!(foot, radius, "{name}: {}", p.name);
                 // A break the walls state is the one break of the model's
                 // walls: its faces lie along the loop, no farther from it
                 // than the break is wide and no lower under the walls' high
@@ -3075,7 +3336,8 @@ mod tests {
                 low: 0.0,
                 high: 8.0,
                 side: ToolSide::Inside,
-                edge: None
+                edge: None,
+                foot: None,
             }
         );
         assert_eq!(walls.islands, floor.islands);
@@ -3087,7 +3349,8 @@ mod tests {
                 low: 0.0,
                 high: 5.0,
                 side: ToolSide::Outside,
-                edge: None
+                edge: None,
+                foot: None,
             }
         );
         assert_eq!(boss.within.as_ref(), Some(&walls.outline));
@@ -3122,7 +3385,8 @@ mod tests {
                 low: 0.0,
                 high: 3.0,
                 side: ToolSide::Inside,
-                edge: None
+                edge: None,
+                foot: None,
             }
         );
         assert_eq!(back_walls.outline, recess.outline);
@@ -3160,7 +3424,8 @@ mod tests {
                 low: 0.0,
                 high: 6.0,
                 side: ToolSide::Inside,
-                edge: None
+                edge: None,
+                foot: None,
             }
         );
         assert_eq!(bore.outline, bottom.outline);
@@ -3252,7 +3517,7 @@ mod tests {
         );
         // A model with rounded edges lists them, each a cylinder or a
         // torus.
-        let (model, proposals) = proposed("block_level.faces.golden.json");
+        let (model, proposals) = proposed("foot_rounds.faces.golden.json");
         let rounds: Vec<&Edging> = proposals
             .edgings
             .iter()
@@ -3572,6 +3837,331 @@ mod tests {
         }
     }
 
+    /// Points on the rounds at the foot of a floor's walls, half way up
+    /// each, with the direction out of the material there: over the middle
+    /// of every edge of the floor with a round across it.
+    fn round_points(model: &Model, floor: &Shape) -> Vec<(P3, V3)> {
+        let flat = floor.flat.as_ref().unwrap();
+        let mut found = Vec::new();
+        for walls in &flat.walls {
+            let Some(foot) = &walls.foot else { continue };
+            for (from, edge) in floor.edges(walls.of_loop) {
+                let id = edge.across.as_ref().unwrap();
+                if !foot.faces.contains(id) {
+                    continue;
+                }
+                // Away from the floor: across a straight edge to where the
+                // round reaches, and for an arc along its radius.
+                let at = edge
+                    .arc
+                    .map_or(from + (edge.to - from) * 0.5, |arc| arc.mid);
+                let out = match edge.arc {
+                    Some(arc) => (arc.mid - arc.centre).unit().unwrap(),
+                    None => (edge.to - from).cross(flat.normal).unit().unwrap(),
+                };
+                let round = model.face(id).unwrap();
+                let points: Vec<P3> = (0..round.loops.len())
+                    .flat_map(|of_loop| points_of(round, of_loop))
+                    .collect();
+                let reaches = |way: V3| {
+                    let along = points.iter().map(|&q| way.dot(q - at));
+                    along.fold(f64::MIN, f64::max)
+                };
+                let outward = match edge.arc {
+                    Some(arc) => {
+                        let from_axis = |q: P3| flat.normal.cross(q - arc.centre).length();
+                        points.iter().any(|&q| from_axis(q) > from_axis(at) + NEAR)
+                    }
+                    None => reaches(out) > reaches(-out),
+                };
+                let out = if outward { out } else { -out };
+                let middle = at + flat.normal * foot.radius;
+                let void = (flat.normal - out).unit().unwrap();
+                found.push((middle + -void * foot.radius, void));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_finished_part_ends_at_the_rounds_at_the_foot_of_its_walls() {
+        for (name, floors, rounds) in [("foot_rounds", 2, 14), ("open_pocket", 1, 5)] {
+            let model = Model::parse(&fixture(&format!("{name}.faces.golden.json"))).unwrap();
+            for words in ["0", "3"] {
+                let proposals = propose_from(&model, &Allowance::parse(words).unwrap());
+                let text = proposals.text();
+                let project = Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let footed: Vec<&Proposal> =
+                    proposals.surfaces.iter().filter(|p| p.footed).collect();
+                assert_eq!(footed.len(), floors, "{name}");
+                let points: Vec<(P3, V3)> = footed
+                    .iter()
+                    .flat_map(|p| round_points(&model, model.face(&p.faces[0]).unwrap()))
+                    .collect();
+                assert_eq!(points.len(), rounds, "{name}");
+                for (p, void) in points {
+                    let off = project.finished(p);
+                    assert!(off.abs() < NEAR, "{name}: {p:?} is {off} off");
+                    for by in [0.05, -0.05] {
+                        let off = project.finished(p + void * by);
+                        assert!(
+                            (off - by).abs() < NEAR,
+                            "{name}: {p:?} by {by} is {off} off"
+                        );
+                    }
+                }
+            }
+        }
+        // A round along some of the walls only is a comment, and the floor
+        // and its walls are said as if each ended where the model's does.
+        let (_, proposals) = proposed("foot_rounds.faces.golden.json");
+        let text = proposals.text();
+        assert_eq!(
+            text.matches("an inside corner rounded by 1 between")
+                .count(),
+            5
+        );
+        assert!(!text.contains("rounded by 1.5") && !text.contains("rounded by 2"));
+    }
+
+    #[test]
+    fn a_floor_that_runs_out_through_a_slope_is_drawn_past_the_blank() {
+        for (name, through) in [
+            ("sloped_rim", "F2"),
+            ("open_pocket", "F1"),
+            ("foot_rounds", "F1"),
+        ] {
+            let model = Model::parse(&fixture(&format!("{name}.faces.golden.json"))).unwrap();
+            for words in ["0", "4"] {
+                let proposals = propose_from(&model, &Allowance::parse(words).unwrap());
+                let out: Vec<&Proposal> = proposals
+                    .surfaces
+                    .iter()
+                    .filter(|p| p.kind == Kind::Region && !p.out.is_empty())
+                    .collect();
+                let [floor] = out.as_slice() else {
+                    panic!("{name}: {} floors run out", out.len())
+                };
+                assert_eq!(floor.out, [through], "{name}");
+                let Outline::Loop(corners) = &floor.outline else {
+                    panic!("{name}")
+                };
+                // Past the blank, with the walls beside it going on as they
+                // ran: every corner is past the blank or on the walls.
+                let past: Vec<_> = corners
+                    .iter()
+                    .filter(|c| c.at[0] < proposals.stock.min.x - 0.9)
+                    .collect();
+                assert_eq!(past.len(), 2, "{name}");
+                let slope = proposals
+                    .surfaces
+                    .iter()
+                    .find(|p| p.name.starts_with("Slope"))
+                    .unwrap();
+                for corner in past {
+                    let over = slope
+                        .frame
+                        .normal
+                        .dot(floor.frame.at(corner.at) - slope.frame.origin);
+                    assert!(over > 0.5, "{name}");
+                    let wall = corners.iter().any(|c| {
+                        c.at[0] > proposals.stock.min.x && (c.at[1] - corner.at[1]).abs() < NEAR
+                    });
+                    assert!(wall, "{name}: {corner:?}");
+                }
+                // The finished part is what it is with the floor's edge
+                // where the model's is.
+                let mut plain = proposals.clone();
+                for p in &mut plain.surfaces {
+                    if p.out.is_empty() && p.within.is_none() {
+                        continue;
+                    }
+                    let stop = slope.frame.origin.x + (p.frame.origin.z - slope.frame.origin.z);
+                    for outline in [Some(&mut p.outline), p.within.as_mut()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        let Outline::Loop(corners) = outline else {
+                            continue;
+                        };
+                        for corner in corners {
+                            corner.at[0] = corner.at[0].max(stop - 1.6);
+                        }
+                    }
+                }
+                let (drawn, plain) = (
+                    Project::read(&proposals.text()).unwrap(),
+                    Project::read(&plain.text()).unwrap(),
+                );
+                let mut kept = 0;
+                for p in spread(&proposals.stock, 23) {
+                    let finished = drawn.finished(p) < 0.0;
+                    assert_eq!(finished, plain.finished(p) < 0.0, "{name}: {p:?}");
+                    kept += finished as usize;
+                }
+                assert!(kept > 100, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn edges_drawn_out_leave_the_loop_and_add_only_what_is_beyond_them() {
+        let frame = frame_through(P3::ORIGIN, V3::Z, 0.0).unwrap();
+        let blank = Bounds {
+            min: P3::new(-20.0, -20.0, -5.0),
+            max: P3::new(40.0, 30.0, 5.0),
+        };
+        let side = |x: f64, y: f64| Edge {
+            curve: Curve::Line,
+            to: P3::new(x, y, 0.0),
+            across: None,
+            arc: None,
+        };
+        let square = vec![
+            side(10.0, 0.0),
+            side(10.0, 10.0),
+            side(0.0, 10.0),
+            side(0.0, 0.0),
+        ];
+        // Sides that draw together as they run to the last edge, so that
+        // going on they would meet, and ones that draw apart.
+        let narrowing = vec![
+            side(10.0, 0.0),
+            side(10.0, 10.0),
+            side(0.0, 6.0),
+            side(0.0, 4.0),
+        ];
+        let widening = vec![
+            side(10.0, 4.0),
+            side(10.0, 6.0),
+            side(0.0, 10.0),
+            side(0.0, 0.0),
+        ];
+        let cases: [(&[Edge], &[usize]); 7] = [
+            (&square, &[3]),
+            (&square, &[2, 3]),
+            (&square, &[0, 3]),
+            (&square, &[1, 3]),
+            (&square, &[0, 1, 2, 3]),
+            (&narrowing, &[3]),
+            (&widening, &[3]),
+        ];
+        for backwards in [false, true] {
+            for (edges, marked) in cases {
+                let points: Vec<[f64; 2]> = edges.iter().map(|e| frame.drawn(e.to)).collect();
+                let mut out: Vec<bool> = (0..4).map(|i| marked.contains(&i)).collect();
+                let mut edges = edges.to_vec();
+                if backwards {
+                    // The edge that ended at a corner starts there.
+                    let ends: Vec<P3> = edges.iter().map(|e| e.to).collect();
+                    for (i, edge) in edges.iter_mut().enumerate() {
+                        edge.to = ends[(i + 3) % 4];
+                    }
+                    edges.reverse();
+                    out.reverse();
+                }
+                let (drawn, added) = drawn_out(&frame, &edges, &out, &blank, 2.0);
+                let loops = |edges: &[Edge]| {
+                    let text: Vec<[f64; 2]> = edges.iter().map(|e| frame.drawn(e.to)).collect();
+                    text
+                };
+                let round = loops(&drawn);
+                let inside = |polygon: &[[f64; 2]], p: [f64; 2]| {
+                    let n = polygon.len();
+                    (0..n).fold(false, |held, i| {
+                        let (a, b) = (polygon[i], polygon[(i + 1) % n]);
+                        let crosses = (a[1] > p[1]) != (b[1] > p[1])
+                            && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                        held != crosses
+                    })
+                };
+                // Whether a point is beyond a marked edge, which looks away
+                // from the middle of the loop.
+                let beyond = |p: [f64; 2]| {
+                    marked.iter().any(|&i| {
+                        let (a, b) = (points[(i + 3) % 4], points[i]);
+                        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) < 0.0
+                    })
+                };
+                let mut gained = 0;
+                for i in 0..60 {
+                    for j in 0..50 {
+                        let p = [-19.63 + i as f64, -19.41 + j as f64];
+                        let (was, is) = (inside(&points, p), inside(&round, p));
+                        assert!(is || !was, "{marked:?}: {p:?} is lost");
+                        assert!(!is || was || beyond(p), "{marked:?}: {p:?} is gained");
+                        gained += (is && !was) as usize;
+                    }
+                }
+                assert!(gained > 20, "{marked:?}: {gained}");
+                // The marked edges are past the blank by 1 and 2 more.
+                let far = added
+                    .iter()
+                    .map(|p| {
+                        (-20.0 - p[0])
+                            .max(p[0] - 40.0)
+                            .max(-20.0 - p[1])
+                            .max(p[1] - 30.0)
+                    })
+                    .fold(f64::MIN, f64::max);
+                assert!(far > 3.0 - 1e-6, "{marked:?}: {far}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn a_proposed_floor_is_cut_out_to_its_slope_and_its_rounds_with_nothing_gouged() {
+        for (name, runs) in [
+            ("sloped_rim", "tool T1 Endmill(dia=9)\n"),
+            (
+                "foot_rounds",
+                "tool T1 Endmill(dia=8, corner_radius=1.5)\ntool T2 Endmill(dia=8, corner_radius=2)\n",
+            ),
+        ] {
+            let model = Model::parse(&fixture(&format!("{name}.faces.golden.json"))).unwrap();
+            let proposals = propose_from(&model, &Allowance::parse("2").unwrap());
+            let mut text = format!("{}\n{runs}", proposals.text());
+            let mut pocket = |floor: &str, tool: &str| {
+                text.push_str(&format!(
+                    "run Pocket(setup=Top, tool={tool}, floor={floor}, stepover=3, stepdown=3, chord=0.005, direction=climb, entry=helix, ramp=3, helix=2, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)\n"
+                ));
+            };
+            pocket("Floor1", "T1");
+            if name == "foot_rounds" {
+                pocket("Floor3", "T2");
+            }
+            let project = Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+            let planned = project.plan().unwrap_or_else(|e| panic!("{name}: {e}"));
+            let found = project.check(&planned, 0.05).unwrap();
+            assert!(found.iter().all(Vec::is_empty), "{name}: {found:?}");
+            let after = &planned.last().unwrap().after;
+            // On the rounds the part stands and nothing more does.
+            let footed = proposals.surfaces.iter().filter(|p| p.footed);
+            for (p, void) in
+                footed.flat_map(|p| round_points(&model, model.face(&p.faces[0]).unwrap()))
+            {
+                let (over, under) = (p + void * 0.06, p + -void * 0.02);
+                assert!(after.distance_at(over) > 0.0, "{name}: {p:?} is left");
+                assert!(after.distance_at(under) < 0.0, "{name}: {p:?} is cut");
+            }
+            // Over the floor, out to the model's own edge at the slope,
+            // nothing stands beside the walls: no corner is left there.
+            let floor = proposals.surfaces.iter().find(|p| p.name == "Floor1").unwrap();
+            let shape = model.face(&floor.faces[0]).unwrap();
+            let (from, edge) = shape
+                .edges(0)
+                .find(|(_, edge)| edge.across.as_ref() == floor.out.first())
+                .unwrap();
+            let into = V3::X;
+            for i in 0..=40 {
+                let p = from + (edge.to - from) * (0.005 + 0.99 * i as f64 / 40.0);
+                let p = p + into * 0.05 + V3::Z * 0.06;
+                assert!(after.distance_at(p) > 0.0, "{name}: {p:?} is left standing");
+            }
+        }
+    }
+
     #[test]
     fn setups_that_have_to_share_a_work_offset_are_said_to() {
         let mut proposals =
@@ -3687,7 +4277,8 @@ mod tests {
                 low: 0.0,
                 high: 20.0,
                 side: ToolSide::Outside,
-                edge: Some(Break::Chamfer(1.0))
+                edge: Some(Break::Chamfer(1.0)),
+                foot: None,
             }
         );
         let Outline::Loop(corners) = &outline.outline else {
@@ -3710,7 +4301,8 @@ mod tests {
                 low: 0.0,
                 high: 8.0,
                 side: ToolSide::Inside,
-                edge: Some(Break::Round(1.0))
+                edge: Some(Break::Round(1.0)),
+                foot: None,
             }
         );
         let [free, stood] = with("F31")[..] else {
@@ -3731,13 +4323,15 @@ mod tests {
                     low: 8.0,
                     high: 12.0,
                     side: ToolSide::Outside,
-                    edge: Some(Break::Chamfer(1.0))
+                    edge: Some(Break::Chamfer(1.0)),
+                    foot: None,
                 },
                 Kind::Extrude {
                     low: 0.0,
                     high: 8.0,
                     side: ToolSide::Outside,
-                    edge: None
+                    edge: None,
+                    foot: None,
                 }
             )
         );

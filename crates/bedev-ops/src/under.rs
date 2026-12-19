@@ -62,6 +62,10 @@ const ROUND_NECK: usize = 16;
 /// is refused. So is one thicker than the walls are high, which would cut
 /// into the part over them.
 ///
+/// Walls with a round at their foot larger than the stock to leave are
+/// refused as [`crate::side_led`] refuses them: such a cutter's corner is
+/// sharp.
+///
 /// `finished` is the signed distance to the finished part, negative
 /// inside it. Where the part over the walls stands out from them as far
 /// as the tool's neck, the path is refused. What else of the tool above
@@ -80,13 +84,18 @@ pub fn side_under(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let r = flat_end(tool)?;
+    let end = flat_end(tool)?;
+    let r = end.r;
     let (Kind::TSlotCutter, Some(cutter), Some(neck_dia), Some(neck_len)) =
         (tool.kind, tool.flute_len, tool.neck_dia, tool.neck_len)
     else {
         return Err(OpsError::Tool(tool.kind));
     };
     let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
+    if end.clears(walls.foot(), leave) > 0.0 {
+        let (corner, foot) = (end.corner, walls.foot());
+        return Err(OpsError::Foot { corner, foot });
+    }
     holds(chord, r)?;
     if stepover.is_some_and(|s| !(positive(s) && s <= 2.0 * r + EPS)) {
         return Err(OpsError::Stepover);
@@ -169,7 +178,9 @@ pub fn side_under(
     )?;
     let down = led.down;
     for (k, round) in rounds.iter().enumerate() {
-        fits_between(walls, round, (k == 0).then_some(led.far), r)?;
+        fits_between(walls, round, (k == 0).then_some(led.far), |foot| {
+            r + end.clears(foot, 0.0)
+        })?;
     }
 
     // How high the stock stands over everywhere the tool goes.

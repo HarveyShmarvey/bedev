@@ -116,6 +116,13 @@ pub enum Silhouette {
     /// A flat-ended rod of constant radius. `body` is the declared ladder
     /// above the flutes, when there is one.
     Flat { r: f64, body: Option<BodyLadder> },
+    /// A flat-ended rod whose end meets its side in a quarter round of
+    /// radius `corner`, which is less than `r`. `body` as on `Flat`.
+    Cornered {
+        r: f64,
+        corner: f64,
+        body: Option<BodyLadder>,
+    },
     /// A ball-ended rod: below the ball's equator it is narrower than its
     /// radius. `body` as on `Flat`.
     Ball { r: f64, body: Option<BodyLadder> },
@@ -211,7 +218,10 @@ impl Silhouette {
         match (tool.kind, tool.point_len()) {
             (Kind::Ballmill, _) => Silhouette::Ball { r, body },
             (Kind::Drill, Some(point_len)) => Silhouette::Pointed { r, point_len, body },
-            _ => Silhouette::Flat { r, body },
+            _ => match tool.corner_radius {
+                Some(corner) => Silhouette::Cornered { r, corner, body },
+                None => Silhouette::Flat { r, body },
+            },
         }
     }
 
@@ -222,10 +232,15 @@ impl Silhouette {
             Silhouette::Flat { body, .. } | Silhouette::Ball { body, .. } => {
                 body.as_ref().map(|b| b.rung_heights()).unwrap_or_default()
             }
-            Silhouette::Pointed {
-                point_len, body, ..
+            Silhouette::Cornered {
+                corner: end, body, ..
+            }
+            | Silhouette::Pointed {
+                point_len: end,
+                body,
+                ..
             } => {
-                let mut hs = vec![*point_len];
+                let mut hs = vec![*end];
                 hs.extend(body.iter().flat_map(|b| b.rung_heights()));
                 hs
             }
@@ -242,7 +257,10 @@ impl Silhouette {
     /// rods, which have a closed form instead.
     pub fn body_pts(&self) -> Option<(&[Pt], f64)> {
         match self {
-            Silhouette::Flat { .. } | Silhouette::Ball { .. } | Silhouette::Pointed { .. } => None,
+            Silhouette::Flat { .. }
+            | Silhouette::Cornered { .. }
+            | Silhouette::Ball { .. }
+            | Silhouette::Pointed { .. } => None,
             Silhouette::Profile { pts, shank_r }
             | Silhouette::Rounder { pts, shank_r, .. }
             | Silhouette::Chamfer { pts, shank_r, .. } => Some((pts, *shank_r)),
@@ -256,6 +274,16 @@ impl Silhouette {
         match self {
             Silhouette::Flat { r, body } => {
                 body.as_ref().and_then(|b| b.radius_at(h)).unwrap_or(*r)
+            }
+            Silhouette::Cornered { r, corner, body } => {
+                body.as_ref().and_then(|b| b.radius_at(h)).unwrap_or({
+                    if h < *corner {
+                        let below = corner - h.max(0.0);
+                        r - corner + (corner * corner - below * below).max(0.0).sqrt()
+                    } else {
+                        *r
+                    }
+                })
             }
             Silhouette::Ball { r, body } => body.as_ref().and_then(|b| b.radius_at(h)).unwrap_or({
                 if h < *r {
@@ -283,6 +311,7 @@ impl Silhouette {
     pub fn max_radius(&self) -> f64 {
         match self {
             Silhouette::Flat { r, body }
+            | Silhouette::Cornered { r, body, .. }
             | Silhouette::Ball { r, body }
             | Silhouette::Pointed { r, body, .. } => body.map_or(*r, |b| r.max(b.max_radius())),
             Silhouette::Profile { pts, shank_r }
@@ -293,13 +322,16 @@ impl Silhouette {
         }
     }
 
-    /// Whether this is a rod, flat, ball or pointed, which has a closed
-    /// form, and not an outline of points. A rod may still stop cutting at a declared
-    /// height: `cutting_top` says so.
+    /// Whether this is a rod, flat, cornered, ball or pointed, which has a
+    /// closed form, and not an outline of points. A rod may still stop
+    /// cutting at a declared height: `cutting_top` says so.
     pub fn is_rod(&self) -> bool {
         matches!(
             self,
-            Silhouette::Flat { .. } | Silhouette::Ball { .. } | Silhouette::Pointed { .. }
+            Silhouette::Flat { .. }
+                | Silhouette::Cornered { .. }
+                | Silhouette::Ball { .. }
+                | Silhouette::Pointed { .. }
         )
     }
 
@@ -311,6 +343,7 @@ impl Silhouette {
     pub fn cutting_top(&self) -> Option<f64> {
         match self {
             Silhouette::Flat { body, .. }
+            | Silhouette::Cornered { body, .. }
             | Silhouette::Ball { body, .. }
             | Silhouette::Pointed { body, .. } => {
                 body.as_ref().and_then(|b| b.shank.map(|s| s.flute_top))
@@ -327,7 +360,7 @@ impl Silhouette {
     /// cuts, such as a T-slot or dovetail cutter that was drawn, can cut an
     /// undercut.
     ///
-    /// Only a drawn outline can answer. A ball widens and then holds; a
+    /// Only a drawn outline can answer. A ball and a round corner widen and then hold; a
     /// flat rod is constant; a rounder below the top of its cut is a pilot
     /// and then an arc flaring outward; a chamfer mill is a flat and then a
     /// widening flank. Relief above the cut, a shank or a neck removes
@@ -516,6 +549,10 @@ mod tests {
         vec![
             Tool::new(Kind::Endmill, 10.0),
             Tool::new(Kind::Ballmill, 6.0),
+            Tool {
+                corner_radius: Some(1.5),
+                ..Tool::new(Kind::Endmill, 10.0)
+            },
             reach_endmill(),
             drawn_disc(),
             rounder(),
@@ -587,6 +624,34 @@ mod tests {
             ..drill()
         };
         near(common.point_len().unwrap(), 3.0 / 59f64.to_radians().tan());
+    }
+
+    #[test]
+    fn a_round_corner_widens_from_the_flat_to_the_side() {
+        let tool = Tool {
+            corner_radius: Some(1.0),
+            ..reach_endmill()
+        };
+        assert_eq!(tool.check(), Ok(()));
+        let sil = Silhouette::of(&tool);
+        assert!(sil.is_rod());
+        near(sil.radius_at(0.0), 4.0);
+        // On the round, a millimetre from its centre at (4, 1).
+        for h in [0.1, 0.4, 0.9] {
+            near((sil.radius_at(h) - 4.0).hypot(h - 1.0), 1.0);
+        }
+        near(sil.radius_at(1.0), 5.0);
+        // From there up it is the same tool with a sharp corner.
+        let sharp = Silhouette::of(&reach_endmill());
+        for h in [1.0, 5.0, 20.0, 35.0, 45.0, 60.0] {
+            assert_eq!(sil.radius_at(h), sharp.radius_at(h));
+        }
+        assert_eq!(sil.rung_heights()[0], 1.0);
+        assert_eq!(sil.rung_heights()[1..], sharp.rung_heights());
+        assert_eq!(sil.max_radius(), sharp.max_radius());
+        assert_eq!(sil.cutting_top(), sharp.cutting_top());
+        assert_eq!(sil.narrowing(), None);
+        assert!(sil.body_pts().is_none());
     }
 
     #[test]

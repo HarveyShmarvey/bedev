@@ -354,9 +354,13 @@ fn a_field_is_brought_in_by_what_it_is_called() {
     assert_eq!(bring("stick"), (Part::Field("stickout"), false));
     assert_eq!(bring("holder"), (Part::Field("holder"), false));
     assert_eq!(bring("neck"), (Part::More, true));
-    assert_eq!(bring("radius"), (Part::More, true));
+    assert_eq!(bring("radius"), (Part::Field("corner_radius"), false));
+    assert_eq!(bring("angle"), (Part::More, true));
     let brought: Vec<&str> = form(&bench).fields.iter().map(|f| f.name).collect();
-    assert_eq!(brought, ["dia", "flute_len", "stickout", "holder"]);
+    assert_eq!(
+        brought,
+        ["dia", "flute_len", "stickout", "holder", "corner_radius"]
+    );
 }
 
 #[test]

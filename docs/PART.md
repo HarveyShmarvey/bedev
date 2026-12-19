@@ -61,7 +61,7 @@ that, in one level.
 | `machine "file"` | The machine's data file, looked for beside the project's. `docs/MACHINE.md` says what one holds. A project with none still reads, and no program is written for it. |
 | `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
 | `stock Cylinder(dia=, h=, base=x y z, axis=x y z)` | The blank, round: a cylinder `dia` across that stands on the centre of its base and runs `h` along `axis`, a direction of any length. In place of the box. |
-| `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. |
+| `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. An `Endmill` may have `corner_radius` as well, the radius of the round between its flat end and its side, which leaves some of the end flat. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. |
 | `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder` and `flute_count`. |
 | `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder` and `flute_count`. |
 | `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned. |
@@ -69,7 +69,7 @@ that, in one level.
 | `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
 | `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
-| `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. Walls with no `point` may have `chamfer=` or `round=`, which break the edge at their high end. Walls may have `less=` as well, the loops that stand in the space on the tool's side and are kept, and walls with the tool outside them `within=`, the loop they stand inside. |
+| `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. Walls with no `point` may have `chamfer=` or `round=`, which break the edge at their high end, and `foot_round=`, the radius of the round between them and the floor at their low end. Walls may have `less=` as well, the loops that stand in the space on the tool's side and are kept, and walls with the tool outside them `within=`, the loop they stand inside. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
 | `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
 | `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and may have `stepover=`. |
@@ -563,6 +563,52 @@ is no part of the pass, and neither tool reaches into a corner that
 points away from it: the edge there is left as it was, and checking says
 how much stands.
 
+## Rounds at the foot of walls
+
+```
+tool T2 Endmill(dia=10, corner_radius=1.5)
+
+surface Wall Extrude(loop=Pocket, less=Post, low=0, high=9, side=inside, foot_round=1.5)
+surface PostWall Extrude(loop=Post, within=Pocket, low=0, high=9, side=outside, foot_round=1.5)
+surface Floor Region(loop=Pocket, less=Post)
+```
+
+A pocket whose floor meets its walls, and those of the post in it, in a
+quarter-round of radius 1.5. The walls state it, the round of their own
+loop alone. `low` is the floor's plane, and the loops are where the walls
+and the floor would meet without the round. The foot round and what the
+edge at the high end is broken to are together no more than the walls are
+high. Walls that state a `point` state no `foot_round`.
+
+The round is part of the finished part: metal that stands in the corner
+between the walls and the plane of their low end. Every surface on that
+plane keeps it, so a floor that has the walls' loop for its own loop or
+for an island says nothing of it. A surface on that plane that would take
+some of the round without having that loop is refused, with the line that
+names it, and so are two sets of walls that state different rounds at one
+loop. A surface on another plane takes what its own text says.
+
+A tool may have a corner of its own, `corner_radius`. One equal to the
+round cuts it exactly. One larger leaves metal there, and checking says
+how much. One smaller cannot follow the round and would cut into it, so it
+is kept off:
+
+- A `Pocket` keeps its tool farther from every wall of its floor, by the
+  largest round less the tool's corner and less the stock to leave. A run with a flat tool then clears the floor, and a run
+  with a tool of the right corner cuts the rounds after it.
+- A `Side` goes along its walls to their low end, where there is no
+  keeping off that still cuts the walls, so it is refused with both radii
+  unless its `leave` makes up the difference. Walls cut as far as the
+  round begins are walls of their own, with `low` that much higher and no
+  `foot_round`.
+- A `Face` runs past the edges of its region, so a region whose own loop
+  has a round at it is refused, and it stops short of the rounds of
+  islands.
+
+The flat of a tool with a corner is narrower than the tool. A `Pocket`
+lays its loops no farther apart than that flat leaves nothing standing
+between them, whatever the `stepover`.
+
 ## Inches
 
 ```
@@ -574,7 +620,7 @@ tool T5 Endmill(dia=0.25)
 
 With `units inch` every length written in the file is inches: the stock,
 the tools, where a setup sits, a frame's origin, a curve's corners, a
-surface's heights and its `chamfer` or `round`, and a run's `stepover`,
+surface's heights and its `chamfer`, `round` or `foot_round`, and a run's `stepover`,
 `stepdown`, `leave`, `chord`, `lead`, `helix`, `lift`, `depth`, `peck` and
 `back`. `feed` and `plunge` are inches a minute. Directions, `ramp`,
 `point`, `spindle` and a tool's `angle`, `angle_error`, `trail_wall` and
