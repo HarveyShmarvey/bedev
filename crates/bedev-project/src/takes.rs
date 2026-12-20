@@ -23,7 +23,8 @@ pub struct Takes {
 }
 
 /// A kind of tool: what it needs past its diameter, and what it may say
-/// besides what every tool may.
+/// besides what every tool may: how wide its shank is, how far it sticks
+/// out of its holder and how wide that holder is.
 macro_rules! tool {
     ($kind:literal, [$($needs:literal),*], [$($may:literal),*]) => {
         Takes {
@@ -31,22 +32,19 @@ macro_rules! tool {
             kind: Some($kind),
             named: true,
             needs: &["dia", $($needs),*],
-            may: &[$($may,)* "shank_dia", "stickout", "gauge_len", "holder", "flute_count"],
+            may: &[
+                $($may,)*
+                "holder_nose_dia",
+                "holder_nose_len",
+                "holder_body_dia",
+                "shank_dia",
+                "stickout",
+                "gauge_len",
+                "holder",
+                "flute_count",
+            ],
             rows: false,
         }
-    };
-}
-
-/// A kind of tool whose sides stand straight above its cutter, which may
-/// say where they step in and how wide its holder is, as one ground to a
-/// form may not.
-macro_rules! rod {
-    ($kind:literal, [$($needs:literal),*], [$($may:literal),*]) => {
-        tool!(
-            $kind,
-            [$($needs),*],
-            [$($may,)* "holder_nose_dia", "holder_nose_len", "holder_body_dia"]
-        )
     };
 }
 
@@ -86,14 +84,14 @@ pub const TAKES: [Takes; 21] = [
         &["dia", "h", "base", "axis"],
         &[],
     ),
-    rod!(
+    tool!(
         "Endmill",
         [],
         ["corner_radius", "flute_len", "neck_dia", "neck_len"]
     ),
-    rod!("Ballmill", [], ["flute_len", "neck_dia", "neck_len"]),
-    rod!("Drill", [], ["point", "flute_len", "neck_dia", "neck_len"]),
-    rod!("TSlotCutter", ["flute_len", "neck_dia", "neck_len"], []),
+    tool!("Ballmill", [], ["flute_len", "neck_dia", "neck_len"]),
+    tool!("Drill", [], ["point", "flute_len", "neck_dia", "neck_len"]),
+    tool!("TSlotCutter", ["flute_len", "neck_dia", "neck_len"], []),
     tool!(
         "CornerRounder",
         ["radius", "effective_dia", "gauge_z", "pilot"],
