@@ -33,6 +33,81 @@ pub struct Checked {
     pub failed: Option<VerifyError>,
 }
 
+/// How far checking a part has come, and what it found once it has
+/// finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tally {
+    /// No more could be measured.
+    Failed,
+    /// Some of it is not known yet.
+    Running,
+    /// All of it is known.
+    Done(Found),
+}
+
+/// What finished checking found, counted over every run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Found {
+    pub(crate) findings: usize,
+    pub(crate) touches: usize,
+    /// True when material is left standing after the last run.
+    pub(crate) leftover: bool,
+}
+
+impl Found {
+    /// True when nothing was found.
+    pub(crate) fn clean(self) -> bool {
+        self.findings == 0 && self.touches == 0 && !self.leftover
+    }
+
+    /// What was found, one phrase to each kind of it: the findings, the
+    /// touches, and `leftover` when material is left standing.
+    pub(crate) fn phrases(self, leftover: &str) -> Vec<String> {
+        let counted = |n: usize, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {many}")),
+        };
+        let mut phrases = Vec::new();
+        phrases.extend(counted(self.findings, "finding", "findings"));
+        phrases.extend(counted(self.touches, "touch", "touches"));
+        if self.leftover {
+            phrases.push(leftover.to_string());
+        }
+        phrases
+    }
+}
+
+impl Checked {
+    /// How far checking has come, and what it found once it has finished.
+    pub(crate) fn tally(&self) -> Tally {
+        if self.failed.is_some() {
+            return Tally::Failed;
+        }
+        let done = self.leftover.is_some()
+            && self
+                .runs
+                .iter()
+                .all(|r| r.findings.is_some() && r.body.is_some());
+        if !done {
+            return Tally::Running;
+        }
+        Tally::Done(Found {
+            findings: self
+                .runs
+                .iter()
+                .filter_map(|r| r.findings.as_ref().map(Vec::len))
+                .sum(),
+            touches: self
+                .runs
+                .iter()
+                .filter_map(|r| r.body.as_ref().map(|b| b.touches.len()))
+                .sum(),
+            leftover: self.leftover.as_ref().is_some_and(|l| l.cells > 0),
+        })
+    }
+}
+
 /// A place something was found, to show: the statement of the run it was
 /// found on, the step of that run's path, and the point. Each only where
 /// what was found has one.
