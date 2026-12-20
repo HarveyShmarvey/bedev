@@ -87,21 +87,32 @@ to one side: it may depend on any core crate and nothing depends on it.
   that draws it. The kinds are the outline, the properties of the chosen
   statement, the 3D view, the project's text, its program, the look, and
   the report.
-- **Panes merge into tabs.** Each place in the grid holds tabs, one to a
-  kind of pane, of which the one in front shows. A pane dropped on the
-  middle of another is merged into it, a tab pressed comes to the front,
-  and `split out` at a pane's top makes the tab in front a pane of its own
-  again. A pane's top is dragged by what of it is not a tab.
+- **Panes merge into tabs and can be hidden.** Each place in the grid
+  holds tabs, one to a kind of pane, of which the one in front shows. A
+  pane dropped on the middle of another is merged into it, a tab pressed
+  comes to the front, and `split out` at a pane's top makes the tab in
+  front a pane of its own again. A pane's top is dragged by what of it is
+  not a tab. The slim top bar holds the file crumb, file actions,
+  disambiguated recent projects, `undo`/`redo`, show/hide toggles for
+  every non-view pane (preserving the full arrangement so hidden panes
+  return to their place), and a verification status badge that opens the
+  report. Clicking empty space in the 3D view or pressing Escape clears
+  the chosen statement and, when `auto` is on in Properties, collapses
+  Properties until another statement is chosen. The bottom strip stays
+  clean for frame timing, glass status, and transient notices.
 - **The look is the user's.** `look.rs` holds which theme the window has,
   which clouds, and the colours the user gave of their own, and the look
-  pane changes each. None of it is the project's.
+  pane changes each. None of it is the project's. On Windows, `glass.rs`
+  syncs the native titlebar dark/light mode and caption colour with the
+  active theme.
 - **What is looked at is remembered.** `remembered.rs` writes the look,
-  which 3D layers are shown, any saved camera views, how the panes of a
-  window on a project are arranged, and the projects last opened, to a
-  small text, `bedev/window.txt` among the user's settings or the file
-  `BEDEV_WINDOW` names, off the thread that draws, whenever one of them
-  changes. A window opens as that text says. A text that does not read is
-  taken to say nothing, and is left as it is until something changes.
+  which 3D layers are shown, any saved camera views, hidden panes,
+  whether Properties auto-collapses, how the panes of a window on a
+  project are arranged, and the projects last opened, to a small text,
+  `bedev/window.txt` among the user's settings or the file `BEDEV_WINDOW`
+  names, off the thread that draws, whenever one of them changes. A
+  window opens as that text says. A text that does not read is taken to
+  say nothing, and is left as it is until something changes.
 - **One statement is chosen.** `Window` holds which statement of the
   project is chosen, and every pane shows that one: the outline its row,
   the properties what it says, the text its lines, and for a run the

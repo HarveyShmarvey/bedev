@@ -506,6 +506,9 @@ impl Window {
                 _ => {}
             }
         }
+        if matches!(key, Key::Named(Named::Escape)) && self.chosen.is_some() {
+            return Some(Message::ClearChoice);
+        }
         let alone = modifiers.is_empty();
         // The keys that play a run are the 3D view's: they are heard when
         // it is the pane that was last pressed.

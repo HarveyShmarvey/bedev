@@ -80,7 +80,15 @@ struct Standing {
     /// What the cursor last looked like, as the widgets asked.
     pointer: iced::mouse::Interaction,
     modifiers: ModifiersState,
+    /// Last native titlebar theme state synced via [`glass::chrome`].
+    chrome: (bool, [u8; 3]),
     window: Window,
+}
+
+fn chrome_key(window: &Window) -> (bool, [u8; 3]) {
+    let c = window.palette.pane;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    (window.look.theme().dark, [byte(c.r), byte(c.g), byte(c.b)])
 }
 
 struct Host {
@@ -212,6 +220,8 @@ fn stand(
     );
     let mut window = Window::new(show, remembered);
     window.update(Message::Glass(glass::behind(&*shown)));
+    let chrome = chrome_key(&window);
+    glass::chrome(&*shown, chrome.0, window.palette.pane);
     shown.set_title(&window.title());
     let mut standing = Standing {
         clipboard: Clipboard::connect(shown.clone()),
@@ -225,6 +235,7 @@ fn stand(
         cursor: Cursor::Unavailable,
         pointer: iced::mouse::Interaction::default(),
         modifiers: ModifiersState::empty(),
+        chrome,
         window,
     };
     // A grid of panes keeps what its panes hold only from the second time
@@ -320,6 +331,11 @@ impl Standing {
         self.window.places = places;
         for message in messages {
             self.window.update(message);
+        }
+        let next_chrome = chrome_key(&self.window);
+        if next_chrome != self.chrome {
+            self.chrome = next_chrome;
+            glass::chrome(&*self.shown, next_chrome.0, self.window.palette.pane);
         }
 
         let frame = match self.surface.get_current_texture() {

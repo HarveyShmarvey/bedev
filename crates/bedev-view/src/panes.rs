@@ -38,6 +38,16 @@ impl Kind {
     /// The kinds the chosen statement is lit in.
     pub const LIT: [Kind; 3] = [Kind::Outline, Kind::Text, Kind::Program];
 
+    /// Every pane other than the 3D view, in top-bar toggle order.
+    pub const TOGGLEABLE: [Kind; 6] = [
+        Kind::Outline,
+        Kind::Properties,
+        Kind::Text,
+        Kind::Program,
+        Kind::Report,
+        Kind::Look,
+    ];
+
     /// What the pane is called at its top.
     pub fn word(self) -> &'static str {
         match self {
@@ -62,6 +72,40 @@ impl Kind {
     /// The kind remembered by this word, if one is.
     pub fn of(token: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|kind| kind.token() == token)
+    }
+}
+
+/// Which non-view panes are hidden. The 3D view is never hidden.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hidden([bool; 7]);
+
+impl Hidden {
+    pub fn is(self, kind: Kind) -> bool {
+        kind != Kind::View && self.0[kind as usize]
+    }
+
+    /// Sets whether `kind` is hidden. Returns true when it changed.
+    pub fn set(&mut self, kind: Kind, hide: bool) -> bool {
+        if kind == Kind::View {
+            return false;
+        }
+        let slot = &mut self.0[kind as usize];
+        let changed = *slot != hide;
+        *slot = hide;
+        changed
+    }
+
+    pub fn is_empty(self) -> bool {
+        !self.0.iter().any(|h| *h)
+    }
+
+    /// Tokens of every hidden pane, in [`Kind::ALL`] order.
+    pub fn tokens(self) -> Vec<&'static str> {
+        Kind::ALL
+            .into_iter()
+            .filter(|k| self.is(*k))
+            .map(Kind::token)
+            .collect()
     }
 }
 
@@ -246,6 +290,134 @@ impl Arrangement {
         places.first_mut()?.kinds.extend(lacking);
         Some(self)
     }
+
+    /// True when at least one pane inside this subtree is not hidden.
+    fn has_visible(&self, hidden: Hidden) -> bool {
+        match self {
+            Arrangement::Tabs(tabs) => tabs.kinds.iter().any(|k| !hidden.is(*k)),
+            Arrangement::Split { a, b, .. } => a.has_visible(hidden) || b.has_visible(hidden),
+        }
+    }
+
+    /// Projects this full arrangement onto only the panes not in `hidden`,
+    /// collapsing empty splits while keeping surviving split ratios and front
+    /// tabs intact.
+    pub fn visible(&self, hidden: Hidden) -> Option<Self> {
+        match self {
+            Arrangement::Tabs(tabs) => {
+                let shown = tabs.shown();
+                let kinds: Vec<Kind> = tabs
+                    .kinds
+                    .iter()
+                    .copied()
+                    .filter(|k| !hidden.is(*k))
+                    .collect();
+                if kinds.is_empty() {
+                    return None;
+                }
+                let front = kinds.iter().position(|k| *k == shown).unwrap_or(0);
+                Some(Arrangement::Tabs(Tabs { kinds, front }))
+            }
+            Arrangement::Split { axis, ratio, a, b } => {
+                match (a.visible(hidden), b.visible(hidden)) {
+                    (Some(a), Some(b)) => Some(Arrangement::Split {
+                        axis: *axis,
+                        ratio: *ratio,
+                        a: Box::new(a),
+                        b: Box::new(b),
+                    }),
+                    (Some(only), None) | (None, Some(only)) => Some(only),
+                    (None, None) => None,
+                }
+            }
+        }
+    }
+
+    /// Brings `kind` to the front of whichever tab group holds it. Returns
+    /// true when another tab was in front there.
+    pub fn set_front(&mut self, kind: Kind) -> bool {
+        match self {
+            Arrangement::Tabs(tabs) => {
+                if let Some(at) = tabs.kinds.iter().position(|k| *k == kind) {
+                    if tabs.front != at {
+                        tabs.front = at;
+                        return true;
+                    }
+                }
+                false
+            }
+            Arrangement::Split { a, b, .. } => a.set_front(kind) || b.set_front(kind),
+        }
+    }
+
+    /// Syncs divider ratios and active tabs (or structural drag/split edits)
+    /// from the visible `state` back into this full arrangement without losing
+    /// hidden panes.
+    pub fn sync_from(&mut self, state: &State<Tabs>, hidden: Hidden) {
+        let Some(vis) = Arrangement::of(state) else {
+            return;
+        };
+        if hidden.is_empty() {
+            *self = vis;
+            return;
+        }
+        fn sync_tree(full: &mut Arrangement, vis: &Arrangement, hidden: Hidden) -> bool {
+            match full {
+                Arrangement::Tabs(full_tabs) => {
+                    let Arrangement::Tabs(vis_tabs) = vis else {
+                        return false;
+                    };
+                    let expected: Vec<Kind> = full_tabs
+                        .kinds
+                        .iter()
+                        .copied()
+                        .filter(|k| !hidden.is(*k))
+                        .collect();
+                    if expected != vis_tabs.kinds {
+                        return false;
+                    }
+                    let shown = vis_tabs.shown();
+                    if let Some(at) = full_tabs.kinds.iter().position(|k| *k == shown) {
+                        full_tabs.front = at;
+                    }
+                    true
+                }
+                Arrangement::Split { axis, ratio, a, b } => {
+                    match (a.has_visible(hidden), b.has_visible(hidden)) {
+                        (true, true) => {
+                            let Arrangement::Split {
+                                axis: va,
+                                ratio: vr,
+                                a: va_node,
+                                b: vb_node,
+                            } = vis
+                            else {
+                                return false;
+                            };
+                            if *axis != *va {
+                                return false;
+                            }
+                            *ratio = *vr;
+                            sync_tree(a, va_node, hidden) && sync_tree(b, vb_node, hidden)
+                        }
+                        (true, false) => sync_tree(a, vis, hidden),
+                        (false, true) => sync_tree(b, vis, hidden),
+                        (false, false) => false,
+                    }
+                }
+            }
+        }
+        if !sync_tree(self, &vis, hidden) {
+            if let Some(whole) = vis.whole() {
+                *self = whole;
+            }
+        }
+    }
+}
+
+/// True when `kind` is currently the front tab of some visible pane.
+pub fn is_shown(state: &State<Tabs>, kind: Kind) -> bool {
+    state.iter().any(|(_, tabs)| tabs.shown() == kind)
 }
 
 /// Merges one pane of a grid into another: its tabs go behind the
@@ -505,5 +677,32 @@ mod tests {
             unsure.whole(),
             Some(Arrangement::Split { ratio, .. }) if ratio == 0.5
         ));
+    }
+
+    #[test]
+    fn hiding_panes_collapses_empty_splits_and_sync_preserves_hidden_slots() {
+        let mut full = Arrangement::first(true);
+        let mut hidden = Hidden::default();
+        // View can never be hidden.
+        assert!(!hidden.set(Kind::View, true));
+        assert!(!hidden.is(Kind::View));
+
+        // Hiding the entire right column leaves only Outline / Properties+Look and View.
+        assert!(hidden.set(Kind::Text, true));
+        assert!(hidden.set(Kind::Program, true));
+        assert!(hidden.set(Kind::Report, true));
+        let vis = full.visible(hidden).unwrap();
+        let state = vis.state();
+        assert_eq!(state.len(), 3);
+        assert!(is_shown(&state, Kind::View));
+        assert!(!is_shown(&state, Kind::Text));
+
+        // Switching Look to front and syncing back updates the full arrangement
+        // without dropping the hidden right column.
+        let mut state = state;
+        front(&mut state, Kind::Look);
+        full.sync_from(&state, hidden);
+        assert!(full.visible(Hidden::default()).unwrap().state().len() == 5);
+        assert!(is_shown(&full.state(), Kind::Look));
     }
 }
