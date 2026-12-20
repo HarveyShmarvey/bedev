@@ -1,6 +1,7 @@
 //! The window. Holds no state of its own. Nothing in the core may depend on it.
 
 mod adding;
+mod chrome;
 mod clouds;
 mod drawing;
 mod edit;
@@ -262,6 +263,14 @@ struct Window {
     /// The file the program was last written to, while the program is still
     /// the one that was written.
     wrote: Option<PathBuf>,
+    /// True when custom borderless window chrome is active (Windows).
+    custom_chrome: bool,
+    /// True while the OS window is maximized (switches the maximize/restore icon).
+    maximized: bool,
+    /// True while the cursor hovers the maximize button under `HTMAXBUTTON`.
+    max_hovered: bool,
+    /// Pending window caption action to execute in the host.
+    chrome_act: Option<chrome::Act>,
     /// What the import the project came from could not say of the model.
     unsaid: Vec<String>,
 }
@@ -341,6 +350,8 @@ enum Message {
     Mark(Mark),
     /// Bring a kind of pane to the front of the pane it is a tab of.
     Front(Kind),
+    /// Window caption action (minimize, maximize/restore, close).
+    Chrome(chrome::Act),
     /// Open a project, make one or import one.
     File(file::Want),
     /// Write the program to a file.
@@ -402,6 +413,10 @@ impl Window {
             filing: None,
             unopened: None,
             wrote: None,
+            custom_chrome: false,
+            maximized: false,
+            max_hovered: false,
+            chrome_act: None,
             unsaid: Vec::new(),
             stage,
             chosen,
@@ -668,6 +683,22 @@ impl Window {
     /// What the window asked for of a file since this was last asked.
     pub(crate) fn take_want(&mut self) -> Option<file::Want> {
         self.want.take()
+    }
+
+    pub(crate) fn set_custom_chrome(&mut self, on: bool) {
+        self.custom_chrome = on;
+    }
+
+    pub(crate) fn set_maximized(&mut self, maximized: bool) {
+        self.maximized = maximized;
+    }
+
+    pub(crate) fn set_max_hovered(&mut self, hovered: bool) {
+        self.max_hovered = hovered;
+    }
+
+    pub(crate) fn take_chrome_act(&mut self) -> Option<chrome::Act> {
+        self.chrome_act.take()
     }
 
     /// The part shown, if a project is.
@@ -1318,6 +1349,7 @@ impl Window {
                     self.update(Message::File(want));
                 }
             }
+            Message::Chrome(act) => self.chrome_act = Some(act),
             Message::File(want) => {
                 // One thing is asked for of a file at a time.
                 if self.filing.is_none() && self.want.is_none() {
@@ -1598,9 +1630,13 @@ impl Window {
         } else {
             palette.quiet
         };
-        let mut strip = row![small(name).font(Font::MONOSPACE).color(name_color)]
-            .spacing(10)
-            .align_y(Center);
+        let mut strip = row![
+            container(small(name).font(Font::MONOSPACE).color(name_color))
+                .id(chrome::title_id())
+                .padding([3, 4])
+        ]
+        .spacing(10)
+        .align_y(Center);
         if self.fault.is_some() {
             strip = strip.push(dot(palette.fault, true, palette));
         }
@@ -1622,7 +1658,11 @@ impl Window {
             .align_y(Center);
             strip = strip.push(history);
         }
-        strip = strip.push(space::horizontal());
+        strip = strip.push(
+            container(space::horizontal().height(24))
+                .id(chrome::drag_id())
+                .width(Fill),
+        );
         let eff_hidden = self.effective_hidden();
         let kinds: &[Kind] = if self.part().is_some() {
             &Kind::TOGGLEABLE
@@ -1671,11 +1711,100 @@ impl Window {
                     }),
             );
         }
+        if self.custom_chrome {
+            strip = strip.push(self.caption_buttons());
+        }
+        let custom = self.custom_chrome;
         container(strip)
-            .padding([4, 10])
+            .padding(if custom { [4, 8] } else { [4, 10] })
             .width(Fill)
             .clip(true)
-            .style(move |_| palette.status())
+            .style(move |_| {
+                if custom {
+                    palette.chrome_bar()
+                } else {
+                    palette.status()
+                }
+            })
+            .into()
+    }
+
+    /// Geometric minimize, maximize/restore, and close buttons for custom
+    /// borderless chrome on Windows.
+    fn caption_buttons(&self) -> Element<'_, Message> {
+        let palette = self.palette;
+        let line_color = iced::Color {
+            a: 0.85,
+            ..palette.text
+        };
+        let min_icon =
+            container(space::horizontal().width(10).height(1)).style(move |_| container::Style {
+                background: Some(line_color.into()),
+                ..container::Style::default()
+            });
+        let max_icon: Element<'_, Message> = if self.maximized {
+            let back = container(space::horizontal().width(7).height(7)).style(move |_| {
+                container::Style {
+                    border: iced::border::rounded(1).color(line_color).width(1),
+                    ..container::Style::default()
+                }
+            });
+            let front = container(space::horizontal().width(7).height(7)).style(move |_| {
+                container::Style {
+                    background: Some(palette.pane.into()),
+                    border: iced::border::rounded(1).color(line_color).width(1),
+                    ..container::Style::default()
+                }
+            });
+            stack![
+                container(back).padding(iced::Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 2.0,
+                    left: 2.0,
+                }),
+                container(front).padding(iced::Padding {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
+            ]
+            .into()
+        } else {
+            container(space::horizontal().width(9).height(9))
+                .style(move |_| container::Style {
+                    border: iced::border::rounded(1).color(line_color).width(1),
+                    ..container::Style::default()
+                })
+                .into()
+        };
+        let max_hovered = self.max_hovered;
+        let min_btn = button(container(min_icon).center(Fill))
+            .on_press(Message::Chrome(chrome::Act::Minimize))
+            .width(34)
+            .height(24)
+            .padding(0)
+            .style(move |_, status| palette.caption(false, false, status));
+        let max_btn = container(
+            button(container(max_icon).center(Fill))
+                .on_press(Message::Chrome(chrome::Act::Maximize))
+                .width(34)
+                .height(24)
+                .padding(0)
+                .style(move |_, status| palette.caption(false, max_hovered, status)),
+        )
+        .id(chrome::max_id());
+        let close_btn =
+            button(container(text("\u{d7}").size(15).wrapping(Wrapping::None)).center(Fill))
+                .on_press(Message::Chrome(chrome::Act::Close))
+                .width(34)
+                .height(24)
+                .padding(0)
+                .style(move |_, status| palette.caption(true, false, status));
+        row![min_btn, max_btn, close_btn]
+            .spacing(2)
+            .align_y(Center)
             .into()
     }
 
@@ -2245,10 +2374,17 @@ impl Window {
             .on_drag(Message::Dragged)
             .on_resize(GAP, Message::Resized)
             .style(move |_| palette.grid());
-        let over = container(column![self.topbar(), grid, self.status()].spacing(GAP)).padding(GAP);
+        let over: Element<'_, Message> = if self.custom_chrome {
+            let body = container(column![grid, self.status()].spacing(GAP)).padding(GAP);
+            column![self.topbar(), body].into()
+        } else {
+            container(column![self.topbar(), grid, self.status()].spacing(GAP))
+                .padding(GAP)
+                .into()
+        };
         match self.clouds() {
             Some(clouds) => stack![clouds, over].into(),
-            None => over.into(),
+            None => over,
         }
     }
 }

@@ -634,6 +634,46 @@ impl Palette {
         }
     }
 
+    /// A window caption button (minimize, maximize/restore, close) in the
+    /// custom top bar on Windows.
+    pub fn caption(
+        &self,
+        close: bool,
+        forced_hover: bool,
+        status: button::Status,
+    ) -> button::Style {
+        let over =
+            forced_hover || matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, text_color) = match (close, over) {
+            (true, true) => (Some(self.fault.into()), Color::WHITE),
+            (false, true) => (Some(self.hovered.into()), self.text),
+            (_, false) => (
+                None,
+                Color {
+                    a: 0.80,
+                    ..self.text
+                },
+            ),
+        };
+        button::Style {
+            background,
+            text_color,
+            border: iced::border::rounded(SMALL),
+            ..button::Style::default()
+        }
+    }
+
+    /// The top bar when custom borderless chrome is active: flush edge-to-edge
+    /// under the native DWM rounded corners.
+    pub fn chrome_bar(&self) -> container::Style {
+        container::Style {
+            background: Some(self.pane.into()),
+            text_color: Some(self.quiet),
+            border: iced::border::rounded(0).color(self.edge).width(1),
+            ..container::Style::default()
+        }
+    }
+
     /// A value while it is typed over. `wrong` is true when what is typed
     /// cannot stand.
     pub fn input(&self, wrong: bool, status: text_input::Status) -> text_input::Style {
