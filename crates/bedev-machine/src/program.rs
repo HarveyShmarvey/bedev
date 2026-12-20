@@ -35,7 +35,8 @@ pub struct Run<'a> {
 
 /// The lines of a program that one path wrote, counted from one: from
 /// the first line that readies its tool to the last that stops it, plus
-/// the line written for each step of the path.
+/// the line written for each step of the path. Lines written once for
+/// the stop of one path and the ready of the next are both paths'.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lines {
     pub first: usize,
@@ -533,14 +534,19 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
         line(text);
     }
     let mut last = words.start.len();
+    let shared = words.shared();
     for (path, (run, values)) in runs.iter().zip(values).enumerate() {
-        if moved(runs, path) {
+        let moved = moved(runs, path);
+        if moved {
             for text in &words.setup_change {
                 last = line(text);
             }
         }
-        let first = last + 1;
-        for text in &words.ready {
+        // The lines the stop before ended with that this ready begins
+        // with are written once, and are both paths'.
+        let skip = if path > 0 && !moved { shared } else { 0 };
+        let first = last + 1 - skip;
+        for text in &words.ready[skip..] {
             line(&fill(machine, text, run));
         }
         if run.coolant {
@@ -925,13 +931,21 @@ fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> 
     let mut sections = Vec::new();
     let end: Vec<&str> = words.end.iter().map(String::as_str).collect();
     let change: Vec<&str> = words.setup_change.iter().map(String::as_str).collect();
+    let shared = words.shared();
     while lines[n.min(lines.len())..] != end[..] {
         let moved = !change.is_empty() && lines[n.min(lines.len())..].starts_with(&change);
         if moved {
             n += change.len();
         }
+        // The lines the stop before ended with were the first of these,
+        // and hold no blank.
+        let skip = if sections.is_empty() || moved {
+            0
+        } else {
+            shared
+        };
         let mut said = Readied::default();
-        for due in &words.ready {
+        for due in &words.ready[skip..] {
             let line = lines
                 .get(n)
                 .ok_or_else(|| fail(n, Fault::Ends(due.clone())))?;
@@ -1290,12 +1304,18 @@ M30
             let (start, end) = (&machine.words.start, &machine.words.end);
 
             // The paths' lines follow one another with nothing between,
-            // from the machine's first lines to its last.
+            // from the machine's first lines to its last, but that the
+            // lines that end one's stop and begin the next's ready are
+            // written once and are both's.
             assert_eq!(wrote.len(), 3);
             assert_eq!(wrote[0].first, start.len() + 1);
             assert_eq!(wrote[2].last, lines.len() - end.len());
+            let shared = machine.words.shared();
+            assert_eq!(shared, 1);
             for pair in wrote.windows(2) {
-                assert_eq!(pair[1].first, pair[0].last + 1);
+                assert_eq!(pair[1].first, pair[0].last + 1 - shared);
+                assert_eq!(lines[pair[0].last - 1], "G53 G00 Z0");
+                assert_ne!(lines[pair[0].last], "G53 G00 Z0");
             }
 
             // A path's lines between the machine's own are a program of
@@ -1312,6 +1332,38 @@ M30
                     .collect();
                 assert_eq!(read(&machine, &alone).as_ref(), Ok(&vec![section.clone()]));
             }
+        }
+    }
+
+    #[test]
+    fn what_ends_one_paths_stop_and_begins_the_next_ready_is_written_once() {
+        for shared in [0, 1, 2] {
+            let mut machine = upright();
+            let words = &mut machine.words;
+            // A stop that ends with as many of the ready's first lines.
+            words.ready.insert(1, "G53 G00 Y0".to_string());
+            words.stop = vec!["M09".to_string(), "M05".to_string()];
+            words.stop.extend(words.ready[..shared].iter().cloned());
+            assert_eq!(words.shared(), shared);
+            let path = path(&machine);
+            let runs = [run(&path); 3];
+            let (text, wrote) = emit_lines(&machine, &runs).expect("written");
+            let lines: Vec<&str> = text.lines().collect();
+            // Each path's ready is whole but for what the stop before it
+            // ended with.
+            let readies = lines.iter().filter(|l| **l == "M06 T7").count();
+            assert_eq!(readies, 3);
+            // A line both a stop and the next ready hold is written once
+            // between them.
+            let homes = lines.iter().filter(|l| **l == "G53 G00 Z0").count();
+            assert_eq!(homes, if shared == 0 { 3 } else { 4 });
+            for pair in wrote.windows(2) {
+                assert_eq!(pair[1].first, pair[0].last + 1 - shared);
+            }
+            // It reads back to three paths.
+            let sections = read(&machine, &text).expect("read");
+            assert_eq!(sections.len(), 3);
+            assert!(sections.iter().all(|s| s.moves.len() == path.steps.len()));
         }
     }
 
@@ -1671,7 +1723,7 @@ M30
         );
         assert_eq!(
             fault(text.strip_suffix("%\n").expect("ends so")),
-            Some((19, Fault::Expected("G53 G00 Z0".to_string())))
+            Some((19, Fault::Expected("M06 T{tool}".to_string())))
         );
         let mut broken = upright();
         broken.words.offsets.clear();
