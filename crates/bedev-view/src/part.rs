@@ -955,9 +955,9 @@ pub struct Showing<'a, Message> {
     /// The place that is marked, if one is.
     pub marked: Option<P3>,
     pub palette: Palette,
-    /// What a press on something of the drawing says: the statement of the
-    /// outline it chooses.
-    pub choose: fn(usize) -> Message,
+    /// What a press on the 3D view says: the statement of the outline it
+    /// chooses, or `None` when empty background is clicked.
+    pub choose: fn(Option<usize>) -> Message,
     /// Camera movement and hover updates reported back to the window.
     pub view: fn(views::Act) -> Message,
 }
@@ -1258,10 +1258,13 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
                     camera.stop_pan();
                     return None;
                 }
-                // A press on nothing leaves what is chosen as it is.
+                // A press on a drawing item chooses it; a press on empty
+                // background clears the choice.
                 let pressed = camera.release()?;
-                let item = self.at(camera, bounds, pressed)?;
-                let statement = self.part.drawing.items.get(item)?.statement;
+                let statement = self
+                    .at(camera, bounds, pressed)
+                    .and_then(|item| self.part.drawing.items.get(item))
+                    .map(|item| item.statement);
                 Some(Action::publish((self.choose)(statement)))
             }
             Event::Mouse(mouse::Event::ButtonReleased(

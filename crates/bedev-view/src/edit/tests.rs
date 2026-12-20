@@ -619,7 +619,14 @@ fn keys_say_what_the_window_is_to_do() {
     bench.window.update(Message::Choose(FIRST_RUN + 1));
     assert_eq!(named(&bench, Named::ArrowDown, none), choose(FIRST_RUN + 2));
     bench.window.update(Message::Choose(FIRST_RUN + 2));
+    // Escape clears the active choice, and does nothing once nothing is chosen.
+    assert_eq!(
+        named(&bench, Named::Escape, none),
+        Some(format!("{:?}", Message::ClearChoice))
+    );
+    bench.window.update(Message::ClearChoice);
     assert_eq!(named(&bench, Named::Escape, none), None);
+    bench.window.update(Message::Choose(FIRST_RUN + 2));
     // A key a widget took is not the window's.
     let taken = said(&bench, Key::Character("z".into()), Modifiers::COMMAND, true);
     assert_eq!(taken, None);
@@ -1037,7 +1044,7 @@ fn what_is_not_what_the_file_holds_says_so() {
 #[test]
 fn a_press_in_the_view_chooses_the_statement_as_the_outline_lists_it() {
     let mut bench = Bench::open("pick", &three());
-    bench.window.update(Message::Pick(FIRST_RUN));
+    bench.window.update(Message::Pick(Some(FIRST_RUN)));
     assert_eq!(bench.label(), Some("stage 1"));
     assert_eq!(bench.window.chosen_drawn(), Some(FIRST_RUN));
 
@@ -1054,7 +1061,7 @@ fn a_press_in_the_view_chooses_the_statement_as_the_outline_lists_it() {
     bench
         .window
         .update(Message::Unplanned(Arc::new(Unplanned::of(&more).unwrap())));
-    bench.window.update(Message::Pick(FIRST_RUN + 1));
+    bench.window.update(Message::Pick(Some(FIRST_RUN + 1)));
     assert_eq!(bench.window.chosen, Some(FIRST_RUN + 2));
     assert_eq!(bench.label(), Some("Pocket Pit"));
     assert_eq!(bench.window.chosen_drawn(), Some(FIRST_RUN + 1));

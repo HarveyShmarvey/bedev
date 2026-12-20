@@ -185,8 +185,17 @@ struct Window {
     view_draft: String,
     /// Drawing item currently under the cursor in the 3D view.
     hovered: Option<views::Hover>,
-    /// Where each pane stands, and the tabs of each.
+    /// Where each visible pane stands, and the tabs of each.
     panes: pane_grid::State<Tabs>,
+    /// The full arrangement including hidden panes, kept in sync with `panes`.
+    layout: Arrangement,
+    /// Which non-view panes are hidden by the user.
+    hidden: panes::Hidden,
+    /// When true, Properties auto-collapses when nothing is chosen and
+    /// re-opens when a statement is selected.
+    auto_properties: bool,
+    /// True while Properties is temporarily hidden due to empty selection.
+    properties_auto_hidden: bool,
     /// How the panes of a window on a project were last arranged, while
     /// this window is on none.
     arranged: Option<Arrangement>,
@@ -267,6 +276,12 @@ enum Message {
     ToggleGroup(outline::Group),
     /// Expand or collapse every section in the outline.
     SetAllGroups(bool),
+    /// Show, bring to front, or hide a pane from the top bar.
+    TogglePane(Kind),
+    /// Toggle auto-collapsing Properties on empty selection.
+    ToggleAutoProperties,
+    /// Clear the active choice (from empty-viewport click or Escape).
+    ClearChoice,
     /// Begin or cancel retargeting a run to another surface.
     Retarget(Option<properties::Retarget>),
     /// Choose the statement standing on this line of the text, from one.
@@ -297,8 +312,8 @@ enum Message {
     /// no text of which has been planned.
     Bare(Arc<Part>),
     /// Choose the statement of the part shown that something drawn in the
-    /// 3D view is of.
-    Pick(usize),
+    /// 3D view is of, or `None` when empty background is clicked.
+    Pick(Option<usize>),
     /// Change the project, or take in a change that was tried.
     Edit(edit::Act),
     /// Say a statement that is to be put into the project, or put it in.
@@ -361,6 +376,17 @@ impl Window {
             Show::Solids(_) => None,
             Show::Part(part) => Self::head_of(part, stage),
         };
+        let hidden = remembered.hidden;
+        let auto_properties = remembered.auto_properties;
+        let properties_auto_hidden =
+            project && auto_properties && chosen.is_none() && !hidden.is(Kind::Properties);
+        let mut eff_hidden = hidden;
+        if properties_auto_hidden {
+            eff_hidden.set(Kind::Properties, true);
+        }
+        let visible = arrangement
+            .visible(eff_hidden)
+            .unwrap_or_else(|| arrangement.clone());
         Self {
             head,
             speed: play::FIRST_SPEED,
@@ -395,7 +421,11 @@ impl Window {
             views_open: false,
             view_draft: String::new(),
             hovered: None,
-            panes: arrangement.state(),
+            panes: visible.state(),
+            layout: arrangement,
+            hidden,
+            auto_properties,
+            properties_auto_hidden,
             arranged: remembered.arrangement.filter(|_| !project),
             show,
             palette: remembered.look.palette(),
@@ -489,12 +519,12 @@ impl Window {
         // A window that was on no project takes the panes of one that is.
         if matches!(self.show, Show::Solids(_)) {
             let arrangement = self.arranged.take();
-            self.panes = arrangement
-                .unwrap_or_else(|| Arrangement::first(true))
-                .state();
-            self.pressed = None;
+            self.layout = arrangement.unwrap_or_else(|| Arrangement::first(true));
         }
         (self.stage, self.chosen) = Self::last_of(&part);
+        self.properties_auto_hidden =
+            self.auto_properties && self.chosen.is_none() && !self.hidden.is(Kind::Properties);
+        self.rebuild_panes();
         self.collapsed = outline::Collapsed::default();
         self.retarget = None;
         self.toast = None;
@@ -524,7 +554,95 @@ impl Window {
         self.changed = true;
         // What an import could not say is what the person reads first.
         if !self.unsaid.is_empty() {
-            panes::front(&mut self.panes, Kind::Report);
+            self.bring_front(Kind::Report);
+        }
+    }
+
+    /// Combined hidden flags: user-hidden panes plus auto-collapsed Properties.
+    fn effective_hidden(&self) -> panes::Hidden {
+        let mut eff = self.hidden;
+        if self.properties_auto_hidden {
+            eff.set(Kind::Properties, true);
+        }
+        eff
+    }
+
+    /// Rebuilds the visible `pane_grid` from `self.layout` and hidden state.
+    fn rebuild_panes(&mut self) {
+        let eff = self.effective_hidden();
+        let visible = self
+            .layout
+            .visible(eff)
+            .unwrap_or_else(|| Arrangement::first(self.part().is_some()));
+        self.panes = visible.state();
+        self.pressed = None;
+        self.replaced = true;
+    }
+
+    /// Ensures `kind` is visible and brought to the front of its tab group.
+    /// Returns true when anything changed.
+    fn bring_front(&mut self, kind: Kind) -> bool {
+        let was_auto = kind == Kind::Properties && self.properties_auto_hidden;
+        let was_hidden = self.hidden.is(kind);
+        if was_hidden || was_auto {
+            self.layout.sync_from(&self.panes, self.effective_hidden());
+            self.hidden.set(kind, false);
+            if kind == Kind::Properties {
+                self.properties_auto_hidden = false;
+            }
+            self.layout.set_front(kind);
+            self.rebuild_panes();
+            self.unrevealed = Kind::LIT.to_vec();
+            return true;
+        }
+        if panes::front(&mut self.panes, kind) {
+            self.layout.sync_from(&self.panes, self.effective_hidden());
+            self.replaced = true;
+            return true;
+        }
+        false
+    }
+
+    /// Three-state top-bar pane toggle:
+    /// - hidden -> unhide and bring to front
+    /// - behind a sibling tab -> bring to front
+    /// - visible in front -> hide
+    fn toggle_pane(&mut self, kind: Kind) {
+        if kind == Kind::View {
+            return;
+        }
+        if self.effective_hidden().is(kind) {
+            self.bring_front(kind);
+            self.changed = true;
+        } else if !panes::is_shown(&self.panes, kind) {
+            if self.bring_front(kind) {
+                self.changed = true;
+            }
+        } else {
+            self.layout.sync_from(&self.panes, self.effective_hidden());
+            self.hidden.set(kind, true);
+            if kind == Kind::Properties {
+                self.properties_auto_hidden = false;
+            }
+            self.rebuild_panes();
+            self.changed = true;
+        }
+    }
+
+    /// Clears the chosen statement (empty-3D click or Escape) and
+    /// auto-collapses Properties when `auto_properties` is enabled.
+    fn clear_choice(&mut self) {
+        self.retarget = None;
+        self.edits.chose();
+        self.chosen = None;
+        if self.auto_properties
+            && self.adding.is_none()
+            && !self.hidden.is(Kind::Properties)
+            && !self.properties_auto_hidden
+        {
+            self.layout.sync_from(&self.panes, self.effective_hidden());
+            self.properties_auto_hidden = true;
+            self.rebuild_panes();
         }
     }
 
@@ -672,8 +790,10 @@ impl Window {
             layers: self.layers,
             nudge: self.nudge,
             saved_views: self.saved_views.clone(),
+            hidden: self.hidden,
+            auto_properties: self.auto_properties,
             arrangement: match &self.show {
-                Show::Part(_) => Arrangement::of(&self.panes),
+                Show::Part(_) => Some(self.layout.clone()),
                 Show::Solids(_) => self.arranged.clone(),
             },
             recent: self.recent.clone(),
@@ -866,6 +986,9 @@ impl Window {
         self.collapsed.expand(outline::Group::of(line));
         self.edits.chose();
         self.chosen = Some(statement);
+        if self.properties_auto_hidden {
+            self.bring_front(Kind::Properties);
+        }
         self.unrevealed = Kind::LIT.to_vec();
     }
 
@@ -957,6 +1080,15 @@ impl Window {
             Message::Choose(statement) => self.choose(statement),
             Message::ToggleGroup(group) => self.collapsed.toggle(group),
             Message::SetAllGroups(collapsed) => self.collapsed.set_all(collapsed),
+            Message::TogglePane(kind) => self.toggle_pane(kind),
+            Message::ToggleAutoProperties => {
+                self.auto_properties = !self.auto_properties;
+                if !self.auto_properties && self.properties_auto_hidden {
+                    self.bring_front(Kind::Properties);
+                }
+                self.changed = true;
+            }
+            Message::ClearChoice => self.clear_choice(),
             Message::Retarget(retarget) => {
                 self.retarget = retarget;
                 if retarget.is_some() {
@@ -971,17 +1103,20 @@ impl Window {
                     self.choose(statement);
                 }
             }
-            Message::Pick(statement) => {
-                let listed = match (&self.unplanned, self.part()) {
-                    (Some(unplanned), Some(part)) => {
-                        outline::again(&part.outline, statement, &unplanned.outline)
+            Message::Pick(statement) => match statement {
+                Some(statement) => {
+                    let listed = match (&self.unplanned, self.part()) {
+                        (Some(unplanned), Some(part)) => {
+                            outline::again(&part.outline, statement, &unplanned.outline)
+                        }
+                        _ => Some(statement),
+                    };
+                    if let Some(statement) = listed {
+                        self.choose(statement);
                     }
-                    _ => Some(statement),
-                };
-                if let Some(statement) = listed {
-                    self.choose(statement);
                 }
-            }
+                None => self.clear_choice(),
+            },
             Message::Bare(part) => {
                 if matches!(self.show, Show::Part(_)) {
                     self.show = Show::Part(part);
@@ -1082,22 +1217,26 @@ impl Window {
                     }
                     _ => self.panes.drop(pane, target),
                 }
+                self.layout.sync_from(&self.panes, self.effective_hidden());
                 self.replaced = true;
                 self.changed = true;
             }
             Message::Dragged(_) => {}
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
                 self.panes.resize(split, ratio);
+                self.layout.sync_from(&self.panes, self.effective_hidden());
                 self.changed = true;
             }
             Message::Tab(pane, tab) => {
                 if panes::show(&mut self.panes, pane, tab) {
+                    self.layout.sync_from(&self.panes, self.effective_hidden());
                     self.replaced = true;
                     self.changed = true;
                 }
             }
             Message::SplitOut(pane) => {
                 if panes::split_out(&mut self.panes, pane).is_some() {
+                    self.layout.sync_from(&self.panes, self.effective_hidden());
                     self.replaced = true;
                     self.changed = true;
                 }
@@ -1257,8 +1396,7 @@ impl Window {
             Message::Checked(checked) => self.checked = Some(checked),
             Message::Mark(mark) => self.mark(mark),
             Message::Front(kind) => {
-                if panes::front(&mut self.panes, kind) {
-                    self.replaced = true;
+                if self.bring_front(kind) {
                     self.changed = true;
                 }
             }
@@ -1387,8 +1525,162 @@ impl Window {
         report::view(checked, &self.unsaid, self.marked, !stale, self.palette)
     }
 
-    /// The strip along the window's bottom: the project's file, a mark
-    /// when it has a fault, and how the window itself is doing.
+    /// Concise verification summary for the top-bar badge: `(label, faulted, clean)`.
+    fn verify_badge(&self) -> Option<(String, bool, bool)> {
+        let part = self.part()?;
+        if self.fault.is_some() {
+            return Some(("fault".to_string(), true, false));
+        }
+        if let Some((done, of)) = self.planning {
+            return Some((format!("planning {done}/{of}"), false, false));
+        }
+        if part.bare {
+            return Some(("unplanned".to_string(), false, false));
+        }
+        let Some(checked) = self.checked() else {
+            return Some(("checking\u{2026}".to_string(), false, false));
+        };
+        if checked.failed.is_some() {
+            return Some(("check failed".to_string(), true, false));
+        }
+        let done = checked.leftover.is_some()
+            && checked
+                .runs
+                .iter()
+                .all(|r| r.findings.is_some() && r.body.is_some());
+        if !done {
+            return Some(("checking\u{2026}".to_string(), false, false));
+        }
+        let findings: usize = checked
+            .runs
+            .iter()
+            .filter_map(|r| r.findings.as_ref().map(Vec::len))
+            .sum();
+        let touches: usize = checked
+            .runs
+            .iter()
+            .filter_map(|r| r.body.as_ref().map(|b| b.touches.len()))
+            .sum();
+        let leftover = checked.leftover.as_ref().is_some_and(|l| l.cells > 0);
+        if findings == 0 && touches == 0 && !leftover {
+            return Some(("clean".to_string(), false, true));
+        }
+        let mut parts = Vec::new();
+        if findings > 0 {
+            parts.push(if findings == 1 {
+                "1 finding".to_string()
+            } else {
+                format!("{findings} findings")
+            });
+        }
+        if touches > 0 {
+            parts.push(if touches == 1 {
+                "1 touch".to_string()
+            } else {
+                format!("{touches} touches")
+            });
+        }
+        if leftover {
+            parts.push("leftover".to_string());
+        }
+        Some((parts.join(" \u{b7} "), true, false))
+    }
+
+    /// The slim bar along the window's top: project file crumb, file actions,
+    /// disambiguated recent projects, undo/redo, pane toggles, and the
+    /// verification status badge.
+    fn topbar(&self) -> Element<'_, Message> {
+        let palette = self.palette;
+        let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
+        let name = self.name().unwrap_or_else(|| "no project".to_string());
+        let name_color = if self.part().is_some() {
+            palette.text
+        } else {
+            palette.quiet
+        };
+        let mut strip = row![small(name).font(Font::MONOSPACE).color(name_color)]
+            .spacing(10)
+            .align_y(Center);
+        if self.fault.is_some() {
+            strip = strip.push(dot(palette.fault, true, palette));
+        }
+        strip = strip.push(self.files());
+        if self.part().is_some() {
+            let can_undo = self.edits.can_undo();
+            let can_redo = self.edits.can_redo();
+            let history = row![
+                button(text("undo").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::Edit(edit::Act::Undo))
+                    .padding([1, 7])
+                    .style(move |_, status| palette.small(can_undo, status)),
+                button(text("redo").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::Edit(edit::Act::Redo))
+                    .padding([1, 7])
+                    .style(move |_, status| palette.small(can_redo, status)),
+            ]
+            .spacing(4)
+            .align_y(Center);
+            strip = strip.push(history);
+        }
+        strip = strip.push(space::horizontal());
+        let eff_hidden = self.effective_hidden();
+        let kinds: &[Kind] = if self.part().is_some() {
+            &Kind::TOGGLEABLE
+        } else {
+            &[Kind::Outline, Kind::Look]
+        };
+        let mut toggles = row![].spacing(4).align_y(Center);
+        for &kind in kinds {
+            let hidden = eff_hidden.is(kind);
+            let shown = !hidden && panes::is_shown(&self.panes, kind);
+            toggles = toggles.push(
+                button(text(kind.word()).size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::TogglePane(kind))
+                    .padding([1, 7])
+                    .style(move |_, status| {
+                        if shown {
+                            palette.switch(true, status)
+                        } else {
+                            palette.small(!hidden, status)
+                        }
+                    }),
+            );
+        }
+        strip = strip.push(toggles);
+        if let Some((badge, faulted, clean)) = self.verify_badge() {
+            let label = text(badge)
+                .size(STATUS)
+                .color(if faulted {
+                    palette.fault
+                } else if clean {
+                    palette.accent
+                } else {
+                    palette.quiet
+                })
+                .wrapping(Wrapping::None);
+            strip = strip.push(
+                button(label)
+                    .on_press(Message::Front(Kind::Report))
+                    .padding([1, 8])
+                    .style(move |_, status| {
+                        if clean {
+                            palette.switch(true, status)
+                        } else {
+                            palette.small(true, status)
+                        }
+                    }),
+            );
+        }
+        container(strip)
+            .padding([4, 10])
+            .width(Fill)
+            .clip(true)
+            .style(move |_| palette.status())
+            .into()
+    }
+
+    /// The slim telemetry strip along the window's bottom: active file work,
+    /// saved confirmation, transient notices, frame rate and glass status.
     fn status(&self) -> Element<'_, Message> {
         let palette = self.palette;
         let frames = match self.counted {
@@ -1403,39 +1695,15 @@ impl Window {
             None => "asking for the glass".to_string(),
         };
         let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
-        let name = self.name().unwrap_or_else(|| "no project".to_string());
-        let mut strip = row![small(name).font(Font::MONOSPACE).color(palette.text)]
-            .spacing(14)
-            .align_y(Center);
-        if self.fault.is_some() {
-            strip = strip.push(dot(palette.fault, true, palette));
-        }
-        strip = strip.push(self.files());
-        if self.part().is_some() {
-            let can_undo = self.edits.can_undo();
-            let can_redo = self.edits.can_redo();
-            let history = row![
-                button(text("undo").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::Edit(edit::Act::Undo))
-                    .padding([1, 8])
-                    .style(move |_, status| palette.small(can_undo, status)),
-                button(text("redo").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::Edit(edit::Act::Redo))
-                    .padding([1, 8])
-                    .style(move |_, status| palette.small(can_redo, status)),
-            ]
-            .spacing(4)
-            .align_y(Center);
-            strip = strip.push(history);
-            if let Some(toast) = &self.toast {
-                strip = strip.push(small(toast.text.clone()).color(palette.quiet));
-            }
-        }
+        let mut strip = row![].spacing(14).align_y(Center);
         if let Some(doing) = self.filing.as_ref().filter(|doing| !doing.is_empty()) {
             strip = strip.push(small(doing.clone()));
         }
         if let Some(name) = self.wrote.as_ref().and_then(|path| path.file_name()) {
             strip = strip.push(small(format!("wrote {}", name.to_string_lossy())));
+        }
+        if let Some(toast) = &self.toast {
+            strip = strip.push(small(toast.text.clone()).color(palette.quiet));
         }
         strip = strip
             .push(space::horizontal())
@@ -1459,8 +1727,8 @@ impl Window {
     }
 
     /// What is pressed to open a project, make one or import one, and
-    /// the projects last opened other than the one shown, each by its
-    /// file's own name.
+    /// the projects last opened other than the one shown, disambiguating
+    /// matching filenames by parent folder.
     fn files(&self) -> Element<'_, Message> {
         let palette = self.palette;
         // Nothing more is asked for while something is.
@@ -1468,7 +1736,7 @@ impl Window {
         let asks = |word: String, want: file::Want| {
             button(text(word).size(STATUS).wrapping(Wrapping::None))
                 .on_press_maybe(free.then_some(Message::File(want)))
-                .padding([1, 8])
+                .padding([1, 7])
                 .style(move |_, status| palette.small(free, status))
         };
         let mut all = row![
@@ -1479,14 +1747,15 @@ impl Window {
         .spacing(4)
         .align_y(Center);
         let shown = self.part().map(|part| file::whole(Path::new(&part.name)));
-        let others = self
+        let others: Vec<&PathBuf> = self
             .recent
             .iter()
-            .filter(|path| Some(*path) != shown.as_ref());
-        for path in others.take(RECENT_SHOWN) {
-            let name = path.file_name().unwrap_or(path.as_os_str());
-            let name = name.to_string_lossy().into_owned();
-            all = all.push(asks(name, file::Want::Recent(path.clone())));
+            .filter(|path| Some(*path) != shown.as_ref())
+            .take(RECENT_SHOWN)
+            .collect();
+        let path_refs: Vec<&Path> = others.iter().map(|p| p.as_path()).collect();
+        for (path, label) in others.into_iter().zip(recent_labels(&path_refs)) {
+            all = all.push(asks(label, file::Want::Recent(path.clone())));
         }
         all.into()
     }
@@ -1847,6 +2116,15 @@ impl Window {
                     .style(move |_, status| palette.switch(open, status)),
             );
         }
+        if tabs.shown() == Kind::Properties && self.part().is_some() {
+            let auto = self.auto_properties;
+            controls = controls.push(
+                button(text("auto").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::ToggleAutoProperties)
+                    .padding([2, 8])
+                    .style(move |_, status| palette.switch(auto, status)),
+            );
+        }
         if let (Kind::Program, Some(program)) = (tabs.shown(), self.part().map(|p| &p.program)) {
             // A program that is not the one of the text the file holds is
             // not written.
@@ -1967,12 +2245,47 @@ impl Window {
             .on_drag(Message::Dragged)
             .on_resize(GAP, Message::Resized)
             .style(move |_| palette.grid());
-        let over = container(column![grid, self.status()].spacing(GAP)).padding(GAP);
+        let over = container(column![self.topbar(), grid, self.status()].spacing(GAP)).padding(GAP);
         match self.clouds() {
             Some(clouds) => stack![clouds, over].into(),
             None => over.into(),
         }
     }
+}
+
+/// Display labels for recent project paths: bare filename when unique among
+/// the shown paths, or `parent/filename` when two share the same filename.
+fn recent_labels(paths: &[&Path]) -> Vec<String> {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .unwrap_or(p.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let name = &names[i];
+            let dup = names
+                .iter()
+                .enumerate()
+                .any(|(j, other)| i != j && other.eq_ignore_ascii_case(name));
+            if dup {
+                if let Some(parent) = p
+                    .parent()
+                    .and_then(|dir| dir.file_name())
+                    .map(|s| s.to_string_lossy())
+                {
+                    return format!("{parent}/{name}");
+                }
+            }
+            name.clone()
+        })
+        .collect()
 }
 
 /// A small round mark: filled when `on`, and a ring otherwise.
@@ -3246,7 +3559,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         assert!(!window.collapsed.is(outline::Group::Surfaces));
 
         // Picking or choosing a curve auto-expands Geometry.
-        window.update(Message::Pick(curve));
+        window.update(Message::Pick(Some(curve)));
         assert!(!window.collapsed.is(outline::Group::Geometry));
         assert_eq!(window.chosen, Some(curve));
     }
@@ -3296,7 +3609,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
 
         // Clicking a compatible surface emits Change::Set on the run and keeps the run chosen.
         window.update(Message::Retarget(Some(retarget)));
-        window.update(Message::Pick(pit));
+        window.update(Message::Pick(Some(pit)));
         assert!(window.retarget.is_none());
         assert_eq!(window.chosen, Some(face));
         let job = window.take_job().expect("retarget asked for a Set edit");
@@ -3397,5 +3710,124 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         assert!(mid_alpha > 0.0 && mid_alpha < 1.0);
         window.glided(TOAST_FADE);
         assert!(window.toast.is_none());
+    }
+
+    #[test]
+    fn recent_labels_disambiguate_matching_filenames_by_parent_folder() {
+        let p1 = PathBuf::from("/work/alpha/new.part");
+        let p2 = PathBuf::from("/work/beta/new.part");
+        let p3 = PathBuf::from("/work/gamma/plate.part");
+        assert_eq!(
+            recent_labels(&[p1.as_path(), p2.as_path(), p3.as_path()]),
+            ["alpha/new.part", "beta/new.part", "plate.part"]
+        );
+    }
+
+    #[test]
+    fn top_bar_pane_toggles_and_auto_collapsing_properties_work_cleanly() {
+        let mut window = opened(Show::Part(fake_part("a.part", 2)));
+        assert!(panes::is_shown(&window.panes, Kind::Text));
+        assert!(!window.hidden.is(Kind::Text));
+
+        // Clicking a visible front pane hides it cleanly.
+        window.update(Message::TogglePane(Kind::Text));
+        assert!(window.hidden.is(Kind::Text));
+        assert!(!panes::is_shown(&window.panes, Kind::Text));
+
+        // Clicking a hidden pane restores it and brings it to front.
+        window.update(Message::TogglePane(Kind::Text));
+        assert!(!window.hidden.is(Kind::Text));
+        assert!(panes::is_shown(&window.panes, Kind::Text));
+
+        // Clicking a pane tucked behind a sibling tab brings it to front first,
+        // then hides it on the next click.
+        assert!(!panes::is_shown(&window.panes, Kind::Report));
+        window.update(Message::TogglePane(Kind::Report));
+        assert!(panes::is_shown(&window.panes, Kind::Report));
+        window.update(Message::TogglePane(Kind::Report));
+        assert!(window.hidden.is(Kind::Report));
+
+        // Empty-3D click clears selection and auto-collapses Properties without
+        // marking Properties permanently hidden in remembered settings.
+        assert!(window.auto_properties);
+        assert!(panes::is_shown(&window.panes, Kind::Properties));
+        window.update(Message::Pick(None));
+        assert_eq!(window.chosen, None);
+        assert!(window.properties_auto_hidden);
+        assert!(!window.hidden.is(Kind::Properties));
+        assert!(!panes::is_shown(&window.panes, Kind::Properties));
+
+        // Choosing a statement restores Properties automatically.
+        window.update(Message::Choose(2));
+        assert!(!window.properties_auto_hidden);
+        assert!(panes::is_shown(&window.panes, Kind::Properties));
+
+        // Turning auto_properties off keeps Properties open when clearing choice.
+        window.update(Message::ToggleAutoProperties);
+        assert!(!window.auto_properties);
+        window.update(Message::ClearChoice);
+        assert_eq!(window.chosen, None);
+        assert!(!window.properties_auto_hidden);
+        assert!(panes::is_shown(&window.panes, Kind::Properties));
+    }
+
+    #[test]
+    fn verify_badge_reports_checking_clean_and_findings() {
+        let mut window = opened(Show::Part(fake_part("a.part", 1)));
+        assert_eq!(
+            window.verify_badge(),
+            Some(("checking\u{2026}".to_string(), false, false))
+        );
+
+        let part = shown(&window).clone();
+        let clean = Arc::new(Checked {
+            of: part.clone(),
+            runs: vec![bedev_project::RunReport {
+                findings: Some(Vec::new()),
+                engagement: None,
+                body: Some(bedev_verify::BodyChecked {
+                    touches: Vec::new(),
+                    unjudged: Vec::new(),
+                }),
+            }],
+            leftover: Some(bedev_verify::Leftover {
+                cells: 0,
+                volume: 0.0,
+                deepest: None,
+                places: Vec::new(),
+                unprobed: 0,
+            }),
+            failed: None,
+        });
+        window.update(Message::Checked(clean));
+        assert_eq!(
+            window.verify_badge(),
+            Some(("clean".to_string(), false, true))
+        );
+
+        let dirty = Arc::new(Checked {
+            of: part,
+            runs: vec![bedev_project::RunReport {
+                findings: Some(vec![Finding::Grew { at: P3::ORIGIN }]),
+                engagement: None,
+                body: Some(bedev_verify::BodyChecked {
+                    touches: Vec::new(),
+                    unjudged: Vec::new(),
+                }),
+            }],
+            leftover: Some(bedev_verify::Leftover {
+                cells: 4,
+                volume: 1.5,
+                deepest: None,
+                places: Vec::new(),
+                unprobed: 0,
+            }),
+            failed: None,
+        });
+        window.update(Message::Checked(dirty));
+        assert_eq!(
+            window.verify_badge(),
+            Some(("1 finding \u{b7} leftover".to_string(), true, false))
+        );
     }
 }

@@ -12,7 +12,7 @@ use iced::widget::pane_grid::Axis;
 use crate::clouds::Clouds;
 use crate::look::Look;
 use crate::palette::{Hex, Role};
-use crate::panes::{Arrangement, Kind, Tabs};
+use crate::panes::{Arrangement, Hidden, Kind, Tabs};
 use crate::theme;
 use crate::views::{self, Aim, Layers, Saved, DEFAULT_NUDGE, MAX_SAVED};
 
@@ -26,6 +26,11 @@ pub struct Remembered {
     pub nudge: f32,
     /// Custom camera views named and saved by the user.
     pub saved_views: Vec<Saved>,
+    /// Which non-view panes are hidden.
+    pub hidden: Hidden,
+    /// When true, Properties auto-collapses on empty-viewport click / Esc and
+    /// re-opens when a statement is chosen.
+    pub auto_properties: bool,
     /// How the panes of a window on a project are arranged. Nothing until
     /// one has been.
     pub arrangement: Option<Arrangement>,
@@ -41,6 +46,8 @@ impl Default for Remembered {
             layers: Layers::default(),
             nudge: DEFAULT_NUDGE,
             saved_views: Vec::new(),
+            hidden: Hidden::default(),
+            auto_properties: true,
             arrangement: None,
             recent: Vec::new(),
         }
@@ -177,7 +184,7 @@ pub fn write(remembered: &Remembered) -> String {
     let look = &remembered.look;
     let layers = remembered.layers;
     let mut out = format!(
-        "theme {}\nclouds {}\ndrifting {}\nstock {}\npath {}\ntool {}\ndrawing {}\nnudge {}\n",
+        "theme {}\nclouds {}\ndrifting {}\nstock {}\npath {}\ntool {}\ndrawing {}\nnudge {}\nauto-properties {}\n",
         look.theme().name,
         look.clouds.word(),
         switch(look.drifting),
@@ -186,7 +193,14 @@ pub fn write(remembered: &Remembered) -> String {
         switch(layers.tool),
         switch(layers.drawing),
         views::format_nudge(remembered.nudge),
+        switch(remembered.auto_properties),
     );
+    let hidden = remembered.hidden.tokens();
+    if !hidden.is_empty() {
+        out.push_str("hidden ");
+        out.push_str(&hidden.join(" "));
+        out.push('\n');
+    }
     for (role, colour) in look.own.iter() {
         out.push_str(&format!("colour {} {colour}\n", role.word()));
     }
@@ -313,6 +327,13 @@ pub fn read(text: &str) -> Result<Remembered, Unread> {
             ["nudge", word] => {
                 remembered.nudge = views::parse_nudge(word).ok_or(fault(Fault::Nudge))?;
             }
+            ["auto-properties", word] => remembered.auto_properties = on(word)?,
+            ["hidden", kinds @ ..] => {
+                for word in kinds {
+                    let kind = Kind::of(word).ok_or(fault(Fault::Kind))?;
+                    remembered.hidden.set(kind, true);
+                }
+            }
             ["colour", role, colour] => {
                 let role = Role::named(role).ok_or(fault(Fault::Role))?;
                 let colour = Hex::read(colour).ok_or(fault(Fault::Colour))?;
@@ -329,8 +350,8 @@ pub fn read(text: &str) -> Result<Remembered, Unread> {
                 let path = written.trim().strip_prefix("recent").unwrap_or("").trim();
                 remembered.recent.push(PathBuf::from(path));
             }
-            ["clouds" | "drifting" | "stock" | "path" | "tool" | "drawing" | "nudge" | "colour"
-            | "recent", ..] => {
+            ["clouds" | "drifting" | "stock" | "path" | "tool" | "drawing" | "nudge"
+            | "auto-properties" | "colour" | "recent", ..] => {
                 return Err(fault(Fault::Length));
             }
             ["split" | "tabs", ..] => arranged.push((line, words)),
@@ -476,6 +497,9 @@ mod tests {
         look.own.set(Role::Fault, Hex::read("#ff8000"));
         look.own.set(Role::Behind, Hex::read("#10203040"));
         look.own.set(Role::DrawnChosen, Hex::read("#abcdef"));
+        let mut hidden = Hidden::default();
+        hidden.set(Kind::Text, true);
+        hidden.set(Kind::Report, true);
         Remembered {
             look,
             layers: Layers {
@@ -494,6 +518,8 @@ mod tests {
                     pan: [0.125, -0.25, 0.0],
                 },
             }],
+            hidden,
+            auto_properties: false,
             arrangement: Some(Arrangement::Split {
                 axis: Axis::Vertical,
                 ratio: 0.3125,
@@ -524,6 +550,8 @@ path off
 tool on
 drawing off
 nudge 5.5
+auto-properties off
+hidden text report
 colour behind #10203040
 colour fault #ff8000
 colour drawing-chosen #abcdef
