@@ -85,7 +85,42 @@ struct Standing {
     chrome: (bool, [u8; 3]),
     /// Hit-test zones shared with the Win32 custom-chrome subclass.
     zones: Arc<chrome::HitZones>,
+    /// True once the room the glyphs are drawn from has been made large.
+    grown: bool,
     window: Window,
+}
+
+/// The size, in physical pixels, of the letter that makes the room the
+/// glyphs are drawn from large. A capital I this size is taller than half of
+/// 1024 pixels and shorter than all of them, and narrow, so it is quickly
+/// drawn and the room grows to 1024 pixels square.
+const GROWING_LETTER: f32 = 900.0;
+
+/// The room the glyphs of all text are drawn from starts small, and grows
+/// by doubling when a glyph does not fit. Each time it grows it draws again
+/// every glyph it holds, which takes many frames' time once a project's text
+/// is shown. One large letter, drawn unseen in the first frame, before the
+/// window is shown, makes it grow while it holds little. The letter is
+/// given up as soon as its room is wanted for glyphs that are shown.
+fn grow_glyph_room(renderer: &mut Renderer, scale: f32) {
+    use iced::advanced::text::{self, Renderer as _};
+    let size = GROWING_LETTER / scale;
+    renderer.fill_text(
+        text::Text {
+            content: "I".to_string(),
+            bounds: Size::new(f32::INFINITY, size),
+            size: Pixels(size),
+            line_height: text::LineHeight::Absolute(Pixels(size)),
+            font: Font::default(),
+            align_x: text::Alignment::Left,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: text::Shaping::Basic,
+            wrapping: text::Wrapping::None,
+        },
+        iced::Point::ORIGIN,
+        iced::Color::TRANSPARENT,
+        iced::Rectangle::new(iced::Point::ORIGIN, Size::new(1.0, 1.0)),
+    );
 }
 
 fn chrome_key(window: &Window) -> (bool, [u8; 3]) {
@@ -245,6 +280,7 @@ fn stand(
         modifiers: ModifiersState::empty(),
         chrome,
         zones,
+        grown: false,
         window,
     };
     // A grid of panes keeps what its panes hold only from the second time
@@ -344,6 +380,11 @@ impl Standing {
             },
             self.cursor,
         );
+        if !self.grown {
+            let scale = self.scale();
+            grow_glyph_room(&mut self.renderer, scale);
+            self.grown = true;
+        }
         self.cache = interface.into_cache();
         self.window.places = places;
         for message in messages {
