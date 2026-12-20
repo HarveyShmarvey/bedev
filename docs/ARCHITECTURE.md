@@ -102,9 +102,13 @@ to one side: it may depend on any core crate and nothing depends on it.
   clean for frame timing, glass status, and transient notices.
 - **The look is the user's.** `look.rs` holds which theme the window has,
   which clouds, and the colours the user gave of their own, and the look
-  pane changes each. None of it is the project's. On Windows, `glass.rs`
-  syncs the native titlebar dark/light mode and caption colour with the
-  active theme.
+  pane changes each. None of it is the project's. On Windows, `chrome.rs`
+  subclasses the HWND (`WM_NCCALCSIZE`, `WM_NCHITTEST`) to drop the OS
+  titlebar while keeping native Windows 11 rounded corners, drop shadow,
+  Aero Snap, resize borders, and Snap Layouts on the maximize button,
+  folding minimize/maximize/close into the top bar; `glass.rs` syncs dark
+  mode and caption colour to the active theme. Other platforms keep native
+  decorations.
 - **What is looked at is remembered.** `remembered.rs` writes the look,
   which 3D layers are shown, any saved camera views, hidden panes,
   whether Properties auto-collapses, how the panes of a window on a

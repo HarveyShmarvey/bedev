@@ -19,6 +19,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
+use crate::chrome;
 use crate::edit::{Act, Typing};
 use crate::file::{self, Came, Dialogs};
 use crate::ladder::Maker;
@@ -82,6 +83,8 @@ struct Standing {
     modifiers: ModifiersState,
     /// Last native titlebar theme state synced via [`glass::chrome`].
     chrome: (bool, [u8; 3]),
+    /// Hit-test zones shared with the Win32 custom-chrome subclass.
+    zones: Arc<chrome::HitZones>,
     window: Window,
 }
 
@@ -138,6 +141,7 @@ fn stand(
     let attributes = Shown::default_attributes()
         .with_title("bedev")
         .with_inner_size(winit::dpi::LogicalSize::new(SIZE.0, SIZE.1))
+        .with_min_inner_size(winit::dpi::LogicalSize::new(360.0, 260.0))
         .with_transparent(true)
         .with_visible(false);
     #[cfg(windows)]
@@ -150,6 +154,8 @@ fn stand(
             .create_window(attributes)
             .map_err(HostError::Window)?,
     );
+    let zones = Arc::new(chrome::HitZones::default());
+    let custom_chrome = chrome::install(&*shown, zones.clone());
 
     let instance = instance();
     let surface = instance
@@ -219,6 +225,8 @@ fn stand(
         Shell::headless(),
     );
     let mut window = Window::new(show, remembered);
+    window.set_custom_chrome(custom_chrome);
+    window.set_maximized(shown.is_maximized());
     window.update(Message::Glass(glass::behind(&*shown)));
     let chrome = chrome_key(&window);
     glass::chrome(&*shown, chrome.0, window.palette.pane);
@@ -236,6 +244,7 @@ fn stand(
         pointer: iced::mouse::Interaction::default(),
         modifiers: ModifiersState::empty(),
         chrome,
+        zones,
         window,
     };
     // A grid of panes keeps what its panes hold only from the second time
@@ -265,6 +274,8 @@ impl Standing {
     /// presents the frame.
     fn frame(&mut self) -> Result<(), HostError> {
         let now = Instant::now();
+        self.window.set_maximized(self.shown.is_maximized());
+        self.window.set_max_hovered(self.zones.max_hovered());
         self.window.update(Message::Frame(now));
         self.events
             .push(Event::Window(iced::window::Event::RedrawRequested(now)));
@@ -283,6 +294,12 @@ impl Standing {
             interface.operate(&self.renderer, operation.as_mut());
         }
         interface.operate(&self.renderer, &mut places);
+        if self.window.custom_chrome {
+            let mut measure = chrome::Measure::new(self.scale());
+            interface.operate(&self.renderer, &mut measure);
+            self.zones
+                .update(measure.title, measure.drag, measure.max_btn);
+        }
         // Whether something is typed in is asked before the widgets hear
         // what happened, for a key goes to whatever had the keyboard.
         let mut typing = Typing::default();
@@ -443,6 +460,18 @@ impl ApplicationHandler<Update> for Host {
                     event_loop.exit();
                     return;
                 }
+                if let Some(act) = standing.window.take_chrome_act() {
+                    match act {
+                        chrome::Act::Minimize => standing.shown.set_minimized(true),
+                        chrome::Act::Maximize => {
+                            standing.shown.set_maximized(!standing.shown.is_maximized());
+                        }
+                        chrome::Act::Close => {
+                            event_loop.exit();
+                            return;
+                        }
+                    }
+                }
                 standing.shown.set_visible(true);
                 standing.window.count_from(Instant::now());
                 standing.shown.request_redraw();
@@ -526,6 +555,18 @@ impl ApplicationHandler<Update> for Host {
                     self.failed = Some(e);
                     event_loop.exit();
                     return;
+                }
+                if let Some(act) = standing.window.take_chrome_act() {
+                    match act {
+                        chrome::Act::Minimize => standing.shown.set_minimized(true),
+                        chrome::Act::Maximize => {
+                            standing.shown.set_maximized(!standing.shown.is_maximized());
+                        }
+                        chrome::Act::Close => {
+                            event_loop.exit();
+                            return;
+                        }
+                    }
                 }
                 if let (Some(job), Some(writer)) = (standing.window.take_job(), &self.writer) {
                     writer.send(job);
