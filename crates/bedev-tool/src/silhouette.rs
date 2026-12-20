@@ -53,7 +53,7 @@ pub struct HolderRungs {
 impl HolderRungs {
     /// The holder's radius at height `h`, or `None` under its nose face.
     pub fn radius_at(&self, h: f64) -> Option<f64> {
-        (h >= self.nose_face).then(|| match self.body {
+        (h >= self.nose_face).then_some(match self.body {
             Some((nose_top, body_r)) if h >= nose_top => body_r,
             _ => self.nose_r,
         })
