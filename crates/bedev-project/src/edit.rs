@@ -11,7 +11,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::read::placed;
-use crate::text::{Body, Statement};
+use crate::text::{statements, Body, Statement};
 use crate::{Placed, Project, ProjectError};
 
 /// Which value of a statement.
@@ -109,6 +109,38 @@ pub fn set(text: &str, statement: usize, spot: Spot<'_>, value: &str) -> Result<
     }
     Project::read(&out).map_err(EditError::Read)?;
     Ok(out)
+}
+
+/// Whether this, written as the value of a field, stands as that one
+/// value: the text is cut with it whole where it was put. What a field
+/// holds is not asked, and every field's value stands alike.
+pub fn is_value(typed: &str) -> bool {
+    const BEFORE: &str = "stock Box(w=";
+    let text = format!("{BEFORE}{typed})\n");
+    let Ok([statement]) = <[Statement; 1]>::try_from(statements(&text).unwrap_or_default()) else {
+        return false;
+    };
+    let Some(body) = &statement.body else {
+        return false;
+    };
+    let at = BEFORE.len()..BEFORE.len() + typed.len();
+    body.rows.is_empty() && body.fields().map(|(_, _, at)| at).eq([at])
+}
+
+/// Whether this, written as a row of a bracket, stands as that one row:
+/// the text is cut with it whole where it was put. What a row holds is
+/// not asked.
+pub fn is_row(typed: &str) -> bool {
+    const BEFORE: &str = "curve C Loop(";
+    let text = format!("{BEFORE}{typed})\n");
+    let Ok([statement]) = <[Statement; 1]>::try_from(statements(&text).unwrap_or_default()) else {
+        return false;
+    };
+    let Some(body) = &statement.body else {
+        return false;
+    };
+    let at = BEFORE.len()..BEFORE.len() + typed.len();
+    body.fields().next().is_none() && body.rows.iter().map(|row| row.at.clone()).eq([at])
 }
 
 /// A line's text and the line end after it.

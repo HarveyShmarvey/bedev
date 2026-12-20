@@ -35,6 +35,7 @@ use bedev_ops::{
     drill, edge, face, pocket_entered, side_led, side_under, Cutting, Direction, Drilling, Entry,
     Feeds, Hole, OpsError, Pass, Peck, DRILL_WITHIN,
 };
+pub use bedev_path::between;
 use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{
@@ -44,15 +45,15 @@ pub use bedev_surface::{Break, Edge};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{
-    insert_after, insert_before, insert_field, insert_row, move_after, move_before, remove_field,
-    remove_row, remove_statement, set, EditError, Spot,
+    insert_after, insert_before, insert_field, insert_row, is_row, is_value, move_after,
+    move_before, remove_field, remove_row, remove_statement, set, EditError, Spot,
 };
 pub use kept::{kept_findings, kept_runs};
 pub use machine::machine;
 use nearby::Nearby;
 pub use report::{Checks, Report, RunReport};
-pub use takes::{Takes, TAKES};
-pub use through::{between, through};
+pub use takes::{Holds, Names, Takes, TAKES};
+pub use through::through;
 
 /// A tool a project declares.
 #[derive(Debug, Clone, PartialEq)]
@@ -574,7 +575,16 @@ impl Line {
     pub fn of(word: &str) -> Option<Line> {
         Line::ALL.into_iter().find(|line| line.word() == word)
     }
+
+    /// True for a kind of statement a project has no more than one of.
+    pub fn once(self) -> bool {
+        matches!(self, Line::Units | Line::Machine | Line::Stock)
+    }
 }
+
+/// The text of the smallest project there is: its units and a block of
+/// stock, which every project has. It reads, and has nothing to plan.
+pub const NEW: &str = "units mm\nstock Box(w=100, l=100, h=20, x=0, y=0, z=0)\n";
 
 /// A piece of a project's text that is one value.
 #[derive(Debug, Clone, PartialEq)]
@@ -796,6 +806,81 @@ pub enum Bounded {
     Meets(String),
     /// It bounds no area of its own.
     Loop(BoundError),
+}
+
+impl Fault {
+    /// The field of its statement the fault is about, where the fault
+    /// says which. A field that is missing is one: it is the field to
+    /// give. A fault about something the statement names says the name,
+    /// as [`Fault::named`] gives it, and a field only where one field of
+    /// its kind of statement names such things.
+    pub fn field(&self) -> Option<&str> {
+        let field: &str = match self {
+            Fault::Missing(name) | Fault::Value(name) | Fault::Direction(name) => name,
+            Fault::Field(name) | Fault::Misspelt { name, .. } => name,
+            Fault::NotWith { field, .. } | Fault::Without { field, .. } => field,
+            Fault::NotBoth { other, .. } => other,
+            Fault::NoCorner => "chord",
+            Fault::WithinInside => "within",
+            Fault::LessUnbounded | Fault::PointedLess | Fault::Island { .. } => "less",
+            Fault::Pointed => "point",
+            Fault::PointedFoot => "foot_round",
+            Fault::NotDrill { .. } => "tool",
+            Fault::NotCircle(_) => "holes",
+            Fault::NoBreak(_) => "walls",
+            Fault::WrongKind(wrong) => {
+                let run = TAKES
+                    .iter()
+                    .find(|takes| takes.line == Line::Run && takes.kind == Some(wrong.run))?;
+                run.target()?.0
+            }
+            Fault::Tool(e) => {
+                let field = tool_field(e)?;
+                let takes = TAKES.iter().filter(|takes| takes.line == Line::Tool);
+                takes
+                    .flat_map(|takes| takes.needs.iter().chain(takes.may))
+                    .copied()
+                    .find(|said| *said == field)?
+            }
+            _ => return None,
+        };
+        Some(field)
+    }
+
+    /// The name of something declared that the fault is about, which a
+    /// field of its statement holds; or the word that is given twice,
+    /// which is a field's, a name a field holds, or the first word of a
+    /// line a project has one of.
+    pub fn named(&self) -> Option<&str> {
+        let name: &str = match self {
+            Fault::NoSuch { name, .. }
+            | Fault::NotCircle(name)
+            | Fault::NoBreak(name)
+            | Fault::NotDrill { tool: name, .. }
+            | Fault::Island { name, .. }
+            | Fault::Bound { name, .. }
+            | Fault::Twice(name) => name,
+            Fault::WrongKind(wrong) => &wrong.surface,
+            _ => return None,
+        };
+        Some(name)
+    }
+}
+
+/// The field of a tool a fault of its numbers is about, as the tool names
+/// it, where it names one.
+fn tool_field(e: &ToolError) -> Option<&'static str> {
+    match *e {
+        ToolError::NotFinite { field }
+        | ToolError::NotPositive { field, .. }
+        | ToolError::Negative { field, .. }
+        | ToolError::Needs { field, .. }
+        | ToolError::Conflicts { field, .. }
+        | ToolError::ErrorSwallowsNominal { field, .. }
+        | ToolError::TrailOutOfRange { field, .. }
+        | ToolError::BodyNarrowerThanForm { field, .. } => Some(field),
+        _ => None,
+    }
 }
 
 impl fmt::Display for ProjectError {
