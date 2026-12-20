@@ -1,0 +1,217 @@
+//! What the window does as the project's file is opened, read again,
+//! planned and found at fault.
+
+use std::borrow::Cow;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use bedev_project::Line;
+
+use crate::panes::{Arrangement, Kind};
+use crate::part::Part;
+use crate::play::Playhead;
+use crate::watch::{Faulted, LoadError};
+use crate::{edit, lines, outline, remembered, watch, Message, Show, Window};
+
+impl Window {
+    /// Takes in a fault in the project's file, with what of the file
+    /// there is to show.
+    pub(crate) fn faulted(&mut self, faulted: Faulted) {
+        if let Some(part) = faulted.bare {
+            self.update(Message::Bare(part));
+        }
+        if let Some(read) = faulted.read {
+            self.update(Message::Unplanned(read));
+        }
+        self.update(Message::Fault(faulted.why));
+        if let Some(text) = faulted.unread {
+            self.update(Message::Unread(text));
+        }
+    }
+
+    /// What a kind of pane says over what it shows while the file has a
+    /// fault, or its runs are being planned, when what it shows is not what
+    /// the file holds.
+    pub(crate) fn stale(&self, kind: Kind) -> Option<Cow<'static, str>> {
+        if let Some((done, of)) = self.planning {
+            let planned = matches!(kind, Kind::View | Kind::Program | Kind::Report);
+            return planned.then(|| format!("planning the runs: {done} of {of}").into());
+        }
+        let fault = self.fault.as_deref()?;
+        let part = self.part()?;
+        // The statements shown are not those of the text the file holds.
+        let unread = matches!(fault, LoadError::Project(_) | LoadError::File(_));
+        let said = match kind {
+            Kind::Look => false,
+            Kind::Outline | Kind::Properties => unread,
+            // A text that does not read is shown as the file holds it.
+            Kind::Text => unread && self.faulty.is_none(),
+            Kind::View | Kind::Report => true,
+            // A part with nothing planned has no program, and says so.
+            Kind::Program => !part.bare,
+        };
+        let never = part.bare && !unread;
+        said.then_some(if never { UNPLANNED } else { STALE }.into())
+    }
+
+    /// A part's last stage, and the run that left it, if a run did.
+    pub(crate) fn last_of(part: &Part) -> (usize, Option<usize>) {
+        let last = part.stages.len().saturating_sub(1);
+        let run = |e: &outline::Entry| e.placed.line == Line::Run && e.stage == Some(last);
+        (last, part.outline.iter().position(run))
+    }
+
+    /// Shows a project that was opened in the place of what was shown.
+    /// What was chosen, played, changed and found is of the project that
+    /// is gone, and goes with it; how the window is looked at stays.
+    pub(crate) fn opened(&mut self, part: Arc<Part>, path: PathBuf, unsaid: &[String]) {
+        println!("opened: {}", part.name);
+        // A window that was on no project takes the panes of one that is.
+        if matches!(self.show, Show::Solids(_)) {
+            let arrangement = self.arranged.take();
+            self.layout = arrangement.unwrap_or_else(|| Arrangement::first(true));
+        }
+        (self.stage, self.chosen) = Self::last_of(&part);
+        self.properties_auto_hidden =
+            self.auto_properties && self.chosen.is_none() && !self.hidden.is(Kind::Properties);
+        self.rebuild_panes();
+        self.collapsed = outline::Collapsed::default();
+        self.retarget = None;
+        self.toast = None;
+        self.head = Self::head_of(&part, self.stage);
+        self.show = Show::Part(part);
+        self.ladders.clear();
+        self.shapes = None;
+        self.asked = None;
+        self.checked = None;
+        self.marked = None;
+        self.fault = None;
+        self.planning = None;
+        self.wrote = None;
+        self.save_guard = None;
+        self.last_program_line = None;
+        self.unplanned = None;
+        self.faulty = None;
+        self.edits = edit::Edits::default();
+        self.adding = None;
+        self.unrevealed = Kind::LIT.to_vec();
+        self.places = lines::Places::default();
+        self.replaced = true;
+        self.filing = None;
+        self.importing = None;
+        self.unopened = None;
+        self.hovered = None;
+        self.unsaid = unsaid.to_vec();
+        remembered::note(&mut self.recent, path);
+        self.changed = true;
+        // What an import could not say is what the person reads first.
+        if !self.unsaid.is_empty() {
+            self.bring_front(Kind::Report);
+        }
+    }
+
+    /// Shows the part of a text that reads, with nothing planned.
+    pub(crate) fn bare(&mut self, part: Arc<Part>) {
+        if matches!(self.show, Show::Part(_)) {
+            self.show = Show::Part(part);
+            self.stage = 0;
+            self.head = None;
+            self.ladders.clear();
+            self.shapes = None;
+            self.asked = None;
+            self.checked = None;
+            self.marked = None;
+        }
+    }
+
+    /// Takes in a part the file changed to that planned cleanly.
+    pub(crate) fn reloaded(&mut self, part: Arc<Part>) {
+        println!("reloaded: {}", part.name);
+        self.fault = None;
+        self.faulty = None;
+        self.planning = None;
+        self.wrote = None;
+        self.save_guard = None;
+        self.last_program_line = None;
+        self.hovered = None;
+        self.retarget = None;
+        if matches!(self.show, Show::Part(_)) {
+            let was_bare = self.part().is_some_and(|part| part.bare);
+            self.stage = self.stage.min(part.stages.len().saturating_sub(1));
+            // What was marked was found on the part that is gone.
+            self.marked = None;
+            self.read_again(part.text.text(), &part.outline);
+            // A run chosen while nothing was planned is looked at
+            // now that it is.
+            if self.unplanned.take().is_some() {
+                let chosen = self.chosen.and_then(|at| part.outline.get(at));
+                if let Some(stage) = chosen.and_then(|entry| entry.stage) {
+                    self.stage = stage;
+                }
+            }
+            // A part with nothing planned had no stage to look at:
+            // planned, it is looked at by the run chosen, or with
+            // none chosen as a part just opened is.
+            if was_bare {
+                let chosen = self.chosen.and_then(|at| part.outline.get(at));
+                match chosen.and_then(|entry| entry.stage) {
+                    Some(stage) => self.stage = stage,
+                    None if self.chosen.is_none() => {
+                        (self.stage, self.chosen) = Self::last_of(&part);
+                    }
+                    None => {}
+                }
+            }
+            // The playhead stays on a run whose path is what it
+            // was, and the ladders of the runs that are what they
+            // were are kept.
+            let played = part.stages.get(self.stage).and_then(|s| s.played.as_ref());
+            self.head = match (&self.head, played) {
+                (Some(head), Some(played)) => Some(head.again(played)),
+                (None, Some(played)) => Some(Playhead::at_end(played.clone())),
+                (_, None) => None,
+            };
+            self.ladders.retain(|ladder| {
+                let mut runs = part.stages.iter().filter_map(|s| s.played.as_ref());
+                runs.any(|played| Arc::ptr_eq(played, &ladder.of))
+            });
+            let held = self.handed();
+            self.show = Show::Part(part);
+            self.hand(held);
+            // A playhead that stays where it was, on a run whose
+            // stock is no longer what it was, has no ladder yet.
+            self.want();
+            self.unrevealed = Kind::LIT.to_vec();
+        }
+    }
+
+    /// Takes in how far the runs of the text the file holds are planned.
+    pub(crate) fn planning_runs(&mut self, planning: watch::Planning) {
+        self.planning = Some((planning.done, planning.of));
+        self.fault = None;
+        self.faulty = None;
+        self.wrote = None;
+        if self.held() != Some(planning.read.text.text()) {
+            self.unplanned(planning.read);
+        }
+    }
+
+    /// Takes in why the file could not be read or planned.
+    pub(crate) fn file_fault(&mut self, fault: Arc<LoadError>) {
+        println!("fault: {fault}");
+        self.planning = None;
+        self.faulty = None;
+        if matches!(*fault, LoadError::Project(_)) {
+            self.unread();
+        }
+        self.fault = Some(fault);
+    }
+}
+
+/// What a pane says over what it shows of the project as it was before
+/// the fault the file now has.
+pub(crate) const STALE: &str = "as it was before the fault";
+
+/// What a pane says over what it shows of a project none of whose texts
+/// has been planned.
+pub(crate) const UNPLANNED: &str = "the runs are not planned";
