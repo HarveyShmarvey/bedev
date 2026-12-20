@@ -42,7 +42,8 @@ use bedev_stock::StockError;
 use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, pane_grid, row, scrollable, shader, slider, space, stack, text,
+    button, column, container, pane_grid, responsive, row, scrollable, shader, slider, space,
+    stack, text,
 };
 use iced::{Center, Element, Fill, Font};
 
@@ -1619,18 +1620,43 @@ impl Window {
     }
 
     /// The slim bar along the window's top: project file crumb, file actions,
-    /// disambiguated recent projects, undo/redo, pane toggles, and the
-    /// verification status badge.
+    /// disambiguated recent projects, undo/redo, pane toggles, verification
+    /// badge, and (on Windows) custom caption buttons. Progressively trims
+    /// lower-priority items when the window narrows so caption buttons never
+    /// clip.
     fn topbar(&self) -> Element<'_, Message> {
         let palette = self.palette;
+        let custom = self.custom_chrome;
+        let bar = responsive(move |size| self.topbar_within(size.width));
+        container(bar)
+            .padding(if custom { [0, 8] } else { [0, 10] })
+            .width(Fill)
+            .height(TOPBAR_HEIGHT)
+            .clip(true)
+            .style(move |_| {
+                if custom {
+                    palette.chrome_bar()
+                } else {
+                    palette.status()
+                }
+            })
+            .into()
+    }
+
+    /// Contents of [`Window::topbar`] laid out for an inner width of `width`
+    /// logical pixels.
+    fn topbar_within(&self, width: f32) -> Element<'_, Message> {
+        let palette = self.palette;
+        let has_project = self.part().is_some();
+        let fit = TopbarFit::for_width(width, self.custom_chrome, has_project);
         let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
         let name = self.name().unwrap_or_else(|| "no project".to_string());
-        let name_color = if self.part().is_some() {
+        let name_color = if has_project {
             palette.text
         } else {
             palette.quiet
         };
-        let mut strip = row![
+        let mut left = row![
             container(small(name).font(Font::MONOSPACE).color(name_color))
                 .id(chrome::title_id())
                 .padding([3, 4])
@@ -1638,10 +1664,12 @@ impl Window {
         .spacing(10)
         .align_y(Center);
         if self.fault.is_some() {
-            strip = strip.push(dot(palette.fault, true, palette));
+            left = left.push(dot(palette.fault, true, palette));
         }
-        strip = strip.push(self.files());
-        if self.part().is_some() {
+        if fit.file_actions || fit.recents > 0 {
+            left = left.push(self.files(fit.file_actions, fit.recents));
+        }
+        if has_project && fit.history {
             let can_undo = self.edits.can_undo();
             let can_redo = self.edits.can_redo();
             let history = row![
@@ -1656,76 +1684,76 @@ impl Window {
             ]
             .spacing(4)
             .align_y(Center);
-            strip = strip.push(history);
+            left = left.push(history);
         }
-        strip = strip.push(
+        left = left.push(
             container(space::horizontal().height(24))
                 .id(chrome::drag_id())
                 .width(Fill),
         );
-        let eff_hidden = self.effective_hidden();
-        let kinds: &[Kind] = if self.part().is_some() {
-            &Kind::TOGGLEABLE
-        } else {
-            &[Kind::Outline, Kind::Look]
-        };
-        let mut toggles = row![].spacing(4).align_y(Center);
-        for &kind in kinds {
-            let hidden = eff_hidden.is(kind);
-            let shown = !hidden && panes::is_shown(&self.panes, kind);
-            toggles = toggles.push(
-                button(text(kind.word()).size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::TogglePane(kind))
-                    .padding([1, 7])
-                    .style(move |_, status| {
-                        if shown {
-                            palette.switch(true, status)
-                        } else {
-                            palette.small(!hidden, status)
-                        }
-                    }),
-            );
+
+        let mut right = row![].spacing(8).align_y(Center);
+        if fit.panes {
+            let eff_hidden = self.effective_hidden();
+            let kinds: &[Kind] = if has_project {
+                &Kind::TOGGLEABLE
+            } else {
+                &[Kind::Outline, Kind::Look]
+            };
+            let mut toggles = row![].spacing(4).align_y(Center);
+            for &kind in kinds {
+                let hidden = eff_hidden.is(kind);
+                let shown = !hidden && panes::is_shown(&self.panes, kind);
+                toggles = toggles.push(
+                    button(text(kind.word()).size(STATUS).wrapping(Wrapping::None))
+                        .on_press(Message::TogglePane(kind))
+                        .padding([1, 7])
+                        .style(move |_, status| {
+                            if shown {
+                                palette.switch(true, status)
+                            } else {
+                                palette.small(!hidden, status)
+                            }
+                        }),
+                );
+            }
+            right = right.push(toggles);
         }
-        strip = strip.push(toggles);
-        if let Some((badge, faulted, clean)) = self.verify_badge() {
-            let label = text(badge)
-                .size(STATUS)
-                .color(if faulted {
-                    palette.fault
-                } else if clean {
-                    palette.accent
-                } else {
-                    palette.quiet
-                })
-                .wrapping(Wrapping::None);
-            strip = strip.push(
-                button(label)
-                    .on_press(Message::Front(Kind::Report))
-                    .padding([1, 8])
-                    .style(move |_, status| {
-                        if clean {
-                            palette.switch(true, status)
-                        } else {
-                            palette.small(true, status)
-                        }
-                    }),
-            );
+        if fit.badge {
+            if let Some((badge, faulted, clean)) = self.verify_badge() {
+                let label = text(badge)
+                    .size(STATUS)
+                    .color(if faulted {
+                        palette.fault
+                    } else if clean {
+                        palette.accent
+                    } else {
+                        palette.quiet
+                    })
+                    .wrapping(Wrapping::None);
+                right = right.push(
+                    button(label)
+                        .on_press(Message::Front(Kind::Report))
+                        .padding([1, 8])
+                        .style(move |_, status| {
+                            if clean {
+                                palette.switch(true, status)
+                            } else {
+                                palette.small(true, status)
+                            }
+                        }),
+                );
+            }
         }
         if self.custom_chrome {
-            strip = strip.push(self.caption_buttons());
+            right = right.push(self.caption_buttons());
         }
-        let custom = self.custom_chrome;
-        container(strip)
-            .padding(if custom { [4, 8] } else { [4, 10] })
-            .width(Fill)
-            .clip(true)
-            .style(move |_| {
-                if custom {
-                    palette.chrome_bar()
-                } else {
-                    palette.status()
-                }
-            })
+        // Left cluster clips inside `Fill` so long filenames never push the
+        // right controls or caption buttons off-screen.
+        row![container(left).width(Fill).clip(true), right]
+            .spacing(8)
+            .height(Fill)
+            .align_y(Center)
             .into()
     }
 
@@ -1855,10 +1883,10 @@ impl Window {
             .into()
     }
 
-    /// What is pressed to open a project, make one or import one, and
-    /// the projects last opened other than the one shown, disambiguating
-    /// matching filenames by parent folder.
-    fn files(&self) -> Element<'_, Message> {
+    /// What is pressed to open a project, make one or import one, and up to
+    /// `max_recents` of the projects last opened other than the one shown,
+    /// disambiguating matching filenames by parent folder.
+    fn files(&self, actions: bool, max_recents: usize) -> Element<'_, Message> {
         let palette = self.palette;
         // Nothing more is asked for while something is.
         let free = self.filing.is_none();
@@ -1868,23 +1896,25 @@ impl Window {
                 .padding([1, 7])
                 .style(move |_, status| palette.small(free, status))
         };
-        let mut all = row![
-            asks("open\u{2026}".to_string(), file::Want::Open),
-            asks("new\u{2026}".to_string(), file::Want::New),
-            asks("import STEP\u{2026}".to_string(), file::Want::Model),
-        ]
-        .spacing(4)
-        .align_y(Center);
-        let shown = self.part().map(|part| file::whole(Path::new(&part.name)));
-        let others: Vec<&PathBuf> = self
-            .recent
-            .iter()
-            .filter(|path| Some(*path) != shown.as_ref())
-            .take(RECENT_SHOWN)
-            .collect();
-        let path_refs: Vec<&Path> = others.iter().map(|p| p.as_path()).collect();
-        for (path, label) in others.into_iter().zip(recent_labels(&path_refs)) {
-            all = all.push(asks(label, file::Want::Recent(path.clone())));
+        let mut all = row![].spacing(4).align_y(Center);
+        if actions {
+            all = all
+                .push(asks("open\u{2026}".to_string(), file::Want::Open))
+                .push(asks("new\u{2026}".to_string(), file::Want::New))
+                .push(asks("import STEP\u{2026}".to_string(), file::Want::Model));
+        }
+        if max_recents > 0 {
+            let shown = self.part().map(|part| file::whole(Path::new(&part.name)));
+            let others: Vec<&PathBuf> = self
+                .recent
+                .iter()
+                .filter(|path| Some(*path) != shown.as_ref())
+                .take(max_recents)
+                .collect();
+            let path_refs: Vec<&Path> = others.iter().map(|p| p.as_path()).collect();
+            for (path, label) in others.into_iter().zip(recent_labels(&path_refs)) {
+                all = all.push(asks(label, file::Want::Recent(path.clone())));
+            }
         }
         all.into()
     }
@@ -2385,6 +2415,54 @@ impl Window {
         match self.clouds() {
             Some(clouds) => stack![clouds, over].into(),
             None => over,
+        }
+    }
+}
+
+/// Height of the slim top bar in logical pixels.
+const TOPBAR_HEIGHT: f32 = 32.0;
+
+/// Which optional top-bar clusters fit at a given inner width while keeping
+/// the file crumb, drag handle, and caption buttons unclipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TopbarFit {
+    recents: usize,
+    file_actions: bool,
+    history: bool,
+    panes: bool,
+    badge: bool,
+}
+
+impl TopbarFit {
+    fn for_width(width: f32, custom_chrome: bool, has_project: bool) -> Self {
+        let avail = width - if custom_chrome { 116.0 } else { 0.0 };
+        if !has_project {
+            return Self {
+                recents: if avail >= 760.0 {
+                    RECENT_SHOWN
+                } else if avail >= 600.0 {
+                    1
+                } else {
+                    0
+                },
+                file_actions: avail >= 440.0,
+                history: false,
+                panes: avail >= 300.0,
+                badge: false,
+            };
+        }
+        Self {
+            recents: if avail >= 1140.0 {
+                RECENT_SHOWN
+            } else if avail >= 980.0 {
+                1
+            } else {
+                0
+            },
+            history: avail >= 860.0,
+            file_actions: avail >= 760.0,
+            panes: avail >= 560.0,
+            badge: avail >= 300.0,
         }
     }
 }
@@ -3964,6 +4042,42 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         assert_eq!(
             window.verify_badge(),
             Some(("1 finding \u{b7} leftover".to_string(), true, false))
+        );
+    }
+
+    #[test]
+    fn topbar_progressively_trims_optional_controls_as_window_narrows() {
+        let wide = TopbarFit::for_width(1320.0, true, true);
+        assert_eq!(
+            wide,
+            TopbarFit {
+                recents: RECENT_SHOWN,
+                file_actions: true,
+                history: true,
+                panes: true,
+                badge: true,
+            }
+        );
+
+        let default_w = TopbarFit::for_width(1100.0, true, true);
+        assert_eq!(default_w.recents, 1);
+        assert!(default_w.file_actions && default_w.history && default_w.panes && default_w.badge);
+
+        let compact = TopbarFit::for_width(720.0, true, true);
+        assert_eq!(compact.recents, 0);
+        assert!(!compact.history && !compact.file_actions);
+        assert!(compact.panes && compact.badge);
+
+        let tiny = TopbarFit::for_width(360.0, true, true);
+        assert_eq!(
+            tiny,
+            TopbarFit {
+                recents: 0,
+                file_actions: false,
+                history: false,
+                panes: false,
+                badge: false,
+            }
         );
     }
 }

@@ -141,6 +141,7 @@ fn stand(
     let attributes = Shown::default_attributes()
         .with_title("bedev")
         .with_inner_size(winit::dpi::LogicalSize::new(SIZE.0, SIZE.1))
+        .with_min_inner_size(winit::dpi::LogicalSize::new(360.0, 260.0))
         .with_transparent(true)
         .with_visible(false);
     #[cfg(windows)]
