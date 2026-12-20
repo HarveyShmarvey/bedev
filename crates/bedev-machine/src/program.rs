@@ -347,6 +347,47 @@ impl fmt::Display for EmitError {
 
 impl std::error::Error for EmitError {}
 
+impl EmitError {
+    /// The same fault with the path it names counted `first` further on:
+    /// what a fault of a program written for some paths says of them
+    /// among a longer list whose `first`th path is their first.
+    pub fn counted_from(self, first: usize) -> EmitError {
+        let on = |path: usize| path + first;
+        match self {
+            EmitError::Empty { path } => EmitError::Empty { path: on(path) },
+            EmitError::StartsCutting { path } => EmitError::StartsCutting { path: on(path) },
+            EmitError::NotFinite { path, step } => EmitError::NotFinite {
+                path: on(path),
+                step,
+            },
+            EmitError::Axis { path, step } => EmitError::Axis {
+                path: on(path),
+                step,
+            },
+            EmitError::Turns { path, step } => EmitError::Turns {
+                path: on(path),
+                step,
+            },
+            EmitError::Feed { path, step } => EmitError::Feed {
+                path: on(path),
+                step,
+            },
+            EmitError::Speed { path } => EmitError::Speed { path: on(path) },
+            EmitError::Offset { path } => EmitError::Offset { path: on(path) },
+            EmitError::NoCoolant { path } => EmitError::NoCoolant { path: on(path) },
+            EmitError::SetupChange { path } => EmitError::SetupChange { path: on(path) },
+            EmitError::ReadBack { path, differs } => EmitError::ReadBack {
+                path: on(path),
+                differs,
+            },
+            EmitError::Machine(_)
+            | EmitError::Nothing
+            | EmitError::Travel { .. }
+            | EmitError::Unreadable(_) => self,
+        }
+    }
+}
+
 /// A line that readies a tool, with its blanks filled.
 fn fill(machine: &Machine, line: &str, run: &Run) -> String {
     let words = &machine.words;

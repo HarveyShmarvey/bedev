@@ -670,14 +670,21 @@ whatever setups those were in: the stock is the part's and is carried
 from one setup to the next as it is. The finished part is one, and every
 run is checked against it.
 
-When the program is written, each path's poses are turned into its
+When the programs are written, each path's poses are turned into its
 setup's frame, as the machine sees them. A tool the machine cannot hold
-along its axis there is refused, as it is in any setup. The runs are
-written in the order of the text. Where a run names another setup than
-the run before it, the program stops for the part to be moved, with the
-lines the machine's file gives as `setup_change`. A machine that gives
-none is refused such a project, with the line of the run that moves the
-part.
+along its axis there is refused, as it is in any setup. Each setup that
+has runs has a program of its own, with the machine's first and last
+lines, and its runs in the order of the text. The programs come in the
+order the setups first appear among the runs. A setup's runs follow one
+another: a run in a setup that the runs before it already left is
+refused, with its line, since its setup's program would cut it before
+the runs between.
+
+The window shows the whole part as one program. Where a run names
+another setup than the run before it, that program stops for the part
+to be moved, with the lines the machine's file gives as `setup_change`.
+A machine that gives none is refused it, with the line of the run that
+moves the part.
 
 A setup hides nothing. What holds the part, a vice or clamps, is not
 said, so no path is kept clear of it and no check finds a tool that
@@ -696,7 +703,7 @@ cargo bedev emit path/to/main.part
 ```
 
 reads the project and its machine, plans every run, checks every run and
-prints the program. A gouge or a reposition through material deeper than
+prints the program of a project with one setup. A gouge or a reposition through material deeper than
 0.01 mm is a warning, with the run's line, and the program is still
 printed. So is the tool above its flutes, its neck, shank or holder,
 going that deep into material. A tool that does not state its shank or
@@ -706,6 +713,19 @@ the finished part does not keep, and where it is thickest. If the project
 or the machine cannot be read, a run cannot be planned or the program
 does not read back to its poses, nothing is printed and the line at fault
 is named.
+
+```
+cargo bedev emit path/to/main.part --setup Top
+cargo bedev emit path/to/main.part --out path/to/programs
+```
+
+A project with more than one setup has a program for each. `--setup`
+names the one to print. With `--out` each program, or the one `--setup`
+names, is written to a file of its own in that folder, named for the
+project's file and the setup, as `main.Top.nc`, and the files' names are
+printed in the order of the setups. A setup whose name is not letters,
+digits, `_` and `-` alone is not written to a file. With neither, a
+project with more than one setup prints nothing and names its setups.
 
 ```
 cargo bedev emit path/to/main.part --report

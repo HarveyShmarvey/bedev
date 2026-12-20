@@ -101,7 +101,7 @@ use bedev_machine::Machine;
 
 use bedev_math::V3;
 use bedev_path::Path;
-use bedev_project::{PlanError, Planned, ProgramError, Project, ProjectError};
+use bedev_project::{PlanError, Planned, Program, ProgramError, Project, ProjectError};
 use bedev_verify::{Finding, VerifyError};
 
 /// Why the new pipeline planned no path for a project it has a case for.
@@ -198,6 +198,11 @@ impl Case {
     /// The program that runs the paths on the case's machine.
     pub fn program(&self) -> Result<String, ProgramError> {
         self.project.program(&self.machine, &self.planned)
+    }
+
+    /// The program of each setup on the case's machine.
+    pub fn programs(&self) -> Result<Vec<Program>, ProgramError> {
+        self.project.programs(&self.machine, &self.planned)
     }
 
     /// What checking each path finds, one list for each path.
@@ -454,6 +459,50 @@ mod tests {
                 assert!(moves.count() < steps, "{name}");
             } else {
                 assert_eq!(steps, moves.count(), "{name}");
+            }
+            programs_of(name, &case, &text);
+        }
+    }
+
+    /// Says that a case has a program for each setup, and one that holds
+    /// its part one way the one program `text` it had, and that each
+    /// reads back to its own runs' paths.
+    fn programs_of(name: &str, case: &Case, text: &str) {
+        let programs = case.programs().expect("written");
+        match held(name) {
+            None => {
+                assert_eq!(programs.len(), 1, "{name}");
+                assert_eq!(programs[0].text, text, "{name}");
+                assert_eq!(programs[0].runs, 0..case.planned.len(), "{name}");
+            }
+            Some(setups) => {
+                let names: Vec<&str> = programs
+                    .iter()
+                    .map(|p| case.project.setups[p.setup].name.as_str())
+                    .collect();
+                let held: Vec<&str> = setups.iter().map(|(setup, ..)| *setup).collect();
+                assert_eq!(names, held, "{name}");
+            }
+        }
+        for program in &programs {
+            assert!(!program.text.contains("\nM00\n"), "{name}");
+            let sections = bedev_machine::read(&case.machine, &program.text).expect("read");
+            assert_eq!(sections.len(), program.runs.len(), "{name}");
+            for (section, run) in sections.iter().zip(program.runs.clone()) {
+                // A move for each step, but that an arc stands for the
+                // steps along it.
+                let steps = &case.planned[run].path.steps;
+                if section.moves.iter().any(|m| m.arc.is_some()) {
+                    assert!(section.moves.len() < steps.len(), "{name}");
+                    continue;
+                }
+                assert_eq!(section.moves.len(), steps.len(), "{name}");
+                let setup = &case.project.setups[case.project.runs[run].setup];
+                for (m, s) in section.moves.iter().zip(steps) {
+                    let back = setup.on_part(&case.machine.pose(&m.values, setup.sits));
+                    assert!((back.tip - s.pose.tip).length() < 2e-3, "{name}");
+                    assert!((back.axis - s.pose.axis).length() < 1e-5, "{name}");
+                }
             }
         }
     }
