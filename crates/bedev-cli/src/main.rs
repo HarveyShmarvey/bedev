@@ -18,7 +18,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("verify", "check gouges, leftover, collisions, engagement"),
     (
         "emit",
-        "a project and its machine -> G-code, checked by reading it back. `--report` says how much of the tool each run puts in the cut",
+        "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, and `--report` says how much of the tool each run puts in the cut",
     ),
     (
         "ui",
@@ -30,12 +30,89 @@ const COMMANDS: &[(&str, &str)] = &[
 /// warned of, in millimetres.
 const TOLERANCE: f64 = 0.01;
 
-/// What `emit` gives: the program, what the check warns of, and how much
-/// of the tool each run put in the cut.
+/// What `emit` gives: the program of each setup with the setup's name,
+/// what the check warns of, and how much of the tool each run put in the
+/// cut.
 struct Emitted {
-    program: String,
+    programs: Vec<(String, String)>,
     warnings: Vec<String>,
     engagement: Vec<String>,
+}
+
+const EMIT_USAGE: &str =
+    "usage: cargo bedev emit <file.part> [--setup NAME] [--out DIR] [--report]";
+
+/// What follows `emit` on the command line.
+#[derive(Debug, Default, PartialEq)]
+struct EmitAsked {
+    file: PathBuf,
+    /// The one setup whose program is asked for.
+    setup: Option<String>,
+    /// The folder each program is written to, as a file of its own.
+    out: Option<PathBuf>,
+    report: bool,
+}
+
+/// Reads what follows `emit` on the command line. `None` for what is not
+/// written as `EMIT_USAGE` says.
+fn emit_words(words: &[String]) -> Option<EmitAsked> {
+    let mut asked = EmitAsked::default();
+    let mut file = None;
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--report" => asked.report = true,
+            "--setup" if asked.setup.is_none() => asked.setup = Some(words.next()?.clone()),
+            "--out" if asked.out.is_none() => asked.out = Some(PathBuf::from(words.next()?)),
+            path if !path.starts_with('-') && file.is_none() => file = Some(PathBuf::from(path)),
+            _ => return None,
+        }
+    }
+    asked.file = file?;
+    Some(asked)
+}
+
+/// The programs asked for, of those written, with the setup's name of
+/// each: all of them with a folder to write them to or when there is one,
+/// the one named, or else none and why.
+fn chosen<'a>(
+    programs: &'a [(String, String)],
+    asked: &EmitAsked,
+) -> Result<Vec<&'a (String, String)>, String> {
+    let names: Vec<String> = programs
+        .iter()
+        .map(|(name, _)| format!("`{name}`"))
+        .collect();
+    match &asked.setup {
+        Some(setup) => match programs.iter().find(|(name, _)| name == setup) {
+            Some(program) => Ok(vec![program]),
+            None => Err(format!(
+                "no runs are in a setup `{setup}`; runs are in {}",
+                listed(&names)
+            )),
+        },
+        None if programs.len() == 1 || asked.out.is_some() => Ok(programs.iter().collect()),
+        None => Err(format!(
+            "the project has a program for each of its setups, {}: name one with `--setup {}`, or write each to a file with `--out DIR`",
+            listed(&names),
+            programs[0].0
+        )),
+    }
+}
+
+/// The file a setup's program is written to in a folder: the project's
+/// file's name less its extension, then the setup's name, then `.nc`.
+fn program_file(dir: &Path, project: &Path, setup: &str) -> Result<PathBuf, String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if setup.is_empty() || !setup.chars().all(plain) {
+        return Err(format!(
+            "setup `{setup}` is not written with letters, digits, `_` and `-` alone, so it does not name a file"
+        ));
+    }
+    let stem = project
+        .file_stem()
+        .map_or_else(|| "program".into(), |s| s.to_string_lossy());
+    Ok(dir.join(format!("{stem}.{setup}.nc")))
 }
 
 /// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
@@ -144,11 +221,14 @@ fn emit(path: &Path, engagement: bool) -> Result<Emitted, String> {
     if let Some(line) = report.leftover.as_ref().and_then(left_standing) {
         warnings.push(format!("{at}: {line}"));
     }
-    let program = project
-        .program(&machine, &planned)
-        .map_err(|e| format!("{at}: {e}"))?;
+    let programs = project
+        .programs(&machine, &planned)
+        .map_err(|e| format!("{at}: {e}"))?
+        .into_iter()
+        .map(|p| (project.setups[p.setup].name.clone(), p.text))
+        .collect();
     Ok(Emitted {
-        program,
+        programs,
         warnings,
         engagement,
     })
@@ -233,38 +313,58 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("emit") => {
-            const USAGE: &str = "usage: cargo bedev emit <file.part> [--report]";
-            let mut file = None;
-            let mut report = false;
-            for word in std::env::args().skip(2) {
-                match word.as_str() {
-                    "--report" => report = true,
-                    path if !path.starts_with('-') && file.is_none() => {
-                        file = Some(PathBuf::from(path));
-                    }
-                    _ => {
-                        eprintln!("{USAGE}");
-                        return ExitCode::from(2);
-                    }
-                }
-            }
-            let Some(path) = file else {
-                eprintln!("{USAGE}");
+            let words: Vec<String> = std::env::args().skip(2).collect();
+            let Some(asked) = emit_words(&words) else {
+                eprintln!("{EMIT_USAGE}");
                 return ExitCode::from(2);
             };
-            match emit(&path, report) {
-                Ok(emitted) => {
-                    for warning in emitted.warnings {
-                        eprintln!("warning: {warning}");
+            let emitted = match emit(&asked.file, asked.report) {
+                Ok(emitted) => emitted,
+                Err(why) => {
+                    eprintln!("bedev emit: {why}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            for warning in &emitted.warnings {
+                eprintln!("warning: {warning}");
+            }
+            for line in &emitted.engagement {
+                eprintln!("report: {line}");
+            }
+            let at = asked.file.display();
+            let programs = match chosen(&emitted.programs, &asked) {
+                Ok(programs) => programs,
+                Err(why) => {
+                    eprintln!("bedev emit: {at}: {why}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let Some(dir) = &asked.out else {
+                for (_, text) in programs {
+                    print!("{text}");
+                }
+                return ExitCode::SUCCESS;
+            };
+            let files: Result<Vec<PathBuf>, String> = programs
+                .iter()
+                .map(|(setup, _)| program_file(dir, &asked.file, setup))
+                .collect();
+            let written = files.and_then(|files| {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                for (file, (_, text)) in files.iter().zip(&programs) {
+                    std::fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+                }
+                Ok(files)
+            });
+            match written {
+                Ok(files) => {
+                    for file in files {
+                        println!("{}", file.display());
                     }
-                    for line in emitted.engagement {
-                        eprintln!("report: {line}");
-                    }
-                    print!("{}", emitted.program);
                     ExitCode::SUCCESS
                 }
                 Err(why) => {
-                    eprintln!("bedev emit: {why}");
+                    eprintln!("bedev emit: {at}: {why}");
                     ExitCode::FAILURE
                 }
             }
@@ -334,6 +434,62 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_emit_is_asked_for_with_the_setup_and_the_folder() {
+        let read = |line: &str| {
+            let words: Vec<String> = line.split(' ').map(str::to_string).collect();
+            emit_words(&words)
+        };
+        assert_eq!(
+            read("a.part"),
+            Some(EmitAsked {
+                file: PathBuf::from("a.part"),
+                ..EmitAsked::default()
+            })
+        );
+        let asked = read("--setup Top a.part --out nc --report").unwrap();
+        assert_eq!(asked.setup.as_deref(), Some("Top"));
+        assert_eq!(asked.out, Some(PathBuf::from("nc")));
+        assert!(asked.report);
+        for line in [
+            "--setup Top",
+            "a.part --setup",
+            "a.part --out",
+            "a.part b.part",
+            "a.part --on",
+        ] {
+            assert_eq!(read(line), None, "{line}");
+        }
+        assert_eq!(read("a.part --setup A --setup B"), None);
+    }
+
+    #[test]
+    fn the_programs_asked_for_are_one_named_or_all_to_a_folder() {
+        let one = vec![("Top".to_string(), "%\n".to_string())];
+        let two = vec![
+            ("Top".to_string(), "%\nT1\n".to_string()),
+            ("Side".to_string(), "%\nT2\n".to_string()),
+        ];
+        let asked = |setup: Option<&str>, out: bool| EmitAsked {
+            setup: setup.map(str::to_string),
+            out: out.then(|| PathBuf::from("nc")),
+            ..EmitAsked::default()
+        };
+        assert_eq!(chosen(&one, &asked(None, false)), Ok(vec![&one[0]]));
+        assert_eq!(chosen(&two, &asked(Some("Side"), false)), Ok(vec![&two[1]]));
+        assert_eq!(chosen(&two, &asked(None, true)), Ok(vec![&two[0], &two[1]]));
+        assert_eq!(chosen(&two, &asked(Some("Top"), true)), Ok(vec![&two[0]]));
+        let refused = chosen(&two, &asked(None, false)).unwrap_err();
+        assert!(refused.contains("`Top` and `Side`") && refused.contains("--setup Top"));
+        let refused = chosen(&two, &asked(Some("Back"), false)).unwrap_err();
+        assert!(refused.contains("`Back`"), "{refused}");
+        assert_eq!(
+            program_file(Path::new("nc"), Path::new("parts/disc.part"), "Top"),
+            Ok(Path::new("nc").join("disc.Top.nc"))
+        );
+        assert!(program_file(Path::new("nc"), Path::new("disc.part"), "../Top").is_err());
+    }
 
     #[test]
     fn an_import_is_asked_for_with_how_the_model_sits_and_its_blank() {

@@ -1,0 +1,291 @@
+//! The pane grid: which panes are shown and hidden, which is in front,
+//! and what stands at the top of each.
+
+use iced::widget::text::Wrapping;
+use iced::widget::{button, column, container, pane_grid, row, scrollable, space, stack, text};
+use iced::{Center, Element, Fill};
+
+use crate::panes::{self, Arrangement, Kind, Tabs};
+use crate::{dot, views, Message, Show, Window, INSIDE, STATUS, STRONG, TAB};
+
+impl Window {
+    /// Combined hidden flags: user-hidden panes plus auto-collapsed Properties.
+    pub(crate) fn effective_hidden(&self) -> panes::Hidden {
+        let mut eff = self.hidden;
+        if self.properties_auto_hidden {
+            eff.set(Kind::Properties, true);
+        }
+        eff
+    }
+
+    /// Rebuilds the visible `pane_grid` from `self.layout` and hidden state.
+    pub(crate) fn rebuild_panes(&mut self) {
+        let eff = self.effective_hidden();
+        let visible = self
+            .layout
+            .visible(eff)
+            .unwrap_or_else(|| Arrangement::first(self.part().is_some()));
+        self.panes = visible.state();
+        self.pressed = None;
+        self.replaced = true;
+    }
+
+    /// Ensures `kind` is visible and brought to the front of its tab group.
+    /// Returns true when anything changed.
+    pub(crate) fn bring_front(&mut self, kind: Kind) -> bool {
+        let was_auto = kind == Kind::Properties && self.properties_auto_hidden;
+        let was_hidden = self.hidden.is(kind);
+        if was_hidden || was_auto {
+            self.layout.sync_from(&self.panes, self.effective_hidden());
+            self.hidden.set(kind, false);
+            if kind == Kind::Properties {
+                self.properties_auto_hidden = false;
+            }
+            self.layout.set_front(kind);
+            self.rebuild_panes();
+            self.unrevealed = Kind::LIT.to_vec();
+            return true;
+        }
+        if panes::front(&mut self.panes, kind) {
+            self.layout.sync_from(&self.panes, self.effective_hidden());
+            self.replaced = true;
+            return true;
+        }
+        false
+    }
+
+    /// Three-state top-bar pane toggle:
+    /// - hidden -> unhide and bring to front
+    /// - behind a sibling tab -> bring to front
+    /// - visible in front -> hide
+    pub(crate) fn toggle_pane(&mut self, kind: Kind) {
+        if kind == Kind::View {
+            return;
+        }
+        if self.effective_hidden().is(kind) {
+            self.bring_front(kind);
+            self.changed = true;
+        } else if !panes::is_shown(&self.panes, kind) {
+            if self.bring_front(kind) {
+                self.changed = true;
+            }
+        } else {
+            self.layout.sync_from(&self.panes, self.effective_hidden());
+            self.hidden.set(kind, true);
+            if kind == Kind::Properties {
+                self.properties_auto_hidden = false;
+            }
+            self.rebuild_panes();
+            self.changed = true;
+        }
+    }
+
+    /// True when the 3D view is the pane that was last pressed, or none
+    /// has been yet.
+    pub(crate) fn view_pressed(&self) -> bool {
+        match self.pressed {
+            Some(pane) => self.panes.get(pane).map(Tabs::shown) == Some(Kind::View),
+            None => true,
+        }
+    }
+
+    /// The tabs at a pane's top, one to each kind of pane merged into it.
+    /// One is pressed to bring its pane to the front. Among several, the
+    /// one in front has a line under it.
+    pub(crate) fn tabs(&self, pane: pane_grid::Pane, tabs: &Tabs) -> Element<'_, Message> {
+        let palette = self.palette;
+        let several = tabs.kinds.len() > 1;
+        let mut strip = row![].spacing(2);
+        for (at, kind) in tabs.kinds.iter().enumerate() {
+            let front = *kind == tabs.shown();
+            let word = text(kind.word().to_uppercase())
+                .size(TAB)
+                .font(STRONG)
+                .wrapping(Wrapping::None);
+            // The line lies along the bottom of the tab, as wide as its word.
+            let line = container(
+                container(space::horizontal().height(2))
+                    .style(move |_| palette.under_tab(front && several)),
+            )
+            .padding([0, 8])
+            .height(Fill)
+            .align_y(iced::Bottom);
+            strip = strip.push(stack![
+                button(word)
+                    .on_press(Message::Tab(pane, at))
+                    .padding([6, 8])
+                    .style(move |_, status| palette.tab(front, status)),
+                line,
+            ]);
+        }
+        // A pane too narrow for its tabs shows as many as it has room
+        // for, and the rest are scrolled to.
+        let unseen = scrollable::Scrollbar::new().width(0).scroller_width(0);
+        scrollable(strip)
+            .direction(scrollable::Direction::Horizontal(unseen))
+            .into()
+    }
+
+    /// What stands at the right of a pane's top: for the 3D view the stage
+    /// it shows, with its setup when there are several, and whether it shows
+    /// the drawing; for the program what writes it to a file; and for a pane with
+    /// several tabs what splits the one in front out.
+    pub(crate) fn controls(&self, pane: pane_grid::Pane, tabs: &Tabs) -> Element<'_, Message> {
+        let palette = self.palette;
+        let mut controls = row![].spacing(8).align_y(Center);
+        if let (Kind::View, Show::Part(part)) = (tabs.shown(), &self.show) {
+            // The view says which stage it shows, since the statement
+            // chosen in the outline need not be the one that set it.
+            if let Some(stage) = part.stages.get(self.stage) {
+                let said = match &stage.setup {
+                    Some(setup) => format!("{setup}: {}", stage.label),
+                    None => stage.label.clone(),
+                };
+                controls = controls.push(
+                    text(said)
+                        .size(STATUS)
+                        .color(palette.quiet)
+                        .wrapping(Wrapping::None),
+                );
+            }
+            let shown = self.layers.drawing;
+            let word = row![
+                dot(palette.accent, shown, palette),
+                text("drawing").size(STATUS).wrapping(Wrapping::None)
+            ]
+            .spacing(6)
+            .align_y(Center);
+            controls = controls.push(
+                button(word)
+                    .on_press(Message::View(views::Act::Layer(views::Layer::Drawing)))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.switch(shown, status)),
+            );
+            let open = self.views_open;
+            controls = controls.push(
+                button(text("views").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::View(views::Act::Panel(!open)))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.switch(open, status)),
+            );
+        }
+        if tabs.shown() == Kind::Properties && self.part().is_some() {
+            let auto = self.auto_properties;
+            controls = controls.push(
+                button(text("auto").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::ToggleAutoProperties)
+                    .padding([2, 8])
+                    .style(move |_, status| palette.switch(auto, status)),
+            );
+        }
+        if let (Kind::Program, Some(program)) = (tabs.shown(), self.part().map(|p| &p.program)) {
+            // A program that is not the one of the text the file holds is
+            // not written.
+            let can = program.is_ok() && self.stale(Kind::Program).is_none();
+            let can = can && self.filing.is_none();
+            controls = controls.push(
+                button(text("save\u{2026}").size(STATUS).wrapping(Wrapping::None))
+                    .on_press_maybe(can.then_some(Message::SaveProgram))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.small(can, status)),
+            );
+        }
+        if tabs.kinds.len() > 1 {
+            controls = controls.push(
+                button(text("split out").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::SplitOut(pane))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.small(true, status)),
+            );
+        }
+        controls.into()
+    }
+
+    /// One pane of the grid: its tabs at the top, which it is dragged by
+    /// the rest of, and under them the contents of the kind in front.
+    pub(crate) fn pane(
+        &self,
+        pane: pane_grid::Pane,
+        tabs: &Tabs,
+    ) -> pane_grid::Content<'_, Message> {
+        let palette = self.palette;
+        let kind = tabs.shown();
+        let body = match kind {
+            Kind::Outline => self.outline(),
+            Kind::Properties => self.properties(),
+            Kind::Text => self.text(),
+            Kind::Program => self.program(),
+            Kind::Look => self.look(),
+            Kind::Report => self.report(),
+            Kind::View => self.view_3d(),
+        };
+        // What is not what the file holds says so: over the 3D view, and
+        // under what any other pane shows, which would lose its place if
+        // it were moved down the pane. A pane is built alike with
+        // the note and without it, so that what it shows keeps its place
+        // when a fault comes and goes.
+        let note = |around: [u16; 2]| -> Element<'_, Message> {
+            let stale = self.stale(kind);
+            // That the runs are being planned is no fault.
+            let colour = match self.planning {
+                Some(_) => palette.quiet,
+                None => palette.fault,
+            };
+            let shown = stale.is_some();
+            let said = text(stale.unwrap_or_default())
+                .size(STATUS)
+                .color(colour)
+                .wrapping(Wrapping::WordOrGlyph);
+            // With nothing to say it is there and takes no room.
+            if shown {
+                container(said).padding(around)
+            } else {
+                container(said).height(0).clip(true)
+            }
+            .into()
+        };
+        let body: Element<'_, Message> = if kind == Kind::View {
+            stack![body, note([6, 10])].into()
+        } else {
+            column![body, note([2, 0])].into()
+        };
+        // A pane too narrow for both keeps its tabs and not what stands
+        // at their right.
+        let bar = pane_grid::TitleBar::new(self.tabs(pane, tabs))
+            .controls(pane_grid::Controls::dynamic(
+                self.controls(pane, tabs),
+                space::horizontal().width(0),
+            ))
+            .always_show_controls()
+            .padding([3, 6]);
+        if kind == Kind::View {
+            // Nothing stands between the 3D view and the glass but its
+            // top, which is what the pane is dragged by.
+            pane_grid::Content::new(body).title_bar(bar.style(move |_| palette.glass()))
+        } else {
+            pane_grid::Content::new(container(body).padding(iced::Padding {
+                top: 4.0,
+                right: INSIDE,
+                bottom: INSIDE,
+                left: INSIDE,
+            }))
+            .title_bar(bar)
+            .style(move |_| palette.glass())
+        }
+    }
+
+    /// Puts down a pane that was picked up.
+    pub(crate) fn dropped(&mut self, pane: pane_grid::Pane, target: pane_grid::Target) {
+        match target {
+            // A pane put down on the middle of another is merged
+            // into it, and on its edge stands beside it.
+            pane_grid::Target::Pane(onto, pane_grid::Region::Center) => {
+                panes::merge(&mut self.panes, pane, onto);
+            }
+            _ => self.panes.drop(pane, target),
+        }
+        self.layout.sync_from(&self.panes, self.effective_hidden());
+        self.replaced = true;
+        self.changed = true;
+    }
+}
