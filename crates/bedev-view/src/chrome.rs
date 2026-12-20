@@ -52,6 +52,7 @@ impl BoxPx {
         }
     }
 
+    #[cfg(any(windows, test))]
     pub fn contains(self, x: i32, y: i32) -> bool {
         self.right > self.left
             && self.bottom > self.top
@@ -80,6 +81,7 @@ impl AtomicBox {
         self.bottom.store(b.bottom, Ordering::Relaxed);
     }
 
+    #[cfg(windows)]
     fn load(&self) -> BoxPx {
         BoxPx {
             left: self.left.load(Ordering::Relaxed),
@@ -98,6 +100,7 @@ pub struct HitZones {
     drag: AtomicBox,
     max_btn: AtomicBox,
     max_hovered: AtomicBool,
+    #[cfg(windows)]
     max_pressed: AtomicBool,
 }
 
@@ -175,6 +178,7 @@ impl Operation for Measure {
 
 /// Logical hit-test result for a cursor position inside the window's client
 /// area.
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Client,
@@ -192,6 +196,7 @@ pub enum Hit {
 
 /// Pure hit-test classifier shared by the Win32 `WM_NCHITTEST` handler and
 /// cross-platform unit tests.
+#[cfg(any(windows, test))]
 #[allow(clippy::too_many_arguments)]
 pub fn hit_test(
     cx: i32,
