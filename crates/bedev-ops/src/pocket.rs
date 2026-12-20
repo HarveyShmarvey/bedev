@@ -149,8 +149,12 @@ pub fn pocket(
 /// farther apart than the tool's radius, whatever the stepover, and a loop is cut
 /// wherever one fits: in each part of the floor the tool cannot pass
 /// between at that distance from the walls. So everything the tool can
-/// reach is cut. The tool travels between loops above the highest stock
-/// anywhere in the box round the outline.
+/// reach is cut. Where a part of the floor, or a neck of it the tool
+/// passes along, ends between two such distances, with its middle no
+/// nearer the outer loops than the tool's radius less `chord`, those
+/// loops only come up to it: one more is cut half the radius inside
+/// them, so the tool goes over it. The tool travels between loops above
+/// the highest stock anywhere in the box round the outline.
 ///
 /// An island of the floor is a wall too, with straight edges or arcs,
 /// and the floor is planned as one whose outline turns inward: it needs a `chord`, and the tool's centre
@@ -331,9 +335,23 @@ pub fn pocket_entered(
         // between them. A chord no farther from its arc than that leaves
         // nothing between the two.
         let (step, chord) = (how.stepover.min(reach), chord.map(|c| c.min(reach)));
+        // Loops a step apart that are as far apart as the flat reaches,
+        // or nearer that than the chord tolerance, may only come up to a
+        // place between them and not over it.
+        let graze = chord.filter(|&c| step > reach - c);
         for k in 0.. {
             let by = first + k as f64 * step;
             let at = offset_within(outline, islands, by, chord)?;
+            if let (Some(c), Some(&(last, _))) = (graze, rings.last()) {
+                // The floor no farther in than the flat reaches from the
+                // last loops, less the chord tolerance, is split or ended
+                // differently from the floor this far in: some of it ends
+                // in between, where the last loops only come up to it.
+                if offset_within(outline, islands, last + reach - c, chord)?.len() != at.len() {
+                    let middle = last + 0.5 * reach;
+                    rings.push((middle, offset_within(outline, islands, middle, chord)?));
+                }
+            }
             if at.is_empty() {
                 break;
             }
@@ -1314,6 +1332,107 @@ mod tests {
                     }
                 }
                 assert!(reached > 3000, "{reached}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pocket_whose_deepest_place_is_a_whole_number_of_loops_in_is_cut_there() {
+        use bedev_surface::Edge;
+        let ccw = |centre| Edge::Arc { centre, ccw: true };
+        let block = |x: f64, y: f64| vec![[-x, -y], [x, -y], [x, y], [-x, y]];
+        // Each floor is 18 across or its neck 12, so its deepest place is
+        // a line 9 or 6 in: the loops along the walls run 3 in, and every
+        // other loop a stepover of 3 farther. Along each the middle of
+        // that line is looked at.
+        let slot = Outline::new(
+            block(8.0, 9.0),
+            vec![Edge::Line, ccw([8.0, 0.0]), Edge::Line, ccw([-8.0, 0.0])],
+        )
+        .expect("a slot");
+        let rounded = Outline::new(
+            vec![
+                [-10.0, -9.0],
+                [10.0, -9.0],
+                [15.0, -4.0],
+                [15.0, 4.0],
+                [10.0, 9.0],
+                [-10.0, 9.0],
+                [-15.0, 4.0],
+                [-15.0, -4.0],
+            ],
+            vec![
+                Edge::Line,
+                ccw([10.0, -4.0]),
+                Edge::Line,
+                ccw([10.0, 4.0]),
+                Edge::Line,
+                ccw([-10.0, 4.0]),
+                Edge::Line,
+                ccw([-10.0, -4.0]),
+            ],
+        )
+        .expect("a rounded rectangle");
+        let post = Outline::polygon(vec![[10.0, -1.0], [12.0, -1.0], [12.0, 1.0], [10.0, 1.0]]);
+        let floors = [
+            ("a slot", slot, vec![], 8.0),
+            ("a rounded rectangle", rounded, vec![], 6.0),
+            (
+                "a rectangle with a post",
+                Outline::polygon(block(15.0, 9.0)),
+                vec![post],
+                6.0,
+            ),
+            (
+                "two squares and a neck",
+                Outline::polygon(dumbbell(6.0)),
+                vec![],
+                6.0,
+            ),
+            (
+                "a rectangle",
+                Outline::polygon(block(15.0, 9.0)),
+                vec![],
+                6.0,
+            ),
+        ];
+        let tool = endmill(6.0);
+        for (name, outline, islands, long) in floors {
+            let (flat, stock) = crate::rounds::floor(outline, islands);
+            let (setup, id) = ids();
+            let path = pocket_entered(
+                &flat,
+                &tool,
+                &stock,
+                &HOW,
+                Direction::Climb,
+                Some(CHORD),
+                Entry::Plunge,
+                setup,
+                id,
+            )
+            .expect("path");
+            let blank = stock.blank().clone();
+            let part = |p: P3| blank.distance(p).max(-flat.distance_above(p));
+            assert_eq!(findings(&part, &tool, &stock, &path), vec![], "{name}");
+            let after = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+            let axis = flat.axis();
+            for i in 0..=200 {
+                let x = long * (f64::from(i) / 100.0 - 1.0);
+                for y in [0.0, 1e-6, -1e-6] {
+                    let top = after.top_above(flat.at([x, y], -3.0), axis);
+                    assert!((top - 3.0).abs() < 1e-6, "{name}: [{x}, {y}] stands {top}");
+                }
+            }
+            // What checking finds left standing is in the corners the
+            // tool cannot reach, and none of it on that line.
+            let left = bedev_verify::leftover(&part, &after, 0.01, 64).expect("measured");
+            for standing in &left.places {
+                let (uv, _) = flat.locate(standing.at);
+                assert!(
+                    uv[1].abs() > 1.0 || uv[0].abs() > long,
+                    "{name}: {standing}"
+                );
             }
         }
     }

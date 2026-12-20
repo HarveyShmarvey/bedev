@@ -121,8 +121,8 @@ pub struct BodyChecked {
 /// nothing is reported.
 ///
 /// The last part of the tool goes on up without end, as its silhouette
-/// has it. A drawn or ground tool's silhouette has no holder, so its
-/// holder is never judged.
+/// has it. A drawn tool's silhouette has no holder, so its holder is
+/// never judged.
 pub fn check_body(
     target: &dyn Target,
     before: &Stock,
@@ -266,17 +266,17 @@ fn rungs_of(tool: &Silhouette) -> (Vec<Rung>, Vec<BodyPart>) {
             });
         }
     };
-    match tool {
+    // The shank and neck, by kind, and the holder over them.
+    let holder = match tool {
         Silhouette::Flat { body, .. }
         | Silhouette::Cornered { body, .. }
         | Silhouette::Ball { body, .. }
         | Silhouette::Pointed { body, .. } => {
-            let shank = body.and_then(|b| b.shank);
             let holder = body.and_then(|b| b.holder);
             // From the holder's nose face up, the holder covers the tool.
             let face = holder.map(|h| h.nose_face);
             let under = |top: f64| face.map_or(top, |face| face.min(top));
-            match shank {
+            match body.and_then(|b| b.shank) {
                 Some(s) => {
                     let mut from = s.flute_top;
                     if let Some((neck_top, neck_r)) = s.neck {
@@ -287,26 +287,43 @@ fn rungs_of(tool: &Silhouette) -> (Vec<Rung>, Vec<BodyPart>) {
                 }
                 None => unjudged.push(BodyPart::Shank),
             }
-            match holder {
-                Some(h) => {
-                    let nose_top = h.body.map(|(nose_top, _)| nose_top);
-                    add(BodyPart::Holder, h.nose_r, h.nose_face, nose_top);
-                    if let Some((nose_top, body_r)) = h.body {
-                        add(BodyPart::Holder, body_r, nose_top, None);
-                    }
-                }
-                None => unjudged.push(BodyPart::Holder),
-            }
+            holder
         }
-        Silhouette::Profile { shank_r, .. }
-        | Silhouette::Rounder { shank_r, .. }
-        | Silhouette::Chamfer { shank_r, .. } => {
+        // What stands over a ground form, from where it stops cutting up
+        // to the holder, is its shank.
+        Silhouette::Rounder {
+            shank_r,
+            cut_top,
+            holder,
+            ..
+        }
+        | Silhouette::Chamfer {
+            shank_r,
+            cut_top,
+            holder,
+            ..
+        } => {
+            let face = holder.map(|h| h.nose_face);
+            add(BodyPart::Shank, *shank_r, *cut_top, face);
+            *holder
+        }
+        Silhouette::Profile { shank_r, .. } => {
             match tool.cutting_top() {
                 Some(top) => add(BodyPart::Shank, *shank_r, top, None),
                 None => unjudged.push(BodyPart::Shank),
             }
-            unjudged.push(BodyPart::Holder);
+            None
         }
+    };
+    match holder {
+        Some(h) => {
+            let nose_top = h.body.map(|(nose_top, _)| nose_top);
+            add(BodyPart::Holder, h.nose_r, h.nose_face, nose_top);
+            if let Some((nose_top, body_r)) = h.body {
+                add(BodyPart::Holder, body_r, nose_top, None);
+            }
+        }
+        None => unjudged.push(BodyPart::Holder),
     }
     (rungs, unjudged)
 }
@@ -316,7 +333,7 @@ mod tests {
     use super::*;
     use crate::testing::Bench;
     use bedev_path::Motion;
-    use bedev_tool::{Kind, Tool};
+    use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
     /// A blank with a slot six wide cut five deep across it, and a pass
     /// beside the slot at the same depth that takes two more.
@@ -436,6 +453,120 @@ mod tests {
         );
     }
 
+    /// A 90° chamfer mill 12 across whose flank runs out 5.75 above its
+    /// tip, and a corner rounder 6 across whose arc runs out 2 above it,
+    /// each with a shank as wide as its body.
+    fn ground_tools() -> [Tool; 2] {
+        let chamfer_mill = Tool {
+            chamfer: Some(Chamfer {
+                angle: 90.0,
+                angle_error: 0.0,
+                gauge_dia: 8.0,
+                gauge_z: 3.75,
+                tip_dia: 0.5,
+                measured: false,
+            }),
+            shank_dia: Some(12.0),
+            ..Tool::new(Kind::ChamferMill, 12.0)
+        };
+        let rounder = Tool {
+            rounder: Some(Rounder {
+                radius: 1.0,
+                effective_dia: 4.0,
+                gauge_z: 2.0,
+                pilot: 3.9,
+                radius_error: 0.0,
+                trail_wall: 0.0,
+                trail_face: 0.0,
+                measured: false,
+            }),
+            shank_dia: Some(6.0),
+            ..Tool::new(Kind::CornerRounder, 6.0)
+        };
+        [chamfer_mill, rounder]
+    }
+
+    /// A blank with a slot fourteen wide cut through it, and a pass along
+    /// the slot whose tip is `tip` along the axis, under the blank.
+    fn in_a_slot(tip: f64) -> (Bench, Stock, Path) {
+        let bench = Bench::new(20.0);
+        let slot = bench.cuts(&[(-34.0, 0.0, -12.0), (34.0, 0.0, -12.0)]);
+        let cut = bench.stock.cut(&bench.rod(14.0), &slot).expect("cut");
+        let along = bench.cuts(&[(-34.0, 0.0, tip), (34.0, 0.0, tip)]);
+        (bench, cut, along)
+    }
+
+    #[test]
+    fn a_ground_tools_holder_that_comes_down_on_the_stock_beside_a_slot_is_found() {
+        for tool in ground_tools() {
+            let held = Tool {
+                stickout: Some(20.0),
+                holder_nose_dia: Some(30.0),
+                ..tool
+            };
+            assert_eq!(held.check(), Ok(()));
+            // The shank stays in the slot. The nose face a millimetre over
+            // the blank's top clears it.
+            let (bench, cut, over) = in_a_slot(-17.0);
+            let found = check(&bench, &cut, &held, &over);
+            assert_eq!(found.touches, vec![], "{held:?}");
+            assert_eq!(found.unjudged, vec![]);
+            // A millimetre under the top, it goes into what stands beside
+            // the slot.
+            let (bench, cut, under) = in_a_slot(-19.0);
+            let found = check(&bench, &cut, &held, &under);
+            let [touch] = found.touches[..] else {
+                panic!("{held:?}: {:?}", found.touches);
+            };
+            assert_eq!(
+                (touch.step, touch.part, touch.into),
+                (1, BodyPart::Holder, Touched::Stock)
+            );
+            assert!(touch.depth > 0.05 && touch.depth <= 0.5 + 1e-9, "{touch:?}");
+            let (_, b, h) = bench.local(touch.at);
+            assert!(b.abs() > 7.0 && b.abs() < 15.0 && h > 1.0 && h < 2.0);
+        }
+    }
+
+    #[test]
+    fn a_ground_tools_shank_that_comes_out_of_the_slot_is_found() {
+        for tool in ground_tools() {
+            // A shank wider than the slot, under a holder that clears.
+            let held = Tool {
+                shank_dia: Some(16.0),
+                stickout: Some(20.0),
+                holder_nose_dia: Some(30.0),
+                ..tool
+            };
+            let (bench, cut, along) = in_a_slot(-17.0);
+            let found = check(&bench, &cut, &held, &along);
+            assert!(!found.touches.is_empty(), "{held:?}");
+            assert!(found
+                .touches
+                .iter()
+                .all(|t| t.part == BodyPart::Shank && t.into == Touched::Stock));
+        }
+    }
+
+    #[test]
+    fn a_ground_tool_that_states_no_holder_leaves_it_unjudged() {
+        for tool in ground_tools() {
+            let (bench, cut, along) = in_a_slot(-19.0);
+            let found = check(&bench, &cut, &tool, &along);
+            assert_eq!(found.touches, vec![]);
+            assert_eq!(found.unjudged, vec![BodyPart::Holder]);
+            // A stickout alone is no holder.
+            let out = Tool {
+                stickout: Some(20.0),
+                ..tool
+            };
+            assert_eq!(
+                check(&bench, &cut, &out, &along).unjudged,
+                vec![BodyPart::Holder]
+            );
+        }
+    }
+
     #[test]
     fn a_holder_in_the_place_of_a_gouge_is_in_the_finished_part() {
         let bench = Bench::new(20.0);
@@ -501,5 +632,25 @@ mod tests {
         let (rungs, unjudged) = rungs_of(&drawn);
         assert_eq!(rungs, vec![rung(BodyPart::Shank, 3.0, 6.0, None)]);
         assert_eq!(unjudged, vec![BodyPart::Holder]);
+        // A ground tool's shank stands from where its form stops cutting
+        // up to the holder's nose face.
+        let [chamfer_mill, _] = ground_tools();
+        let held = Tool {
+            stickout: Some(20.0),
+            holder_nose_dia: Some(30.0),
+            holder_nose_len: Some(15.0),
+            holder_body_dia: Some(50.0),
+            ..chamfer_mill
+        };
+        let (rungs, unjudged) = rungs_of(&Silhouette::of(&held));
+        assert_eq!(unjudged, vec![]);
+        assert_eq!(
+            rungs,
+            vec![
+                rung(BodyPart::Shank, 6.0, 5.75, Some(20.0)),
+                rung(BodyPart::Holder, 15.0, 20.0, Some(35.0)),
+                rung(BodyPart::Holder, 25.0, 35.0, None),
+            ]
+        );
     }
 }

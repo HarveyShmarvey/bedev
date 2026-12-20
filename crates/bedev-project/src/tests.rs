@@ -2060,3 +2060,65 @@ setup Top(offset=G54,
     let at = tool.fields[0].value.at.clone();
     assert_eq!(&marked[at], "10.0");
 }
+
+#[test]
+fn the_smallest_project_reads_and_plans_nothing() {
+    let read = Project::read(NEW).expect("the smallest project reads");
+    assert_eq!(read.units, Unit::Mm);
+    assert_eq!(read.machine, None);
+    assert!(read.tools.is_empty() && read.setups.is_empty() && read.runs.is_empty());
+    assert_eq!(read.statements.len(), 2);
+    assert!(read.stock().is_ok());
+    assert!(read.plan().expect("nothing to plan").is_empty());
+    // Without either of its lines it is no project.
+    for line in NEW.lines() {
+        let less = NEW.replace(&format!("{line}\n"), "");
+        assert!(matches!(
+            Project::read(&less).map_err(|e| e.fault),
+            Err(Fault::Lacks(_))
+        ));
+    }
+}
+
+#[test]
+fn a_fault_says_the_field_it_is_about() {
+    let about = |from: &str, to: &str| {
+        let (_, fault) = fault(from, to).expect("refused");
+        (
+            fault.field().map(str::to_string),
+            fault.named().map(str::to_string),
+        )
+    };
+    let field = |name: &str| (Some(name.to_string()), None);
+    assert_eq!(about("stepover=4.0", "stepover=x"), field("stepover"));
+    assert_eq!(about("stepover=4.0, ", ""), field("stepover"));
+    assert_eq!(about("stepover=4.0", "stepovr=4.0"), field("stepovr"));
+    assert_eq!(about("coolant=off", "coolant=off, peck=2"), field("peck"));
+    assert_eq!(about("entry=plunge", "entry=plunge, ramp=3"), field("ramp"));
+    assert_eq!(
+        about("coolant=off", "coolant=off, chord=0.01"),
+        field("chord")
+    );
+    assert_eq!(about("dia=10.0", "dia=-1"), field("dia"));
+    assert_eq!(
+        about("floor=Floor", "floor=Nothing"),
+        (None, Some("Nothing".to_string()))
+    );
+    assert_eq!(
+        about("floor=Floor", "floor=Rim"),
+        (None, Some("Rim".to_string()))
+    );
+    // A run pointed at walls says the field it names them in, and what
+    // it names.
+    let walls = "surface Walls Extrude(loop=Rim, low=-5, high=0, side=inside)\n";
+    let wrong = POCKET
+        .replace("surface Floor", &format!("{walls}surface Floor"))
+        .replace("floor=Floor", "floor=Walls");
+    let wrong = Project::read(&wrong).expect_err("refused").fault;
+    assert!(matches!(wrong, Fault::WrongKind(_)), "{wrong:?}");
+    assert_eq!(wrong.field(), Some("floor"));
+    assert_eq!(wrong.named(), Some("Walls"));
+    // What is given twice is said by its word.
+    let (_, twice) = fault("feed=800", "feed=800, feed=900").expect("refused");
+    assert_eq!((twice.field(), twice.named()), (None, Some("feed")));
+}

@@ -12,7 +12,7 @@
 //! - Arcs do not exist here. They are a compression `bedev-machine` may
 //!   apply on output.
 
-use bedev_math::{P3, V3};
+use bedev_math::{Portable as _, P3, V3};
 
 /// Where the tool is and how it is oriented.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,6 +78,34 @@ impl Path {
     }
 }
 
+/// The pose a share of the way through the move from one pose of a path to
+/// the next, as a path says a tool moves: its tip along the straight line
+/// between the two tips, and its axis along the shortest arc between the
+/// two axes. Between two axes that are opposite there is no shortest arc,
+/// and the first stands until the move is done.
+pub fn between(from: &Pose, to: &Pose, share: f64) -> Pose {
+    Pose {
+        tip: from.tip + (to.tip - from.tip) * share,
+        axis: arc(from.axis, to.axis, share),
+    }
+}
+
+/// The direction a share of the way along the shortest arc from one
+/// direction to another, both of length one.
+fn arc(from: V3, to: V3, share: f64) -> V3 {
+    let cos = from.dot(to).clamp(-1.0, 1.0);
+    let sin = (1.0 - cos * cos).sqrt();
+    if sin < 1e-9 {
+        return if share < 1.0 { from } else { to };
+    }
+    let angle = cos.pacos();
+    let (a, b) = (
+        ((1.0 - share) * angle).psin() / sin,
+        (share * angle).psin() / sin,
+    );
+    (from * a + to * b).unit().unwrap_or(to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +143,42 @@ mod tests {
             steps: vec![step(5.0, V3::Z), step(0.0, tilt)],
         };
         assert!(!p.has_fixed_axis());
+    }
+
+    #[test]
+    fn between_two_poses_the_tip_is_on_the_line_and_the_axis_on_the_shortest_arc() {
+        let lean = V3::new(0.0, -0.6, 0.8);
+        let from = Pose {
+            tip: P3::new(0.0, 0.0, 10.0),
+            axis: V3::Z,
+        };
+        let to = Pose {
+            tip: P3::new(10.0, 4.0, 0.0),
+            axis: lean,
+        };
+        assert_eq!(between(&from, &to, 0.0), from);
+        assert_eq!(between(&from, &to, 1.0), to);
+        let quarter = between(&from, &to, 0.25);
+        assert!((quarter.tip - P3::new(2.5, 1.0, 7.5)).length() < 1e-12);
+
+        // The axis is of length one, in the plane of the two it is
+        // between, and has turned its share of the angle between them.
+        let whole = V3::Z.dot(lean).acos();
+        for share in [0.1, 0.25, 0.5, 0.9] {
+            let axis = between(&from, &to, share).axis;
+            assert!((axis.length() - 1.0).abs() < 1e-12);
+            assert!(axis.dot(V3::Z.cross(lean)).abs() < 1e-12);
+            assert!((V3::Z.dot(axis).acos() - whole * share).abs() < 1e-9);
+            assert!((axis.dot(lean).acos() - whole * (1.0 - share)).abs() < 1e-9);
+        }
+        // The long way round is never taken: an axis that turns through
+        // nearly half a circle passes the direction halfway between.
+        let far = V3::new(0.0, 0.6, -0.8);
+        let half = arc(lean, V3::new(0.6, 0.0, 0.8), 0.5);
+        assert!(half.dot(lean) > 0.0 && half.x > 0.0);
+        // Two axes that are one stay it, and opposite ones stand.
+        assert_eq!(arc(lean, lean, 0.4), lean);
+        assert_eq!(arc(lean, far, 0.4), lean);
+        assert_eq!(arc(lean, far, 1.0), far);
     }
 }
