@@ -50,18 +50,51 @@ pub struct HolderRungs {
     pub body: Option<(f64, f64)>,
 }
 
+impl HolderRungs {
+    /// The holder's radius at height `h`, or `None` under its nose face.
+    pub fn radius_at(&self, h: f64) -> Option<f64> {
+        (h >= self.nose_face).then(|| match self.body {
+            Some((nose_top, body_r)) if h >= nose_top => body_r,
+            _ => self.nose_r,
+        })
+    }
+
+    /// The heights at which the holder's radius can change: its nose face,
+    /// and where its body begins.
+    pub fn rung_heights(&self) -> Vec<f64> {
+        let mut hs = vec![self.nose_face];
+        hs.extend(self.body.map(|(nose_top, _)| nose_top));
+        hs
+    }
+
+    /// The holder's widest radius.
+    pub fn max_radius(&self) -> f64 {
+        self.body
+            .map_or(self.nose_r, |(_, body_r)| self.nose_r.max(body_r))
+    }
+
+    /// The holder a tool declares: none without a stickout and a nose.
+    fn of(tool: &Tool) -> Option<HolderRungs> {
+        let so = tool.stickout?;
+        let nd = tool.holder_nose_dia?;
+        Some(HolderRungs {
+            nose_face: so,
+            nose_r: nd / 2.0,
+            body: match (tool.holder_nose_len, tool.holder_body_dia) {
+                (Some(nl), Some(bd)) => Some((so + nl, bd / 2.0)),
+                _ => None,
+            },
+        })
+    }
+}
+
 impl BodyLadder {
     /// The body's radius at height `h`, or `None` below every rung, where
     /// the cutting outline answers. The holder is asked first: from the
     /// stickout plane up it covers whatever of the tool is inside it.
     pub fn radius_at(&self, h: f64) -> Option<f64> {
-        if let Some(hr) = &self.holder {
-            if h >= hr.nose_face {
-                return Some(match hr.body {
-                    Some((nose_top, body_r)) if h >= nose_top => body_r,
-                    _ => hr.nose_r,
-                });
-            }
+        if let Some(r) = self.holder.and_then(|hr| hr.radius_at(h)) {
+            return Some(r);
         }
         match self.shank {
             // The neck fills [flute_top, neck_top) and the shank takes over
@@ -84,12 +117,7 @@ impl BodyLadder {
                 hs.push(neck_top);
             }
         }
-        if let Some(hr) = &self.holder {
-            hs.push(hr.nose_face);
-            if let Some((nose_top, _)) = hr.body {
-                hs.push(nose_top);
-            }
-        }
+        hs.extend(self.holder.iter().flat_map(HolderRungs::rung_heights));
         hs
     }
 
@@ -100,11 +128,7 @@ impl BodyLadder {
         let shank = self.shank.map_or(0.0, |s| {
             s.shank_r.max(s.neck.map_or(0.0, |(_, neck_r)| neck_r))
         });
-        let holder = self.holder.map_or(0.0, |hr| {
-            hr.body
-                .map_or(hr.nose_r, |(_, body_r)| hr.nose_r.max(body_r))
-        });
-        shank.max(holder)
+        shank.max(self.holder.map_or(0.0, |hr| hr.max_radius()))
     }
 }
 
@@ -139,21 +163,25 @@ pub enum Silhouette {
     /// tool goes on at `shank_r`.
     Profile { pts: Vec<Pt>, shank_r: f64 },
     /// A corner rounder's solid: the relieved pilot, then the ground arc in
-    /// chords, with the body above at `shank_r`. The chords are a volume
-    /// model only; the exact arc is `Tool::ground_arc`. `cut_top` is where
-    /// the cutting edge runs out.
+    /// chords, with the shank above at `shank_r`: everything from where
+    /// the cutting edge runs out, `cut_top`, up to the holder's nose face,
+    /// or without end when no holder is declared. The chords are a volume
+    /// model only; the exact arc is `Tool::ground_arc`.
     Rounder {
         pts: Vec<Pt>,
         shank_r: f64,
         cut_top: f64,
+        holder: Option<HolderRungs>,
     },
     /// A chamfer mill's solid: the tip flat, any land, then the straight
     /// flank out to the body. A flank is straight, so the outline is exact.
-    /// `cut_top` is where the flank runs out.
+    /// `cut_top` is where the flank runs out, and the shank and holder
+    /// stand above it as on `Rounder`.
     Chamfer {
         pts: Vec<Pt>,
         shank_r: f64,
         cut_top: f64,
+        holder: Option<HolderRungs>,
     },
 }
 
@@ -163,6 +191,7 @@ impl Silhouette {
     pub fn of(tool: &Tool) -> Silhouette {
         let r = tool.dia / 2.0;
         let shank_or = |default: f64| tool.shank_dia.map_or(default, |d| d / 2.0);
+        let holder = HolderRungs::of(tool);
         // A declared shank on a ground tool is at least as wide as its
         // body, so it can only widen what stands above the form.
         if let (Some(rd), Some(arc)) = (&tool.rounder, tool.ground_arc()) {
@@ -170,6 +199,7 @@ impl Silhouette {
                 pts: rounder_body(rd, &arc),
                 shank_r: shank_or(r),
                 cut_top: arc.cutting_top(),
+                holder,
             };
         }
         if let Some(cone) = tool.ground_cone() {
@@ -177,6 +207,7 @@ impl Silhouette {
                 pts: chamfer_body(&cone),
                 shank_r: shank_or(cone.body_r),
                 cut_top: cone.flank_top(),
+                holder,
             };
         }
         if let Some(pts) = &tool.profile {
@@ -203,16 +234,6 @@ impl Silhouette {
                 (Some(nd), Some(nl)) => Some((fl + nl, nd / 2.0)),
                 _ => None,
             },
-        });
-        let holder = tool.stickout.and_then(|so| {
-            tool.holder_nose_dia.map(|nd| HolderRungs {
-                nose_face: so,
-                nose_r: nd / 2.0,
-                body: match (tool.holder_nose_len, tool.holder_body_dia) {
-                    (Some(nl), Some(bd)) => Some((so + nl, bd / 2.0)),
-                    _ => None,
-                },
-            })
         });
         let body = (shank.is_some() || holder.is_some()).then_some(BodyLadder { shank, holder });
         match (tool.kind, tool.point_len()) {
@@ -245,16 +266,28 @@ impl Silhouette {
                 hs
             }
             Silhouette::Profile { pts, .. } => pts.iter().map(|p| p.h).collect(),
-            Silhouette::Rounder { pts, cut_top, .. } | Silhouette::Chamfer { pts, cut_top, .. } => {
+            Silhouette::Rounder {
+                pts,
+                cut_top,
+                holder,
+                ..
+            }
+            | Silhouette::Chamfer {
+                pts,
+                cut_top,
+                holder,
+                ..
+            } => {
                 let mut hs: Vec<f64> = pts.iter().map(|p| p.h).collect();
                 hs.push(*cut_top);
+                hs.extend(holder.iter().flat_map(HolderRungs::rung_heights));
                 hs
             }
         }
     }
 
-    /// The outline's points and the shank radius above them. `None` for the
-    /// rods, which have a closed form instead.
+    /// The outline's points and the shank radius above them, short of any
+    /// holder. `None` for the rods, which have a closed form instead.
     pub fn body_pts(&self) -> Option<(&[Pt], f64)> {
         match self {
             Silhouette::Flat { .. }
@@ -269,7 +302,8 @@ impl Silhouette {
 
     /// How wide the tool is at height `h`. On a rod with a declared body,
     /// the ladder answers from the flute top up: the neck, the shank, then
-    /// the holder's nose and body from the stickout plane.
+    /// the holder's nose and body from the stickout plane. On a ground
+    /// tool a declared holder answers from the stickout plane up.
     pub fn radius_at(&self, h: f64) -> f64 {
         match self {
             Silhouette::Flat { r, body } => {
@@ -301,9 +335,21 @@ impl Silhouette {
                     }
                 })
             }
-            Silhouette::Profile { pts, shank_r }
-            | Silhouette::Rounder { pts, shank_r, .. }
-            | Silhouette::Chamfer { pts, shank_r, .. } => outline_radius_at(pts, *shank_r, h),
+            Silhouette::Profile { pts, shank_r } => outline_radius_at(pts, *shank_r, h),
+            Silhouette::Rounder {
+                pts,
+                shank_r,
+                holder,
+                ..
+            }
+            | Silhouette::Chamfer {
+                pts,
+                shank_r,
+                holder,
+                ..
+            } => holder
+                .and_then(|hr| hr.radius_at(h))
+                .unwrap_or_else(|| outline_radius_at(pts, *shank_r, h)),
         }
     }
 
@@ -314,11 +360,25 @@ impl Silhouette {
             | Silhouette::Cornered { r, body, .. }
             | Silhouette::Ball { r, body }
             | Silhouette::Pointed { r, body, .. } => body.map_or(*r, |b| r.max(b.max_radius())),
-            Silhouette::Profile { pts, shank_r }
-            | Silhouette::Rounder { pts, shank_r, .. }
-            | Silhouette::Chamfer { pts, shank_r, .. } => {
+            Silhouette::Profile { pts, shank_r } => {
                 pts.iter().map(|p| p.r).fold(*shank_r, f64::max)
             }
+            Silhouette::Rounder {
+                pts,
+                shank_r,
+                holder,
+                ..
+            }
+            | Silhouette::Chamfer {
+                pts,
+                shank_r,
+                holder,
+                ..
+            } => pts
+                .iter()
+                .map(|p| p.r)
+                .fold(*shank_r, f64::max)
+                .max(holder.map_or(0.0, |hr| hr.max_radius())),
         }
     }
 
@@ -557,8 +617,22 @@ mod tests {
             drawn_disc(),
             rounder(),
             chamfer_mill(),
+            held(rounder()),
+            held(chamfer_mill()),
             drill(),
         ]
+    }
+
+    /// A tool out of a holder from 20, with a nose of 30 and a body of 50
+    /// from 35.
+    fn held(tool: Tool) -> Tool {
+        Tool {
+            stickout: Some(20.0),
+            holder_nose_dia: Some(30.0),
+            holder_nose_len: Some(15.0),
+            holder_body_dia: Some(50.0),
+            ..tool
+        }
     }
 
     #[test]
@@ -808,6 +882,31 @@ mod tests {
         }
         near(sil.radius_at(9.0), 6.0);
         assert_eq!(sil.narrowing(), None);
+    }
+
+    #[test]
+    fn a_ground_tool_is_its_form_then_its_shank_then_its_holder() {
+        for tool in [rounder(), chamfer_mill()] {
+            let bare = Silhouette::of(&tool);
+            let sil = Silhouette::of(&held(tool));
+            let cut_top = sil.cutting_top().unwrap();
+            assert_eq!(cut_top, bare.cutting_top().unwrap());
+            assert_eq!(sil.body_pts(), bare.body_pts());
+            // The form and the shank are the bare tool's up to the nose
+            // face.
+            for h in [0.0, cut_top / 2.0, cut_top, 10.0, 19.9] {
+                assert_eq!(sil.radius_at(h), bare.radius_at(h), "{h}");
+            }
+            assert_eq!(sil.radius_at(10.0), 6.0);
+            assert_eq!(sil.radius_at(20.0), 15.0);
+            assert_eq!(sil.radius_at(35.0), 25.0);
+            assert_eq!(sil.radius_at(400.0), 25.0);
+            assert_eq!(sil.max_radius(), 25.0);
+            let mut rungs = bare.rung_heights();
+            rungs.extend([20.0, 35.0]);
+            assert_eq!(sil.rung_heights(), rungs);
+            assert_eq!(sil.narrowing(), None);
+        }
     }
 
     #[test]
