@@ -1,0 +1,299 @@
+//! The 3D view pane, and how the window moves the eye that looks into it:
+//! presets, the normal, saved views, glides, hover and the viewport toast.
+
+use iced::widget::text::Wrapping;
+use iced::widget::{button, column, container, row, shader, stack, text};
+use iced::{Center, Element, Fill};
+
+use crate::{outline, palette, part, viewport, views, Message, Show, Window, STATUS};
+
+impl Window {
+    /// The camera aim we are at, or heading toward if a transition is running.
+    pub(crate) fn target_aim(&self) -> views::Aim {
+        self.glide.map_or(self.aim, |glide| glide.to)
+    }
+
+    /// Starts a smooth ease-out transition to `to` over `duration` seconds.
+    pub(crate) fn glide_to(&mut self, to: views::Aim, duration: f32) {
+        self.hovered = None;
+        if self.aim == to {
+            self.glide = None;
+            return;
+        }
+        self.glide = Some(views::Glide::to(self.aim, to, duration));
+    }
+
+    /// Flashes a brief informational toast over the 3D viewport.
+    pub(crate) fn show_toast(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast::new(text));
+    }
+
+    /// Advances any active camera transition by `dt` seconds.
+    pub(crate) fn glided(&mut self, dt: f32) {
+        if let Some(toast) = &mut self.toast {
+            if toast.step(dt) {
+                self.toast = None;
+            }
+        }
+        let Some(mut glide) = self.glide else {
+            return;
+        };
+        let (aim, done) = glide.step(dt);
+        self.aim = aim;
+        self.aim_epoch = self.aim_epoch.wrapping_add(1);
+        self.glide = (!done).then_some(glide);
+    }
+
+    /// The tool/surface normal for the chosen statement (or the active
+    /// playhead), transformed into the currently shown stage's held frame.
+    pub(crate) fn normal_direction(&self) -> Option<[f32; 3]> {
+        let part = self.part()?;
+        let stage = part.stages.get(self.stage);
+        let part_dir = self
+            .chosen_drawn()
+            .and_then(|chosen| {
+                let entry = part.outline.get(chosen)?;
+                if entry.stage == Some(self.stage) {
+                    if let Some(pose) = self.head.as_ref().and_then(|h| h.of.pose(h.at)) {
+                        return Some([pose.axis.x as f32, pose.axis.y as f32, pose.axis.z as f32]);
+                    }
+                }
+                part.normals.get(chosen).copied().flatten()
+            })
+            .or_else(|| {
+                self.head
+                    .as_ref()
+                    .and_then(|h| h.of.pose(h.at))
+                    .map(|p| [p.axis.x as f32, p.axis.y as f32, p.axis.z as f32])
+            })?;
+        let held = stage.map_or(part::PLACED, |s| s.held);
+        Some(std::array::from_fn(|row| {
+            (0..3).map(|k| held[k][row] * part_dir[k]).sum()
+        }))
+    }
+
+    /// What the hover tooltip says for a hovered drawing item.
+    pub(crate) fn hover_label(&self, hover: views::Hover) -> Option<String> {
+        let part = self.part()?;
+        let item = part.drawing.items.get(hover.item)?;
+        let entry = part.outline.get(item.statement)?;
+        let kind = outline::word(entry.placed.line);
+        Some(match entry.label.as_deref().filter(|s| !s.is_empty()) {
+            Some(label) => format!("{kind} {label}"),
+            None => kind.to_string(),
+        })
+    }
+
+    /// The 3D view pane.
+    pub(crate) fn view_3d(&self) -> Element<'_, Message> {
+        match &self.show {
+            Show::Solids(shapes) => shader(viewport::Turning {
+                shapes: shapes.clone(),
+                seconds: self.last.duration_since(self.opened).as_secs_f32(),
+                colours: self.palette.solids.map(palette::floats),
+            })
+            .width(Fill)
+            .height(Fill)
+            .into(),
+            Show::Part(part) => {
+                let view = shader(part::Showing {
+                    part,
+                    shapes: self.shapes.as_ref().unwrap_or(&part.shapes),
+                    stage: self.stage,
+                    head: self.head.as_ref(),
+                    ladder: self.ladder(),
+                    chosen: self.chosen_drawn(),
+                    aim: self.aim,
+                    aim_epoch: self.aim_epoch,
+                    layers: self.layers,
+                    marked: self.marked,
+                    palette: self.palette,
+                    choose: Message::Pick,
+                    view: Message::View,
+                })
+                .width(Fill)
+                .height(Fill);
+                let tip = self.hovered.and_then(|hover| {
+                    let label = self.hover_label(hover)?;
+                    Some(views::tooltip(label, hover, self.palette))
+                });
+                let card = self.views_open.then(|| {
+                    views::overlay(
+                        self.layers,
+                        &self.saved_views,
+                        &self.view_draft,
+                        self.nudge,
+                        self.nudge_draft.as_deref(),
+                        self.normal_direction().is_some(),
+                        self.palette,
+                    )
+                });
+                let banner = self.retarget.map(|retarget| {
+                    let palette = self.palette;
+                    let kinds = retarget.kinds.join(" / ");
+                    let bar = row![
+                        text(format!(
+                            "click a {kinds} surface to retarget `{}`",
+                            retarget.field
+                        ))
+                        .size(STATUS)
+                        .wrapping(Wrapping::None),
+                        button(text("cancel").size(STATUS).wrapping(Wrapping::None))
+                            .on_press(Message::Retarget(None))
+                            .padding([1, 7])
+                            .style(move |_, status| palette.small(true, status)),
+                    ]
+                    .spacing(8)
+                    .align_y(Center);
+                    container(
+                        container(bar)
+                            .padding([5, 10])
+                            .style(move |_| palette.card()),
+                    )
+                    .padding(10)
+                    .width(Fill)
+                    .align_x(Center)
+                });
+                let toast = self.toast.as_ref().map(|toast| {
+                    let palette = self.palette;
+                    let alpha = toast.alpha();
+                    container(
+                        container(text(&toast.text).size(STATUS).wrapping(Wrapping::None))
+                            .padding([4, 10])
+                            .style(move |_| palette.toast(alpha)),
+                    )
+                    .padding(12)
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(Center)
+                    .align_y(iced::Bottom)
+                });
+                let mut scene = stack![view];
+                if let Some(banner) = banner {
+                    scene = scene.push(banner);
+                }
+                if let Some(toast) = toast {
+                    scene = scene.push(toast);
+                }
+                if let Some(tip) = tip {
+                    scene = scene.push(tip);
+                }
+                if let Some(card) = card {
+                    scene = scene.push(card);
+                }
+                // The view is the first of the two whether there is a
+                // transport or not, so the eye stays where it is.
+                column![scene].push(self.transport()).into()
+            }
+        }
+    }
+
+    /// Moves the eye, names or applies a saved view, shows or hides a layer,
+    /// or takes in what is hovered.
+    pub(crate) fn camera(&mut self, act: views::Act) {
+        match act {
+            views::Act::Panel(open) => {
+                self.views_open = open;
+                if open {
+                    self.hovered = None;
+                } else {
+                    self.nudge_draft = None;
+                }
+            }
+            views::Act::Preset(preset) => self.glide_to(preset.aim(), views::VIEW_GLIDE),
+            views::Act::Normal => {
+                if let Some(aim) = self.normal_direction().and_then(views::Aim::along) {
+                    self.glide_to(aim, views::VIEW_GLIDE);
+                }
+            }
+            views::Act::Nudge(dir) => {
+                let target = self.target_aim().nudged(dir, self.nudge);
+                self.glide_to(target, views::NUDGE_GLIDE);
+            }
+            views::Act::NudgeTyped(typed) => {
+                if let Some(deg) = views::parse_nudge(&typed) {
+                    if (self.nudge - deg).abs() > 1e-4 {
+                        self.nudge = deg;
+                        self.changed = true;
+                    }
+                }
+                self.nudge_draft = Some(typed);
+            }
+            views::Act::Moved(aim) => {
+                self.aim = aim;
+                self.glide = None;
+                self.hovered = None;
+            }
+            views::Act::Layer(layer) => {
+                self.layers.toggle(layer);
+                if layer == views::Layer::Drawing && !self.layers.drawing {
+                    self.hovered = None;
+                }
+                self.changed = true;
+            }
+            views::Act::Typed(typed) => self.view_draft = typed,
+            views::Act::Save => {
+                if self.saved_views.len() < views::MAX_SAVED {
+                    let name = views::clean_name(&self.view_draft, &self.saved_views);
+                    self.saved_views.push(views::Saved {
+                        name,
+                        aim: self.target_aim(),
+                    });
+                    self.view_draft.clear();
+                    self.changed = true;
+                }
+            }
+            views::Act::Apply(index) => {
+                if let Some(saved) = self.saved_views.get(index) {
+                    self.glide_to(saved.aim, views::VIEW_GLIDE);
+                }
+            }
+            views::Act::Remove(index) => {
+                if index < self.saved_views.len() {
+                    self.saved_views.remove(index);
+                    self.changed = true;
+                }
+            }
+            views::Act::Hover(hover) => self.hovered = hover,
+        }
+    }
+}
+
+/// Duration a viewport toast stays at full opacity, in seconds.
+pub(crate) const TOAST_HOLD: f32 = 1.0;
+
+/// Duration a viewport toast takes to fade out, in seconds.
+pub(crate) const TOAST_FADE: f32 = 0.6;
+
+/// A brief informational pill flashed over the 3D viewport.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Toast {
+    pub(crate) text: String,
+    pub(crate) elapsed: f32,
+}
+
+impl Toast {
+    pub(crate) fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            elapsed: 0.0,
+        }
+    }
+
+    /// Current opacity in `[0, 1]`: full during [`TOAST_HOLD`], then smooth
+    /// quadratic ease-out over [`TOAST_FADE`].
+    pub(crate) fn alpha(&self) -> f32 {
+        if self.elapsed <= TOAST_HOLD {
+            1.0
+        } else {
+            let u = ((self.elapsed - TOAST_HOLD) / TOAST_FADE).clamp(0.0, 1.0);
+            (1.0 - u) * (1.0 - u)
+        }
+    }
+
+    /// Advances the toast by `dt` seconds. Returns true once fully faded.
+    pub(crate) fn step(&mut self, dt: f32) -> bool {
+        self.elapsed += dt.max(0.0);
+        self.elapsed >= TOAST_HOLD + TOAST_FADE
+    }
+}
