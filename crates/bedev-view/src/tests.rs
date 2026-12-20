@@ -1,0 +1,1546 @@
+use super::*;
+use crate::camera::{TOAST_FADE, TOAST_HOLD};
+use crate::topbar::{recent_labels, TopbarFit, RECENT_SHOWN};
+use bedev_math::P3;
+use bedev_project::{Fault, Placed, ProjectError};
+use bedev_verify::Finding;
+use lines::Numbered;
+use outline::Entry;
+use part::Stage;
+use program::{NoProgram, Program};
+
+fn entry(line: Line, name: Option<&str>, stage: Option<usize>) -> Entry {
+    Entry {
+        placed: Placed {
+            line,
+            name: name.map(str::to_string),
+            first: 1,
+            last: 1,
+            index: 0,
+            kind: None,
+            value: None,
+            fields: Vec::new(),
+            rows: Vec::new(),
+        },
+        label: name.map(str::to_string),
+        stage,
+    }
+}
+
+/// A part with a stock, a tool, then `runs` runs, and a stage for the
+/// blank and for each run. The stock stands on line 1 of its text and
+/// the tool on line 2; each run stands on two lines with a line that is
+/// no statement's before it, the first run on lines 4 and 5.
+fn fake_part(name: &str, runs: usize) -> Arc<Part> {
+    let mut outline = vec![
+        entry(Line::Stock, None, Some(0)),
+        entry(Line::Tool, Some("T1"), None),
+    ];
+    outline[1].placed.first = 2;
+    outline[1].placed.last = 2;
+    outline.extend((0..runs).map(|run| {
+        let mut entry = entry(Line::Run, None, Some(run + 1));
+        entry.placed.index = run;
+        entry.placed.first = 4 + 3 * run;
+        entry.placed.last = 5 + 3 * run;
+        entry
+    }));
+    Arc::new(Part {
+        name: name.to_string(),
+        text: Numbered::default(),
+        program: Err(NoProgram::Machine),
+        machine: None,
+        shapes: Arc::new(Shapes(Vec::new())),
+        stages: (0..=runs)
+            .map(|i| Stage {
+                label: format!("stage {i}"),
+                ..Stage::default()
+            })
+            .collect(),
+        drawing: drawing::Drawing::default(),
+        normals: vec![None; outline.len()],
+        outline,
+        centre: [0.0; 3],
+        reach: 1.0,
+        hold: 1.0,
+        tools: Vec::new(),
+        segment: 0,
+        marker: 0,
+        bare: false,
+    })
+}
+
+fn opened(show: Show) -> Window {
+    Window::new(show, Remembered::default())
+}
+
+fn shown(window: &Window) -> &Arc<Part> {
+    match &window.show {
+        Show::Part(part) => part,
+        Show::Solids(_) => panic!("the window shows no part"),
+    }
+}
+
+#[test]
+fn a_project_opens_on_its_last_run() {
+    let window = opened(Show::Part(fake_part("a.part", 2)));
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+
+    let none = opened(Show::Part(fake_part("a.part", 0)));
+    assert_eq!((none.stage, none.chosen), (0, None));
+}
+
+#[test]
+fn choosing_a_run_shows_its_stage_and_the_stock_shows_the_blank() {
+    let mut window = opened(Show::Part(fake_part("a.part", 2)));
+
+    window.update(Message::Choose(2));
+    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+
+    window.update(Message::Choose(0));
+    assert_eq!((window.stage, window.chosen), (0, Some(0)));
+
+    window.update(Message::Choose(3));
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+}
+
+#[test]
+fn choosing_anything_else_leaves_the_stage() {
+    let mut window = opened(Show::Part(fake_part("a.part", 2)));
+    window.update(Message::Choose(2));
+
+    window.update(Message::Choose(1));
+    assert_eq!((window.stage, window.chosen), (1, Some(1)));
+
+    // A statement the outline does not hold is not chosen.
+    window.update(Message::Choose(9));
+    assert_eq!((window.stage, window.chosen), (1, Some(1)));
+}
+
+#[test]
+fn with_no_project_nothing_is_chosen() {
+    let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    window.update(Message::Choose(0));
+    assert_eq!((window.stage, window.chosen), (0, None));
+}
+
+#[test]
+fn the_drawing_is_shown_until_it_is_hidden_and_hiding_it_chooses_nothing() {
+    let mut window = opened(Show::Part(fake_part("a.part", 2)));
+    assert!(window.layers.drawing);
+    window.update(Message::View(views::Act::Layer(views::Layer::Drawing)));
+    assert!(!window.layers.drawing);
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    window.update(Message::View(views::Act::Layer(views::Layer::Drawing)));
+    assert!(window.layers.drawing);
+}
+
+#[test]
+fn views_presets_normal_layers_and_saved_views_update_the_window() {
+    let mut part = unshared(fake_part("a.part", 1));
+    part.normals[2] = Some([0.0, -0.5, 0.8660254]);
+    let mut window = opened(Show::Part(Arc::new(part)));
+
+    // Presets start a smooth glide and arrive at the target once ticked.
+    let epoch0 = window.aim_epoch;
+    window.update(Message::View(views::Act::Preset(views::Preset::Top)));
+    assert!(window.glide.is_some());
+    window.glided(0.05);
+    assert_ne!(window.aim_epoch, epoch0);
+    assert_ne!(window.aim, views::Preset::Top.aim());
+    window.glided(1.0);
+    assert!(window.glide.is_none());
+    assert_eq!(window.aim, views::Preset::Top.aim());
+
+    // Normal glides straight down the chosen statement's normal.
+    window.update(Message::View(views::Act::Normal));
+    let expected = views::Aim::along([0.0, -0.5, 0.8660254]).unwrap();
+    assert_eq!(window.target_aim(), expected);
+    window.glided(1.0);
+    assert_eq!(window.aim, expected);
+
+    // Chained nudges step from the glide target, and mouse movement cancels glide.
+    window.update(Message::View(views::Act::NudgeTyped("10".to_string())));
+    assert_eq!(window.nudge, 10.0);
+    window.update(Message::View(views::Act::Nudge(views::Nudge::Left)));
+    window.update(Message::View(views::Act::Nudge(views::Nudge::Left)));
+    let nudged_target = expected.nudged(views::Nudge::Left, 20.0);
+    assert!((window.target_aim().around - nudged_target.around).abs() < 1e-5);
+    window.update(Message::View(views::Act::Moved(expected)));
+    assert!(window.glide.is_none());
+    assert_eq!(window.aim, expected);
+
+    // Saving, modifying, re-applying, and removing a custom view.
+    window.update(Message::View(views::Act::Typed("Bevel".to_string())));
+    window.update(Message::View(views::Act::Save));
+    assert_eq!(window.saved_views.len(), 1);
+    assert_eq!(window.saved_views[0].name, "Bevel");
+    assert!(window.view_draft.is_empty());
+
+    window.update(Message::View(views::Act::Preset(views::Preset::Front)));
+    window.glided(1.0);
+    assert_eq!(window.aim, views::Preset::Front.aim());
+    window.update(Message::View(views::Act::Apply(0)));
+    window.glided(1.0);
+    assert_eq!(window.aim, expected);
+
+    window.update(Message::View(views::Act::Remove(0)));
+    assert!(window.saved_views.is_empty());
+
+    // Independent layer toggles mark remembered state dirty.
+    let _ = window.take_remembered();
+    window.update(Message::View(views::Act::Layer(views::Layer::Stock)));
+    assert!(!window.layers.stock);
+    assert!(window.layers.path && window.layers.tool && window.layers.drawing);
+    assert!(window.take_remembered().is_some());
+}
+
+#[test]
+fn reload_keeps_stage_clamps_when_fewer_and_clears_fault() {
+    let initial = fake_part("a.part", 2);
+    let mut window = opened(Show::Part(initial.clone()));
+    window.update(Message::Choose(2));
+
+    // A fault records the message and leaves the shown part untouched.
+    let err = Arc::new(LoadError::Project(ProjectError {
+        line: 7,
+        fault: Fault::Missing("lift"),
+    }));
+    window.update(Message::Fault(err));
+    assert!(window.fault.is_some());
+    assert!(Arc::ptr_eq(shown(&window), &initial));
+    assert_eq!(window.stage, 1);
+
+    // Reloading with the same stage count keeps stage 1 and clears the fault.
+    let same = fake_part("a.part", 2);
+    window.update(Message::Reloaded(same.clone()));
+    assert!(window.fault.is_none());
+    assert!(Arc::ptr_eq(shown(&window), &same));
+    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+
+    // Moving to stage 2 then reloading with only 2 stages clamps to
+    // stage 1, and the second run, which is gone, is no longer chosen.
+    window.update(Message::Choose(3));
+    let shorter = fake_part("a.part", 1);
+    window.update(Message::Reloaded(shorter.clone()));
+    assert!(Arc::ptr_eq(shown(&window), &shorter));
+    assert_eq!((window.stage, window.chosen), (1, None));
+}
+
+#[test]
+fn reload_keeps_the_chosen_statement_where_it_now_stands() {
+    let mut window = opened(Show::Part(fake_part("a.part", 2)));
+    window.update(Message::Choose(1));
+
+    // A statement written above the tool moves it down the outline.
+    let mut moved = fake_part("a.part", 2).outline.clone();
+    moved.insert(0, entry(Line::Units, None, None));
+    let part = Arc::new(Part {
+        outline: moved,
+        ..unshared(fake_part("a.part", 2))
+    });
+    window.update(Message::Reloaded(part));
+    assert_eq!((window.stage, window.chosen), (2, Some(2)));
+
+    // The tool renamed is a statement the outline no longer holds.
+    let mut renamed = fake_part("a.part", 2).outline.clone();
+    renamed[1] = entry(Line::Tool, Some("T2"), None);
+    let part = Arc::new(Part {
+        outline: renamed,
+        ..unshared(fake_part("a.part", 2))
+    });
+    window.update(Message::Reloaded(part));
+    assert_eq!((window.stage, window.chosen), (2, None));
+}
+
+fn unshared(part: Arc<Part>) -> Part {
+    Arc::try_unwrap(part).expect("the part is held once")
+}
+
+/// A part like [`fake_part`]'s with a program: two lines of the
+/// machine's own, then ten lines for each run, then two more of the
+/// machine's.
+fn programmed(name: &str, runs: usize) -> Arc<Part> {
+    let wrote = (0..runs).map(|run| bedev_project::Lines {
+        first: 3 + 10 * run,
+        last: 12 + 10 * run,
+        steps: Vec::new(),
+    });
+    Arc::new(Part {
+        program: Ok(Program {
+            text: Numbered::default(),
+            runs: wrote.collect(),
+        }),
+        ..unshared(fake_part(name, runs))
+    })
+}
+
+#[test]
+fn pressing_a_line_of_the_text_chooses_the_statement_standing_on_it() {
+    let mut window = opened(Show::Part(fake_part("a.part", 2)));
+    assert_eq!(window.lit_text(), Some((7, 8)));
+
+    // Either line of the first run chooses it and shows its stage.
+    for line in [4, 5] {
+        window.update(Message::Choose(0));
+        window.update(Message::Line(line));
+        assert_eq!((window.stage, window.chosen), (1, Some(2)));
+        assert_eq!(window.lit_text(), Some((4, 5)));
+    }
+
+    // The tool's line chooses the tool and leaves the stage.
+    window.update(Message::Line(2));
+    assert_eq!((window.stage, window.chosen), (1, Some(1)));
+    assert_eq!(window.lit_text(), Some((2, 2)));
+
+    // A line that is no statement's, between statements or past the
+    // end of the text, chooses nothing and changes nothing.
+    for line in [0, 3, 6, 9, 100] {
+        window.update(Message::Line(line));
+        assert_eq!((window.stage, window.chosen), (1, Some(1)));
+    }
+
+    window.update(Message::Line(1));
+    assert_eq!((window.stage, window.chosen), (0, Some(0)));
+}
+
+#[test]
+fn pressing_a_line_of_the_program_chooses_the_run_that_wrote_it() {
+    let mut window = opened(Show::Part(programmed("a.part", 2)));
+    assert_eq!(window.lit_program(), Some((13, 22)));
+
+    // The first and last lines a run wrote choose it.
+    for (line, stage, chosen) in [(3, 1, 2), (12, 1, 2), (13, 2, 3), (22, 2, 3)] {
+        window.update(Message::Choose(1));
+        window.update(Message::ProgramLine(line));
+        assert_eq!((window.stage, window.chosen), (stage, Some(chosen)));
+    }
+    assert_eq!(window.lit_text(), Some((7, 8)));
+    assert_eq!(window.lit_program(), Some((13, 22)));
+
+    // The machine's own lines, and lines the program does not have,
+    // choose nothing and change nothing.
+    window.update(Message::ProgramLine(4));
+    for line in [0, 1, 2, 23, 24, 100] {
+        window.update(Message::ProgramLine(line));
+        assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    }
+
+    // Only a run lights lines of the program.
+    window.update(Message::Choose(1));
+    assert_eq!(window.lit_program(), None);
+    window.update(Message::Choose(0));
+    assert_eq!(window.lit_program(), None);
+}
+
+#[test]
+fn a_part_with_no_program_lights_and_chooses_nothing_by_it() {
+    let mut window = opened(Show::Part(fake_part("a.part", 2)));
+    assert_eq!(window.lit_program(), None);
+    window.update(Message::ProgramLine(5));
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+
+    let mut none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    none.update(Message::Line(1));
+    none.update(Message::ProgramLine(1));
+    assert_eq!((none.stage, none.chosen), (0, None));
+    assert_eq!((none.lit_text(), none.lit_program()), (None, None));
+}
+
+#[test]
+fn the_chosen_lines_are_brought_into_sight_once_after_each_choice() {
+    let mut window = opened(Show::Part(programmed("a.part", 2)));
+    // A window opens with its last run to show in the outline and in
+    // both texts.
+    assert_eq!(window.operations().len(), 3);
+    assert!(window.operations().is_empty());
+
+    // The tool stands in the text and wrote nothing of the program.
+    window.update(Message::Line(2));
+    assert_eq!(window.operations().len(), 2);
+    assert!(window.operations().is_empty());
+
+    // A press that chooses nothing brings nothing into sight.
+    window.update(Message::Line(3));
+    assert!(window.operations().is_empty());
+
+    window.update(Message::ProgramLine(3));
+    assert_eq!(window.operations().len(), 3);
+
+    // A pane that is put down elsewhere has lost where it was scrolled,
+    // and what is in front of each pane is scrolled back to it.
+    let panes: Vec<_> = window.panes.iter().map(|(pane, _)| *pane).collect();
+    window.update(Message::Dragged(pane_grid::DragEvent::Dropped {
+        pane: panes[0],
+        target: pane_grid::Target::Pane(panes[1], pane_grid::Region::Edge(pane_grid::Edge::Top)),
+    }));
+    assert_eq!(window.operations().len(), window.panes.len());
+    assert!(window.operations().is_empty());
+
+    // The lines may stand elsewhere once the file is read again.
+    window.update(Message::Reloaded(programmed("a.part", 2)));
+    assert_eq!(window.operations().len(), 3);
+    assert!(window.operations().is_empty());
+}
+
+#[test]
+fn reload_keeps_the_chosen_run_and_lights_where_it_now_stands() {
+    let mut window = opened(Show::Part(programmed("a.part", 2)));
+    window.update(Message::ProgramLine(5));
+    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+
+    // A line written at the top of the text moves every statement down
+    // it, and a longer first line of the program every run down that.
+    let mut part = unshared(programmed("a.part", 2));
+    for entry in &mut part.outline {
+        entry.placed.first += 1;
+        entry.placed.last += 1;
+    }
+    if let Ok(program) = &mut part.program {
+        for run in &mut program.runs {
+            run.first += 4;
+            run.last += 4;
+        }
+    }
+    window.update(Message::Reloaded(Arc::new(part)));
+    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!(window.lit_text(), Some((5, 6)));
+    assert_eq!(window.lit_program(), Some((7, 16)));
+}
+
+/// Every kind of pane a window holds, in the order of their words.
+fn kinds(window: &Window) -> Vec<Kind> {
+    let tabs = window.panes.iter().flat_map(|(_, tabs)| tabs.kinds.clone());
+    let mut kinds: Vec<Kind> = tabs.collect();
+    kinds.sort_by_key(|kind| kind.word());
+    kinds
+}
+
+#[test]
+fn a_window_opens_the_panes_that_have_something_to_show() {
+    let project = opened(Show::Part(fake_part("a.part", 1)));
+    assert_eq!(
+        kinds(&project),
+        [
+            Kind::View,
+            Kind::Look,
+            Kind::Outline,
+            Kind::Program,
+            Kind::Properties,
+            Kind::Report,
+            Kind::Text
+        ]
+    );
+    let none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    assert_eq!(kinds(&none), [Kind::View, Kind::Look, Kind::Outline]);
+}
+
+/// The pane of a window that holds a kind.
+fn holding(window: &Window, kind: Kind) -> pane_grid::Pane {
+    let found = window
+        .panes
+        .iter()
+        .find(|(_, tabs)| tabs.kinds.contains(&kind));
+    *found.expect("the kind is in the window").0
+}
+
+fn dropped(pane: pane_grid::Pane, onto: pane_grid::Pane, region: pane_grid::Region) -> Message {
+    Message::Dragged(pane_grid::DragEvent::Dropped {
+        pane,
+        target: pane_grid::Target::Pane(onto, region),
+    })
+}
+
+#[test]
+fn panes_are_merged_shown_and_split_out_and_what_is_chosen_stays() {
+    let mut window = opened(Show::Part(programmed("a.part", 2)));
+    window.operations();
+    let (text, program) = (
+        holding(&window, Kind::Text),
+        holding(&window, Kind::Program),
+    );
+
+    // Dropped on the middle of the text, the program is a tab of its
+    // pane and in front.
+    window.update(dropped(program, text, pane_grid::Region::Center));
+    assert_eq!(window.panes.len(), 4);
+    assert_eq!(window.panes.get(text).map(Tabs::shown), Some(Kind::Program));
+    assert_eq!(window.operations().len(), 4);
+
+    // The text's tab pressed brings it to the front, and each pane is
+    // scrolled to where it was.
+    window.update(Message::Tab(text, 0));
+    assert_eq!(window.panes.get(text).map(Tabs::shown), Some(Kind::Text));
+    assert_eq!(window.operations().len(), 4);
+
+    // Lines chosen while the program is behind are brought into sight
+    // in it when it comes to the front.
+    window.update(Message::Choose(2));
+    assert_eq!(window.operations().len(), 2);
+    assert_eq!(window.unrevealed, [Kind::Program]);
+    window.update(Message::Tab(text, 1));
+    assert_eq!(window.operations().len(), 4 + 1);
+    assert!(window.unrevealed.is_empty());
+    window.update(Message::Tab(text, 0));
+    window.update(Message::Choose(3));
+    window.operations();
+    window.update(Message::Tab(text, 0));
+    assert!(window.operations().is_empty());
+
+    // Split out, the text is a pane of its own again.
+    window.update(Message::SplitOut(text));
+    assert_eq!(window.panes.len(), 5);
+    assert_eq!(kinds(&window).len(), Kind::ALL.len());
+    assert_ne!(
+        holding(&window, Kind::Text),
+        holding(&window, Kind::Program)
+    );
+    // A pane with one tab stays as it is.
+    window.update(Message::SplitOut(holding(&window, Kind::Text)));
+    assert_eq!(window.panes.len(), 5);
+
+    // Dropped on an edge, a pane stands beside the other.
+    let (text, program) = (
+        holding(&window, Kind::Text),
+        holding(&window, Kind::Program),
+    );
+    let edge = pane_grid::Region::Edge(pane_grid::Edge::Left);
+    window.update(dropped(program, text, edge));
+    assert_eq!(window.panes.len(), 5);
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+}
+
+#[test]
+fn a_window_opens_as_it_is_remembered_and_remembers_what_changes() {
+    let mut first = opened(Show::Part(fake_part("a.part", 2)));
+    // Nothing has changed, so there is nothing to write.
+    assert_eq!(first.take_remembered(), None);
+    first.update(Message::Choose(1));
+    assert_eq!(first.take_remembered(), None);
+
+    let (text, look) = (holding(&first, Kind::Text), holding(&first, Kind::Look));
+    first.update(dropped(look, text, pane_grid::Region::Center));
+    first.update(Message::Look(look::Act::Theme(6)));
+    first.update(Message::Look(look::Act::Clouds(Clouds::Glows)));
+    first.update(Message::Look(look::Act::Typed(
+        palette::Role::Fault,
+        "#00ff00".to_string(),
+    )));
+    first.update(Message::View(views::Act::Layer(views::Layer::Drawing)));
+    first.update(Message::View(views::Act::Typed("Top close".to_string())));
+    first.update(Message::View(views::Act::Save));
+    let written = first.take_remembered().expect("the window has changed");
+    assert_eq!(first.take_remembered(), None);
+    // A colour typed again as it stands changes nothing.
+    first.update(Message::Look(look::Act::Typed(
+        palette::Role::Fault,
+        "#00ff00".to_string(),
+    )));
+    assert_eq!(first.take_remembered(), None);
+
+    let remembered = remembered::read(&written).expect("what is written reads");
+    let again = Window::new(Show::Part(fake_part("b.part", 1)), remembered.clone());
+    assert_eq!(Arrangement::of(&again.panes), Arrangement::of(&first.panes));
+    assert_eq!(again.look, first.look);
+    assert_eq!(again.palette, first.palette);
+    assert_eq!(again.palette.fault, iced::Color::from_rgb8(0, 255, 0));
+    assert!(!again.layers.drawing);
+    assert_eq!(again.saved_views.len(), 1);
+    assert_eq!(again.saved_views[0].name, "Top close");
+    assert_eq!(again.remembered(), remembered);
+
+    // A window on no project looks as remembered, opens its panes as
+    // it first does, and keeps the arrangement it does not show.
+    let mut none = Window::new(
+        Show::Solids(Arc::new(Shapes(Vec::new()))),
+        remembered.clone(),
+    );
+    assert_eq!(kinds(&none), [Kind::View, Kind::Look, Kind::Outline]);
+    assert_eq!(none.palette, first.palette);
+    none.update(Message::Look(look::Act::Drift(false)));
+    let kept = remembered::read(&none.take_remembered().expect("the look has changed"));
+    let kept = kept.expect("what is written reads");
+    assert_eq!(kept.arrangement, remembered.arrangement);
+    assert!(!kept.look.drifting);
+}
+
+/// A part like [`fake_part`]'s whose runs can be played, each the
+/// run [`play::tests::run`] gives, with one shape of its own.
+fn playable(name: &str, runs: usize) -> Arc<Part> {
+    let mut part = unshared(fake_part(name, runs));
+    for stage in part.stages.iter_mut().skip(1) {
+        stage.played = Some(play::tests::run());
+    }
+    part.shapes = Arc::new(Shapes(vec![Arc::new(solid::shape())]));
+    Arc::new(part)
+}
+
+fn head(window: &Window) -> (f64, bool) {
+    let head = window.head.as_ref().expect("the stage is a run's");
+    (head.at, head.playing)
+}
+
+/// A rung of the ladder of the run a window's playhead is on, with
+/// one block of its own.
+fn rung(window: &Window, at: f64, block: u32, left: usize) -> Message {
+    let of = window
+        .head
+        .as_ref()
+        .expect("the stage is a run's")
+        .of
+        .clone();
+    Message::Made(Arc::new(ladder::Made {
+        of,
+        rung: Ok(ladder::Rung {
+            at,
+            new: vec![Arc::new(solid::shape())],
+            blocks: vec![block],
+            left,
+        }),
+    }))
+}
+
+#[test]
+fn a_run_is_looked_at_from_its_end_until_it_is_played() {
+    let mut window = opened(Show::Part(playable("a.part", 2)));
+    // As it opens, the last run is as it was left, and nothing is
+    // asked for.
+    assert_eq!(head(&window), (5.0, false));
+    assert!(window.take_asked().is_none());
+
+    // Played, it begins again, and its ladder is asked for once.
+    window.update(Message::Play(play::Act::Toggle));
+    assert_eq!(head(&window), (0.0, true));
+    assert!(window.take_asked().is_some());
+    window.played(0.25);
+    let (at, playing) = head(&window);
+    assert!(at > 0.0 && at < 5.0 && playing);
+    window.update(Message::Play(play::Act::Toggle));
+    window.update(Message::Play(play::Act::Toggle));
+    assert!(window.take_asked().is_none());
+
+    // The speed it plays at is the next of a few, round and round.
+    let first = window.speed;
+    window.update(Message::Faster);
+    assert_eq!(window.speed, first + 1);
+    for _ in 1..play::SPEEDS.len() {
+        window.update(Message::Faster);
+    }
+    assert_eq!(window.speed, first);
+    let before = head(&window).0;
+    window.played(0.01);
+    let slow = head(&window).0 - before;
+    window.update(Message::Faster);
+    window.played(0.01);
+    assert!(head(&window).0 - before - slow > slow * 1.5);
+
+    // A frame that was long in coming moves it no more than a short
+    // wait would.
+    window.update(Message::Play(play::Act::Jump { end: false }));
+    window.update(Message::Play(play::Act::Toggle));
+    window.played(30.0);
+    assert!(head(&window).0 < 5.0 && head(&window).1);
+
+    // Past the end it stops at the end, and stays on its run.
+    for _ in 0..200 {
+        window.played(0.1);
+    }
+    assert_eq!(head(&window), (5.0, false));
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+
+    // Another run chosen is looked at from its end, stopped. Choosing
+    // what has no stage leaves the playhead, and the blank has none.
+    window.update(Message::Play(play::Act::Seek(3.0)));
+    window.update(Message::Play(play::Act::Toggle));
+    window.update(Message::Choose(1));
+    assert!(head(&window).0 < 5.0 && head(&window).1);
+    window.update(Message::Choose(3));
+    assert!(head(&window).1);
+    window.update(Message::Choose(2));
+    assert_eq!(head(&window), (5.0, false));
+    assert!(shown(&window).stages[1].plays(window.head.as_ref().unwrap()));
+    window.update(Message::Choose(0));
+    assert!(window.head.is_none());
+    window.update(Message::Play(play::Act::Toggle));
+    assert!(window.head.is_none() && window.take_asked().is_none());
+
+    let mut none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    none.update(Message::Play(play::Act::Toggle));
+    none.played(1.0);
+    assert!(none.head.is_none());
+}
+
+#[test]
+fn a_ladder_is_handed_to_the_graphics_card_as_it_is_made() {
+    let mut window = opened(Show::Part(playable("a.part", 1)));
+    let part = shown(&window).clone();
+    // A rung of a ladder that was not asked for is nobody's.
+    window.update(rung(&window, 1.0, 0, 3));
+    assert!(window.ladders.is_empty() && window.shapes.is_none());
+
+    window.update(Message::Play(play::Act::Seek(5.0)));
+    assert!(window
+        .ladder()
+        .is_some_and(|ladder| ladder.rungs.is_empty()));
+    window.update(rung(&window, 1.0, 0, 3));
+    window.update(rung(&window, 2.0, 1, 2));
+    // Its blocks stand after the part's shapes once a frame has come.
+    assert_eq!(window.handed(), 0);
+    window.played(0.0);
+    assert_eq!(window.handed(), 2);
+    let shapes = window.shapes.clone().expect("the ladder's blocks are held");
+    assert_eq!(shapes.0.len(), part.shapes.0.len() + 2);
+    assert!(Arc::ptr_eq(&shapes.0[0], &part.shapes.0[0]));
+    // With nothing new, the shapes are the ones they were.
+    window.played(0.0);
+    assert!(Arc::ptr_eq(&shapes, window.shapes.as_ref().unwrap()));
+
+    // The blank has no ladder to show, and the run's is there again
+    // when the run is.
+    window.update(Message::Choose(0));
+    assert!(window.shapes.is_none());
+    window.update(Message::Choose(2));
+    window.update(Message::Play(play::Act::Seek(5.0)));
+    assert!(window.take_asked().is_some() && window.take_asked().is_none());
+    window.played(0.0);
+    assert_eq!((window.handed(), window.ladders.len()), (2, 1));
+}
+
+#[test]
+fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
+    let first = playable("a.part", 2);
+    let mut window = opened(Show::Part(first.clone()));
+    window.update(Message::Play(play::Act::Seek(5.0)));
+    window.update(Message::Play(play::Act::Toggle));
+    let job = window.take_asked().expect("the run's ladder is asked for");
+    window.update(rung(&window, 1.0, 0, 3));
+    window.played(0.0);
+    let was = head(&window);
+    assert_eq!(window.handed(), 1);
+
+    // The second run is the run it was: the playhead stays, playing,
+    // and so does what is made of the ladder.
+    let mut same = unshared(playable("a.part", 2));
+    same.stages[2].played = first.stages[2].played.clone();
+    window.update(Message::Reloaded(Arc::new(same)));
+    assert_eq!(head(&window), was);
+    assert_eq!((window.ladders.len(), window.handed()), (1, 1));
+    assert!(window.take_asked().is_none());
+    assert!(!job.dropped.load(std::sync::atomic::Ordering::Relaxed));
+
+    // A run of the same path over another stock keeps the playhead
+    // where it is, and its ladder is made anew.
+    window.update(Message::Reloaded(playable("a.part", 2)));
+    assert_eq!(head(&window), was);
+    assert!(job.dropped.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!((window.ladders.len(), window.handed()), (1, 0));
+    assert!(window.take_asked().is_some());
+
+    // A run whose path changed is looked at from its end, stopped.
+    let mut other = unshared(playable("a.part", 2));
+    let mut steps = play::tests::run().path.steps.clone();
+    steps.truncate(4);
+    other.stages[2].played = Some(play::tests::played(steps));
+    window.update(Message::Reloaded(Arc::new(other)));
+    assert_eq!(head(&window), (3.0, false));
+    assert!(window.ladders.is_empty() && window.shapes.is_none());
+
+    // With the run gone, the stage shown is the run before's, looked
+    // at from its end.
+    window.update(Message::Play(play::Act::Jump { end: false }));
+    window.update(Message::Reloaded(playable("a.part", 1)));
+    assert_eq!(window.stage, 1);
+    assert_eq!(head(&window), (5.0, false));
+}
+
+#[test]
+fn the_keys_that_play_are_heard_when_the_3d_view_was_last_pressed() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    let mut window = opened(Show::Part(playable("a.part", 2)));
+    let plays = |window: &Window, named: Named| match window.key(
+        &Key::Named(named),
+        Modifiers::empty(),
+        false,
+    ) {
+        Some(Message::Play(act)) => Some(act),
+        _ => None,
+    };
+    let all = [
+        (Named::Space, play::Act::Toggle),
+        (Named::ArrowLeft, play::Act::Step { on: false }),
+        (Named::ArrowRight, play::Act::Step { on: true }),
+        (Named::Home, play::Act::Jump { end: false }),
+        (Named::End, play::Act::Jump { end: true }),
+    ];
+    // Before any pane is pressed, and once the 3D view is.
+    for pressed in [None, Some(holding(&window, Kind::View))] {
+        window.pressed = pressed;
+        for (named, act) in all {
+            assert_eq!(plays(&window, named), Some(act));
+        }
+    }
+    // The keys that choose are still the keys that choose.
+    let up = window.key(&Key::Named(Named::ArrowUp), Modifiers::empty(), false);
+    assert!(matches!(up, Some(Message::Choose(2))));
+    // With a modifier held they are not the keys that play.
+    for held in [Modifiers::ALT, Modifiers::CTRL, Modifiers::SHIFT] {
+        let key = window.key(&Key::Named(Named::Space), held, false);
+        assert!(key.is_none(), "{held:?}");
+    }
+    // A key a widget took is the widget's.
+    assert!(window
+        .key(&Key::Named(Named::Space), Modifiers::empty(), true)
+        .is_none());
+
+    // Another pane pressed, they say nothing, until the view is
+    // pressed again.
+    window.update(Message::Pressed(holding(&window, Kind::Text)));
+    for (named, _) in all {
+        assert_eq!(plays(&window, named), None);
+    }
+    window.update(Message::Pressed(holding(&window, Kind::View)));
+    assert_eq!(plays(&window, Named::Space), Some(play::Act::Toggle));
+
+    // A stage that is no run's has nothing to play.
+    window.update(Message::Choose(0));
+    for (named, _) in all {
+        assert_eq!(plays(&window, named), None);
+    }
+}
+
+fn checked(of: &Arc<Part>, runs: Vec<bedev_project::RunReport>) -> Message {
+    Message::Checked(Arc::new(Checked {
+        of: of.clone(),
+        runs,
+        leftover: None,
+        failed: None,
+    }))
+}
+
+#[test]
+fn what_checking_says_is_shown_of_the_part_it_is_said_of() {
+    use bedev_project::RunReport;
+    let part = playable("a.part", 2);
+    let mut window = opened(Show::Part(part.clone()));
+    // Until anything is known, nothing is said of a run, and of what
+    // is no run there is nothing to say.
+    let unknown = RunReport::default();
+    assert!(window.checked().is_none() && window.reports().is_empty());
+    assert_eq!(window.said_of(), Some(&unknown));
+    window.update(Message::Choose(1));
+    assert_eq!(window.said_of(), None);
+
+    let found = RunReport {
+        findings: Some(vec![Finding::Grew {
+            at: P3::new(1.0, 2.0, 3.0),
+        }]),
+        ..RunReport::default()
+    };
+    window.update(checked(&part, vec![unknown.clone(), found.clone()]));
+    assert_eq!(window.reports().len(), 2);
+    window.update(Message::Choose(3));
+    assert_eq!(window.said_of(), Some(&found));
+    window.update(Message::Choose(2));
+    assert_eq!(window.said_of(), Some(&unknown));
+
+    // What is said of another part is not said of this one: not of a
+    // part that is not shown, and not once the file is read again.
+    let other = playable("b.part", 2);
+    window.update(checked(&other, vec![found.clone(), found.clone()]));
+    assert!(window.checked().is_none());
+    window.update(checked(&part, vec![found.clone(), found.clone()]));
+    assert_eq!(window.said_of(), Some(&found));
+    window.update(Message::Reloaded(playable("a.part", 2)));
+    assert!(window.checked().is_none());
+    assert_eq!(window.said_of(), Some(&unknown));
+
+    // Nor of a text that could not be planned, whose runs have no
+    // stage.
+    let part = shown(&window).clone();
+    window.update(checked(&part, vec![found.clone(), found.clone()]));
+    assert!(window.checked().is_some());
+    let text = "units mm\nstock Box(w=60, l=60, h=20, x=0, y=0, z=0)\n";
+    window.update(Message::Unplanned(Arc::new(
+        Unplanned::of(text).expect("the text reads"),
+    )));
+    assert!(window.checked().is_none());
+}
+
+#[test]
+fn pressing_what_was_found_shows_its_run_its_step_and_its_place() {
+    let mut window = opened(Show::Part(playable("a.part", 2)));
+    let place = P3::new(1.0, 2.0, 3.0);
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+
+    // Found on the first run at its third step: the run is chosen and
+    // looked at from that step, stopped, and the place is marked.
+    window.update(Message::Mark(Mark {
+        statement: Some(2),
+        step: Some(2),
+        at: Some(place),
+    }));
+    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!(head(&window), (2.0, false));
+    assert_eq!(window.marked, Some(place));
+    // Its ladder is asked for, since the stock there is not the one
+    // the run left.
+    assert!(window.take_asked().is_some());
+
+    // A step alone moves the playhead and leaves what is marked, and
+    // a step past the path's end is its end.
+    window.update(Message::Mark(Mark {
+        statement: Some(2),
+        step: Some(99),
+        at: None,
+    }));
+    assert_eq!(head(&window), (5.0, false));
+    assert_eq!(window.marked, Some(place));
+
+    // A place on no run is marked where the window is looking, and
+    // pressed again it is marked no longer.
+    let other = P3::new(7.0, 8.0, 9.0);
+    window.update(Message::Mark(Mark::place(other)));
+    assert_eq!(window.marked, Some(other));
+    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    window.update(Message::Mark(Mark::place(other)));
+    assert_eq!(window.marked, None);
+
+    // What is marked was found on the part that was read, so it goes
+    // when the file is read again.
+    window.update(Message::Mark(Mark::place(other)));
+    window.update(Message::Reloaded(playable("a.part", 2)));
+    assert_eq!(window.marked, None);
+
+    // A run whose stage is not the one shown is shown.
+    window.update(Message::Choose(3));
+    window.update(Message::Choose(1));
+    window.stage = 1;
+    window.chosen = Some(3);
+    window.update(Message::Mark(Mark {
+        statement: Some(3),
+        step: Some(1),
+        at: None,
+    }));
+    assert_eq!((window.stage, head(&window)), (2, (1.0, false)));
+}
+
+#[test]
+fn a_project_opened_is_shown_in_the_place_of_the_one_that_was() {
+    let mut window = opened(Show::Part(fake_part("a.part", 2)));
+    window.operations();
+    let look = window.look.clone();
+    window.update(Message::Choose(1));
+    window.update(Message::Edit(edit::Act::Open(edit::Spot::NewField)));
+    window.update(Message::Mark(Mark::place(P3::new(1.0, 2.0, 3.0))));
+    window.update(Message::SplitOut(holding(&window, Kind::Text)));
+    let panes = Arrangement::of(&window.panes);
+    assert!(window.edits.editing.is_some() && window.marked.is_some());
+    let _ = window.take_remembered();
+
+    let path = PathBuf::from("/work/b.part");
+    let said: Arc<[String]> = Arc::new([]);
+    let part = fake_part("/work/b.part", 1);
+    window.update(Message::Opened(part.clone(), path.clone(), said));
+    assert!(Arc::ptr_eq(shown(&window), &part));
+    // Its last run is chosen, as when a window opens on it.
+    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert!(window.edits.editing.is_none() && window.marked.is_none());
+    assert!(window.checked.is_none() && window.head.is_none());
+    assert_eq!(window.title(), "b.part \u{2014} bedev");
+    // How the window is looked at stays, and the project is the
+    // first of the ones last opened.
+    assert_eq!(window.look, look);
+    assert_eq!(Arrangement::of(&window.panes), panes);
+    assert_eq!(window.recent, std::slice::from_ref(&path));
+    let text = window.take_remembered().unwrap();
+    assert!(text.contains("recent /work/b.part\n"), "{text}");
+
+    // What an import could not say brings the report to the front.
+    let said: Arc<[String]> = Arc::new(["a face is not flat".to_string()]);
+    let other = PathBuf::from("/work/c.part");
+    let part = fake_part("/work/c.part", 0);
+    window.update(Message::Opened(part, other.clone(), said));
+    let pane = holding(&window, Kind::Report);
+    assert_eq!(window.panes.get(pane).map(Tabs::shown), Some(Kind::Report));
+    assert_eq!(window.unsaid, ["a face is not flat"]);
+    assert_eq!(window.recent, [other, path]);
+}
+
+#[test]
+fn a_window_on_no_project_takes_a_projects_panes_when_one_is_opened() {
+    let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    assert_eq!(window.title(), "bedev");
+    let said: Arc<[String]> = Arc::new([]);
+    let path = PathBuf::from("/work/b.part");
+    window.update(Message::Opened(fake_part("/work/b.part", 1), path, said));
+    assert_eq!(
+        Arrangement::of(&window.panes),
+        Arrangement::first(true).whole()
+    );
+    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+}
+
+#[test]
+fn one_thing_is_asked_for_of_a_file_at_a_time_and_what_went_wrong_is_kept() {
+    let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    window.update(Message::File(file::Want::Open));
+    assert_eq!(window.take_want(), Some(file::Want::Open));
+    // While the person is asked, nothing more is.
+    window.update(Message::File(file::Want::New));
+    assert_eq!(window.take_want(), None);
+    window.update(Message::Filing(Some("opening a.part\u{2026}".to_string())));
+    assert_eq!(window.filing.as_deref(), Some("opening a.part\u{2026}"));
+
+    let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let why = file::FileError::Write(PathBuf::from("a.part"), gone);
+    window.update(Message::Unopened(Arc::new(why)));
+    assert!(window.filing.is_none() && window.unopened.is_some());
+    // What is asked for next takes what went wrong away, and a dialog
+    // closed without a file leaves the window free to ask again.
+    window.update(Message::File(file::Want::Model));
+    assert!(window.unopened.is_none());
+    assert_eq!(window.take_want(), Some(file::Want::Model));
+    window.update(Message::Filing(None));
+    window.update(Message::File(file::Want::New));
+    assert_eq!(window.take_want(), Some(file::Want::New));
+}
+
+#[test]
+fn a_project_whose_file_is_gone_is_offered_no_longer() {
+    let (gone, kept) = (PathBuf::from("/work/a.part"), PathBuf::from("/work/b.part"));
+    let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    window.recent = vec![gone.clone(), kept.clone()];
+    let failed = |path: &PathBuf, kind: std::io::ErrorKind| {
+        let why = ViewError::File(path.clone(), std::io::Error::from(kind));
+        Message::Unopened(Arc::new(file::FileError::Open(why)))
+    };
+    // One that is there and could not be read may be read yet.
+    window.update(failed(&kept, std::io::ErrorKind::PermissionDenied));
+    assert_eq!(window.recent, [gone.clone(), kept.clone()]);
+    window.update(failed(&gone, std::io::ErrorKind::NotFound));
+    assert_eq!(window.recent, [kept]);
+    assert!(window.take_remembered().is_some());
+}
+
+#[test]
+fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
+    let mut window = opened(Show::Part(programmed("a.part", 2)));
+    // While checks have not completed, SaveProgram asks for confirmation first.
+    window.update(Message::SaveProgram);
+    assert!(window.save_guard.is_some());
+    assert_eq!(window.take_want(), None);
+    window.update(Message::ConfirmSaveProgram);
+    assert!(window.save_guard.is_none());
+    assert!(matches!(
+        window.take_want(),
+        Some(file::Want::Program { .. })
+    ));
+    window.update(Message::Wrote(PathBuf::from("a.nc")));
+    assert!(window.filing.is_none() && window.wrote.is_some());
+
+    let text = "units mm\nstock Box(w=10, l=10, h=10, x=0, y=0, z=0)\n";
+    let read = Arc::new(watch::Unplanned::of(text).unwrap());
+    window.update(Message::Planning(watch::Planning {
+        read,
+        done: 1,
+        of: 3,
+    }));
+    // The statements are the new text's already.
+    assert_eq!(window.entries().len(), 2);
+    assert!(window.wrote.is_none());
+    for kind in Kind::ALL {
+        let said = matches!(kind, Kind::View | Kind::Program | Kind::Report);
+        assert_eq!(window.stale(kind).is_some(), said, "{}", kind.word());
+    }
+    window.update(Message::SaveProgram);
+    assert_eq!(window.take_want(), None);
+
+    window.update(Message::Reloaded(programmed("a.part", 2)));
+    assert!(Kind::ALL.iter().all(|kind| window.stale(*kind).is_none()));
+}
+
+#[test]
+fn the_report_is_brought_to_the_front_of_the_pane_it_is_a_tab_of() {
+    let mut window = opened(Show::Part(fake_part("a.part", 1)));
+    window.operations();
+    let pane = holding(&window, Kind::Report);
+    assert_eq!(window.panes.get(pane).map(Tabs::shown), Some(Kind::Program));
+    window.update(Message::Front(Kind::Report));
+    assert_eq!(window.panes.get(pane).map(Tabs::shown), Some(Kind::Report));
+    assert!(window.take_remembered().is_some());
+    // In front already, nothing changes.
+    window.update(Message::Front(Kind::Report));
+    assert!(window.take_remembered().is_none());
+}
+
+const TEXT: &str = "units mm
+run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=5,
+     feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+frame Skim(origin=0 0 -2, normal=0 0 1, u=1 0 0)
+curve Outer Loop(frame=Skim
+0 0
+60 0
+60 60
+0 60
+)
+surface Deck Region(loop=Outer)
+frame Floor(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+surface Pit Region(loop=Outer)
+run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=plunge, stepdown=5,
+       feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+";
+
+#[test]
+fn a_run_is_listed_with_its_stage_and_what_its_stage_is_called() {
+    let project = bedev_project::Project::read(TEXT).unwrap();
+    let stage = |label: &str| Stage {
+        label: label.to_string(),
+        ..Stage::default()
+    };
+    let stages = [stage("blank"), stage("Face Deck"), stage("Pocket Pit")];
+    let outline = outline::entries(&project, &stages);
+
+    assert_eq!(outline.len(), project.statements.len());
+    let runs: Vec<_> = outline
+        .iter()
+        .filter(|e| e.placed.line == Line::Run)
+        .map(|e| (e.placed.first, e.label.as_deref(), e.stage, e.run()))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            (2, Some("Face Deck"), Some(1), Some(0)),
+            (17, Some("Pocket Pit"), Some(2), Some(1)),
+        ]
+    );
+    // Only the stock shows a stage besides, and nothing else is a run.
+    for entry in outline.iter().filter(|e| e.placed.line != Line::Run) {
+        assert_eq!(entry.run(), None);
+        assert_eq!(entry.stage.is_some(), entry.placed.line == Line::Stock);
+    }
+    // The runs of a text that is not planned have no stage, and
+    // nothing is said of them.
+    for entry in outline::unplanned(&project) {
+        assert_eq!((entry.stage, entry.run()), (None, None));
+    }
+}
+
+#[test]
+fn choosing_geometry_auto_expands_the_collapsed_section() {
+    let project = bedev_project::Project::read(TEXT).unwrap();
+    let outline = outline::unplanned(&project);
+    let curve = outline
+        .iter()
+        .position(|e| e.placed.line == Line::Curve)
+        .unwrap();
+    let part = Arc::new(Part {
+        text: Numbered::of(TEXT.to_string()),
+        normals: vec![None; outline.len()],
+        outline,
+        ..unshared(fake_part("a.part", 2))
+    });
+    let mut window = opened(Show::Part(part));
+    assert!(window.collapsed.is(outline::Group::Geometry));
+
+    // Toggling a group collapses/expands it directly.
+    window.update(Message::ToggleGroup(outline::Group::Surfaces));
+    assert!(window.collapsed.is(outline::Group::Surfaces));
+    window.update(Message::ToggleGroup(outline::Group::Surfaces));
+    assert!(!window.collapsed.is(outline::Group::Surfaces));
+
+    // Picking or choosing a curve auto-expands Geometry.
+    window.update(Message::Pick(Some(curve)));
+    assert!(!window.collapsed.is(outline::Group::Geometry));
+    assert_eq!(window.chosen, Some(curve));
+}
+
+#[test]
+fn retargeting_a_run_rewrites_its_target_field_and_escape_cancels() {
+    let project = bedev_project::Project::read(TEXT).unwrap();
+    let outline = outline::unplanned(&project);
+    let face = outline
+        .iter()
+        .position(|e| e.placed.kind.as_ref().is_some_and(|k| k.text == "Face"))
+        .unwrap();
+    let pit = outline
+        .iter()
+        .position(|e| e.placed.name.as_deref() == Some("Pit"))
+        .unwrap();
+    let tool = outline
+        .iter()
+        .position(|e| e.placed.line == Line::Tool)
+        .unwrap();
+    let part = Arc::new(Part {
+        text: Numbered::of(TEXT.to_string()),
+        normals: vec![None; outline.len()],
+        outline,
+        ..unshared(fake_part("a.part", 2))
+    });
+    let mut window = opened(Show::Part(part));
+    window.update(Message::Choose(face));
+
+    let retarget = properties::Retarget {
+        run: face,
+        field: "on",
+        kinds: &["Region"],
+    };
+    // Starting retarget auto-expands Surfaces and Escape cancels it.
+    window.update(Message::ToggleGroup(outline::Group::Surfaces));
+    window.update(Message::Retarget(Some(retarget)));
+    assert!(!window.collapsed.is(outline::Group::Surfaces));
+    let esc = window.key(
+        &iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+        iced::keyboard::Modifiers::empty(),
+        false,
+    );
+    assert!(matches!(esc, Some(Message::Retarget(None))));
+    window.update(Message::Retarget(None));
+    assert!(window.retarget.is_none());
+
+    // Clicking a compatible surface emits Change::Set on the run and keeps the run chosen.
+    window.update(Message::Retarget(Some(retarget)));
+    window.update(Message::Pick(Some(pit)));
+    assert!(window.retarget.is_none());
+    assert_eq!(window.chosen, Some(face));
+    let job = window.take_job().expect("retarget asked for a Set edit");
+    assert_eq!(
+        job.change,
+        edit::Change::Set {
+            statement: face,
+            spot: edit::Spot::Field("on".to_string()),
+            value: "Pit".to_string(),
+        }
+    );
+
+    // Clicking an incompatible statement cancels retarget and selects that statement.
+    window.update(Message::Retarget(Some(retarget)));
+    window.update(Message::Choose(tool));
+    assert!(window.retarget.is_none());
+    assert_eq!(window.chosen, Some(tool));
+    assert!(window.take_job().is_none());
+}
+
+#[test]
+fn add_run_for_surface_or_circle_seeds_target_field() {
+    let project = bedev_project::Project::read(TEXT).unwrap();
+    let outline = outline::unplanned(&project);
+    let part = Arc::new(Part {
+        text: Numbered::of(TEXT.to_string()),
+        normals: vec![None; outline.len()],
+        outline,
+        ..unshared(fake_part("a.part", 2))
+    });
+    let mut window = opened(Show::Part(part));
+
+    // Region opens a narrowed chooser (Face / Pocket) and seeds `on`/`floor` when picked.
+    window.update(Message::Add(adding::Act::RunFor {
+        target: "Deck".to_string(),
+        line: Line::Surface,
+        kind: "Region".to_string(),
+    }));
+    assert!(window.adding.is_some());
+    window.update(Message::Add(adding::Act::Abandon));
+    assert!(window.adding.is_none());
+
+    // Circle jumps straight into Drill filling with `holes` pre-filled.
+    window.update(Message::Add(adding::Act::RunFor {
+        target: "H1".to_string(),
+        line: Line::Curve,
+        kind: "Circle".to_string(),
+    }));
+    assert!(window.adding.is_some());
+
+    // Picking an optional field chip keeps Spot::NewField open and fills `name=`.
+    window.update(Message::Add(adding::Act::Abandon));
+    let tool = window
+        .entries()
+        .iter()
+        .position(|e| e.placed.line == Line::Tool)
+        .unwrap();
+    window.update(Message::Choose(tool));
+    window.update(Message::Edit(edit::Act::Open(edit::Spot::NewField)));
+    window.update(Message::Edit(edit::Act::PickField("flute_len")));
+    assert_eq!(
+        window.edits.editing.as_ref().map(|e| e.typed.as_str()),
+        Some("flute_len=")
+    );
+}
+
+#[test]
+fn outline_expand_collapse_all_and_viewport_toast_fade_cleanly() {
+    let project = bedev_project::Project::read(TEXT).unwrap();
+    let outline = outline::unplanned(&project);
+    let part = Arc::new(Part {
+        text: Numbered::of(TEXT.to_string()),
+        normals: vec![None; outline.len()],
+        outline,
+        ..unshared(fake_part("a.part", 2))
+    });
+    let mut window = opened(Show::Part(part));
+
+    window.update(Message::SetAllGroups(true));
+    assert!(outline::visible(window.entries(), window.collapsed).is_empty());
+    window.update(Message::SetAllGroups(false));
+    assert_eq!(
+        outline::visible(window.entries(), window.collapsed).len(),
+        window.entries().len()
+    );
+
+    // Undo when empty flashes a toast that holds then fades out cleanly.
+    assert!(!window.edits.can_undo());
+    window.update(Message::Edit(edit::Act::Undo));
+    let toast = window.toast.as_ref().expect("toast created");
+    assert_eq!(toast.text, "nothing to undo");
+    assert_eq!(toast.alpha(), 1.0);
+
+    window.glided(TOAST_HOLD * 0.5);
+    assert_eq!(window.toast.as_ref().unwrap().alpha(), 1.0);
+    window.glided(TOAST_HOLD * 0.5 + TOAST_FADE * 0.5);
+    let mid_alpha = window.toast.as_ref().unwrap().alpha();
+    assert!(mid_alpha > 0.0 && mid_alpha < 1.0);
+    window.glided(TOAST_FADE);
+    assert!(window.toast.is_none());
+}
+
+#[test]
+fn recent_labels_disambiguate_matching_filenames_by_parent_folder() {
+    let p1 = PathBuf::from("/work/alpha/new.part");
+    let p2 = PathBuf::from("/work/beta/new.part");
+    let p3 = PathBuf::from("/work/gamma/plate.part");
+    assert_eq!(
+        recent_labels(&[p1.as_path(), p2.as_path(), p3.as_path()]),
+        ["alpha/new.part", "beta/new.part", "plate.part"]
+    );
+}
+
+#[test]
+fn top_bar_pane_toggles_and_auto_collapsing_properties_work_cleanly() {
+    let mut window = opened(Show::Part(fake_part("a.part", 2)));
+    assert!(panes::is_shown(&window.panes, Kind::Text));
+    assert!(!window.hidden.is(Kind::Text));
+
+    // Clicking a visible front pane hides it cleanly.
+    window.update(Message::TogglePane(Kind::Text));
+    assert!(window.hidden.is(Kind::Text));
+    assert!(!panes::is_shown(&window.panes, Kind::Text));
+
+    // Clicking a hidden pane restores it and brings it to front.
+    window.update(Message::TogglePane(Kind::Text));
+    assert!(!window.hidden.is(Kind::Text));
+    assert!(panes::is_shown(&window.panes, Kind::Text));
+
+    // Clicking a pane tucked behind a sibling tab brings it to front first,
+    // then hides it on the next click.
+    assert!(!panes::is_shown(&window.panes, Kind::Report));
+    window.update(Message::TogglePane(Kind::Report));
+    assert!(panes::is_shown(&window.panes, Kind::Report));
+    window.update(Message::TogglePane(Kind::Report));
+    assert!(window.hidden.is(Kind::Report));
+
+    // Empty-3D click clears selection and auto-collapses Properties without
+    // marking Properties permanently hidden in remembered settings.
+    assert!(window.auto_properties);
+    assert!(panes::is_shown(&window.panes, Kind::Properties));
+    window.update(Message::Pick(None));
+    assert_eq!(window.chosen, None);
+    assert!(window.properties_auto_hidden);
+    assert!(!window.hidden.is(Kind::Properties));
+    assert!(!panes::is_shown(&window.panes, Kind::Properties));
+
+    // Choosing a statement restores Properties automatically.
+    window.update(Message::Choose(2));
+    assert!(!window.properties_auto_hidden);
+    assert!(panes::is_shown(&window.panes, Kind::Properties));
+
+    // Turning auto_properties off keeps Properties open when clearing choice.
+    window.update(Message::ToggleAutoProperties);
+    assert!(!window.auto_properties);
+    window.update(Message::ClearChoice);
+    assert_eq!(window.chosen, None);
+    assert!(!window.properties_auto_hidden);
+    assert!(panes::is_shown(&window.panes, Kind::Properties));
+}
+
+#[test]
+fn verify_badge_reports_checking_clean_and_findings() {
+    let mut window = opened(Show::Part(fake_part("a.part", 1)));
+    assert_eq!(
+        window.verify_badge(),
+        Some(("checking\u{2026}".to_string(), false, false))
+    );
+
+    let part = shown(&window).clone();
+    let clean = Arc::new(Checked {
+        of: part.clone(),
+        runs: vec![bedev_project::RunReport {
+            findings: Some(Vec::new()),
+            engagement: None,
+            body: Some(bedev_verify::BodyChecked {
+                touches: Vec::new(),
+                unjudged: Vec::new(),
+            }),
+        }],
+        leftover: Some(bedev_verify::Leftover {
+            cells: 0,
+            volume: 0.0,
+            deepest: None,
+            places: Vec::new(),
+            unprobed: 0,
+        }),
+        failed: None,
+    });
+    window.update(Message::Checked(clean));
+    assert_eq!(
+        window.verify_badge(),
+        Some(("clean".to_string(), false, true))
+    );
+
+    let dirty = Arc::new(Checked {
+        of: part,
+        runs: vec![bedev_project::RunReport {
+            findings: Some(vec![Finding::Grew { at: P3::ORIGIN }]),
+            engagement: None,
+            body: Some(bedev_verify::BodyChecked {
+                touches: Vec::new(),
+                unjudged: Vec::new(),
+            }),
+        }],
+        leftover: Some(bedev_verify::Leftover {
+            cells: 4,
+            volume: 1.5,
+            deepest: None,
+            places: Vec::new(),
+            unprobed: 0,
+        }),
+        failed: None,
+    });
+    window.update(Message::Checked(dirty));
+    assert_eq!(
+        window.verify_badge(),
+        Some(("1 finding \u{b7} leftover".to_string(), true, false))
+    );
+}
+
+#[test]
+fn topbar_progressively_trims_optional_controls_as_window_narrows() {
+    let wide = TopbarFit::for_width(1320.0, true, true);
+    assert_eq!(
+        wide,
+        TopbarFit {
+            recents: RECENT_SHOWN,
+            file_actions: true,
+            history: true,
+            panes: true,
+            badge: true,
+        }
+    );
+
+    let default_w = TopbarFit::for_width(1100.0, true, true);
+    assert_eq!(default_w.recents, 1);
+    assert!(default_w.file_actions && default_w.history && default_w.panes && default_w.badge);
+
+    let compact = TopbarFit::for_width(720.0, true, true);
+    assert_eq!(compact.recents, 0);
+    assert!(!compact.history && !compact.file_actions);
+    assert!(compact.panes && compact.badge);
+
+    let tiny = TopbarFit::for_width(360.0, true, true);
+    assert_eq!(
+        tiny,
+        TopbarFit {
+            recents: 0,
+            file_actions: false,
+            history: false,
+            panes: false,
+            badge: false,
+        }
+    );
+}
+
+#[test]
+fn clicking_a_gcode_move_snaps_the_playhead_and_active_line_follows_playback() {
+    let run = play::tests::run();
+    let mut part = unshared(programmed("a.part", 1));
+    part.stages[1].played = Some(run.clone());
+    if let Ok(program) = &mut part.program {
+        // Map each of the 6 steps onto G-code lines 6..=11.
+        program.runs[0].steps = vec![6, 7, 8, 9, 10, 11];
+    }
+    let mut window = opened(Show::Part(Arc::new(part)));
+    // Opened at end of run -> step 5 -> line 11.
+    assert_eq!(window.active_program_line(), Some(11));
+
+    // Clicking line 8 snaps the playhead directly to step 2.
+    window.update(Message::ProgramLine(8));
+    assert_eq!(window.head.as_ref().map(|h| h.at), Some(2.0));
+    assert_eq!(window.active_program_line(), Some(8));
+
+    // Stepping forward moves the active G-code line along with the playhead.
+    window.update(Message::Play(play::Act::Step { on: true }));
+    assert_eq!(window.active_program_line(), Some(9));
+}
+
+#[test]
+fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
+    let mut window = opened(Show::Part(programmed("a.part", 1)));
+    let part = shown(&window).clone();
+
+    // Clean check -> SaveProgram proceeds immediately without a guard.
+    let clean = Arc::new(Checked {
+        of: part.clone(),
+        runs: vec![bedev_project::RunReport {
+            findings: Some(Vec::new()),
+            engagement: None,
+            body: Some(bedev_verify::BodyChecked {
+                touches: Vec::new(),
+                unjudged: Vec::new(),
+            }),
+        }],
+        leftover: Some(bedev_verify::Leftover {
+            cells: 0,
+            volume: 0.0,
+            deepest: None,
+            places: Vec::new(),
+            unprobed: 0,
+        }),
+        failed: None,
+    });
+    window.update(Message::Checked(clean));
+    window.update(Message::SaveProgram);
+    assert!(window.save_guard.is_none());
+    assert!(matches!(
+        window.take_want(),
+        Some(file::Want::Program { .. })
+    ));
+    window.update(Message::Wrote(PathBuf::from("a.nc")));
+
+    // Check with findings -> SaveProgram raises guard; Cancel dismisses it.
+    let dirty = Arc::new(Checked {
+        of: part,
+        runs: vec![bedev_project::RunReport {
+            findings: Some(vec![Finding::Grew { at: P3::ORIGIN }]),
+            engagement: None,
+            body: Some(bedev_verify::BodyChecked {
+                touches: Vec::new(),
+                unjudged: Vec::new(),
+            }),
+        }],
+        leftover: Some(bedev_verify::Leftover {
+            cells: 0,
+            volume: 0.0,
+            deepest: None,
+            places: Vec::new(),
+            unprobed: 0,
+        }),
+        failed: None,
+    });
+    window.update(Message::Checked(dirty));
+    window.update(Message::SaveProgram);
+    assert_eq!(window.save_guard.as_deref(), Some("1 finding"));
+    assert_eq!(window.take_want(), None);
+    window.update(Message::CancelSaveProgram);
+    assert!(window.save_guard.is_none());
+}

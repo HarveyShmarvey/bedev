@@ -62,7 +62,7 @@ end "%"
 | `start "line"` | One line every program begins with. On a machine with a `writes` line, one of them holds `{units}`, where the word of the program's unit is written. |
 | `ready "line"` | One line that readies a tool before a path. It may hold `{tool}`, `{speed}` and `{offset}`, and between them the lines must hold all three. |
 | `coolant "line"` | One line that turns the coolant on. None on a machine with none. |
-| `setup_change "line"` | One line that stops the program for the part to be moved, written between two paths of different setups. None on a machine whose programs each hold one setup. The first of them is not the first `ready` line or the first `end` line. |
+| `setup_change "line"` | One line that stops the program for the part to be moved, written between two paths of different setups in the one program for the whole part that the window shows. `cargo bedev emit` writes a program for each setup, and none of them holds it. None on a machine whose programs each hold one setup. The first of them is not the first `ready` line or the first `end` line. |
 | `stop "line"` | One line that stops the tool and takes it clear after a path. |
 | `end "line"` | One line every program ends with. |
 | `arc_clockwise Word`, `arc_counter Word` | The words that begin an arc, clockwise and counter-clockwise. Once each. |

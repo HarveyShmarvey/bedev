@@ -61,7 +61,8 @@ pub enum ToolError {
     GaugeShorterThanStickout { gauge_len: f64, stickout: f64 },
     /// The flutes end inside the ball.
     FlutesEndInsideBall { flute_len: f64, ball_radius: f64 },
-    /// The flutes, or the flutes and neck together, run past the stickout.
+    /// The flutes, the flutes and neck together, or a ground form's cut
+    /// run past the stickout.
     PastStickout {
         what: &'static str,
         reach: f64,
@@ -427,6 +428,14 @@ impl Tool {
         self.rounder.is_some() || self.chamfer.is_some()
     }
 
+    /// The height at which a ground form stops cutting. `None` for a tool
+    /// that is not ground.
+    fn ground_top(&self) -> Option<f64> {
+        self.ground_arc()
+            .map(|arc| arc.cutting_top())
+            .or_else(|| self.ground_cone().map(|cone| cone.flank_top()))
+    }
+
     /// The name of what already owns the tool's outline, when something
     /// does: a rod's body fields have nothing to say there.
     fn outline_owner(&self) -> Option<&'static str> {
@@ -519,6 +528,17 @@ impl Tool {
                 }
             }
         }
+        // A ground form cuts up to where its arc or flank runs out, and
+        // the holder starts above that.
+        if let (Some(stickout), Some(reach)) = (self.stickout, self.ground_top()) {
+            if reach > stickout + 1e-9 {
+                return Err(ToolError::PastStickout {
+                    what: "the top of the cut",
+                    reach,
+                    stickout,
+                });
+            }
+        }
         if let Some(shank_dia) = self.shank_dia {
             if self.ground() {
                 // A wider shank is a fact the solid can hold. A narrower
@@ -606,10 +626,13 @@ impl Tool {
         let Some(&(first, _)) = declared.iter().find(|(_, v)| v.is_some()) else {
             return Ok(());
         };
-        // Only a rod's ladder has holder rungs: on an outline nothing
-        // would read them.
-        if let Some(with) = self.outline_owner() {
-            return Err(ToolError::Conflicts { field: first, with });
+        // A rod and a ground tool have a holder over their shank. A drawn
+        // outline goes on up at its shank, and nothing would read one.
+        if self.profile.is_some() {
+            return Err(ToolError::Conflicts {
+                field: first,
+                with: "profile",
+            });
         }
         // The nose face is at the stickout plane.
         if self.stickout.is_none() {
@@ -1190,15 +1213,63 @@ mod tests {
             conflicts("neck_dia", "CornerRounder")
         );
         assert_eq!(
-            refused(chamfer_mill(), |t| {
+            refused(drawn(), |t| {
                 (t.stickout, t.holder_nose_dia) = (Some(30.0), Some(32.0))
             }),
-            conflicts("holder_nose_dia", "ChamferMill")
+            conflicts("holder_nose_dia", "profile")
         );
         assert_eq!(
             refused(rounder(), |t| t.cut_top = Some(5.0)),
             conflicts("cut_top", "CornerRounder")
         );
+    }
+
+    #[test]
+    fn a_ground_tool_is_held_as_a_rod_is() {
+        for tool in [chamfer_mill(), rounder()] {
+            let held = Tool {
+                shank_dia: Some(tool.dia),
+                stickout: Some(20.0),
+                holder_nose_dia: Some(30.0),
+                holder_nose_len: Some(15.0),
+                holder_body_dia: Some(50.0),
+                ..tool
+            };
+            assert_eq!(held.check(), Ok(()), "{held:?}");
+            assert_eq!(
+                refused(held.clone(), |t| t.holder_nose_len = None),
+                needs("holder_nose_len", "holder_body_dia")
+            );
+            assert_eq!(
+                refused(held.clone(), |t| t.stickout = None),
+                needs("stickout", "holder_nose_dia")
+            );
+            assert_eq!(
+                refused(held, |t| t.holder_nose_dia = Some(10.0)),
+                ToolError::NoseNarrowerThanShank {
+                    nose_dia: 10.0,
+                    gripped_dia: 12.0
+                }
+            );
+        }
+        // The chamfer mill's flank runs out at 5.75 and the rounder's arc
+        // at 6: the holder cannot start under either.
+        let short = |tool: Tool, stickout: f64| Tool {
+            stickout: Some(stickout),
+            ..tool
+        };
+        assert_eq!(short(chamfer_mill(), 5.75).check(), Ok(()));
+        assert_eq!(short(rounder(), 6.0).check(), Ok(()));
+        for (tool, reach) in [(chamfer_mill(), 5.75), (rounder(), 6.0)] {
+            assert_eq!(
+                refused(tool, |t| t.stickout = Some(5.0)),
+                ToolError::PastStickout {
+                    what: "the top of the cut",
+                    reach,
+                    stickout: 5.0
+                }
+            );
+        }
     }
 
     #[test]

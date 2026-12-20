@@ -1152,7 +1152,27 @@ pub enum ProgramError {
         line: usize,
         setup: String,
     },
+    /// The run on this line is in a setup that runs before it already
+    /// left for another. A setup's runs are one program, so they follow
+    /// one another.
+    Returns {
+        line: usize,
+        setup: String,
+    },
     Emit(EmitError),
+}
+
+/// The program of one setup: the G-code for the runs cut while the part
+/// is held that way, from the machine's first lines to its last.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Program {
+    /// Which of the project's setups.
+    pub setup: usize,
+    /// Which of the project's runs it cuts, in their order.
+    pub runs: Range<usize>,
+    pub text: String,
+    /// The lines of it each of its runs wrote, one for each in `runs`.
+    pub lines: Vec<Lines>,
 }
 
 impl fmt::Display for ProgramError {
@@ -1167,6 +1187,10 @@ impl fmt::Display for ProgramError {
             ProgramError::SetupChange { line, setup } => write!(
                 f,
                 "line {line}: the part is moved to setup `{setup}` here, and the machine has no `setup_change` line to stop for it"
+            ),
+            ProgramError::Returns { line, setup } => write!(
+                f,
+                "line {line}: the part is held in setup `{setup}` again here, after another setup; each setup is one program, so its runs must follow one another"
             ),
             ProgramError::Emit(e) => write!(f, "{e}"),
         }
@@ -1507,49 +1531,115 @@ impl Project {
         machine: &Machine,
         planned: &[Planned],
     ) -> Result<(String, Vec<Lines>), ProgramError> {
+        let seen = self.seen(planned)?;
+        let mut runs = Vec::with_capacity(planned.len());
+        let mut before = None;
+        for ((run, cut), seen) in self.runs.iter().zip(planned).zip(&seen) {
+            let moved = before.replace(run.setup).is_some_and(|b| b != run.setup);
+            if moved && machine.words.setup_change.is_empty() {
+                return Err(ProgramError::SetupChange {
+                    line: run.line,
+                    setup: self.setups[run.setup].name.clone(),
+                });
+            }
+            runs.push(self.told(machine, run, seen.as_ref().unwrap_or(&cut.path))?);
+        }
+        emit_lines_in(machine, &runs, self.units).map_err(ProgramError::Emit)
+    }
+
+    /// Writes the runs' paths, as [`Project::plan`] gives them, as one
+    /// program for each setup that has runs, in the order the setups
+    /// first appear among the runs. Each is a whole program, with the
+    /// machine's first and last lines, and holds the runs of its setup in
+    /// their order, with the lines each wrote. A project with one setup
+    /// has the one program [`Project::program_lines`] writes.
+    ///
+    /// The runs of a setup follow one another: a run in a setup that the
+    /// runs before it already left is refused, since its program would
+    /// cut it before the runs between.
+    pub fn programs(
+        &self,
+        machine: &Machine,
+        planned: &[Planned],
+    ) -> Result<Vec<Program>, ProgramError> {
+        let seen = self.seen(planned)?;
+        if self.runs.is_empty() {
+            return Err(ProgramError::Emit(EmitError::Nothing));
+        }
+        let mut programs: Vec<Program> = Vec::new();
+        let mut first = 0;
+        while first < self.runs.len() {
+            let setup = self.runs[first].setup;
+            let held = self.runs[first..].iter().take_while(|r| r.setup == setup);
+            let runs = first..first + held.count();
+            if programs.iter().any(|p| p.setup == setup) {
+                return Err(ProgramError::Returns {
+                    line: self.runs[first].line,
+                    setup: self.setups[setup].name.clone(),
+                });
+            }
+            let told = runs
+                .clone()
+                .map(|i| {
+                    let path = seen[i].as_ref().unwrap_or(&planned[i].path);
+                    self.told(machine, &self.runs[i], path)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let (text, lines) = emit_lines_in(machine, &told, self.units)
+                .map_err(|e| ProgramError::Emit(e.counted_from(first)))?;
+            first = runs.end;
+            programs.push(Program {
+                setup,
+                runs,
+                text,
+                lines,
+            });
+        }
+        Ok(programs)
+    }
+
+    /// Each run's path as the machine sees it, where its setup turns the
+    /// part: `None` where the setup does not turn it and the path is as
+    /// planned.
+    fn seen(&self, planned: &[Planned]) -> Result<Vec<Option<Path>>, ProgramError> {
         if planned.len() != self.runs.len() {
             return Err(ProgramError::Paths {
                 runs: self.runs.len(),
                 paths: planned.len(),
             });
         }
-        // Each path as the machine sees it, where its setup turns the
-        // part.
-        let seen: Vec<Option<Path>> = self
+        Ok(self
             .runs
             .iter()
             .zip(planned)
             .map(|(run, cut)| self.setups[run.setup].path_on_machine(&cut.path))
-            .collect();
-        let mut runs = Vec::with_capacity(planned.len());
-        let mut before = None;
-        for ((run, cut), seen) in self.runs.iter().zip(planned).zip(&seen) {
-            let path = seen.as_ref().unwrap_or(&cut.path);
-            let setup = &self.setups[run.setup];
-            let moved = before.replace(run.setup).is_some_and(|b| b != run.setup);
-            if moved && machine.words.setup_change.is_empty() {
-                return Err(ProgramError::SetupChange {
-                    line: run.line,
-                    setup: setup.name.clone(),
-                });
-            }
-            let offset = machine
-                .words
-                .offsets
-                .iter()
-                .position(|word| *word == setup.offset)
-                .ok_or_else(|| ProgramError::Offset {
-                    line: run.line,
-                    word: setup.offset.clone(),
-                })?;
-            runs.push(bedev_machine::Run {
-                path,
-                speed: run.spindle,
-                coolant: run.coolant,
-                offset,
-                origin: setup.sits,
-            });
-        }
-        emit_lines_in(machine, &runs, self.units).map_err(ProgramError::Emit)
+            .collect())
+    }
+
+    /// A run as the machine is told it, with its path as the machine
+    /// sees it.
+    fn told<'a>(
+        &self,
+        machine: &Machine,
+        run: &Run,
+        path: &'a Path,
+    ) -> Result<bedev_machine::Run<'a>, ProgramError> {
+        let setup = &self.setups[run.setup];
+        let offset = machine
+            .words
+            .offsets
+            .iter()
+            .position(|word| *word == setup.offset)
+            .ok_or_else(|| ProgramError::Offset {
+                line: run.line,
+                word: setup.offset.clone(),
+            })?;
+        Ok(bedev_machine::Run {
+            path,
+            speed: run.spindle,
+            coolant: run.coolant,
+            offset,
+            origin: setup.sits,
+        })
     }
 }
