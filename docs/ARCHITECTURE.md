@@ -217,8 +217,9 @@ to one side: it may depend on any core crate and nothing depends on it.
   no widget took. While a widget that is typed in has the keyboard no key
   is the window's, whether or not the widget took it.
 - **A text draws the lines in sight.** `lines.rs` shows the project's text
-  and the program line by line with numbers, and draws only the lines in
-  sight, so a long program costs a frame no more than a short one.
+  and the program line by line with numbers and syntax colouring derived
+  from the active theme, drawing only the lines in sight so a long program
+  costs a frame no more than a short one.
 - **The host runs what the window asks of its widgets.** After a choice
   `Window::operations` gives Iced operations that scroll the chosen rows
   and lines into sight, and `host.rs` runs them on the widgets before the
@@ -226,12 +227,17 @@ to one side: it may depend on any core crate and nothing depends on it.
   scrolled back to where it was in the same way.
 - **The program comes with the part.** Where the project is planned, off
   the thread that draws, the machine's file is read from beside the
-  project's and the program is written (`program.rs`). A project with no
+  project's and the program is written (`program.rs`), carrying the
+  program line each path step wrote (`Lines::steps`). Clicking a G-code
+  move or arc line snaps the 3D playhead to that step, and playback
+  highlights and follows the active G-code line. A project with no
   program still shows, with the reason in the program's pane. The watcher
   looks at the machine's file as it looks at the project's, and when it
   changes, is made or goes, the program is written again for the same
   part. The program's pane writes it to a file where the person says
-  (`file.rs`), and not while it is of a text the file no longer holds.
+  (`file.rs`), opening dialogs in the active project's folder, refusing
+  while the program is stale, and asking for confirmation if checks are
+  still running or reported findings.
 - **What checking says comes after the picture.** A part is handed to the
   window as soon as it is planned. Threads of their own then ask for the
   report a piece at a time (`measure.rs`): what each run did that it

@@ -77,6 +77,13 @@ impl Program {
             .iter()
             .position(|run| run.first <= line && line <= run.last)
     }
+
+    /// Which run and step wrote a move or arc line of the program, from one.
+    pub fn step_at(&self, line: usize) -> Option<(usize, usize)> {
+        let run = self.run_at(line)?;
+        let step = self.runs.get(run)?.step_at(line)?;
+        Some((run, step))
+    }
 }
 
 #[cfg(test)]
@@ -88,14 +95,20 @@ mod tests {
         let program = Program {
             text: Numbered::default(),
             runs: vec![
-                Lines { first: 4, last: 9 },
+                Lines {
+                    first: 4,
+                    last: 9,
+                    steps: vec![6, 7, 7, 8],
+                },
                 Lines {
                     first: 10,
                     last: 10,
+                    steps: Vec::new(),
                 },
                 Lines {
                     first: 13,
                     last: 20,
+                    steps: vec![15, 16],
                 },
             ],
         };
@@ -117,5 +130,10 @@ mod tests {
                 None
             ]
         );
+        assert_eq!(program.step_at(4), None);
+        assert_eq!(program.step_at(6), Some((0, 0)));
+        assert_eq!(program.step_at(7), Some((0, 2)));
+        assert_eq!(program.step_at(15), Some((2, 0)));
+        assert_eq!(program.step_at(20), None);
     }
 }

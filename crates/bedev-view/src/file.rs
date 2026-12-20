@@ -176,6 +176,9 @@ impl HasDisplayHandle for Over {
 /// environment's answers in their place.
 pub struct Dialogs {
     pub over: Option<Over>,
+    /// Default folder dialogs open in when no more specific folder applies
+    /// (typically the active project's folder).
+    pub folder: Option<PathBuf>,
 }
 
 impl Dialogs {
@@ -199,7 +202,11 @@ impl Ask for Dialogs {
         if let Some(answer) = answered() {
             return answer;
         }
-        self.dialog().add_filter(name, endings).pick_file()
+        let mut dialog = self.dialog().add_filter(name, endings);
+        if let Some(folder) = self.folder.as_deref().filter(|f| f.is_dir()) {
+            dialog = dialog.set_directory(folder);
+        }
+        dialog.pick_file()
     }
 
     fn place(
@@ -216,7 +223,7 @@ impl Ask for Dialogs {
             .dialog()
             .add_filter(name, &[ending])
             .set_file_name(offered);
-        if let Some(folder) = folder {
+        if let Some(folder) = folder.or(self.folder.as_deref()).filter(|f| f.is_dir()) {
             dialog = dialog.set_directory(folder);
         }
         dialog.save_file()

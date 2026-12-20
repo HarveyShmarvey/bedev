@@ -578,6 +578,7 @@ impl ApplicationHandler<Update> for Host {
                     // The window names itself only on this thread.
                     let dialogs = Dialogs {
                         over: file::Over::of(&*standing.shown),
+                        folder: standing.window.default_folder(),
                     };
                     file_work(want, dialogs, self.sidecar.clone(), self.proxy.clone());
                 }

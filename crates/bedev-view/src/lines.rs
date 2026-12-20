@@ -10,10 +10,239 @@ use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, Scrollable};
 use iced::advanced::widget::{tree, Id, Operation, Tree, Widget};
 use iced::advanced::{mouse, Clipboard, Shell};
 use iced::widget::scrollable;
-use iced::{alignment, Element, Event, Fill, Font, Length, Pixels, Point, Rectangle, Size, Vector};
+use iced::{
+    alignment, Color, Element, Event, Fill, Font, Length, Pixels, Point, Rectangle, Size, Vector,
+};
 
 use crate::outline;
 use crate::palette::Palette;
+
+/// Which syntax highlighting rules apply to a numbered text pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Syntax {
+    Part,
+    Gcode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Token {
+    Text,
+    Keyword,
+    Kind,
+    Field,
+    String,
+    Number,
+    Cut,
+    Rapid,
+    Comment,
+}
+
+impl Token {
+    fn color(self, palette: &Palette) -> Color {
+        match self {
+            Token::Text => palette.text,
+            Token::Keyword => palette.syntax.keyword,
+            Token::Kind => palette.syntax.kind,
+            Token::Field => palette.syntax.field,
+            Token::String => palette.syntax.string,
+            Token::Number => palette.syntax.number,
+            Token::Cut => palette.syntax.cut,
+            Token::Rapid => palette.syntax.rapid,
+            Token::Comment => palette.syntax.comment,
+        }
+    }
+}
+
+/// One colored span on a line: `(char_col, slice, token)`.
+type Span<'a> = (usize, &'a str, Token);
+
+fn is_number(word: &str) -> bool {
+    let digits = word.strip_prefix('-').unwrap_or(word);
+    !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && digits.starts_with(|c: char| c.is_ascii_digit())
+        && digits.matches('.').count() <= 1
+}
+
+fn is_part_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "units"
+            | "machine"
+            | "stock"
+            | "tool"
+            | "setup"
+            | "frame"
+            | "curve"
+            | "surface"
+            | "run"
+            | "arc"
+            | "cw"
+            | "ccw"
+            | "on"
+            | "off"
+            | "mm"
+            | "inch"
+    )
+}
+
+fn is_part_kind(word: &str) -> bool {
+    matches!(
+        word,
+        "Box"
+            | "Cylinder"
+            | "Endmill"
+            | "Ballmill"
+            | "Drill"
+            | "TSlotCutter"
+            | "CornerRounder"
+            | "ChamferMill"
+            | "Loop"
+            | "Circle"
+            | "Region"
+            | "Extrude"
+            | "Face"
+            | "Pocket"
+            | "Side"
+            | "Edge"
+    )
+}
+
+/// Tokenizes one `.part` line into colored spans without regexes.
+fn tokenize_part(line: &str) -> Vec<Span<'_>> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut col = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            let ch = line[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+            col += 1;
+            continue;
+        }
+        if b == b'#' {
+            out.push((col, &line[i..], Token::Comment));
+            break;
+        }
+        if b == b'"' {
+            let start = i;
+            let start_col = col;
+            i += 1;
+            col += 1;
+            while i < bytes.len() {
+                let ch = line[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+                col += 1;
+                if ch == '"' {
+                    break;
+                }
+            }
+            out.push((start_col, &line[start..i], Token::String));
+            continue;
+        }
+        if matches!(b, b'(' | b')' | b',' | b'=') {
+            out.push((col, &line[i..i + 1], Token::Comment));
+            i += 1;
+            col += 1;
+            continue;
+        }
+        let start = i;
+        let start_col = col;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if c.is_ascii_whitespace() || matches!(c, b'#' | b'"' | b'(' | b')' | b',' | b'=') {
+                break;
+            }
+            let ch = line[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+            col += 1;
+        }
+        let word = &line[start..i];
+        // Check if this identifier is a field name immediately before `=`.
+        let next_non_ws = bytes[i..].iter().find(|c| !c.is_ascii_whitespace());
+        let token = if next_non_ws == Some(&b'=') {
+            Token::Field
+        } else if is_number(word) {
+            Token::Number
+        } else if is_part_keyword(word) {
+            Token::Keyword
+        } else if is_part_kind(word) {
+            Token::Kind
+        } else {
+            Token::Text
+        };
+        out.push((start_col, word, token));
+    }
+    out
+}
+
+/// Tokenizes one G-code line into colored spans.
+fn tokenize_gcode(line: &str) -> Vec<Span<'_>> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut col = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            let ch = line[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+            col += 1;
+            continue;
+        }
+        if b == b';' || b == b'%' {
+            out.push((col, &line[i..], Token::Comment));
+            break;
+        }
+        if b == b'(' {
+            let start = i;
+            let start_col = col;
+            while i < bytes.len() {
+                let ch = line[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+                col += 1;
+                if ch == ')' {
+                    break;
+                }
+            }
+            out.push((start_col, &line[start..i], Token::Comment));
+            continue;
+        }
+        let start = i;
+        let start_col = col;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b';' | b'(')
+        {
+            let ch = line[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+            col += 1;
+        }
+        let word = &line[start..i];
+        let upper = word.as_bytes()[0].to_ascii_uppercase();
+        let rest = &word[1..];
+        match upper {
+            b'G' => {
+                let token = match rest {
+                    "0" | "00" => Token::Rapid,
+                    "1" | "01" | "2" | "02" | "3" | "03" => Token::Cut,
+                    _ => Token::Keyword,
+                };
+                out.push((start_col, word, token));
+            }
+            b'M' | b'T' | b'H' | b'S' => out.push((start_col, word, Token::Kind)),
+            b'F' => out.push((start_col, word, Token::Number)),
+            b'X' | b'Y' | b'Z' | b'A' | b'B' | b'C' | b'I' | b'J' | b'K' | b'U' | b'V' | b'W'
+                if !rest.is_empty() && is_number(rest) =>
+            {
+                out.push((start_col, &word[..1], Token::Field));
+                out.push((start_col + 1, rest, Token::Text));
+            }
+            _ => out.push((start_col, word, Token::Text)),
+        }
+    }
+    out
+}
 
 /// A text and where each of its lines begins.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -92,6 +321,9 @@ struct Rows<'a, Message> {
     text: &'a Numbered,
     /// The first and last of the lines that are lit, from one.
     lit: Option<(usize, usize)>,
+    /// One highlighted line inside `lit` (e.g. the active playhead step).
+    active: Option<usize>,
+    syntax: Syntax,
     palette: Palette,
     /// Whether pressing a line, from one, chooses anything.
     chooses: Box<dyn Fn(usize) -> bool + 'a>,
@@ -220,7 +452,38 @@ where
                 );
             }
         }
+        if let Some(active) = self.active {
+            let from = (bounds.y + (active as f32 - 1.0) * LINE).max(top);
+            let to = (bounds.y + active as f32 * LINE).min(bottom);
+            if to > from {
+                renderer.fill_quad(
+                    Quad {
+                        bounds: Rectangle {
+                            x: viewport.x,
+                            y: from,
+                            width: viewport.width,
+                            height: to - from,
+                        },
+                        ..Quad::default()
+                    },
+                    self.palette.chosen,
+                );
+                renderer.fill_quad(
+                    Quad {
+                        bounds: Rectangle {
+                            x: viewport.x,
+                            y: from,
+                            width: MARK + 1.0,
+                            height: to - from,
+                        },
+                        ..Quad::default()
+                    },
+                    self.palette.accent,
+                );
+            }
+        }
         let numbers = self.numbers(letter);
+        let text_x = bounds.x + BEFORE_NUMBER + numbers + AFTER_NUMBER;
         let first = ((top - bounds.y) / LINE).floor() as usize;
         let last = (((bottom - bounds.y) / LINE).ceil() as usize).min(self.text.len());
         for at in first..last {
@@ -228,17 +491,29 @@ where
                 break;
             };
             let y = bounds.y + at as f32 * LINE;
+            let num_color = if self.active == Some(at + 1) {
+                self.palette.accent
+            } else {
+                self.palette.quiet
+            };
             renderer.fill_text(
                 written((at + 1).to_string(), numbers, text::Alignment::Right),
                 Point::new(bounds.x + BEFORE_NUMBER + numbers, y),
-                self.palette.quiet,
+                num_color,
                 seen,
             );
-            if !line.is_empty() {
+            if line.is_empty() {
+                continue;
+            }
+            let spans = match self.syntax {
+                Syntax::Part => tokenize_part(line),
+                Syntax::Gcode => tokenize_gcode(line),
+            };
+            for (col, slice, token) in spans {
                 renderer.fill_text(
-                    written(line.to_string(), bounds.width, text::Alignment::Left),
-                    Point::new(bounds.x + BEFORE_NUMBER + numbers + AFTER_NUMBER, y),
-                    self.palette.text,
+                    written(slice.to_string(), bounds.width, text::Alignment::Left),
+                    Point::new(text_x + col as f32 * letter, y),
+                    token.color(&self.palette),
                     seen,
                 );
             }
@@ -284,12 +559,16 @@ where
 }
 
 /// A text with its lines numbered, in a pane it scrolls in both ways. The
-/// lines `lit` names, first and last from one, are lit. Pressing a line
-/// that `chooses` says `press` of its number.
+/// lines `lit` names, first and last from one, are lit, and `active` marks
+/// a single highlighted line (such as the playhead's step in a program).
+/// Pressing a line that `chooses` says `press` of its number.
+#[allow(clippy::too_many_arguments)]
 pub fn view<'a, Message: Clone + 'a>(
     id: Id,
     text: &'a Numbered,
     lit: Option<(usize, usize)>,
+    active: Option<usize>,
+    syntax: Syntax,
     palette: Palette,
     chooses: impl Fn(usize) -> bool + 'a,
     press: fn(usize) -> Message,
@@ -297,6 +576,8 @@ pub fn view<'a, Message: Clone + 'a>(
     let rows = Rows {
         text,
         lit,
+        active,
+        syntax,
         palette,
         chooses: Box::new(chooses),
         press,
@@ -569,5 +850,35 @@ mod tests {
     fn a_line_stands_on_a_strip_as_high_as_itself() {
         assert_eq!(strip(1, 1), (0.0, LINE));
         assert_eq!(strip(4, 6), (3.0 * LINE, 6.0 * LINE));
+    }
+
+    #[test]
+    fn part_and_gcode_tokenizers_classify_key_syntax_roles() {
+        let part = tokenize_part("tool T5 Endmill(dia=10.0, holder=\"ER20\") # rough");
+        assert!(part.contains(&(0, "tool", Token::Keyword)));
+        assert!(part.contains(&(5, "T5", Token::Text)));
+        assert!(part.contains(&(8, "Endmill", Token::Kind)));
+        assert!(part.contains(&(16, "dia", Token::Field)));
+        assert!(part.contains(&(20, "10.0", Token::Number)));
+        assert!(part.contains(&(26, "holder", Token::Field)));
+        assert!(part.contains(&(33, "\"ER20\"", Token::String)));
+        assert!(part
+            .iter()
+            .any(|(_, s, t)| *s == "# rough" && *t == Token::Comment));
+
+        let gcode = tokenize_gcode("G01 X12.500 Y-4.000 F800.000 (cut)");
+        assert!(gcode.contains(&(0, "G01", Token::Cut)));
+        assert!(gcode.contains(&(4, "X", Token::Field)));
+        assert!(gcode.contains(&(5, "12.500", Token::Text)));
+        assert!(gcode.contains(&(12, "Y", Token::Field)));
+        assert!(gcode.contains(&(13, "-4.000", Token::Text)));
+        assert!(gcode.contains(&(20, "F800.000", Token::Number)));
+        assert!(gcode.contains(&(29, "(cut)", Token::Comment)));
+
+        let rapid = tokenize_gcode("G00 Z5.000");
+        assert!(rapid.contains(&(0, "G00", Token::Rapid)));
+        let setup = tokenize_gcode("M06 T5");
+        assert!(setup.contains(&(0, "M06", Token::Kind)));
+        assert!(setup.contains(&(4, "T5", Token::Kind)));
     }
 }

@@ -491,6 +491,9 @@ impl Window {
         if matches!(key, Key::Named(Named::Escape)) && self.retarget.is_some() {
             return Some(Message::Retarget(None));
         }
+        if matches!(key, Key::Named(Named::Escape)) && self.save_guard.is_some() {
+            return Some(Message::CancelSaveProgram);
+        }
         if matches!(key, Key::Named(Named::Escape)) && self.views_open {
             return Some(Message::View(crate::views::Act::Panel(false)));
         }

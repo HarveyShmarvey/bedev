@@ -34,11 +34,29 @@ pub struct Run<'a> {
 }
 
 /// The lines of a program that one path wrote, counted from one: from
-/// the first line that readies its tool to the last that stops it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// the first line that readies its tool to the last that stops it, plus
+/// the line written for each step of the path.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lines {
     pub first: usize,
     pub last: usize,
+    /// The 1-based line number of the move or arc line each path step wrote,
+    /// in the path's step order.
+    pub steps: Vec<usize>,
+}
+
+impl Lines {
+    /// The 1-based program line written for `step`, if `step` is within the path.
+    pub fn line_of(&self, step: usize) -> Option<usize> {
+        self.steps.get(step).copied()
+    }
+
+    /// The last path step written onto the 1-based program `line`, if `line`
+    /// is one of this path's move or arc lines. For an arc covering several
+    /// steps, this is the step at the arc's programmed endpoint.
+    pub fn step_at(&self, line: usize) -> Option<usize> {
+        self.steps.iter().rposition(|&at| at == line)
+    }
 }
 
 /// One move read from a program.
@@ -535,6 +553,7 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
         };
         let mut fed = String::new();
         let mut stands = Vec::with_capacity(steps.len());
+        let mut step_lines = Vec::with_capacity(steps.len());
         // The plane the lines of this path have chosen.
         let mut chosen = None;
         let mut step = 0;
@@ -578,33 +597,39 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
                         text.push_str(&format!(" {}{feed}", words.feed_rate));
                         fed.clone_from(feed);
                     }
-                    line(&text);
-                    stands.push(piece.last + 1 - step);
+                    let at = line(&text);
+                    let count = piece.last + 1 - step;
+                    stands.push(count);
+                    step_lines.extend(std::iter::repeat_n(at, count));
                     step = piece.last + 1;
                 }
                 continue;
             }
             let all = joints_at(&values[step], &|_| true);
-            match &feeds[step] {
-                None => {
-                    line(&format!("{}{all}", words.rapid));
-                }
+            let at = match &feeds[step] {
+                None => line(&format!("{}{all}", words.rapid)),
                 Some(feed) => {
                     if *feed == fed {
-                        line(&format!("{}{all}", words.feed));
+                        line(&format!("{}{all}", words.feed))
                     } else {
-                        line(&format!("{}{all} {}{feed}", words.feed, words.feed_rate));
+                        let at = line(&format!("{}{all} {}{feed}", words.feed, words.feed_rate));
                         fed.clone_from(feed);
+                        at
                     }
                 }
-            }
+            };
             stands.push(1);
+            step_lines.push(at);
             step += 1;
         }
         for text in &words.stop {
             last = line(text);
         }
-        wrote.push(Lines { first, last });
+        wrote.push(Lines {
+            first,
+            last,
+            steps: step_lines,
+        });
         all_stand.push(stands);
     }
     for text in &words.end {
@@ -1617,6 +1642,30 @@ M30
             fault(&text.replace('\n', "\r\n")),
             Some((1, Fault::Expected("%".to_string())))
         );
+    }
+
+    #[test]
+    fn each_path_step_maps_to_its_emitted_program_line_and_back() {
+        let machine = upright();
+        let path = path(&machine);
+        let (text, lines) = emit_lines(&machine, &[run(&path)]).expect("written");
+        assert_eq!(lines.len(), 1);
+        let wrote = &lines[0];
+        assert_eq!(wrote.steps.len(), path.steps.len());
+        let all_lines: Vec<&str> = text.lines().collect();
+        for (step, &line_no) in wrote.steps.iter().enumerate() {
+            assert!(line_no >= wrote.first && line_no <= wrote.last);
+            assert_eq!(wrote.line_of(step), Some(line_no));
+            assert_eq!(wrote.step_at(line_no), Some(step));
+            let emitted = all_lines[line_no - 1];
+            assert!(
+                emitted.starts_with("G00 ") || emitted.starts_with("G01 "),
+                "step {step} mapped to non-move line {line_no}: {emitted}"
+            );
+        }
+        // Header/footer lines of the run map to no step.
+        assert_eq!(wrote.step_at(wrote.first), None);
+        assert_eq!(wrote.step_at(wrote.last), None);
     }
 }
 

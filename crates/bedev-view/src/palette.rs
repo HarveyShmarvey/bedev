@@ -191,6 +191,20 @@ impl Own {
 
 /// The colours of the window. Nothing that draws holds a colour of its own:
 /// each is handed this and reads what it needs.
+/// Syntax-highlighting colours derived from the active theme with guaranteed
+/// contrast against the pane ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SyntaxColors {
+    pub keyword: Color,
+    pub kind: Color,
+    pub field: Color,
+    pub string: Color,
+    pub number: Color,
+    pub cut: Color,
+    pub rapid: Color,
+    pub comment: Color,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     /// What is behind everything, over the glass.
@@ -251,6 +265,8 @@ pub struct Palette {
     pub solids: [Color; 2],
     /// What the clouds behind the panes are tinted with.
     pub clouds: [Color; 3],
+    /// Syntax-highlighting colours for `.part` and G-code panes.
+    pub syntax: SyntaxColors,
 }
 
 impl Default for Palette {
@@ -303,10 +319,12 @@ impl Palette {
         // A part of the tool is its own colour, or the nearest to it on
         // the way to the text's that stands apart from the stock.
         let tool = |colour: Color| soft(readable(colour, theme.text, stock, TOOL_APART), TOOL);
+        let code = |colour: Color| readable(colour, theme.text, theme.pane, QUIET_APART);
+        let quiet = readable(theme.quiet, theme.text, theme.pane, QUIET_APART);
         let mut palette = Self {
             behind: soft(theme.behind, behind),
             text: theme.text,
-            quiet: readable(theme.quiet, theme.text, theme.pane, QUIET_APART),
+            quiet,
             pane: soft(theme.pane, pane),
             edge: soft(theme.text, if theme.dark { 0.13 } else { 0.20 }),
             accent: theme.accent,
@@ -332,6 +350,16 @@ impl Palette {
             marked: readable(theme.red, theme.text, stock, MARK_APART),
             solids: [theme.orange, theme.blue],
             clouds: [theme.accent, theme.purple, theme.green],
+            syntax: SyntaxColors {
+                keyword: code(theme.purple),
+                kind: code(theme.cyan),
+                field: code(theme.blue),
+                string: code(theme.green),
+                number: code(theme.orange),
+                cut: code(theme.yellow),
+                rapid: code(theme.blue),
+                comment: quiet,
+            },
         };
         for (role, colour) in own.iter() {
             let slot = palette.slot(role);
