@@ -22,6 +22,9 @@ const BESIDE_THE_WRITER: &[&str] = &["bedev-cli", "bedev-oracle"];
 /// The projects whose programs both platforms must agree on.
 const CASES: &str = "crates/bedev-oracle/cases";
 
+/// Where `programs` has each case's programs written, a folder for each.
+const WRITTEN: &str = "target/xtask-programs";
+
 /// Crates nothing in the core may depend on, with who is allowed to.
 const TOP_LAYERS: &[(&str, &[&str])] = &[
     ("bedev-view", &["bedev-view", "bedev-cli"]),
@@ -38,9 +41,10 @@ usage: cargo xtask <command>
        [--all]          ... for the whole workspace
        [--slow]         ... including tests marked #[ignore = \"slow\"]
   plan [--base R]       print what CI should run for this change
-  programs              print the program of every case in
-                        crates/bedev-oracle/cases. CI compares what Windows
-                        and Linux print, byte for byte.
+  programs              print every program of every case in
+                        crates/bedev-oracle/cases, one for each setup. CI
+                        compares what Windows and Linux print, byte for
+                        byte.
   layers                fail if a core crate depends on the view, the CLI
                         or the oracle
   oracle [name]         report what the previous engine did on every project
@@ -271,9 +275,11 @@ fn plan(base: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Print every case's program under a line naming the case, in name order.
-/// The names and the programs are the same bytes on every platform, so two
-/// platforms' output can be compared whole.
+/// Print every program of every case, in name order, each under a line
+/// naming the case: its file's name, and the setup's name after it where
+/// the case has a program for more than one setup. The names and the
+/// programs are the same bytes on every platform, so two platforms'
+/// output can be compared whole.
 fn programs() -> Result<(), String> {
     let mut names: Vec<String> = std::fs::read_dir(CASES)
         .map_err(|e| format!("cannot list {CASES}: {e}"))?
@@ -286,20 +292,51 @@ fn programs() -> Result<(), String> {
     }
     for name in names {
         let file = format!("{CASES}/{name}");
+        let stem = name.strip_suffix(".part").unwrap_or(&name);
+        let dir = format!("{WRITTEN}/{stem}");
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("cannot empty {dir}: {e}"));
+            }
+            _ => {}
+        }
+        // Each program is written to a file of its own, and the files'
+        // names are printed in the order of the setups.
         let out = Command::new("cargo")
             .args(["run", "--quiet", "--release", "-p", "bedev-cli", "--"])
-            .args(["emit", &file])
+            .args(["emit", &file, "--out", &dir])
             .stderr(Stdio::inherit())
             .output()
             .map_err(|e| format!("cannot start cargo: {e}"))?;
         if !out.status.success() {
             return Err(format!("no program for {file}"));
         }
+        let listed = String::from_utf8(out.stdout)
+            .map_err(|e| format!("the programs of {file} are not named in UTF-8: {e}"))?;
+        let files: Vec<&str> = listed.lines().collect();
+        if files.is_empty() {
+            return Err(format!("no program for {file}"));
+        }
         let mut stdout = std::io::stdout().lock();
-        stdout
-            .write_all(format!("== {name}\n").as_bytes())
-            .and_then(|()| stdout.write_all(&out.stdout))
-            .map_err(|e| format!("cannot print {file}: {e}"))?;
+        for written in &files {
+            let text = std::fs::read(written).map_err(|e| format!("cannot read {written}: {e}"))?;
+            let head = if files.len() == 1 {
+                format!("== {name}\n")
+            } else {
+                // `<stem>.<setup>.nc`, in the folder.
+                let setup = std::path::Path::new(written)
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .and_then(|f| f.strip_prefix(&format!("{stem}.")))
+                    .and_then(|f| f.strip_suffix(".nc"))
+                    .ok_or_else(|| format!("{written} is not named for a setup of {file}"))?;
+                format!("== {name} {setup}\n")
+            };
+            stdout
+                .write_all(head.as_bytes())
+                .and_then(|()| stdout.write_all(&text))
+                .map_err(|e| format!("cannot print {written}: {e}"))?;
+        }
     }
     Ok(())
 }
