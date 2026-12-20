@@ -591,3 +591,26 @@ fn a_move_is_followed_from_its_start_to_its_end() {
     let straight = Move { arc: None, ..arc };
     assert_eq!(straight.along(&machine, &from, 0.5), vec![50.0, 40.0, -2.0]);
 }
+
+#[test]
+fn arc_steps_map_to_their_arc_line_and_step_at_returns_arc_endpoint() {
+    let machine = arc_mill();
+    let path = through(&machine, &circle(20.0, 0.0, 90.0, 40), 800.0);
+    let (text, lines) = emit_lines(&machine, &[run(&path)]).expect("written");
+    let wrote = &lines[0];
+    assert_eq!(wrote.steps.len(), path.steps.len());
+    let arc_line = text
+        .lines()
+        .position(|l| l.starts_with("G03 "))
+        .expect("an arc line")
+        + 1;
+    // All 40 chords of the 90-degree arc map to the same G03 line.
+    let matching: Vec<usize> = wrote
+        .steps
+        .iter()
+        .enumerate()
+        .filter_map(|(step, &l)| (l == arc_line).then_some(step))
+        .collect();
+    assert_eq!(matching.len(), 40);
+    assert_eq!(wrote.step_at(arc_line), matching.last().copied());
+}

@@ -264,6 +264,11 @@ struct Window {
     /// The file the program was last written to, while the program is still
     /// the one that was written.
     wrote: Option<PathBuf>,
+    /// Confirmation warning when `save…` is clicked while checks are running
+    /// or have findings/touches/leftover.
+    save_guard: Option<String>,
+    /// Last active playhead G-code line revealed in the Program pane.
+    last_program_line: Option<usize>,
     /// True when custom borderless window chrome is active (Windows).
     custom_chrome: bool,
     /// True while the OS window is maximized (switches the maximize/restore icon).
@@ -355,8 +360,12 @@ enum Message {
     Chrome(chrome::Act),
     /// Open a project, make one or import one.
     File(file::Want),
-    /// Write the program to a file.
+    /// Write the program to a file (prompts if checks are running or found issues).
     SaveProgram,
+    /// Write the program despite a check warning.
+    ConfirmSaveProgram,
+    /// Dismiss the program save warning.
+    CancelSaveProgram,
     /// What was asked for of a file is being done, or came to nothing.
     Filing(Option<String>),
     /// A project was opened: its part, its file, and what an import
@@ -414,6 +423,8 @@ impl Window {
             filing: None,
             unopened: None,
             wrote: None,
+            save_guard: None,
+            last_program_line: None,
             custom_chrome: false,
             maximized: false,
             max_hovered: false,
@@ -554,6 +565,8 @@ impl Window {
         self.fault = None;
         self.planning = None;
         self.wrote = None;
+        self.save_guard = None;
+        self.last_program_line = None;
         self.unplanned = None;
         self.faulty = None;
         self.edits = edit::Edits::default();
@@ -679,6 +692,22 @@ impl Window {
             || part.name.clone(),
             |name| name.to_string_lossy().into_owned(),
         ))
+    }
+
+    /// Default folder for file dialogs: the active project's folder, falling
+    /// back to the most recent project's folder.
+    pub(crate) fn default_folder(&self) -> Option<PathBuf> {
+        self.part()
+            .and_then(|part| {
+                file::whole(Path::new(&part.name))
+                    .parent()
+                    .map(Path::to_path_buf)
+            })
+            .or_else(|| {
+                self.recent
+                    .first()
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+            })
     }
 
     /// What the window asked for of a file since this was last asked.
@@ -1049,6 +1078,91 @@ impl Window {
         (placed.line == Line::Run).then_some((lines.first, lines.last))
     }
 
+    /// The 1-based line of the program corresponding to the current playhead
+    /// step on the active stage's run.
+    fn active_program_line(&self) -> Option<usize> {
+        if self.unplanned.is_some() {
+            return None;
+        }
+        let head = self.head.as_ref()?;
+        let part = self.part()?;
+        let program = part.program.as_ref().ok()?;
+        let run = part
+            .outline
+            .iter()
+            .find_map(|e| (e.stage == Some(self.stage)).then(|| e.run()).flatten())?;
+        let max_step = head.of.path.steps.len().checked_sub(1)?;
+        let step = (head.at.floor() as usize).min(max_step);
+        program.runs.get(run)?.line_of(step)
+    }
+
+    /// Warning message when saving G-code should ask for confirmation first
+    /// (checks still running, failed, or reported findings/touches/leftover).
+    fn save_warning(&self) -> Option<String> {
+        let Some(checked) = self.checked() else {
+            return Some("checks are still running".to_string());
+        };
+        if checked.failed.is_some() {
+            return Some("checking failed".to_string());
+        }
+        let done = checked.leftover.is_some()
+            && checked
+                .runs
+                .iter()
+                .all(|r| r.findings.is_some() && r.body.is_some());
+        if !done {
+            return Some("checks are still running".to_string());
+        }
+        let findings: usize = checked
+            .runs
+            .iter()
+            .filter_map(|r| r.findings.as_ref().map(Vec::len))
+            .sum();
+        let touches: usize = checked
+            .runs
+            .iter()
+            .filter_map(|r| r.body.as_ref().map(|b| b.touches.len()))
+            .sum();
+        let leftover = checked.leftover.as_ref().is_some_and(|l| l.cells > 0);
+        if findings == 0 && touches == 0 && !leftover {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if findings > 0 {
+            parts.push(if findings == 1 {
+                "1 finding".to_string()
+            } else {
+                format!("{findings} findings")
+            });
+        }
+        if touches > 0 {
+            parts.push(if touches == 1 {
+                "1 touch".to_string()
+            } else {
+                format!("{touches} touches")
+            });
+        }
+        if leftover {
+            parts.push("material left standing".to_string());
+        }
+        Some(parts.join(", "))
+    }
+
+    /// Starts writing the current program to disk when fresh.
+    fn save_program_now(&mut self) {
+        self.save_guard = None;
+        let fresh = self.stale(Kind::Program).is_none();
+        let want = self.part().filter(|_| fresh).and_then(|part| {
+            Some(file::Want::Program {
+                project: PathBuf::from(&part.name),
+                program: part.program.as_ref().ok()?.text.text().to_string(),
+            })
+        });
+        if let Some(want) = want {
+            self.update(Message::File(want));
+        }
+    }
+
     /// What is to be done to the widgets before the next frame. A pane that
     /// has come to stand where another was is scrolled to where it was when
     /// it was last in sight. Then, once after each change of what is chosen,
@@ -1092,6 +1206,19 @@ impl Window {
                 operations.push(Box::new(lines::reveal(scrolled(kind), move |_| {
                     Some(lines::strip(first, last))
                 })));
+            }
+        }
+        let active_line = self.active_program_line();
+        if active_line != self.last_program_line {
+            self.last_program_line = active_line;
+            if let Some(line) = active_line {
+                if front.contains(&Kind::Program) && self.head.as_ref().is_some_and(|h| !h.ended())
+                {
+                    operations.push(Box::new(lines::reveal(
+                        scrolled(Kind::Program),
+                        move |_| Some(lines::strip(line, line)),
+                    )));
+                }
             }
         }
         if std::mem::take(&mut self.edits.refused) {
@@ -1167,12 +1294,23 @@ impl Window {
             }
             Message::ProgramLine(line) => {
                 let planned = self.part().filter(|_| self.unplanned.is_none());
-                let wrote = planned.and_then(|part| {
-                    let run = part.program.as_ref().ok()?.run_at(line)?;
-                    outline::run(&part.outline, run)
+                let hit = planned.and_then(|part| {
+                    let program = part.program.as_ref().ok()?;
+                    let (run, step) = match program.step_at(line) {
+                        Some((run, step)) => (run, Some(step)),
+                        None => (program.run_at(line)?, None),
+                    };
+                    let statement = outline::run(&part.outline, run)?;
+                    Some((statement, step))
                 });
-                if let Some(statement) = wrote {
-                    self.choose(statement);
+                if let Some((statement, step)) = hit {
+                    if self.chosen != Some(statement) {
+                        self.choose(statement);
+                    }
+                    if let Some(step) = step {
+                        self.play(play::Act::To(step));
+                        self.last_program_line = Some(line);
+                    }
                 }
             }
             Message::View(act) => match act {
@@ -1287,6 +1425,8 @@ impl Window {
                 self.faulty = None;
                 self.planning = None;
                 self.wrote = None;
+                self.save_guard = None;
+                self.last_program_line = None;
                 self.hovered = None;
                 self.retarget = None;
                 if matches!(self.show, Show::Part(_)) {
@@ -1339,17 +1479,19 @@ impl Window {
                 }
             }
             Message::SaveProgram => {
-                let fresh = self.stale(Kind::Program).is_none();
-                let want = self.part().filter(|_| fresh).and_then(|part| {
-                    Some(file::Want::Program {
-                        project: PathBuf::from(&part.name),
-                        program: part.program.as_ref().ok()?.text.text().to_string(),
-                    })
-                });
-                if let Some(want) = want {
-                    self.update(Message::File(want));
+                if self.stale(Kind::Program).is_some()
+                    || self.filing.is_some()
+                    || self.part().is_none_or(|part| part.program.is_err())
+                {
+                    return;
+                }
+                match self.save_warning() {
+                    Some(warning) => self.save_guard = Some(warning),
+                    None => self.save_program_now(),
                 }
             }
+            Message::ConfirmSaveProgram => self.save_program_now(),
+            Message::CancelSaveProgram => self.save_guard = None,
             Message::Chrome(act) => self.chrome_act = Some(act),
             Message::File(want) => {
                 // One thing is asked for of a file at a time.
@@ -1963,34 +2105,67 @@ impl Window {
             scrolled(Kind::Text),
             text,
             self.lit_text(),
+            None,
+            lines::Syntax::Part,
             self.palette,
             move |line| listed && outline::at_line(self.entries(), line).is_some(),
             Message::Line,
         )
     }
 
-    /// The program pane: the project's program, the chosen run's lines
-    /// lit, or why there is no program.
+    /// The program pane: the project's program with G-code syntax coloring,
+    /// the chosen run's lines lit, the active playhead step highlighted, and
+    /// any save-guard warning when saving while checks are pending or faulted.
     fn program(&self) -> Element<'_, Message> {
         let Some(part) = self.part() else {
             return no_project(self.palette);
         };
-        match &part.program {
+        let palette = self.palette;
+        let guard = self.save_guard.as_ref().map(|why| {
+            let prompt = text(format!("{why} \u{2014} save G-code anyway?"))
+                .size(STATUS)
+                .wrapping(Wrapping::WordOrGlyph);
+            let bar = row![
+                prompt,
+                space::horizontal(),
+                button(text("save anyway").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::ConfirmSaveProgram)
+                    .padding([1, 8])
+                    .style(move |_, status| palette.small(true, status)),
+                button(text("cancel").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::CancelSaveProgram)
+                    .padding([1, 8])
+                    .style(move |_, status| palette.small(true, status)),
+            ]
+            .spacing(6)
+            .align_y(Center);
+            container(bar)
+                .padding([5, 8])
+                .width(Fill)
+                .style(move |_| palette.faulted())
+        });
+        let body: Element<'_, Message> = match &part.program {
             Ok(program) => lines::view(
                 scrolled(Kind::Program),
                 &program.text,
                 self.lit_program(),
-                self.palette,
+                self.active_program_line(),
+                lines::Syntax::Gcode,
+                palette,
                 |line| program.run_at(line).is_some(),
                 Message::ProgramLine,
             ),
             Err(why) => column![
                 text(why.to_string())
-                    .color(self.palette.fault)
+                    .color(palette.fault)
                     .wrapping(Wrapping::WordOrGlyph),
                 space::vertical()
             ]
             .into(),
+        };
+        match guard {
+            Some(guard) => column![guard, body].spacing(6).into(),
+            None => body,
         }
     }
 
@@ -2888,6 +3063,7 @@ mod tests {
         let wrote = (0..runs).map(|run| bedev_project::Lines {
             first: 3 + 10 * run,
             last: 12 + 10 * run,
+            steps: Vec::new(),
         });
         Arc::new(Part {
             program: Ok(Program {
@@ -3651,7 +3827,12 @@ mod tests {
     #[test]
     fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
         let mut window = opened(Show::Part(programmed("a.part", 2)));
+        // While checks have not completed, SaveProgram asks for confirmation first.
         window.update(Message::SaveProgram);
+        assert!(window.save_guard.is_some());
+        assert_eq!(window.take_want(), None);
+        window.update(Message::ConfirmSaveProgram);
+        assert!(window.save_guard.is_none());
         assert!(matches!(
             window.take_want(),
             Some(file::Want::Program { .. })
@@ -4079,5 +4260,90 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
                 badge: false,
             }
         );
+    }
+
+    #[test]
+    fn clicking_a_gcode_move_snaps_the_playhead_and_active_line_follows_playback() {
+        let run = play::tests::run();
+        let mut part = unshared(programmed("a.part", 1));
+        part.stages[1].played = Some(run.clone());
+        if let Ok(program) = &mut part.program {
+            // Map each of the 6 steps onto G-code lines 6..=11.
+            program.runs[0].steps = vec![6, 7, 8, 9, 10, 11];
+        }
+        let mut window = opened(Show::Part(Arc::new(part)));
+        // Opened at end of run -> step 5 -> line 11.
+        assert_eq!(window.active_program_line(), Some(11));
+
+        // Clicking line 8 snaps the playhead directly to step 2.
+        window.update(Message::ProgramLine(8));
+        assert_eq!(window.head.as_ref().map(|h| h.at), Some(2.0));
+        assert_eq!(window.active_program_line(), Some(8));
+
+        // Stepping forward moves the active G-code line along with the playhead.
+        window.update(Message::Play(play::Act::Step { on: true }));
+        assert_eq!(window.active_program_line(), Some(9));
+    }
+
+    #[test]
+    fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
+        let mut window = opened(Show::Part(programmed("a.part", 1)));
+        let part = shown(&window).clone();
+
+        // Clean check -> SaveProgram proceeds immediately without a guard.
+        let clean = Arc::new(Checked {
+            of: part.clone(),
+            runs: vec![bedev_project::RunReport {
+                findings: Some(Vec::new()),
+                engagement: None,
+                body: Some(bedev_verify::BodyChecked {
+                    touches: Vec::new(),
+                    unjudged: Vec::new(),
+                }),
+            }],
+            leftover: Some(bedev_verify::Leftover {
+                cells: 0,
+                volume: 0.0,
+                deepest: None,
+                places: Vec::new(),
+                unprobed: 0,
+            }),
+            failed: None,
+        });
+        window.update(Message::Checked(clean));
+        window.update(Message::SaveProgram);
+        assert!(window.save_guard.is_none());
+        assert!(matches!(
+            window.take_want(),
+            Some(file::Want::Program { .. })
+        ));
+        window.update(Message::Wrote(PathBuf::from("a.nc")));
+
+        // Check with findings -> SaveProgram raises guard; Cancel dismisses it.
+        let dirty = Arc::new(Checked {
+            of: part,
+            runs: vec![bedev_project::RunReport {
+                findings: Some(vec![Finding::Grew { at: P3::ORIGIN }]),
+                engagement: None,
+                body: Some(bedev_verify::BodyChecked {
+                    touches: Vec::new(),
+                    unjudged: Vec::new(),
+                }),
+            }],
+            leftover: Some(bedev_verify::Leftover {
+                cells: 0,
+                volume: 0.0,
+                deepest: None,
+                places: Vec::new(),
+                unprobed: 0,
+            }),
+            failed: None,
+        });
+        window.update(Message::Checked(dirty));
+        window.update(Message::SaveProgram);
+        assert_eq!(window.save_guard.as_deref(), Some("1 finding"));
+        assert_eq!(window.take_want(), None);
+        window.update(Message::CancelSaveProgram);
+        assert!(window.save_guard.is_none());
     }
 }
