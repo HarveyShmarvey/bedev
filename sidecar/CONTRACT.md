@@ -25,7 +25,8 @@ guessed:
   assembly). Solids are numbered `S1…SM` in the kernel's deterministic
   import order. Without it, a multi-solid file **rejects** with a one-line
   per-solid inventory (id, face count, bounding box) on stderr — never a
-  guess, never a merge. An out-of-range `N` rejects too.
+  guess, never a merge. An out-of-range `N` rejects too. Either refusal
+  also writes `refused.json` (below), which says it in fields.
 - `--up A` — which **model** axis points up on the machine (default `z+`).
   The sidecar rotates that axis onto machine +Z *before* recognition, so a
   Y-up CAD export reads exactly like its Z-up twin; every reported
@@ -110,7 +111,8 @@ is machined or measured from it, its bytes are not pinned by a golden, and a
 model the mesher refuses still imports (one warning line on stderr).
 
 stdout: a one-line summary (`N faces: P proposed, U unsupported`).
-Errors: one-line stderr, nonzero exit, **no partial output files**.
+Errors: one-line stderr, nonzero exit, **no partial output files**. A
+refusal the caller can act on also writes `refused.json`, and nothing else.
 
 ## `report.json` — schema v1
 
@@ -918,6 +920,32 @@ number through the shared `fmt()`. The committed goldens
 `sidecar/fixtures/patch_cap.surface.golden.patch`, from
 `sidecar/fixtures/make_patch_cap_step.py`) are the normative examples.
 
+## `refused.json` — schema v1
+
+Written into `<outdir>/` on a refusal the caller can act on, before the
+one-line error, and on no other run. `import_step.py`, `import_step_mesh.py`,
+`import_step_nurbs.py` and `import_stock.py` write it when the setup names
+no one solid of the file: none was given and the file has several, or the
+`--solid N` given is not among them. The error line still says the same in
+words; the file says it in fields, so a caller words it its own way.
+
+```json
+{
+  "asked": 5,
+  "refused": "solid",
+  "schema": "bedev-refusal",
+  "solids": 2,
+  "version": 1
+}
+```
+
+- `refused` — what was refused. `"solid"` is the one value so far.
+- `asked` — the `N` of `--solid N`, or `null` when none was given.
+- `solids` — how many solids the file has, `S1…S<solids>`.
+
+A caller removes any `refused.json` from `<outdir>/` before a run, so one
+left by an earlier run is never taken for this one's.
+
 ## Determinism
 
 Both outputs must be byte-identical across runs on the same input, so they
@@ -965,7 +993,7 @@ the setup-declaration fields) are the normative examples of this schema.
 ## What the Rust side reads
 
 `crates/bedev-import` runs `import_step.py` and reads `report.json` and
-`faces.json`.
+`faces.json`, and on a refusal `refused.json`.
 `bedev_geom::mesh::parse_stl` reads the STL form, and
 `bedev_geom::nurbs::parse_spline` / `parse_patch` read the `.spline` and
 `.patch` forms. Nothing in this repo reads `.part` text yet.
