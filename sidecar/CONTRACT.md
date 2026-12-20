@@ -367,6 +367,14 @@ A `cylinder`, a `cone` and a `torus` have as well:
 - `radius` for a cylinder; `half_angle` for a cone, in degrees, the angle
   between its side and its axis; `major` and `minor` for a torus, the
   radius of the circle its tube runs round and the tube's own.
+- `runs_out` — present on a convex cylinder that rounds the edge between
+  two flat faces, meeting each along a line on its axis that the face's
+  plane touches it at, when the whole part lies behind both planes and
+  one of the faces is `outermost`. It says whether the corner between the
+  two planes, outside the cylinder, holds none of the part when carried
+  along the axis out of the box both ways: whether the round may be taken
+  to go the whole length of the edge. The corner is measured `WALL_GAP`
+  off the cylinder and that far past the planes.
 
 A face on any other surface has nothing more.
 
@@ -937,8 +945,8 @@ values may appear under it. The report is at `"version": 1`. `faces.json`
 is at `"version": 2`: its `walls` came to mean walls of lines and arcs,
 flat and round, where version 1's were flat rectangles only, and every
 face came to carry `loops` and `open`. `walls_beyond`, `loop_beyond`,
-`over` and the `less` and `within` of a set of walls are additions
-under it. Removing, renaming, or repurposing a
+`over`, the `less` and `within` of a set of walls and a cylinder's
+`runs_out` are additions under it. Removing, renaming, or repurposing a
 field revs the version — so does renaming a residue code, which a consumer keys
 on; adding one is additive. A code a GRADUATION retires simply stops
 appearing and is never reused for another meaning — a consumer keyed on it

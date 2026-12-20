@@ -136,6 +136,34 @@ slope.
 surface Slope1 Region(loop=Slope1Loop)
 ```
 
+Where a slope meets a face square to it in a round, and the whole model
+lies behind that face's plane, as it does behind a side of the model's
+box, walls in the slope's setup state the round:
+
+```
+# F44 F47, the slope's edges at F58 F60 rounded, the loop out past the blank elsewhere
+frame Walls12Frame(origin=-24.5429 0 24.5429, normal=-0.707106435 0 0.707107128, u=0.707107128 0 0.707106435)
+curve Walls12Loop Loop(frame=Walls12Frame
+    -16.0815 -35
+    19.617 -35
+    19.617 35
+    -16.0815 35
+)
+surface Walls12 Extrude(loop=Walls12Loop, low=0, high=1, side=outside, round=1)
+```
+
+They are as high as the round, with the slope's plane at their high end
+and the tool outside them. Their loop is drawn in the plane of each face
+the slope's edge is rounded at, and past the blank on its other sides, by
+the round's radius farther than a slope's loop is. So all that is outside
+it between the walls' two heights is outside the part or the blank, and
+the round goes the whole length of each edge, which takes none of the
+part beyond the model's own round when the sidecar says the round runs
+out (`sidecar/CONTRACT.md`). Where it does not, or the rounds at a slope
+differ in radius at one face, the round is a comment, as below. Rounds of
+two radii are two sets of walls. A `run Edge` with a `CornerRounder` in
+the slope's setup cuts them.
+
 A face that is no slope for its width alone is listed as a chamfer, where
 it is one. A region that looks the way a slope does, and walls that end at
 the slope, as those of a pocket in it, are cut in the slope's setup.
@@ -330,7 +358,8 @@ walls the circle makes.
 ## Chamfers and rounded edges
 
 No surface is written for a chamfer or a rounded edge. One at the high
-end of walls, and a round at their foot, is stated by the walls, as above. Each other is a comment
+end of walls, and a round at their foot, is stated by the walls, as above,
+and so is the round of a slope's edge, as under Slopes. Each other is a comment
 in the setup that first sees it:
 
 ```

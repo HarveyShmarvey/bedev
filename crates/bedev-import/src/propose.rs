@@ -182,6 +182,10 @@ pub struct Proposal {
     /// The ids of the faces walls' loop is closed along that are no walls
     /// of it.
     pub closed: Vec<String>,
+    /// For walls that round the edges of a slope: the ids of the faces
+    /// along which those edges run. Their loop is drawn in the planes of
+    /// those faces and past the blank elsewhere.
+    pub along: Vec<String>,
     /// Whether the part stands over both ends of walls, so that no tool
     /// that comes along them reaches them: a groove in the part's side.
     pub overhung: bool,
@@ -1468,6 +1472,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 out: foot_walls(face, 0).map_or(Vec::new(), |walls| walls.closed.clone()),
                 past: false,
                 closed: Vec::new(),
+                along: Vec::new(),
                 overhung: false,
                 kind: Kind::Region,
                 faces: vec![shape.id.clone()],
@@ -1730,6 +1735,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                     out: run_out,
                     past: false,
                     closed,
+                    along: Vec::new(),
                     overhung,
                     kind: Kind::Extrude {
                         low,
@@ -1851,6 +1857,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 out: Vec::new(),
                 past: false,
                 closed: Vec::new(),
+                along: Vec::new(),
                 overhung: false,
                 kind: Kind::Hole {
                     dia: length(2.0 * radius),
@@ -1882,6 +1889,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 out: Vec::new(),
                 past: true,
                 closed: Vec::new(),
+                along: Vec::new(),
                 overhung: false,
                 kind: Kind::Region,
                 faces: r.ids(faces),
@@ -1908,6 +1916,127 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
             passed.insert(face);
         }
         drafts.extend(past("Slope", slope.on, slope.normal, &slope.faces, setup));
+    }
+    // The edges of a slope rounded where it meets faces square to it whose
+    // planes the whole part lies behind. They are walls in the slope's
+    // setup, as high as the round and with the slope's plane at their high
+    // end, that state it. Their loop is drawn in the planes of those faces
+    // and past the blank everywhere else, so all that is on the tool's side
+    // of them is outside the part or the blank, and the round they state
+    // runs the whole length of each edge: the sidecar says the corner
+    // there holds none of the part beyond the model's own round.
+    for (i, slope) in slopes.iter().enumerate() {
+        let setup = Some(held.len() + i);
+        // Each round, the face it meets the slope along, and its radius.
+        let mut rounds: Vec<(usize, usize, f64)> = Vec::new();
+        for face in (0..count).filter(|&face| !done[face]) {
+            let Some((round, radius)) = r.cylinder(face) else {
+                continue;
+            };
+            if !round.runs_out {
+                continue;
+            }
+            let beside = r.across(face, |from, edge| {
+                edge.curve == Curve::Line
+                    && (edge.to - from)
+                        .unit()
+                        .is_some_and(|d| d.cross(round.along).length() < SQUARE)
+            });
+            let side = match beside[..] {
+                [a, b] if slope.faces.contains(&a) && !slope.faces.contains(&b) => b,
+                [a, b] if slope.faces.contains(&b) && !slope.faces.contains(&a) => a,
+                _ => continue,
+            };
+            let square = r.shape(side).flat.as_ref().is_some_and(|flat| {
+                flat.normal.dot(slope.normal).abs() < SQUARE
+                    && flat.normal.dot(round.along).abs() < SQUARE
+            });
+            if square {
+                rounds.push((face, side, length(radius)));
+            }
+        }
+        let mut radii: Vec<f64> = Vec::new();
+        for &(_, _, radius) in &rounds {
+            if !radii.contains(&radius) {
+                radii.push(radius);
+            }
+        }
+        for radius in radii {
+            let Some(frame) = frame_through(slope.on, slope.normal, -radius) else {
+                continue;
+            };
+            let Outline::Loop(passed) = blank.passed(&frame) else {
+                continue;
+            };
+            // Past the blank by the round's radius more, so that the round
+            // along the loop's other sides stands outside the blank too.
+            let mut low = passed[0].at.map(|at| length(at - radius));
+            let mut high = passed[2].at.map(|at| length(at + radius));
+            let mut faces: Vec<usize> = Vec::new();
+            let mut along: Vec<usize> = Vec::new();
+            for &(face, side, _) in rounds.iter().filter(|round| round.2 == radius) {
+                let Some(flat) = &r.shape(side).flat else {
+                    continue;
+                };
+                let axes = [frame.u, frame.v()];
+                let Some(k) = (0..2).find(|&k| flat.normal.dot(axes[k]).abs() > 1.0 - SQUARE)
+                else {
+                    continue;
+                };
+                let at = length(frame.drawn(r.shape(side).loops[0][0].to)[k]);
+                if flat.normal.dot(axes[k]) > 0.0 {
+                    high[k] = at;
+                } else {
+                    low[k] = at;
+                }
+                faces.push(face);
+                if !along.contains(&side) {
+                    along.push(side);
+                }
+            }
+            if faces.is_empty() {
+                continue;
+            }
+            for &face in &faces {
+                done[face] = true;
+            }
+            let corner = |u: f64, v: f64| Corner {
+                at: [u, v],
+                bend: None,
+            };
+            drafts.push(Draft {
+                anchor: slope.faces[0],
+                word: "Walls",
+                proposal: Proposal {
+                    name: String::new(),
+                    frame,
+                    outline: Outline::Loop(vec![
+                        corner(low[0], low[1]),
+                        corner(high[0], low[1]),
+                        corner(high[0], high[1]),
+                        corner(low[0], high[1]),
+                    ]),
+                    islands: Vec::new(),
+                    within: None,
+                    beyond: false,
+                    footed: false,
+                    out: Vec::new(),
+                    past: false,
+                    closed: Vec::new(),
+                    along: r.ids(&along),
+                    overhung: false,
+                    kind: Kind::Extrude {
+                        low: 0.0,
+                        high: radius,
+                        side: ToolSide::Outside,
+                        edge: Some(Break::Round(radius)),
+                        foot: None,
+                    },
+                    faces: r.ids(&faces),
+                    setup,
+                },
+            });
+        }
     }
     // A floor that runs out through a slope: no more of the part stands
     // beyond the edge there, and the blank that does is for the slope's own
@@ -2462,6 +2591,12 @@ fn write_proposal(out: &mut String, p: &Proposal, past: &str) {
             }
         ),
         _ if p.past => writeln!(out, "\n# {past}"),
+        _ if !p.along.is_empty() => writeln!(
+            out,
+            "\n# {}, the slope's edges at {} rounded, the loop out past the blank elsewhere",
+            p.faces.join(" "),
+            p.along.join(" ")
+        ),
         _ if p.beyond => writeln!(
             out,
             "\n# {}, out to the walls beyond its broken edges",
@@ -3068,6 +3203,11 @@ mod tests {
                 else {
                     continue;
                 };
+                // Walls that round a slope's edges stand in the planes of
+                // faces other walls are, and are tested on their own.
+                if !p.along.is_empty() {
+                    continue;
+                }
                 match side {
                     ToolSide::Inside => inside_sets += 1,
                     ToolSide::Outside => outside_sets += 1,
@@ -3793,6 +3933,165 @@ mod tests {
             "# The model's x- side with F1 in it, out past the blank: `Walls1`, cut in Top, stand in it",
         ] {
             assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+        }
+    }
+
+    /// The rounds of a slope's edges that walls state, each with the
+    /// directions out of the slope and out of the face it meets there.
+    fn slope_rounds<'a>(model: &'a Model, walls: &Proposal) -> Vec<(&'a Round, V3, V3)> {
+        walls
+            .faces
+            .iter()
+            .map(|id| {
+                let shape = model.face(id).unwrap();
+                let side = shape.loops[0]
+                    .iter()
+                    .filter_map(|edge| edge.across.as_ref())
+                    .find(|id| walls.along.contains(id))
+                    .unwrap();
+                let side = model.face(side).unwrap().flat.as_ref().unwrap().normal;
+                (shape.round.as_ref().unwrap(), walls.frame.normal, side)
+            })
+            .collect()
+    }
+
+    /// The walls that round the edges of `block_outline`'s slope.
+    fn rounding(proposals: &Proposals) -> &Proposal {
+        let rounding: Vec<&Proposal> = proposals
+            .surfaces
+            .iter()
+            .filter(|p| !p.along.is_empty())
+            .collect();
+        let [walls] = rounding[..] else {
+            panic!("{} walls round the slope's edges", rounding.len())
+        };
+        walls
+    }
+
+    #[test]
+    fn the_edges_of_a_slope_rounded_where_it_meets_the_parts_sides_are_walls_that_state_it() {
+        let model = Model::parse(&fixture("block_outline.faces.golden.json")).unwrap();
+        for words in ["0", "2"] {
+            let proposals = propose_from(&model, &Allowance::parse(words).unwrap());
+            let walls = rounding(&proposals);
+            assert_eq!(
+                (walls.faces.join(" "), walls.along.join(" ")),
+                ("F3 F8".to_string(), "F16 F21".to_string())
+            );
+            assert!(proposals
+                .edgings
+                .iter()
+                .all(|e| !walls.faces.contains(&e.face)));
+            assert_eq!(
+                walls.kind,
+                Kind::Extrude {
+                    low: 0.0,
+                    high: 1.0,
+                    side: ToolSide::Outside,
+                    edge: Some(Break::Round(1.0)),
+                    foot: None,
+                }
+            );
+            // In the slope's setup, with their high end in its plane.
+            let slope = proposals
+                .surfaces
+                .iter()
+                .find(|p| p.name == "Slope1")
+                .unwrap();
+            assert_eq!(walls.setup, slope.setup);
+            assert!((walls.frame.normal - slope.frame.normal).length() < 1e-12);
+            let high = walls.frame.origin + walls.frame.normal;
+            assert!(slope.frame.normal.dot(high - slope.frame.origin).abs() < NEAR);
+
+            // The finished part ends at each round all along it, where
+            // without the walls it would keep the sharp edge, and the walls
+            // take nothing else of it: in the corner between the slope and
+            // the side, only what the model's round leaves, from one end of
+            // the part's box to the other.
+            let text = proposals.text();
+            let mut without = proposals.clone();
+            without.surfaces.retain(|p| p.along.is_empty());
+            let (with, without) = (
+                Project::read(&text).unwrap_or_else(|e| panic!("{e}\n{text}")),
+                Project::read(&without.text()).unwrap(),
+            );
+            let (mut on, mut taken) = (0, 0);
+            for (round, out, side) in slope_rounds(&model, walls) {
+                let void = (out + side).unit().unwrap();
+                for i in 0..=40 {
+                    let t = round.span[0]
+                        + 1.5
+                        + (round.span[1] - round.span[0] - 3.0) * i as f64 / 40.0;
+                    let p = round.at + round.along * t + void;
+                    assert!(with.finished(p).abs() < NEAR, "{p:?}");
+                    for by in [0.05, -0.05] {
+                        let off = with.finished(p + void * by);
+                        assert!((off - by).abs() < NEAR, "{p:?} by {by} is {off} off");
+                    }
+                    assert!(without.finished(p + void * 0.05) < 0.0, "{p:?}");
+                    on += 1;
+                }
+                for i in 0..=120 {
+                    let t = -10.0 + 0.4871 * i as f64;
+                    for (a, b) in (0..64).map(|k| (k % 8, k / 8)) {
+                        // Across the corner, from a radius and a half
+                        // inside each plane to a quarter outside it.
+                        let (into_slope, into_side) =
+                            (1.5 - 0.2513 * a as f64, 1.5 - 0.2513 * b as f64);
+                        let corner = round.at + round.along * t + (out + side);
+                        let p = corner + out * -into_slope + side * -into_side;
+                        let kept = with.finished(p) < 0.0;
+                        if kept == (without.finished(p) < 0.0) {
+                            continue;
+                        }
+                        let off_axis = (p - round.at) - round.along * round.along.dot(p - round.at);
+                        assert!(
+                            !kept && into_slope < 1.0 && into_side < 1.0 && off_axis.length() > 1.0,
+                            "{p:?}"
+                        );
+                        taken += 1;
+                    }
+                }
+            }
+            assert!(on == 82 && taken > 40, "{on} on the rounds, {taken} taken");
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_rounded_edges_of_a_slope_are_cut_with_nothing_gouged() {
+        let model = Model::parse(&fixture("block_outline.faces.golden.json")).unwrap();
+        let proposals = propose(&model);
+        let walls = rounding(&proposals);
+        let mut text = proposals.text();
+        text.push_str(&format!(
+            "tool T1 Endmill(dia=10, flute_len=30)\n\
+             tool T2 CornerRounder(radius=1.0, effective_dia=4.0, gauge_z=2.0, dia=6.0, pilot=3.9)\n\
+             run Face(setup=Tilt1, tool=T1, on=Slope1, stepover=6, stepdown=4, feed=800, plunge=300, lift=5, spindle=6000, coolant=on)\n\
+             run Edge(setup=Tilt1, tool=T2, walls={}, direction=climb, chord=0.001, feed=400, plunge=150, lift=5, spindle=6000, coolant=on)\n",
+            walls.name
+        ));
+        let project = Project::read(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let planned = project.plan().unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let found = project.check(&planned, 0.05).unwrap();
+        assert!(found.iter().all(Vec::is_empty), "{found:?}");
+        // The rounds stand, and nothing more does: before the run along
+        // them the sharp edge did.
+        let (faced, edged) = (&planned[0].after, &planned[1].after);
+        for (round, out, side) in slope_rounds(&model, walls) {
+            let void = (out + side).unit().unwrap();
+            for i in 0..=20 {
+                let t =
+                    round.span[0] + 1.5 + (round.span[1] - round.span[0] - 3.0) * i as f64 / 20.0;
+                let p = round.at + round.along * t + void;
+                let (over, under) = (p + void * 0.06, p + -void * 0.02);
+                assert!(
+                    faced.distance_at(over) < 0.0,
+                    "{p:?} is not left by the face"
+                );
+                assert!(edged.distance_at(over) > 0.0, "{p:?} is left");
+                assert!(edged.distance_at(under) < 0.0, "{p:?} is cut");
+            }
         }
     }
 
