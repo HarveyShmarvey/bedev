@@ -237,8 +237,10 @@ surface Walls3 Extrude(loop=Walls3Loop, low=8, high=12, side=outside)
 surface Walls4 Extrude(loop=Walls4Loop, within=Walls4Within, low=0, high=8, side=outside)
 ```
 
-`within=` says one thing in a loop. Of two bosses in one pocket neither
-is written, and both are listed.
+`within=` says one loop. Bosses on one floor that state the round at
+their foot, as below, are each written `within=` the floor's loop and
+with the others `less=`. Of two bosses in one pocket with no round at
+their foot neither is written, and both are listed.
 
 One set of wall faces is written once in the first setup that sees it,
 or once for each of those two stretches of it.
@@ -284,6 +286,17 @@ surface Floor1 Region(loop=Floor1Loop, less=Floor1Island1)
 surface Walls4 Extrude(loop=Walls4Loop, within=Walls4Within, low=0, high=9, side=outside, foot_round=1.5)
 ```
 
+Where two or more things stand on one floor, the walls of each stand
+`within=` the floor's loop and leave the others out with `less=`, each
+drawn where the floor's island is:
+
+```
+surface Floor1 Region(loop=Floor1Loop, less=Floor1Island1 Floor1Island2)
+
+# F33 F24
+surface Walls3 Extrude(loop=Walls3Loop, less=Walls3Island1, within=Walls3Within, low=0, high=5, side=outside, foot_round=1.5)
+```
+
 The edge the floor runs out through, where a slope or the part's side has
 taken the wall, has no round and keeps none away: both loops are drawn out
 past the blank there. Where any other edge of the loop has no round or
@@ -293,8 +306,6 @@ they are where:
 
 - two rounds meet in a sharp line at a corner that points at the floor,
   which a round in the text would go round;
-- two or more things stand on one floor, for their rounds: `within=` says
-  one thing in a loop. The round of the floor's own loop is still stated;
 - the edge at the walls' high end is broken in a way they could state
   without the round and cannot with it.
 

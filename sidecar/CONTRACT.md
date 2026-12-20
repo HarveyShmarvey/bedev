@@ -305,7 +305,7 @@ A flat face (`plane`) has as well:
     as edges in the same plane, and `high`, the height along the face's
     normal up to which the space between the two loops, from the walls'
     low end, holds none of the part. It is present only when no other
-    thing stands in that space.
+    thing stands in that space, but on walls that rise from rounds.
 - `walls_beyond` — present when a loop of the face makes walls beyond its
   broken edges: every edge of the loop is a line or an arc, and the face
   across each is a wall that descends from the face, or a chamfer or a
@@ -339,8 +339,11 @@ A flat face (`plane`) has as well:
     above them whose edge they are found under, whose `breaks` and `break`
     the entry then has. `clear`, `clear_above`, `less` and `within` are
     said from `radius` above the face up, and a loop in `less` with a
-    `foot` of its own is that entry's `trace`. The same walls may have an
-    entry without `foot` at another face.
+    `foot` of its own is that entry's `trace`. Of walls with `side`
+    `outside`, one of several things that stand on the face, `within` is
+    the loop round them all and `less` the others' loops, when the space
+    inside that loop and outside all of theirs holds none of the part. The
+    same walls may have an entry without `foot` at another face.
   - `closed` — the walls the loop is closed along that are no walls of
     the set. A wall the face's loop comes back to cuts it in two, each
     part closed along that wall; where the wall's material is on the
