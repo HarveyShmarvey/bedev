@@ -1625,9 +1625,13 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
         // The stretches of the walls that can be said, each with whether
         // it is said of the space between the walls and the loop they
         // stand in. The part stands on the tool's side of the rest.
+        // What stands inside walls with the tool inside them is left out of
+        // all of their height. What else stands in the loop walls with the
+        // tool outside them stand in is left out where they stand in it.
         let whole = (foot, head);
         let mut stretches: Vec<((f64, f64), bool)> = Vec::new();
-        if walls.clear || !less.is_empty() {
+        let inside = walls.side == ToolSide::Inside;
+        if walls.clear || (inside && !less.is_empty()) {
             stretches.push((whole, false));
         } else {
             let free = walls.clear_above.filter(|&free| free < head - OFF);
@@ -1728,7 +1732,11 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                     name: String::new(),
                     frame,
                     outline: outline.clone(),
-                    islands: less.clone(),
+                    islands: if inside || stood {
+                        less.clone()
+                    } else {
+                        Vec::new()
+                    },
                     within: within.clone().filter(|_| stood),
                     beyond: false,
                     footed: false,
@@ -2740,7 +2748,7 @@ mod tests {
     /// Every carried model with what it proposes.
     fn carried() -> Vec<(String, Model, Proposals)> {
         let names = fixtures_named(".faces.golden.json");
-        assert_eq!(names.len(), 35);
+        assert_eq!(names.len(), 36);
         names
             .into_iter()
             .map(|name| {
@@ -3188,7 +3196,7 @@ mod tests {
     #[test]
     fn every_extrude_is_its_wall_faces_with_the_tool_on_their_open_side() {
         let (mut inside_sets, mut outside_sets, mut round, mut stated) = (0, 0, 0, 0);
-        let (mut less, mut within) = (0, 0);
+        let (mut less, mut within, mut beside) = (0, 0, 0);
         for (name, model, proposals) in carried() {
             let project = Project::read(&proposals.text()).unwrap();
             let mut seen = BTreeSet::new();
@@ -3226,13 +3234,26 @@ mod tests {
                 // What stands in the walls is inside their loop and clear
                 // of it, and the loop they stand in goes round theirs: each
                 // is a loop of the model's walls, drawn in their plane.
-                assert_eq!(p.islands.len(), ring.less.len(), "{name}: {}", p.name);
+                // Walls with the tool outside them leave out what else
+                // stands in the loop they stand in, beside them in it.
+                let bounded = side == ToolSide::Inside || p.within.is_some();
+                let wanted = if bounded { ring.less.len() } else { 0 };
+                assert_eq!(p.islands.len(), wanted, "{name}: {}", p.name);
                 for (i, island) in p.islands.iter().enumerate() {
-                    assert_eq!(side, ToolSide::Inside, "{name}: {}", p.name);
                     let (read, _) = read_outline(&project, &p.island_name(i));
-                    assert!(outline.holds(on(island)), "{name}: {}", p.name);
+                    assert_eq!(
+                        outline.holds(on(island)),
+                        side == ToolSide::Inside,
+                        "{name}: {}",
+                        p.name
+                    );
                     assert!(outline.off(on(island)) > NEAR, "{name}: {}", p.name);
                     assert!(!read.holds(on(&p.outline)), "{name}: {}", p.name);
+                    if side == ToolSide::Outside {
+                        let (round, _) = read_outline(&project, &p.within_name());
+                        assert!(round.holds(on(island)), "{name}: {}", p.name);
+                        beside += 1;
+                    }
                     less += 1;
                 }
                 if let Some(round) = &p.within {
@@ -3319,7 +3340,10 @@ mod tests {
             inside_sets >= 10 && outside_sets >= 15 && round >= 20 && stated >= 10,
             "{inside_sets} {outside_sets} {round} {stated}"
         );
-        assert!(less >= 5 && within >= 5, "{less} less, {within} within");
+        assert!(
+            less >= 5 && within >= 5 && beside >= 2,
+            "{less} less, {within} within, {beside} beside"
+        );
     }
 
     #[test]
@@ -4184,7 +4208,11 @@ mod tests {
 
     #[test]
     fn the_finished_part_ends_at_the_rounds_at_the_foot_of_its_walls() {
-        for (name, floors, rounds) in [("foot_rounds", 2, 14), ("open_pocket", 1, 5)] {
+        for (name, floors, rounds) in [
+            ("foot_rounds", 2, 14),
+            ("open_pocket", 1, 5),
+            ("footed_bosses", 1, 17),
+        ] {
             let model = Model::parse(&fixture(&format!("{name}.faces.golden.json"))).unwrap();
             for words in ["0", "3"] {
                 let proposals = propose_from(&model, &Allowance::parse(words).unwrap());
@@ -4221,6 +4249,111 @@ mod tests {
             5
         );
         assert!(!text.contains("rounded by 1.5") && !text.contains("rounded by 2"));
+    }
+
+    #[test]
+    fn things_that_stand_on_one_floor_each_state_the_round_at_their_foot() {
+        let (_, proposals) = proposed("footed_bosses.faces.golden.json");
+        let text = proposals.text();
+        assert!(!text.contains("an inside corner rounded"), "{text}");
+        assert!(proposals.unsaid.is_empty(), "{:?}", proposals.unsaid);
+        let footed: Vec<&Proposal> = proposals.surfaces.iter().filter(|p| p.footed).collect();
+        let [floor] = footed[..] else {
+            panic!("{} floors", footed.len())
+        };
+        assert_eq!(floor.islands.len(), 2);
+        let bosses: Vec<&Proposal> = proposals
+            .surfaces
+            .iter()
+            .filter(|p| p.within.is_some())
+            .collect();
+        let [one, other] = bosses[..] else {
+            panic!("{} bosses", bosses.len())
+        };
+        for (boss, beside) in [(one, other), (other, one)] {
+            assert_eq!(
+                boss.kind,
+                Kind::Extrude {
+                    low: 0.0,
+                    high: 5.0,
+                    side: ToolSide::Outside,
+                    edge: None,
+                    foot: Some(1.5),
+                },
+                "{}",
+                boss.name
+            );
+            // Each stands inside the floor's loop beside the other, the
+            // loops drawn where the floor's are.
+            assert_eq!(boss.within.as_ref(), Some(&floor.outline), "{}", boss.name);
+            assert_eq!(
+                boss.islands,
+                std::slice::from_ref(&beside.outline),
+                "{}",
+                boss.name
+            );
+            assert!(floor.islands.contains(&boss.outline), "{}", boss.name);
+        }
+        Project::read(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn things_that_stand_on_one_floor_are_cut_to_their_foot_rounds_with_nothing_gouged() {
+        let model = Model::parse(&fixture("footed_bosses.faces.golden.json")).unwrap();
+        let proposals = propose(&model);
+        let named = |keep: &dyn Fn(&Proposal) -> bool| -> Vec<String> {
+            let kept = proposals.surfaces.iter().filter(|p| keep(p));
+            kept.map(|p| p.name.clone()).collect()
+        };
+        let floor = &named(&|p| p.footed)[0];
+        let tops = named(&|p| p.kind == Kind::Region && p.frame.origin.z == 17.0);
+        let walls = named(&|p| matches!(p.kind, Kind::Extrude { foot: Some(_), .. }));
+        assert_eq!((tops.len(), walls.len()), (2, 3));
+        let mut text = proposals.text();
+        text.push_str("tool T1 Endmill(dia=6, corner_radius=1.5, flute_len=20)\n");
+        let how =
+            "direction=climb, chord=0.005, feed=800, plunge=300, lift=5, spindle=3000, coolant=on";
+        text.push_str(&format!(
+            "run Pocket(setup=Top, tool=T1, floor={floor}, stepover=2, stepdown=3, entry=helix, ramp=3, helix=2, {how})\n"
+        ));
+        for top in &tops {
+            text.push_str(&format!(
+                "run Face(setup=Top, tool=T1, on={top}, stepover=2, stepdown=3, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)\n"
+            ));
+        }
+        for walls in &walls {
+            text.push_str(&format!(
+                "run Side(setup=Top, tool=T1, walls={walls}, stepdown=3, {how})\n"
+            ));
+        }
+        let project = Project::read(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let planned = project.plan().unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let checks = bedev_project::Checks {
+            findings: true,
+            leftover: true,
+            ..bedev_project::Checks::NONE
+        };
+        let report = project.report(&planned, checks, 0.05).unwrap();
+        for (run, found) in project.runs.iter().zip(&report.runs) {
+            assert_eq!(
+                found.findings.as_deref(),
+                Some(&[][..]),
+                "line {}",
+                run.line
+            );
+        }
+        let left = report.leftover.unwrap();
+        assert_eq!(left.cells, 0, "{left:?}");
+        // On the rounds the part stands and nothing more does.
+        let after = &planned.last().unwrap().after;
+        let floor = model.face(&proposals.surfaces.iter().find(|p| p.footed).unwrap().faces[0]);
+        let points = round_points(&model, floor.unwrap());
+        assert_eq!(points.len(), 17);
+        for (p, void) in points {
+            assert!(after.distance_at(p + void * 0.06) > 0.0, "{p:?} is left");
+            assert!(after.distance_at(p + -void * 0.02) < 0.0, "{p:?} is cut");
+        }
     }
 
     #[test]

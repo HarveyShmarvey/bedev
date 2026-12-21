@@ -5425,15 +5425,11 @@ def faces_text(step_path, solid, entries):
                  or not known(loops[i][k]) or not between(loops[i][k], [], n, base, 0.0, reach)]
         if not all(known(loops[i][k]) for k in [0] + inner):
             return []
-        # The loop round one thing that stands on the face is as much as
-        # its walls can stand in.
         for k in inner:
             if k in found:
                 ring = found[k]
                 low, high = ring["foot"]["radius"], ring["height"]
                 ring["clear"] = clear(ring["trace"], n, low, high, False)
-                if not ring["clear"] and len(inner) > 1:
-                    del found[k]
         holes = [found[k]["trace"] if k in found else loops[i][k] for k in inner]
         outer = found[0]["trace"] if 0 in found else \
             [(s, e, kind, None, arc) for s, e, kind, _, arc in loops[i][0]]
@@ -5447,7 +5443,12 @@ def faces_text(step_path, solid, entries):
                     ring["less"] = holes
             elif not ring["clear"]:
                 low, high = ring["foot"]["radius"], ring["height"]
+                # The loop round the things that stand on the face, less
+                # the others of them.
                 ring["within"] = dict(loop=outer, high=high)
+                others = [hole for kk, hole in zip(inner, holes) if kk != k]
+                if others:
+                    ring["less"] = others
                 above = clear_above(ring["trace"], n, low, high, False)
                 if above is not None:
                     ring["clear_above"] = above

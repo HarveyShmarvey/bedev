@@ -1,0 +1,401 @@
+{
+  "faces": [
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F1",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0\n    0.0 0.0\n    0.0 40.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "outer profile under top cap F3: vertical wall loop F1 F2 F6 F4, top at z=20.0, base at z=0.0, material inside the loop"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F2",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0\n    0.0 0.0\n    0.0 40.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized outer profile F1_Profile (top cap F3)"
+    },
+    {
+      "checklist_row": "1.1",
+      "id": "F3",
+      "part": "feature F3_Top Plane(z=20.0)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "planar, normal +Z, topmost planar face"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F4",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0\n    0.0 0.0\n    0.0 40.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized outer profile F1_Profile (top cap F3)"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "plane_downward",
+      "id": "F5",
+      "reason": "downward-facing planar face -- unreachable from above (undercut relative to the tool axis)",
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "2.2",
+      "feature": "F1_Profile",
+      "id": "F6",
+      "part": "feature F1_Profile ProfileBoss(z=20.0, extent=20.0\n    0.0 0.0\n    0.0 40.0\n    60.0 40.0\n    60.0 0.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized outer profile F1_Profile (top cap F3)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F7",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F23_Pocket (floor F23)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F8",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F23_Pocket (floor F23)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F9",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F23_Pocket (floor F23)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F10",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F23_Pocket (floor F23)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F11",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F23_Pocket (floor F23)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F12",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F23_Pocket (floor F23)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F13",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "vertical wall of recognized pocket F23_Pocket (floor F23)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F14",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "vertical wall of recognized pocket F23_Pocket (floor F23)"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F15",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "torus",
+      "why": "floor fillet R1.5 of recognized pocket F23_Pocket (floor F23): the pocket is drawn to the wall behind it; an endmill with a 1.5 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F16",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "floor fillet R1.5 of recognized pocket F23_Pocket (floor F23): the pocket is drawn to the wall behind it; an endmill with a 1.5 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F17",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "torus",
+      "why": "floor fillet R1.5 of recognized pocket F23_Pocket (floor F23): the pocket is drawn to the wall behind it; an endmill with a 1.5 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F18",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "floor fillet R1.5 of recognized pocket F23_Pocket (floor F23): the pocket is drawn to the wall behind it; an endmill with a 1.5 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F19",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "torus",
+      "why": "floor fillet R1.5 of recognized pocket F23_Pocket (floor F23): the pocket is drawn to the wall behind it; an endmill with a 1.5 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F20",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "floor fillet R1.5 of recognized pocket F23_Pocket (floor F23): the pocket is drawn to the wall behind it; an endmill with a 1.5 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F21",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "torus",
+      "why": "floor fillet R1.5 of recognized pocket F23_Pocket (floor F23): the pocket is drawn to the wall behind it; an endmill with a 1.5 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F22",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "cylinder",
+      "why": "floor fillet R1.5 of recognized pocket F23_Pocket (floor F23): the pocket is drawn to the wall behind it; an endmill with a 1.5 corner radius leaves this fillet, a flat one cuts the corner square"
+    },
+    {
+      "checklist_row": "2.7",
+      "feature": "F23_Pocket",
+      "id": "F23",
+      "part": "feature F23_Pocket ProfilePocket(z=20.0, extent=8.0\n    5.0 10.0\n    5.036 9.397\n    5.145 8.803\n    5.325 8.227\n    5.573 7.676\n    5.885 7.16\n    6.257 6.684\n    6.684 6.257\n    7.16 5.885\n    7.676 5.573\n    8.227 5.325\n    8.803 5.145\n    9.397 5.036\n    10.0 5.0\n    50.0 5.0\n    50.603 5.036\n    51.197 5.145\n    51.773 5.325\n    52.324 5.573\n    52.84 5.885\n    53.316 6.257\n    53.743 6.684\n    54.115 7.16\n    54.427 7.676\n    54.675 8.227\n    54.855 8.803\n    54.964 9.397\n    55.0 10.0\n    55.0 30.0\n    54.964 30.603\n    54.855 31.197\n    54.675 31.773\n    54.427 32.324\n    54.115 32.84\n    53.743 33.316\n    53.316 33.743\n    52.84 34.115\n    52.324 34.427\n    51.773 34.675\n    51.197 34.855\n    50.603 34.964\n    50.0 35.0\n    10.0 35.0\n    9.397 34.964\n    8.803 34.855\n    8.227 34.675\n    7.676 34.427\n    7.16 34.115\n    6.684 33.743\n    6.257 33.316\n    5.885 32.84\n    5.573 32.324\n    5.325 31.773\n    5.145 31.197\n    5.036 30.603\n    5.0 30.0\n)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "pocket floor at z=12.0; vertical wall loop F14 F7 F8 F9 F10 F11 F12 F13, mouth at z=20.0, depth 8.0, opens upward; 2 inner wires -- standing material inside the pocket proposes beside it; floor fillet R1.5 (F22 F15 F16 F17 F18 F19 F20 F21) -- the loop is drawn at the walls, the sharp corner"
+    },
+    {
+      "checklist_row": "3.14",
+      "code": "torus_lip_blend",
+      "id": "F24",
+      "reason": "toroidal blend riding a cylindrical wall (a lip round) -- recognized as a declared edge_round only on a graduated bore's mouth; a boss lip waits for the cap-anchored grouping to step across a tangent ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "torus_partial",
+      "id": "F25",
+      "reason": "partial-revolution toroidal face (an edge blend / fillet) -- part of a larger region, not a standalone ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F26",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F27",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "torus_partial",
+      "id": "F28",
+      "reason": "partial-revolution toroidal face (an edge blend / fillet) -- part of a larger region, not a standalone ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "torus_partial",
+      "id": "F29",
+      "reason": "partial-revolution toroidal face (an edge blend / fillet) -- part of a larger region, not a standalone ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F30",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "2.20",
+      "code": "cylinder_axis_tilted",
+      "id": "F31",
+      "reason": "cylindrical face with axis not parallel to +Z (oblique cylinder, CHECKLIST row 2.20)",
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "torus_partial",
+      "id": "F32",
+      "reason": "partial-revolution toroidal face (an edge blend / fillet) -- part of a larger region, not a standalone ring",
+      "status": "unsupported",
+      "surface": "torus"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F33",
+      "reason": "wall of refused outer-profile candidate under cap F42: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F42"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F34",
+      "reason": "wall of refused outer-profile candidate under cap F43: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F43"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F35",
+      "reason": "wall of refused outer-profile candidate under cap F43: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F43"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F36",
+      "reason": "wall of refused outer-profile candidate under cap F43: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F43"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F37",
+      "reason": "wall of refused outer-profile candidate under cap F43: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F43"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F38",
+      "reason": "wall of refused outer-profile candidate under cap F43: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F43"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F39",
+      "reason": "wall of refused outer-profile candidate under cap F43: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F43"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F40",
+      "reason": "wall of refused outer-profile candidate under cap F43: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F43"
+      ],
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_wall/outer_profile_base_rim_undercut",
+      "id": "F41",
+      "reason": "wall of refused outer-profile candidate under cap F43: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "refs": [
+        "F43"
+      ],
+      "status": "unsupported",
+      "surface": "cylinder"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_cap/outer_profile_base_rim_undercut",
+      "id": "F42",
+      "reason": "outer-profile candidate cap refused: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "outer_profile_candidate_cap/outer_profile_base_rim_undercut",
+      "id": "F43",
+      "reason": "outer-profile candidate cap refused: outer-profile base rim is not an upward ledge, the part bottom or the wall's own underside -- material curls under the wall (undercut relative to the tool axis)",
+      "status": "unsupported",
+      "surface": "plane"
+    }
+  ],
+  "faces_total": 43,
+  "schema": "bedev-recognition-report",
+  "source": "footed_bosses.step",
+  "units": "mm",
+  "version": 1
+}
