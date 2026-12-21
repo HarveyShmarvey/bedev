@@ -46,7 +46,9 @@ that, in one level.
   bracket closes.
 - Inside a bracket, fields are `name=value`, with commas or line ends
   between them. A row is a line of numbers with no `=`.
-- `#` begins a comment that runs to the end of the line.
+- `#` begins a comment that runs to the end of the line. Lines that hold
+  nothing but a comment, right above a statement, are that statement's
+  comment; they change nothing it says.
 - Lengths are in the unit the `units` line says, and feeds are that unit
   a minute: millimetres, or inches. The spindle's speed is turns a
   minute, and an angle is degrees.

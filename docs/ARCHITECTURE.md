@@ -360,6 +360,13 @@ to one side: it may depend on any core crate and nothing depends on it.
   `Cut::holes` says which curves it drills, and `Project::cut_names` the
   names of what any run is pointed at. `TAKES` lists what every kind of
   statement is written with, and `Takes::begun` begins one.
+  `Project::comments` holds the comment written right above each
+  statement. `Project::surface_facts` and `Project::hole_facts` tell what
+  the text says of a surface or of a `Circle` curve, worked out: where it
+  stands along its axis and below the blank's top, which setups reach it
+  on a machine, the corners of its loops a tool goes into, whether a run
+  round it states a `chord`, how walls are finished, and for a hole its
+  depth, its bottom and the holes like it.
 - **What is kept.** When the text changes, `kept_runs` counts the leading
   runs that are still what they were, whose paths `Project::plan_from`
   keeps, and `kept_findings` the ones whose reports

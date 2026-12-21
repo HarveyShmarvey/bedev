@@ -36,18 +36,33 @@ const TOGETHER: [(Line, Option<&str>, &[&str]); 2] = [
 /// the outline on an arc, and a helix is written as chords too.
 pub(crate) fn has_arc(run: &str, surface: &SurfaceKind, helix: bool) -> Option<bool> {
     Some(match (run, surface) {
-        ("Pocket", SurfaceKind::Region(floor)) => !floor.is_convex() || floor.has_arc() || helix,
-        ("Side" | "Edge", SurfaceKind::Extrude(walls)) => {
-            walls.tool_side() == ToolSide::Outside || !walls.is_convex() || walls.has_arc()
-        }
-        ("Side", SurfaceKind::Ruled(walls)) => {
-            walls.tool_side() == ToolSide::Outside
-                || [walls.low(), walls.high()]
-                    .iter()
-                    .any(|outline| !outline.is_convex() || outline.has_arc())
+        ("Pocket", SurfaceKind::Region(_)) => surface.goes_round() || helix,
+        ("Side" | "Edge", SurfaceKind::Extrude(_)) | ("Side", SurfaceKind::Ruled(_)) => {
+            surface.goes_round()
         }
         _ => return None,
     })
+}
+
+impl SurfaceKind {
+    /// Whether a tool that goes round the surface goes round a corner
+    /// or along an arc: round every corner of walls it is outside, and
+    /// round the corners of a loop it is inside where the loop turns
+    /// inward, or beside an arc of it. A region's islands turn inward.
+    pub(crate) fn goes_round(&self) -> bool {
+        match self {
+            SurfaceKind::Region(floor) => !floor.is_convex() || floor.has_arc(),
+            SurfaceKind::Extrude(walls) => {
+                walls.tool_side() == ToolSide::Outside || !walls.is_convex() || walls.has_arc()
+            }
+            SurfaceKind::Ruled(walls) => {
+                walls.tool_side() == ToolSide::Outside
+                    || [walls.low(), walls.high()]
+                        .iter()
+                        .any(|outline| !outline.is_convex() || outline.has_arc())
+            }
+        }
+    }
 }
 
 /// Whether a `Side` run cut with a tool of this kind states a stepover:
