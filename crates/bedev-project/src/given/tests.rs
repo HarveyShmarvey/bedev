@@ -1,6 +1,7 @@
 use super::*;
 use crate::read::placed;
 use crate::{set_fields, EditError, Fault, TAKES};
+use bedev_tool::ToolError;
 
 /// A project with walls and floors of each shape a run's chord follows
 /// from, and something of everything else a statement below names.
@@ -94,7 +95,96 @@ fn refused() -> Vec<(String, Fault)> {
                 .to_string(),
             Fault::LessUnbounded,
         ),
+        (
+            walls("Square", "inside", ", chamfer=1, round=1"),
+            Fault::NotBoth {
+                one: "chamfer",
+                other: "round",
+            },
+        ),
+        (
+            walls("Hole", "inside", ", point=118, chamfer=0.5"),
+            Fault::NotBoth {
+                one: "point",
+                other: "chamfer",
+            },
+        ),
+        (
+            walls("Hole", "inside", ", round=0.5, point=118"),
+            Fault::NotBoth {
+                one: "point",
+                other: "round",
+            },
+        ),
+        (
+            walls("Hole", "inside", ", point=118, foot_round=0.5"),
+            Fault::PointedFoot,
+        ),
+        (
+            walls("Hole", "inside", ", point=118, less=Post"),
+            Fault::PointedLess,
+        ),
+        (walls("Square", "inside", ", point=118"), Fault::Pointed),
+        (walls("Hole", "outside", ", point=118"), Fault::Pointed),
+        (tool("Endmill", "neck_dia=4"), needs("neck_len", "neck_dia")),
+        (
+            tool("Ballmill", "neck_len=10"),
+            needs("neck_dia", "neck_len"),
+        ),
+        (
+            tool("Endmill", "neck_dia=4, neck_len=10"),
+            needs("flute_len", "neck_dia"),
+        ),
+        (
+            tool("Endmill", "shank_dia=6"),
+            needs("flute_len", "shank_dia"),
+        ),
+        (tool("Drill", "point=118"), needs("flute_len", "point")),
+        (
+            tool("Endmill", "holder_nose_dia=20"),
+            needs("stickout", "holder_nose_dia"),
+        ),
+        (
+            tool("Endmill", "stickout=30, holder_body_dia=40"),
+            needs("holder_nose_dia", "holder_body_dia"),
+        ),
+        (
+            tool(
+                "Drill",
+                "stickout=30, holder_nose_dia=20, holder_nose_len=10",
+            ),
+            needs("holder_body_dia", "holder_nose_len"),
+        ),
+        (
+            tool(
+                "Endmill",
+                "stickout=30, holder_nose_dia=20, holder_body_dia=40",
+            ),
+            needs("holder_nose_len", "holder_body_dia"),
+        ),
+        (
+            tool(
+                "CornerRounder",
+                "radius=1, effective_dia=4, gauge_z=2, pilot=3.9, holder_nose_len=10",
+            ),
+            needs("stickout", "holder_nose_len"),
+        ),
     ]
+}
+
+/// Walls of this loop with the tool on this side, and these fields.
+fn walls(curve: &str, side: &str, extra: &str) -> String {
+    format!("surface Wall Extrude(loop={curve}, low=-5, high=0, side={side}{extra})")
+}
+
+/// A tool of this kind 6 across, with these fields.
+fn tool(kind: &str, fields: &str) -> String {
+    format!("tool T9 {kind}(dia=6, {fields})")
+}
+
+/// A tool refused as needing a field beside another.
+fn needs(field: &'static str, needed_by: &'static str) -> Fault {
+    Fault::Tool(ToolError::Needs { field, needed_by })
 }
 
 /// The last statement of a text: its place, what it is written with,
@@ -133,6 +223,13 @@ fn value(field: &str) -> &'static str {
         "x" => "1 0 0",
         "z" => "0 0 1",
         "within" => "Rim",
+        "flute_len" => "20",
+        "neck_dia" => "4",
+        "neck_len" => "10",
+        "stickout" => "30",
+        "holder_nose_dia" => "20",
+        "holder_nose_len" => "10",
+        "holder_body_dia" => "40",
         other => panic!("no value for `{other}`"),
     }
 }
@@ -149,7 +246,9 @@ fn what_the_reader_refuses_a_statement_for_the_rules_name() {
         let needs = takes.needs_given(&project, &given);
         let refuses = takes.refuses_given(&project, &given);
         match &fault {
-            Fault::Missing(field) => assert!(needs.contains(field), "{statement}: {needs:?}"),
+            Fault::Missing(field) | Fault::Tool(ToolError::Needs { field, .. }) => {
+                assert!(needs.contains(field), "{statement}: {needs:?}")
+            }
             // Loops left out of the space outside walls are bounded by
             // the loop the walls stand inside.
             Fault::LessUnbounded => assert!(needs.contains(&"within"), "{statement}"),
@@ -246,6 +345,74 @@ fn fields_that_go_together_are_refused_alone_and_written_as_one() {
             }
         }
     }
+}
+
+#[test]
+fn a_tools_fields_that_go_together_are_its_kinds() {
+    let tool = |kind| {
+        TAKES
+            .iter()
+            .find(|t| t.line == Line::Tool && t.kind == Some(kind))
+            .expect("listed")
+    };
+    let endmill = tool("Endmill");
+    assert_eq!(endmill.together("neck_len"), ["neck_dia", "neck_len"]);
+    assert_eq!(
+        endmill.together("holder_body_dia"),
+        ["holder_nose_len", "holder_body_dia"]
+    );
+    assert!(endmill.together("holder_nose_dia").is_empty());
+    assert!(endmill.together("flute_len").is_empty());
+    assert_eq!(
+        tool("TSlotCutter").together("neck_dia"),
+        ["neck_dia", "neck_len"]
+    );
+    // A ground tool's form says where it narrows: it has no neck.
+    let ground = tool("ChamferMill");
+    assert!(ground.together("neck_dia").is_empty());
+    assert_eq!(
+        ground.together("holder_nose_len"),
+        ["holder_nose_len", "holder_body_dia"]
+    );
+    // What a tool needs beside what is given, the fields it needs it by
+    // filled in or not.
+    let project = Project::read(BASE).expect("the base reads");
+    let mut needs = endmill.needs_given(&project, &[("holder_nose_len", ""), ("neck_dia", "4")]);
+    needs.sort_unstable();
+    assert_eq!(needs, ["flute_len", "neck_dia", "neck_len"]);
+    let mut needs = endmill.needs_given(&project, &[("holder_body_dia", "40")]);
+    needs.sort_unstable();
+    assert_eq!(
+        needs,
+        [
+            "holder_body_dia",
+            "holder_nose_dia",
+            "holder_nose_len",
+            "stickout"
+        ]
+    );
+    assert!(tool("TSlotCutter")
+        .needs_given(&project, &[("neck_dia", "8")])
+        .is_empty());
+    // Walls refuse what has no place beside what they say.
+    let extrude = TAKES
+        .iter()
+        .find(|t| t.line == Line::Surface && t.kind == Some("Extrude"))
+        .expect("listed");
+    let refuses = |given: &[(&str, &str)]| {
+        let mut refuses = extrude.refuses_given(&project, given);
+        refuses.sort_unstable();
+        refuses.dedup();
+        refuses
+    };
+    assert_eq!(refuses(&[("chamfer", "1")]), ["point", "round"]);
+    assert_eq!(
+        refuses(&[("point", "118"), ("loop", "Hole"), ("side", "inside")]),
+        ["chamfer", "foot_round", "less", "round", "within"]
+    );
+    assert_eq!(refuses(&[("loop", "Hole"), ("side", "inside")]), ["within"]);
+    assert_eq!(refuses(&[("loop", "Square")]), ["point"]);
+    assert_eq!(refuses(&[("side", "outside")]), ["point"]);
 }
 
 #[test]

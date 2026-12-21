@@ -1552,7 +1552,7 @@ impl Project {
         let mut found = kept;
         let checked = found.len();
         let count = self.runs.len().min(planned.len());
-        let rest = report::side_by_side(count - checked, |n| {
+        let rest = bedev_stock::side_by_side(count - checked, |n| {
             let i = checked + n;
             let before = i.checked_sub(1).map_or(&blank, |last| &planned[last].after);
             let tool = Silhouette::of(&self.tools[self.runs[i].tool].tool);
