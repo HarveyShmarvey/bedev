@@ -433,7 +433,7 @@ fn file_work(
         let update = match file::carry_out(want, &mut dialogs, &sidecar, &mut doing) {
             Ok(Some(Came::Opened(opened))) => Update::Opened(opened),
             Ok(Some(Came::Picked(step))) => Update::Picked(step),
-            Ok(Some(Came::Wrote(path))) => Update::Wrote(path),
+            Ok(Some(Came::Wrote(files))) => Update::Wrote(files),
             Ok(Some(Came::Machines(files))) => Update::Machines(files),
             Ok(Some(Came::Machine(name))) => Update::Copied(name),
             Ok(None) => Update::Filing(None),
@@ -559,7 +559,7 @@ impl ApplicationHandler<Update> for Host {
             Update::Of(..) | Update::Opened(_) => {}
             Update::Filing(doing) => standing.window.update(Message::Filing(doing)),
             Update::Picked(step) => standing.window.update(Message::Picked(step)),
-            Update::Wrote(path) => standing.window.update(Message::Wrote(path)),
+            Update::Wrote(files) => standing.window.update(Message::Wrote(files)),
             Update::Machines(files) => standing.window.update(Message::Machines(files)),
             Update::Copied(name) => standing.window.update(Message::Copied(name)),
             Update::Planning(planning) => standing.window.update(Message::Planning(planning)),

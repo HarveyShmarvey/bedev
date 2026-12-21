@@ -9,6 +9,7 @@ use iced::widget::{button, column, container, row, space, text};
 use iced::{Center, Element, Fill};
 
 use crate::panes::Kind;
+use crate::program::SetupProgram;
 use crate::report::Tally;
 use crate::watch::LoadError;
 use crate::{file, lines, no_project, outline, play, scrolled, Message, Window, STATUS};
@@ -27,34 +28,52 @@ impl Window {
         self.entry().map(|e| (e.placed.first, e.placed.last))
     }
 
-    /// The lines of the program the chosen run wrote.
+    /// The run whose stage is shown, if a run's is.
+    fn stage_run(&self) -> Option<usize> {
+        let part = self.part()?;
+        part.outline
+            .iter()
+            .find_map(|e| (e.stage == Some(self.stage)).then(|| e.run()).flatten())
+    }
+
+    /// The program the program pane shows: that of the chosen setup, or
+    /// of the setup of the chosen run or of the run whose stage is shown,
+    /// or else the first.
+    pub(crate) fn shown_program(&self) -> Option<&SetupProgram> {
+        let program = self.part()?.program.as_ref().ok()?;
+        let entry = self.entry();
+        let setup = entry.filter(|e| e.placed.line == Line::Setup);
+        let setup = setup.and_then(|e| program.of_setup(e.placed.index));
+        let run = entry
+            .and_then(outline::Entry::run)
+            .or_else(|| self.stage_run());
+        setup
+            .or_else(|| program.of_run(run?))
+            .or(program.setups.first())
+    }
+
+    /// The lines of the program shown that the chosen run wrote.
     pub(crate) fn lit_program(&self) -> Option<(usize, usize)> {
         // The program shown is not that of a text that could not be planned.
         if self.unplanned.is_some() {
             return None;
         }
-        let placed = &self.entry()?.placed;
-        let program = self.part()?.program.as_ref().ok()?;
-        let lines = program.runs.get(placed.index)?;
-        (placed.line == Line::Run).then_some((lines.first, lines.last))
+        let run = self.entry()?.run()?;
+        let lines = self.shown_program()?.lines_of(run)?;
+        Some((lines.first, lines.last))
     }
 
-    /// The 1-based line of the program corresponding to the current playhead
-    /// step on the active stage's run.
+    /// The 1-based line of the program shown corresponding to the current
+    /// playhead step on the active stage's run.
     pub(crate) fn active_program_line(&self) -> Option<usize> {
         if self.unplanned.is_some() {
             return None;
         }
         let head = self.head.as_ref()?;
-        let part = self.part()?;
-        let program = part.program.as_ref().ok()?;
-        let run = part
-            .outline
-            .iter()
-            .find_map(|e| (e.stage == Some(self.stage)).then(|| e.run()).flatten())?;
+        let run = self.stage_run()?;
         let max_step = head.of.path.steps.len().checked_sub(1)?;
         let step = (head.at.floor() as usize).min(max_step);
-        program.runs.get(run)?.line_of(step)
+        self.shown_program()?.lines_of(run)?.line_of(step)
     }
 
     /// Warning message when saving G-code should ask for confirmation first
@@ -75,14 +94,14 @@ impl Window {
         Some(found.phrases("material left standing").join(", "))
     }
 
-    /// Starts writing the current program to disk when fresh.
+    /// Starts writing the program of each setup to disk when fresh.
     pub(crate) fn save_program_now(&mut self) {
         self.save_guard = None;
         let fresh = self.stale(Kind::Program).is_none();
         let want = self.part().filter(|_| fresh).and_then(|part| {
             Some(file::Want::Program {
                 project: PathBuf::from(&part.name),
-                program: part.program.as_ref().ok()?.text.text().to_string(),
+                programs: part.program.as_ref().ok()?.texts(),
             })
         });
         if let Some(want) = want {
@@ -114,8 +133,8 @@ impl Window {
         )
     }
 
-    /// The program pane: the project's program with G-code syntax coloring,
-    /// the chosen run's lines lit, the active playhead step highlighted, and
+    /// The program pane: the program of the setup shown with G-code syntax
+    /// coloring, the chosen run's lines lit, the active playhead step highlighted, and
     /// any save-guard warning when saving while checks are pending or faulted.
     pub(crate) fn program(&self) -> Element<'_, Message> {
         let Some(part) = self.part() else {
@@ -145,8 +164,9 @@ impl Window {
                 .width(Fill)
                 .style(move |_| palette.faulted())
         });
-        let body: Element<'_, Message> = match &part.program {
-            Ok(program) => lines::view(
+        let shown = part.program.as_ref().map(|_| self.shown_program());
+        let body: Element<'_, Message> = match shown {
+            Ok(Some(program)) => lines::view(
                 scrolled(Kind::Program),
                 &program.text,
                 self.lit_program(),
@@ -156,6 +176,7 @@ impl Window {
                 |line| program.run_at(line).is_some(),
                 Message::ProgramLine,
             ),
+            Ok(None) => space::vertical().into(),
             Err(why) => column![
                 text(why.to_string())
                     .color(palette.fault)
@@ -170,12 +191,12 @@ impl Window {
         }
     }
 
-    /// Chooses the run that wrote this line of the program, and plays it to
-    /// the step the line is of.
+    /// Chooses the run that wrote this line of the program shown, and
+    /// plays it to the step the line is of.
     pub(crate) fn program_line(&mut self, line: usize) {
         let planned = self.part().filter(|_| self.unplanned.is_none());
         let hit = planned.and_then(|part| {
-            let program = part.program.as_ref().ok()?;
+            let program = self.shown_program()?;
             let (run, step) = match program.step_at(line) {
                 Some((run, step)) => (run, Some(step)),
                 None => (program.run_at(line)?, None),
@@ -194,7 +215,7 @@ impl Window {
         }
     }
 
-    /// Writes the program to a file, or first asks whether to when checking
+    /// Writes the program of each setup to a file, or first asks whether to when checking
     /// has not finished or found anything.
     pub(crate) fn save_program(&mut self) {
         if self.stale(Kind::Program).is_some()
