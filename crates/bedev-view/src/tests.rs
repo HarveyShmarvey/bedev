@@ -2103,3 +2103,28 @@ fn what_puts_a_statement_in_stays_at_the_outlines_foot_as_checking_comes_and_goe
     window.update(left(0));
     assert_eq!(window.under_outline(), vec![Under::Adding]);
 }
+
+#[test]
+fn a_part_and_what_checking_said_of_it_are_freed_off_the_thread_that_draws() {
+    let first = fake_part("a.part", 2);
+    let mut window = opened(Show::Part(first.clone()));
+    window.update(checked(&first, Vec::new()));
+    let gone = Arc::downgrade(&first);
+    drop(first);
+
+    window.update(Message::Reloaded(fake_part("a.part", 2)));
+    let second = shown(&window).clone();
+    window.update(checked(&second, Vec::new()));
+    // Neither the window nor what checking says holds the part that was
+    // shown, and it is still not freed here.
+    assert!(window
+        .checked()
+        .is_some_and(|c| Arc::ptr_eq(&c.of, &second)));
+    assert!(gone.strong_count() > 0, "freed on the thread that draws");
+
+    let began = std::time::Instant::now();
+    while gone.strong_count() > 0 {
+        assert!(began.elapsed() < Duration::from_secs(10), "never freed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

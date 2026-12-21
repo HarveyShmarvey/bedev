@@ -785,6 +785,7 @@ impl shader::Primitive for Frame {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
+        let _timed = crate::timing::Shapes::begin();
         let scale = viewport.scale_factor();
         kept.place = [
             bounds.x * scale,
@@ -813,7 +814,10 @@ impl shader::Primitive for Frame {
             // A shape the card holds already is found by where it is kept,
             // so a long list that grows by a few costs no more than its
             // length.
-            let prior = kept.held.take().map_or_else(Vec::new, |u| u.entries);
+            let prior = kept.held.take().map_or_else(Vec::new, |uploaded| {
+                crate::away::away(uploaded.shapes);
+                uploaded.entries
+            });
             let mut prior: HashMap<*const Shape, (Arc<Shape>, Option<Held>)> = prior
                 .into_iter()
                 .map(|entry| (Arc::as_ptr(&entry.0), entry))
@@ -826,6 +830,10 @@ impl shader::Primitive for Frame {
                 };
                 entries.push(entry);
             }
+            // The shapes no longer shown, and the room the card gave them,
+            // are let go of off this thread, for freeing them takes longer
+            // than a frame may.
+            crate::away::away(prior.into_values().collect::<Vec<_>>());
             kept.held = Some(Uploaded {
                 shapes: self.shapes.clone(),
                 entries,

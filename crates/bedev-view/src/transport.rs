@@ -43,13 +43,16 @@ impl Window {
     pub(crate) fn hand(&mut self, held: usize) {
         let blocks = self.ladder().map_or(&[][..], |ladder| &ladder.blocks);
         let blocks = &blocks[..held.min(blocks.len())];
-        self.shapes = match self.part() {
+        let shapes = match self.part() {
             Some(part) if !blocks.is_empty() => {
                 let all = part.shapes.0.iter().chain(blocks).cloned();
                 Some(Arc::new(Shapes(all.collect())))
             }
             _ => None,
         };
+        if let Some(gone) = std::mem::replace(&mut self.shapes, shapes) {
+            crate::away::away(gone);
+        }
     }
 
     /// Looks at the stage's run from its end, as it was left, which is
@@ -82,7 +85,7 @@ impl Window {
         }
         // The ladders of a few runs are kept, and the oldest let go.
         if self.ladders.len() >= LADDERS {
-            self.ladders.remove(0);
+            self.ladders.remove(0).let_go();
         }
         let ladder = Ladder::of(of);
         self.asked = Some(ladder.job());

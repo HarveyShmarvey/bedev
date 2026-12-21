@@ -2,6 +2,7 @@
 
 mod actions;
 mod adding;
+mod away;
 mod camera;
 mod choosing;
 mod chrome;
@@ -36,6 +37,7 @@ mod revolved;
 mod scene;
 mod solid;
 mod theme;
+mod timing;
 mod topbar;
 mod transport;
 mod viewport;
@@ -54,6 +56,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, pane_grid, row, shader, space, stack, text};
 use iced::{Center, Element, Fill, Font};
 
+use away::away;
 use camera::Toast;
 use clouds::Clouds;
 use ladder::Ladder;
@@ -839,7 +842,7 @@ impl Window {
                 }
             }
             Message::Pressed(pane) => self.pressed = Some(pane),
-            Message::Checked(checked) => self.checked = Some(checked),
+            Message::Checked(checked) => away(self.checked.replace(checked)),
             Message::Mark(mark) => self.mark(mark),
             Message::Front(kind) => {
                 if self.bring_front(kind) {
