@@ -367,6 +367,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bedev_machine::Held;
     use bedev_math::{P3, V3};
     use bedev_path::Motion;
 
@@ -602,6 +603,35 @@ mod tests {
             bedev_machine::read(&case.machine, &program).map(|s| s.len()),
             Ok(2)
         );
+    }
+
+    #[test]
+    fn each_brake_of_the_compound_face_lets_go_only_for_its_own_joints_turns() {
+        let mut case = case("compound_face").expect("a case").expect("plans");
+        let text = format!(
+            "{}\nend_at A 0\nend_at C 0\nclamp A \"M10\"\nrelease A \"M11\"\nclamp C \"M12\"\nrelease C \"M13\"\n",
+            include_str!("../cases/trunnion_mill.machine")
+        );
+        case.machine = bedev_project::machine(&text).expect("reads");
+        let program = case.program().expect("written");
+        // Both joints turn for each path, so both brakes let go before
+        // the turn and hold after it.
+        for turn in ["G00 A-54.736 C45.000", "G00 A-90.000 C0.000"] {
+            assert!(
+                program.contains(&format!("\nM11\nM13\n{turn}\nM10\nM12\n")),
+                "{program}"
+            );
+        }
+        // At the end only A turns: C already stands at 0.
+        assert!(
+            program.ends_with("G53 G00 Z0\nM11\nG00 A0.000 C0.000\nM30\n%\n"),
+            "{program}"
+        );
+        let sections = bedev_machine::read(&case.machine, &program).expect("read");
+        let clamped = [Held::Clamped, Held::Clamped];
+        for m in sections.iter().flat_map(|s| &s.moves) {
+            assert_eq!(m.held[3..], clamped);
+        }
     }
 
     /// How far a point is from the axis of a hole, and how high above

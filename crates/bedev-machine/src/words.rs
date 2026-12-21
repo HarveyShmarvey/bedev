@@ -121,9 +121,66 @@ pub struct Words {
     /// lines every program ends with. Empty on a machine whose programs
     /// end wherever the last path left them.
     pub end_at: Vec<(String, f64)>,
+    /// The lines that clamp and release the brakes of joints that turn,
+    /// one for each joint that has one. Empty on a machine that states no
+    /// brake, whose programs say nothing of one.
+    pub brakes: Vec<Brake>,
     /// How the machine takes arcs. `None` on a machine that is given
     /// every move as a straight one.
     pub arcs: Option<Arcs>,
+}
+
+/// The lines that clamp and release the brake of a joint that turns.
+///
+/// A program releases the brake before any line that turns the joint,
+/// and clamps it once the joint stands where a path that holds it still
+/// is cut. A path that turns the joint is cut with it released.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Brake {
+    /// The word of the joint the brake holds.
+    pub joint: String,
+    /// The lines that clamp it, so that the joint holds where it stands.
+    pub clamp: Vec<String>,
+    /// The lines that release it, so that the joint may turn.
+    pub release: Vec<String>,
+}
+
+impl Brake {
+    /// The lines that tell the brake to hold or let go.
+    pub(crate) fn lines(&self, held: Held) -> &[String] {
+        match held {
+            Held::Clamped => &self.clamp,
+            Held::Released => &self.release,
+            Held::Unsaid => &[],
+        }
+    }
+}
+
+/// What the lines of a program have said of a brake so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// Nothing: the machine states no brake, or no line has said yet.
+    Unsaid,
+    /// It holds the joint where it stands.
+    Clamped,
+    /// The joint is free to turn.
+    Released,
+}
+
+impl Held {
+    /// What a brake is told before a line that gives its joint a value:
+    /// to let go, where the line turns the joint and the brake may hold.
+    pub(crate) fn before(self, turns: bool) -> Option<Held> {
+        (turns && self != Held::Released).then_some(Held::Released)
+    }
+
+    /// What a brake is told once its joint stands where a path begins:
+    /// to hold, for a path that keeps the joint still, and to let go for
+    /// one that turns it, so that every cut of it is made released.
+    pub(crate) fn for_path(self, still: bool) -> Option<Held> {
+        let wanted = if still { Held::Clamped } else { Held::Released };
+        (self != wanted).then_some(wanted)
+    }
 }
 
 /// How a machine takes arcs: the words for one, the planes it goes round
@@ -311,6 +368,30 @@ impl Words {
                 return Err(MachineError::SetupChange(first.clone()));
             }
         }
+        // A brake's lines are told from what may stand where they do, and
+        // from every other brake's, by their first line.
+        let others: Vec<&String> = [
+            &self.ready,
+            &self.coolant,
+            &self.setup_change,
+            &self.stop,
+            &self.end,
+        ]
+        .into_iter()
+        .filter_map(|lines| lines.first())
+        .chain(self.ready.get(self.shared()))
+        .collect();
+        let firsts: Vec<&String> = self
+            .brakes
+            .iter()
+            .flat_map(|b| [b.clamp.first(), b.release.first()])
+            .flatten()
+            .collect();
+        for (i, first) in firsts.iter().enumerate() {
+            if others.contains(first) || firsts[..i].contains(first) {
+                return Err(MachineError::BrakeLine(first.to_string()));
+            }
+        }
         self.check_units()?;
         // Where the unit's word goes holds a word when a program is
         // written, so the line is judged with one there.
@@ -318,6 +399,12 @@ impl Words {
             Some(first) => self.start_in(first),
             None => self.start.clone(),
         };
+        let braking: Vec<String> = self
+            .brakes
+            .iter()
+            .flat_map(|b| b.clamp.iter().chain(&b.release))
+            .cloned()
+            .collect();
         let mut said = Vec::new();
         for (lines, blanks) in [
             (&filled, false),
@@ -326,6 +413,7 @@ impl Words {
             (&self.setup_change, false),
             (&self.stop, false),
             (&self.end, false),
+            (&braking, false),
         ] {
             for line in lines {
                 if self.moves(line) {

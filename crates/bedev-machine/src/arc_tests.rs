@@ -583,6 +583,7 @@ fn a_move_is_followed_from_its_start_to_its_end() {
             centre: [40.0, 30.0],
             clockwise: false,
         }),
+        held: vec![Held::Unsaid; 3],
     };
     let from = [60.0, 30.0, -2.0];
     let half = arc.along(&machine, &from, 0.5);
