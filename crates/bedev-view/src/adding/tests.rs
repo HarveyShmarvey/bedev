@@ -249,13 +249,11 @@ fn a_fault_is_said_beside_the_field_it_names() {
     }
     assert_eq!(bench.disk(), text);
 
-    // A field that is missing and was not asked for is brought in.
+    // A field needed by what another says is in before anything is put
+    // in, and left empty it is not passed over.
     field(&mut bench, "entry", "helix");
-    assert!(put(&mut bench));
     let ramp = Part::Field("ramp");
-    assert_eq!(refused(&bench).0, Some(ramp));
     assert_eq!(form(&bench).typed(ramp), Some(""));
-    // Brought in and left empty, it is not passed over.
     assert!(!put(&mut bench));
     assert_eq!(
         refused(&bench),
@@ -621,4 +619,102 @@ fn a_machine_is_offered_the_files_beside_the_project_and_one_picked() {
     );
     assert!(put(&mut bench));
     assert!(bench.disk().contains("machine \"bench.machine\"\n"));
+}
+
+/// The names of the fields of the statement being filled in, in the
+/// order they stand.
+fn names(bench: &Bench) -> Vec<&'static str> {
+    form(bench).fields.iter().map(|field| field.name).collect()
+}
+
+#[test]
+fn what_an_entry_needs_comes_in_under_it_as_it_is_chosen() {
+    let mut bench = Bench::open("add-entry", BARE);
+    pocket(&mut bench);
+    let needs = TAKES
+        .iter()
+        .find(|t| t.kind == Some("Pocket"))
+        .unwrap()
+        .needs;
+    assert_eq!(names(&bench), needs);
+    // A word half typed says nothing yet.
+    field(&mut bench, "entry", "hel");
+    assert_eq!(names(&bench), needs);
+    // A helix needs how steep it goes and how wide it is, and a floor whose
+    // pocket comes down a helix states its chords: they come in at once,
+    // under the entry, and are needed.
+    field(&mut bench, "entry", "helix");
+    let at = needs.iter().position(|n| *n == "entry").unwrap() + 1;
+    let mut with = needs.to_vec();
+    with.splice(at..at, ["ramp", "helix", "chord"]);
+    assert_eq!(names(&bench), with);
+    for name in ["ramp", "helix", "chord"] {
+        assert!(form(&bench).needed(name), "{name} is needed");
+        assert!(!form(&bench).droppable(name), "{name} stays");
+    }
+    // Backspace in a needed field that is empty does not take it away.
+    let adding = bench.window.adding.as_ref().unwrap();
+    assert!(adding
+        .key(&Key::Named(Named::Backspace), Modifiers::empty())
+        .is_none());
+    // A ramp needs no helix, and the floor's pocket no chords: what is
+    // empty goes, and what is filled in stays.
+    field(&mut bench, "ramp", "3");
+    field(&mut bench, "entry", "ramp");
+    let mut with = needs.to_vec();
+    with.insert(at, "ramp");
+    assert_eq!(names(&bench), with);
+    // A plunge has no place for a ramp: what is typed there stays, quiet,
+    // and is no longer needed, so it may be taken away.
+    field(&mut bench, "entry", "plunge");
+    assert_eq!(names(&bench), with);
+    assert!(form(&bench).unplaced("ramp"));
+    assert!(form(&bench).droppable("ramp"));
+    // Nor is what has no place offered to be brought in.
+    assert!(!offered(&bench, Part::More).contains(&"helix".to_string()));
+    assert!(offered(&bench, Part::More).contains(&"leave".to_string()));
+}
+
+#[test]
+fn a_pocket_that_comes_down_a_helix_is_filled_in_and_goes_in_whole() {
+    let mut bench = Bench::open("add-helix", &BARE.replace("setup", &format!("{TOOL}setup")));
+    pocket(&mut bench);
+    field(&mut bench, "tool", "T5");
+    field(&mut bench, "entry", "helix");
+    // What came in is asked for like what was always needed.
+    assert!(!put(&mut bench));
+    assert_eq!(refused(&bench).0, Some(Part::Field("ramp")));
+    field(&mut bench, "ramp", "3");
+    field(&mut bench, "helix", "6");
+    field(&mut bench, "chord", "0.01");
+    assert!(put(&mut bench));
+    assert!(bench.window.adding.is_none(), "it was taken");
+    assert!(bench
+        .disk()
+        .contains("entry=helix, ramp=3, helix=6, chord=0.01"));
+}
+
+#[test]
+fn a_peck_brings_in_how_far_back_and_a_setups_x_its_z() {
+    let mut bench = Bench::open("add-peck", BARE);
+    begin(&mut bench, Line::Run, "Drill");
+    field(&mut bench, "holes", "Hole");
+    act(&mut bench, Act::Bring("peck"));
+    assert!(!form(&bench).needed("back"));
+    field(&mut bench, "peck", "1");
+    let fields = names(&bench);
+    let peck = fields.iter().position(|n| *n == "peck").unwrap();
+    assert_eq!(fields.get(peck + 1), Some(&"back"));
+    assert!(form(&bench).needed("back") && form(&bench).needed("peck"));
+    // With no peck, neither is needed, and what is empty of them goes.
+    field(&mut bench, "peck", "");
+    assert!(!names(&bench).contains(&"back"));
+    assert!(!form(&bench).needed("peck"));
+
+    act(&mut bench, Act::Abandon);
+    begin(&mut bench, Line::Setup, "");
+    act(&mut bench, Act::Bring("x"));
+    field(&mut bench, "x", "0 1 0");
+    assert_eq!(names(&bench), ["offset", "sits", "x", "z"]);
+    assert!(form(&bench).needed("z"));
 }
