@@ -327,7 +327,7 @@ fn a_run_is_put_in_after_every_other_unless_one_is_chosen() {
     let text = format!("{BARE}{TOOL}{RUN}{second}");
     let bench = Bench::open("add-place", &text);
     let entries = bench.window.entries();
-    let first = outline::run(entries, 0).unwrap();
+    let first = outline::nth(entries, Line::Run, 0).unwrap();
     let run = takes(Line::Run, "Pocket");
     assert_eq!(under(run, entries, Some(first)), Some(first));
     assert_eq!(under(run, entries, Some(0)), Some(first + 1));
