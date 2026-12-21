@@ -121,7 +121,7 @@ fn the_tools_the_broken_edge_and_the_run_are_read_into_what_they_say() {
             lead: None,
         }
     );
-    assert_eq!((run.cut.word(), run.cut.cuts()), ("Edge", "Extrude"));
+    assert_eq!((run.cut.word(), run.cut.cuts()), ("Edge", &["Extrude"][..]));
     assert_eq!((run.tool, run.spindle, run.coolant), (1, 6000.0, true));
     // One pass at one height: no stepdown and no stock to leave.
     assert_eq!(

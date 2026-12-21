@@ -70,7 +70,7 @@ that, in one level.
 | `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
 | `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. Walls with no `point` may have `chamfer=` or `round=`, which break the edge at their high end, and `foot_round=`, the radius of the round between them and the floor at their low end. Walls may have `less=` as well, the loops that stand in the space on the tool's side and are kept, and walls with the tool outside them `within=`, the loop they stand inside. |
-| `surface Name Ruled(low=, high=, side=)` | Walls ruled between two loops: a straight line joins each point of the `low` loop to the point of the `high` loop in the same place. `side` is the side of the walls the tool is on, as on `Extrude`. No run cuts them yet. |
+| `surface Name Ruled(low=, high=, side=)` | Walls ruled between two loops: a straight line joins each point of the `low` loop to the point of the `high` loop in the same place. `side` is the side of the walls the tool is on, as on `Extrude`. A `Side` run cuts them with the tool's side along the straight lines. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
 | `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
 | `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and may have `stepover=`. |
@@ -81,8 +81,9 @@ that, in one level.
 along its own axis. `direction` is `climb` or `conventional`. `coolant` is
 `on` or `off`.
 
-A `Face` or a `Pocket` run is pointed at a `Region`, and a `Side` or an
-`Edge` run at an `Extrude`. A run pointed at another kind is refused. A
+A `Face` or a `Pocket` run is pointed at a `Region`, a `Side` run at an
+`Extrude` or a `Ruled`, and an `Edge` run at an `Extrude`. A run pointed
+at another kind is refused. A
 `Drill` run is pointed at curves, each a `Circle`, and has no `plunge`,
 `stepdown` or `leave`.
 
@@ -340,6 +341,50 @@ them with its side.
 The tool's side of ruled walls is all that is inside their loop at each
 height between the two loops, or all that is outside it, as `side` says.
 They have no `less`, `within`, `chamfer`, `round` or `foot_round`.
+
+```
+run Side(setup=Top, tool=T5, walls=Boss, stepdown=12, direction=climb,
+         chord=0.01, feed=600, plunge=200, lift=5, spindle=4000, coolant=on)
+```
+
+A `Side` run cuts ruled walls with the tool's side laid along their
+rulings, in a pass round them at each level. Wherever it stands the tool
+leans along the ruling there, its axis the ruling's way from the `low`
+loop to the `high` one, and its axis a radius from the ruling, square to
+the walls at their low end, so that its side lies along the ruling. A
+level is a height above the low loop's plane, and the tool's end is where
+each ruling is at that height. What stands where the tool goes, up the
+rulings, is cut in levels from the top down as on other walls: none
+deeper along a ruling than `stepdown`, the last with the tool's end at the
+low loop. A run one of whose levels is longer along a ruling than the
+tool's flutes are is refused. `leave` stands the tool that much farther
+off the walls.
+
+Where both loops have a line, the tool goes from the ruling at one end to
+the ruling at the other in one move. Along arcs it goes in chords, by the
+angle they turn through, as many as keep every chord within `chord` of
+both arcs; two arcs that turn through different angles are gone along by
+the same share of each. At a corner that points at the tool, it turns
+about the ruling there. So `chord` must be given when the tool is outside
+the walls, or either loop turns inward or has an arc, and only then.
+
+The tool's radius and `leave` must fit every inside corner: an arc the
+tool is inside of may at no height between the loops have a smaller
+radius than they come to, and a sharp corner that points away from the
+tool is refused whatever the tool. Only an end mill cuts ruled walls.
+
+With `lead` the tool comes down its own axis that far off the start of
+the pass, square to the walls, and feeds in and out again as on other
+walls.
+
+A ruling may lean along the walls as well as across them, and walls may
+lean out over their low loop. Then the tool's end, square to the ruling,
+goes below the low loop's plane beside it, by no more than the tool's
+diameter times the sine of how far the ruling leans. Walls
+that twist, whose rulings do not all lie in one plane with their
+neighbours, are cut as nearly as a straight tool can: one square to them
+at a ruling's low end may be nearer them at its high end, by its radius
+times one less the cosine of the angle they turn through along it.
 
 ## Walls the part stands over
 

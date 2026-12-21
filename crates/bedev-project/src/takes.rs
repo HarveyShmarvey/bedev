@@ -341,6 +341,9 @@ impl Takes {
             }
             (Line::Run, "tool") => names(Line::Tool, &[], false),
             (Line::Run, "on" | "floor") => names(Line::Surface, &["Region"], false),
+            (Line::Run, "walls") if self.kind == Some("Side") => {
+                names(Line::Surface, &["Extrude", "Ruled"], false)
+            }
             (Line::Run, "walls") => names(Line::Surface, &["Extrude"], false),
             (Line::Run, "holes") => names(Line::Curve, &["Circle"], true),
             (Line::Run, "direction") => Holds::Words(&DIRECTION_WORDS),
@@ -746,7 +749,13 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
             [
                 ("Face", "on", Line::Surface, vec!["Region"], false),
                 ("Pocket", "floor", Line::Surface, vec!["Region"], false),
-                ("Side", "walls", Line::Surface, vec!["Extrude"], false),
+                (
+                    "Side",
+                    "walls",
+                    Line::Surface,
+                    vec!["Extrude", "Ruled"],
+                    false
+                ),
                 ("Edge", "walls", Line::Surface, vec!["Extrude"], false),
                 ("Drill", "holes", Line::Curve, vec!["Circle"], true),
             ]

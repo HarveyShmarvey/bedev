@@ -117,6 +117,80 @@ fn the_cup_is_planned_and_checked() {
     assert_eq!(found, vec![vec![]]);
 }
 
+/// The outer walls of cad-demo-three, the tube the cup's walls are drawn
+/// from: 30 long, its ends open. Here it stands on one end in a blank 2
+/// wider all round than its foot, whose ends are the tube's, and the
+/// owner holds it on its side and cuts it from each end. A pass round
+/// the loop at the walls' foot, square to it, leaves a little on them at
+/// the foot and as much as their lean more at the far end, and a pass
+/// with the tool's side along the rulings takes it off.
+///
+/// It is planned and checked and not written: the machine does not yet
+/// write a path whose tool turns as it goes.
+pub(super) const TUBE: &str = "\
+units mm
+stock Box(w=29, l=32.349, h=30, x=-14.5, y=-14.5, z=30)
+tool T1 Endmill(dia=10, flute_len=35, shank_dia=10, stickout=45, gauge_len=63.5,
+     holder_nose_dia=32, holder_nose_len=20, holder_body_dia=50)
+setup End(offset=G54, sits=0 0 0)
+frame Base(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Rim(origin=0 0 30, normal=0 0 1, u=1 0 0)
+curve Foot Loop(frame=Base
+    -8.5 -12.5
+    8.5 -12.5
+    arc 8.5 -8.5 ccw
+    12.5 -8.5
+    12.5 10.052229
+    arc 8.5 10.052229 ccw
+    10.119048 13.709918
+    arc 0 -9.150635 ccw
+    -10.119048 13.709918
+    arc -8.5 10.052229 ccw
+    -12.5 10.052229
+    -12.5 -8.5
+    arc -8.5 -8.5 ccw
+)
+curve Lip Loop(frame=Rim
+    -7.452377 -11.452377
+    7.452377 -11.452377
+    arc 7.452377 -7.452377 ccw
+    11.452377 -7.452377
+    11.452377 9.357726
+    arc 7.452377 9.357726 ccw
+    8.94641 13.068233
+    arc 0 -9.150635 ccw
+    -8.94641 13.068233
+    arc -7.452377 9.357726 ccw
+    -11.452377 9.357726
+    -11.452377 -7.452377
+    arc -7.452377 -7.452377 ccw
+)
+surface Rough Extrude(loop=Foot, low=0, high=30, side=outside)
+surface Outer Ruled(low=Foot, high=Lip, side=outside)
+run Side(setup=End, tool=T1, walls=Rough, stepdown=30, direction=climb, chord=0.01, leave=0.2,
+         feed=800, plunge=300, lift=5, spindle=4000, coolant=on)
+run Side(setup=End, tool=T1, walls=Outer, stepdown=35, direction=climb, chord=0.01, lead=2,
+         feed=600, plunge=200, lift=5, spindle=4000, coolant=on)
+";
+
+#[test]
+#[ignore = "slow"]
+fn the_tubes_walls_are_cut_with_the_tools_side_and_gouged_nowhere() {
+    let project = Project::read(TUBE).expect("the tube reads");
+    let planned = project.plan().expect("planned");
+    let swarf = &planned[1].path;
+    let walls = project.surfaces[1].ruled().expect("ruled walls");
+    // Every pose round the walls leans along a ruling, from the low loop
+    // to the high, by no more than the walls lean.
+    assert!(!swarf.has_fixed_axis());
+    for step in &swarf.steps {
+        let lean = step.pose.axis.dot(walls.axis()).acos().to_degrees();
+        assert!(lean < 3.0, "{lean}");
+    }
+    let found = project.check(&planned, 0.01).expect("checked");
+    assert_eq!(found, vec![vec![], vec![]]);
+}
+
 #[test]
 fn ruled_walls_are_turned_round_with_the_side_the_tool_is_on() {
     let inside = CUP.replace("side=outside", "side=inside");
@@ -210,8 +284,8 @@ fn loops_that_make_no_ruled_walls_are_refused_on_the_surfaces_line() {
 }
 
 #[test]
-fn no_run_cuts_ruled_walls_yet_and_one_pointed_at_them_is_refused() {
-    let wrong = |run: &'static str, cuts: &'static str| {
+fn a_side_run_cuts_ruled_walls_and_a_face_or_an_edge_run_does_not() {
+    let wrong = |run: &'static str, cuts: &'static [&'static str]| {
         Fault::WrongKind(WrongKind {
             run,
             cuts,
@@ -220,14 +294,82 @@ fn no_run_cuts_ruled_walls_yet_and_one_pointed_at_them_is_refused() {
         })
     };
     let faced = cup_fault("on=Top", "on=Outer").map(|(_, fault)| fault);
-    assert_eq!(faced, Some(wrong("Face", "Region")));
-    let sided = CUP.replacen(
+    assert_eq!(faced, Some(wrong("Face", &["Region"])));
+    let edged = CUP.replacen(
         "run Face(setup=Top, tool=T1, on=Top, stepover=6,",
-        "run Side(setup=Top, tool=T1, walls=Outer, chord=0.01, direction=climb,",
+        "run Edge(setup=Top, tool=T1, walls=Outer, chord=0.01, direction=climb,",
         1,
     );
-    let read = Project::read(&sided).map_err(|e| e.fault);
-    assert_eq!(read.err(), Some(wrong("Side", "Extrude")));
+    let read = Project::read(&edged.replacen("stepdown=2, ", "", 1)).map_err(|e| e.fault);
+    assert_eq!(read.err(), Some(wrong("Edge", &["Extrude"])));
+    let project = Project::read(&swarf(CUP)).expect("a side run round the cup reads");
+    let run = &project.runs[1];
+    assert_eq!((run.cut.word(), run.cut.surface()), ("Side", Some(0)));
+    assert_eq!(project.cut_names(&run.cut), "Outer");
+}
+
+/// The project with a run after its others that cuts the outer walls
+/// with the tool's side along their rulings.
+fn swarf(project: &str) -> String {
+    format!(
+        "{project}run Side(setup=Top, tool=T1, walls=Outer, stepdown=35, direction=climb, chord=0.01,
+         feed=600, plunge=200, lift=5, spindle=4000, coolant=on)
+"
+    )
+}
+
+#[test]
+fn ruled_walls_with_the_tool_outside_need_a_chord_and_square_ones_inside_do_not() {
+    let text = swarf(CUP);
+    let line = text.lines().count() - 1;
+    let missing =
+        Project::read(&text.replacen(" chord=0.01,", "", 1)).map_err(|e| (e.line, e.fault));
+    assert_eq!(missing.err(), Some((line, Fault::Missing("chord"))));
+    // Square loops with the tool inside them: no corner points at it.
+    let square = "\
+units mm
+stock Box(w=40, l=40, h=10, x=-20, y=-20, z=10)
+tool T1 Endmill(dia=4)
+setup Top(offset=G54, sits=0 0 0)
+frame Base(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Rim(origin=0 0 10, normal=0 0 1, u=1 0 0)
+curve Foot Loop(frame=Base, -8 -8, 8 -8, 8 8, -8 8)
+curve Lip Loop(frame=Rim, -9 -9, 9 -9, 9 9, -9 9)
+surface Pocket Ruled(low=Foot, high=Lip, side=inside)
+run Side(setup=Top, tool=T1, walls=Pocket, stepdown=10, direction=climb, chord=0.01,
+         feed=600, plunge=200, lift=5, spindle=4000, coolant=on)
+";
+    let at = square.lines().count() - 1;
+    let refused = Project::read(square).map_err(|e| (e.line, e.fault));
+    assert_eq!(refused.err(), Some((at, Fault::NoCorner)));
+    // And its corners are sharp and point away from the tool, which no
+    // tool fits.
+    let project = Project::read(&square.replacen(" chord=0.01,", "", 1)).expect("reads");
+    let why = project.plan().map_err(|e| e.why);
+    assert!(
+        matches!(why, Err(Why::Plan(OpsError::InsideCorner { radius, .. })) if radius == 0.0),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn a_cutter_on_a_neck_does_not_cut_ruled_walls() {
+    let text = swarf(CUP).replacen(
+        "tool T1 Endmill(dia=10, flute_len=25)",
+        "tool T1 Endmill(dia=10, flute_len=25)\ntool T2 TSlotCutter(dia=20, flute_len=3, neck_dia=8, neck_len=40)",
+        1,
+    );
+    let text = text.replacen(
+        "run Side(setup=Top, tool=T1, walls=Outer,",
+        "run Side(setup=Top, tool=T2, walls=Outer,",
+        1,
+    );
+    let project = Project::read(&text).expect("reads");
+    let why = project.plan().map_err(|e| e.why);
+    assert_eq!(
+        why.err(),
+        Some(Why::Plan(OpsError::Tool(Kind::TSlotCutter)))
+    );
 }
 
 /// A boss 20 across at its foot and 16 across 10 above it, its upright

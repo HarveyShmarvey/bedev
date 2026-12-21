@@ -33,8 +33,8 @@ use bedev_machine::{emit_lines_in, EmitError, Machine, MachineError};
 pub use bedev_machine::{Lines, Unit};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
-    drill, edge, face, pocket_entered, side_led, side_under, Cutting, Direction, Drilling, Entry,
-    Feeds, Hole, OpsError, Pass, Peck, DRILL_WITHIN,
+    drill, edge, face, pocket_entered, side_led, side_ruled, side_under, Cutting, Direction,
+    Drilling, Entry, Feeds, Hole, OpsError, Pass, Peck, DRILL_WITHIN,
 };
 pub use bedev_path::between;
 use bedev_path::{Path, Pose, SetupId, ToolId};
@@ -375,7 +375,8 @@ pub enum Cut {
     },
     /// Walls cut with the tool's flank, in a pass round them at each
     /// level. A cutter on a neck, a `TSlotCutter`, comes to them from
-    /// beside the stock, so that the part may stand over them.
+    /// beside the stock, so that the part may stand over them. Ruled
+    /// walls are cut with the tool's side laid along their rulings.
     Side {
         /// Which of the project's surfaces.
         walls: usize,
@@ -383,7 +384,8 @@ pub enum Cut {
         /// How far the chords a corner's arc is written as may lie from
         /// it, in millimetres. Stated when the tool goes round a corner
         /// or along an arc: when it is outside the walls, or inside walls
-        /// whose outline turns inward or has an arc. Only then.
+        /// whose outline turns inward or has an arc, or ruled walls one
+        /// of whose loops does. Only then.
         chord: Option<f64>,
         /// How far from the pass's start the tool comes down and feeds
         /// in from, and feeds out to after the pass, in millimetres.
@@ -458,13 +460,14 @@ impl Cut {
         }
     }
 
-    /// The kind word of what a run that cuts this way is pointed at: a
-    /// surface's, or a curve's.
-    pub fn cuts(&self) -> &'static str {
+    /// The kind words of what a run that cuts this way may be pointed
+    /// at: surfaces', or a curve's.
+    pub fn cuts(&self) -> &'static [&'static str] {
         match self {
-            Cut::Face { .. } | Cut::Pocket { .. } => "Region",
-            Cut::Side { .. } | Cut::Edge { .. } => "Extrude",
-            Cut::Drill { .. } => "Circle",
+            Cut::Face { .. } | Cut::Pocket { .. } => &["Region"],
+            Cut::Side { .. } => &["Extrude", "Ruled"],
+            Cut::Edge { .. } => &["Extrude"],
+            Cut::Drill { .. } => &["Circle"],
         }
     }
 }
@@ -474,8 +477,8 @@ impl Cut {
 pub struct WrongKind {
     /// The run's kind word.
     pub run: &'static str,
-    /// The kind word of the surfaces such a run cuts.
-    pub cuts: &'static str,
+    /// The kind words of the surfaces such a run cuts.
+    pub cuts: &'static [&'static str],
     /// The surface the run is pointed at, and its kind word.
     pub surface: String,
     pub kind: &'static str,
@@ -483,10 +486,14 @@ pub struct WrongKind {
 
 impl fmt::Display for WrongKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cuts: Vec<String> = self.cuts.iter().map(|kind| format!("`{kind}`")).collect();
         write!(
             f,
-            "a `{}` run cuts a surface that is `{}`, and `{}` is `{}`",
-            self.run, self.cuts, self.surface, self.kind
+            "a `{}` run cuts a surface that is {}, and `{}` is `{}`",
+            self.run,
+            cuts.join(" or "),
+            self.surface,
+            self.kind
         )
     }
 }
@@ -1315,6 +1322,22 @@ impl Project {
                     direction,
                     chord,
                     lead,
+                    ..
+                } if self.aimed(&run.cut).is_ok_and(|s| s.ruled().is_some()) => side_ruled(
+                    self.ruled(&run.cut).map_err(wrong)?,
+                    &named.tool,
+                    &stock,
+                    &run.how,
+                    chord,
+                    lead,
+                    direction,
+                    setup,
+                    named.id,
+                ),
+                Cut::Side {
+                    direction,
+                    chord,
+                    lead,
                     stepover,
                     ..
                 } if named.tool.kind == Kind::TSlotCutter => side_under(
@@ -1430,7 +1453,7 @@ impl Project {
                 run: cut.word(),
                 cuts: cut.cuts(),
                 surface: self.cut_names(cut),
-                kind: cut.cuts(),
+                kind: cut.cuts()[0],
             })
     }
 
@@ -1444,6 +1467,12 @@ impl Project {
     fn walls(&self, cut: &Cut) -> Result<&Extrude, WrongKind> {
         let surface = self.aimed(cut)?;
         surface.extrude().ok_or_else(|| wrong_kind(cut, surface))
+    }
+
+    /// The ruled walls a run cuts.
+    fn ruled(&self, cut: &Cut) -> Result<&Ruled, WrongKind> {
+        let surface = self.aimed(cut)?;
+        surface.ruled().ok_or_else(|| wrong_kind(cut, surface))
     }
 
     /// The curves a run drills as holes: each circle's centre on its

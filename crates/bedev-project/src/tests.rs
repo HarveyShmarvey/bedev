@@ -1060,12 +1060,12 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
     let cut = &project.runs[1].cut;
     assert_eq!(
         (cut.word(), cut.surface(), cut.cuts()),
-        ("Side", Some(1), "Extrude")
+        ("Side", Some(1), &["Extrude", "Ruled"][..])
     );
     let cut = &project.runs[0].cut;
     assert_eq!(
         (cut.word(), cut.surface(), cut.cuts()),
-        ("Pocket", Some(0), "Region")
+        ("Pocket", Some(0), &["Region"][..])
     );
     // The tool outside the walls, and the chords it goes round them on.
     let outside = Project::read(&standing(FLAT, "outside")).expect("read");
@@ -1125,7 +1125,7 @@ fn walls_and_a_pass_that_are_not_written_right_are_refused_with_their_line() {
     );
     // A run cuts one kind of surface, and says which on the line that
     // names another.
-    let wrong = |run, cuts, surface: &str, kind| {
+    let wrong = |run, cuts: &'static [&'static str], surface: &str, kind| {
         Fault::WrongKind(WrongKind {
             run,
             cuts,
@@ -1135,26 +1135,26 @@ fn walls_and_a_pass_that_are_not_written_right_are_refused_with_their_line() {
     };
     assert_eq!(
         fault("floor=Floor", "floor=Wall"),
-        Some((25, wrong("Pocket", "Region", "Wall", "Extrude")))
+        Some((25, wrong("Pocket", &["Region"], "Wall", "Extrude")))
     );
     assert_eq!(
         fault("walls=Wall", "walls=Floor"),
-        Some((27, wrong("Side", "Extrude", "Floor", "Region")))
+        Some((27, wrong("Side", &["Extrude", "Ruled"], "Floor", "Region")))
     );
     assert_eq!(
         fault(
             "run Side(setup=Top, tool=T1, walls=Wall, direction=conventional,",
             "run Face(setup=Top, tool=T1, stepover=4.0,\n on=Wall,"
         ),
-        Some((28, wrong("Face", "Region", "Wall", "Extrude")))
+        Some((28, wrong("Face", &["Region"], "Wall", "Extrude")))
     );
     assert_eq!(
         ProjectError {
             line: 27,
-            fault: wrong("Side", "Extrude", "Floor", "Region")
+            fault: wrong("Side", &["Extrude", "Ruled"], "Floor", "Region")
         }
         .to_string(),
-        "line 27: a `Side` run cuts a surface that is `Extrude`, and `Floor` is `Region`"
+        "line 27: a `Side` run cuts a surface that is `Extrude` or `Ruled`, and `Floor` is `Region`"
     );
     // A pass has its own fields and no others.
     assert_eq!(
@@ -1285,7 +1285,7 @@ fn a_run_pointed_at_a_surface_it_does_not_cut_is_not_planned() {
             line: 27,
             why: Why::WrongKind(WrongKind {
                 run: "Side",
-                cuts: "Extrude",
+                cuts: &["Extrude", "Ruled"],
                 surface: "Floor".to_string(),
                 kind: "Region",
             })
