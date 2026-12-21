@@ -119,6 +119,8 @@ fact of the project or a value of a preset. None is made up.
 
 - **The setup.** Each surface and hole is cut in the first of the
   project's setups in which the machine holds a tool along its axis.
+  One with nothing of the blank over it, where the blank's top along its
+  axis is no higher than it, is not cut at all.
 - **The kind of run.** A region is faced where nothing of the part stands
   beyond its edges, from its plane up to the blank's top and as far out
   as the tool reaches past them, and pocketed otherwise. Walls are cut
@@ -131,9 +133,14 @@ fact of the project or a value of a preset. None is made up.
   edges, in that order, the higher of each before the lower. The setups
   come in the project's order.
 - **The tool.** For a pocket or walls, the widest end mill whose radius
-  fits the narrowest inside arc of what it cuts and whose flutes reach as
-  far below the blank's top as that goes; one with no corner before one
-  with a corner as wide. Walls with a `foot_round` take one whose corner
+  fits the narrowest inside arc of what it cuts, that is no wider than
+  the narrowest gap between its loops, and whose flutes reach as far
+  below the blank's top as that goes; one with no corner before one with
+  a corner as wide. The gap of a region is between any two of its loop
+  and its islands, and of walls between their loop and each loop that
+  bounds the space on the tool's side, as `Project::surface_facts` says.
+  A wider tool would leave material standing there, so none is chosen
+  for speed. Walls with a `foot_round` take one whose corner
   is that round. A `TSlotCutter` is no thicker than the walls are high,
   and its flutes and neck reach that far down. A face takes the widest
   end mill that it can run past the region's edges with. A hole takes a
@@ -155,7 +162,9 @@ fact of the project or a value of a preset. None is made up.
 - **Read and planned.** What is proposed is read and planned with the
   project's own runs, in the order the text will cut them. A run the text
   or the planner refuses is proposed with the next tool that fits, and
-  with none left it is left out with the refusal.
+  with none left it is left out with the refusal of the first tool it was
+  tried with: the one that would have been proposed. A narrower tool is
+  as often refused only because a preset's values do not suit it.
 
 What is left out, and why:
 
@@ -163,8 +172,10 @@ What is left out, and why:
 |---|---|
 | `a run already cuts it` | A run of the project is pointed at it. |
 | `no setup holds a tool along its axis on the machine` | No setup reaches it. |
+| `nothing of the blank stands over it` | The blank's top along its axis is no higher than it. |
 | ``there is no `Endmill` `` | Neither the library nor the project has a tool of the kind that cuts it. |
 | `every tool that would cut it is wider than its inside arc` | No end mill's radius fits its narrowest inside arc. Ruled walls with a sharp inside corner say that no tool goes into it. |
+| `every tool that would cut it is wider than the gap of ... between its loops` | No end mill that fits its inside arcs is as narrow as the narrowest gap between its loops. |
 | `no tool that fits it has flutes ... long` | It goes deeper below the blank's top than the flutes of any tool that fits it reach. |
 | `no drill is ... across with a point that leaves its bottom` | No drill is the hole's diameter, or its point does not leave the cone the hole ends in. |
 | `no walls say how deep the hole goes` | A `Circle` no surface is made from. |

@@ -277,3 +277,249 @@ fn a_library_in_another_unit_gives_nothing() {
         Err(ProposeError::Units(_))
     ));
 }
+
+/// What is proposed, put into the text: it reads, plans, and no run of it
+/// takes what the finished part keeps. Every pocket and every pass round
+/// walls is cut by a tool no wider than the narrowest gap between the
+/// loops of what it cuts.
+fn plans_checks_and_fits_its_gaps(text: &str, proposal: &Proposal, machine: &Machine) {
+    let written = proposal.applied(text).unwrap();
+    let project = Project::read(&written).unwrap();
+    for run in &project.runs {
+        let Some(surface) = run.cut.surface() else {
+            continue;
+        };
+        let facts = project.surface_facts(surface, Some(machine)).unwrap();
+        if let Some(gap) = facts.gap {
+            let dia = project.tools[run.tool].tool.dia;
+            assert!(
+                dia <= gap + SAME,
+                "a tool {dia} across cuts {}, whose narrowest gap is {gap}",
+                project.surfaces[surface].name
+            );
+        }
+    }
+    let planned = project.plan().unwrap();
+    let found = project.check(&planned, 0.01).unwrap();
+    for (run, found) in found.iter().enumerate() {
+        assert!(
+            !found
+                .iter()
+                .any(|f| matches!(f, bedev_verify::Finding::Gouge { .. })),
+            "run {run} gouges: {found:?}"
+        );
+    }
+}
+
+/// A block with a pocket 6 deep, 80 by 40, and on its floor two bosses
+/// 16 high, `apart` from each other and 12 from the pocket's walls, each
+/// with walls of its own; and a region at the blank's top, with nothing
+/// over it.
+fn bosses(apart: f64) -> String {
+    let (left, right) = (50.0 - apart / 2.0, 50.0 + apart / 2.0);
+    format!(
+        "\
+units mm
+stock Box(w=100, l=60, h=12, x=0, y=0, z=12)
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deep(origin=0 0 6, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    10 10
+    90 10
+    90 50
+    10 50
+)
+curve Left Loop(frame=Deep
+    30 22
+    {left} 22
+    {left} 38
+    30 38
+)
+curve Right Loop(frame=Deep
+    {right} 22
+    70 22
+    70 38
+    {right} 38
+)
+surface Floor Region(loop=Rim, less=Left Right)
+surface RimWalls Extrude(loop=Rim, less=Left Right, low=0, high=6, side=inside)
+surface LeftWalls Extrude(loop=Left, less=Right, within=Rim, low=0, high=6, side=outside)
+surface RightWalls Extrude(loop=Right, less=Left, within=Rim, low=0, high=6, side=outside)
+
+frame Blank(origin=0 0 12, normal=0 0 1, u=1 0 0)
+curve Over Loop(frame=Blank
+    -1 -1
+    101 -1
+    101 61
+    -1 61
+)
+surface Above Region(loop=Over)
+"
+    )
+}
+
+/// The tool a proposed run of a kind on a surface is cut with.
+fn tool_of(proposal: &Proposal, kind: &str, on: &str) -> String {
+    let run = proposal
+        .runs
+        .iter()
+        .find(|r| r.kind == kind && r.surfaces[0] == on)
+        .unwrap_or_else(|| panic!("no {kind} on {on}: {proposal:?}"));
+    run.text
+        .trim_end_matches(')')
+        .split(", ")
+        .find_map(|f| f.strip_prefix("tool="))
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_pocket_s_tool_goes_between_what_stands_on_its_floor() {
+    let mill = machine(MILL).unwrap();
+    // The bosses stand 9 apart: the 12 is too wide to go between them.
+    let text = bosses(9.0);
+    let project = Project::read(&text).unwrap();
+    let gap = |name: &str| {
+        let at = project
+            .surfaces
+            .iter()
+            .position(|s| s.name == name)
+            .unwrap();
+        project.surface_facts(at, Some(&mill)).unwrap().gap
+    };
+    assert_eq!(gap("Floor"), Some(9.0));
+    assert_eq!(gap("LeftWalls"), Some(9.0));
+    assert_eq!(gap("RimWalls"), Some(12.0));
+    assert_eq!(gap("Above"), None);
+    let proposal = proposed(&text, LIBRARY);
+    assert_eq!(tool_of(&proposal, "Pocket", "Floor"), "T2");
+    assert_eq!(tool_of(&proposal, "Side", "RimWalls"), "T1");
+    // Nothing of the blank stands over its top.
+    assert_eq!(why(&proposal, "Above"), Some(&Skip::NothingStands));
+    assert_eq!(
+        Skip::NothingStands.to_string(),
+        "nothing of the blank stands over it"
+    );
+    plans_checks_and_fits_its_gaps(&text, &proposal, &mill);
+    // The pocket leaves nothing beside the bosses, so their walls are
+    // asked for alone: a pass round each goes between them too.
+    let walls = asked(Scope::Named(vec![
+        "LeftWalls".to_string(),
+        "RightWalls".to_string(),
+    ]));
+    let proposal = proposed_with(&text, LIBRARY, &walls).unwrap();
+    assert_eq!(tool_of(&proposal, "Side", "LeftWalls"), "T2");
+    assert_eq!(tool_of(&proposal, "Side", "RightWalls"), "T2");
+    plans_checks_and_fits_its_gaps(&text, &proposal, &mill);
+
+    // Bosses 6 apart leave no end mill of the library a way between them.
+    let proposal = proposed(&bosses(6.0), LIBRARY);
+    assert_eq!(why(&proposal, "Floor"), Some(&Skip::Gap { gap: 6.0 }));
+    assert_eq!(why(&proposal, "LeftWalls"), Some(&Skip::Gap { gap: 6.0 }));
+    assert_eq!(tool_of(&proposal, "Side", "RimWalls"), "T1");
+    assert_eq!(
+        Skip::Gap { gap: 6.0 }.to_string(),
+        "every tool that would cut it is wider than the gap of 6 between its loops"
+    );
+}
+
+#[test]
+fn what_is_proposed_for_the_part_checks_with_nothing_gouged() {
+    let mill = machine(MILL).unwrap();
+    let proposal = proposed(PART, LIBRARY);
+    plans_checks_and_fits_its_gaps(PART, &proposal, &mill);
+}
+
+#[test]
+fn a_run_refused_with_every_tool_is_left_out_with_the_first_tool_s_refusal() {
+    // A shelf over the top the project's own run faces: nothing of the
+    // stock stands over it once that run is cut, which is why the 12 and
+    // the 8 are refused. The 4 is refused as well, and only because the
+    // facing's stepover is wider than it.
+    let text = format!(
+        "{PART}tool T9 Endmill(dia=12, flute_len=30)\n\
+         frame Shelf(origin=0 0 11, normal=0 0 1, u=1 0 0)\n\
+         curve ShelfLoop Loop(frame=Shelf\n    -1 -1\n    61 -1\n    61 41\n    -1 41\n)\n\
+         surface Ledge Region(loop=ShelfLoop)\n\
+         run Face(setup=Top, tool=T9, on=Top, stepover=6, stepdown=3, feed=1000, plunge=300, lift=5, spindle=8000, coolant=on)\n"
+    );
+    let library = LIBRARY.replace(
+        "tool T3 Drill",
+        "tool T4 Endmill(dia=4, flute_len=30)\ntool T3 Drill",
+    );
+    let proposal = proposed(&text, &library);
+    match why(&proposal, "Ledge") {
+        Some(Skip::Refused(Refusal::Plan(e))) => assert_eq!(
+            e.to_string(),
+            format!("line {}: no material stands over the surface", e.line)
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The ribbed disc as its case has it, with none of its runs.
+fn disc_ribs() -> String {
+    let case = include_str!("../../../bedev-oracle/cases/disc_ribs.part");
+    let mut out = String::new();
+    let mut in_run = false;
+    for line in case.lines() {
+        if line.starts_with("run ") {
+            in_run = true;
+        } else if !line.starts_with(' ') {
+            in_run = false;
+        }
+        if !in_run {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The ribbed disc's tools as a library keeps them, and a preset for
+/// each kind of run it takes.
+const DISC_LIBRARY: &str = "\
+units mm
+tool T1 Endmill(dia=16, flute_len=30, shank_dia=16, stickout=45, holder=\"CAT40 ER25\", holder_nose_dia=42, holder_nose_len=48, holder_body_dia=63.5)
+tool T2 Endmill(dia=10, flute_len=22, shank_dia=10, stickout=35, holder=\"CAT40 ER16\", holder_nose_dia=32, holder_nose_len=44, holder_body_dia=63.5)
+tool T3 Endmill(dia=6, flute_len=16, shank_dia=6, stickout=25, holder=\"CAT40 ER16\", holder_nose_dia=32, holder_nose_len=44, holder_body_dia=63.5)
+preset Facing Face(tool=Endmill, stepover=10, stepdown=1, feed=1200, plunge=400, lift=5, spindle=6000, coolant=on)
+preset Clearing Pocket(tool=Endmill, stepover=4, stepdown=2.5, leave=0.2, direction=climb, entry=helix, ramp=3, helix=6, chord=0.01, feed=1000, plunge=300, lift=5, spindle=8000, coolant=on)
+preset Floor Pocket(tool=Endmill, stepover=4, stepdown=5, direction=climb, entry=helix, ramp=3, helix=6, chord=0.01, feed=800, plunge=300, lift=5, spindle=8000, coolant=on)
+preset Walls Side(tool=Endmill, stepdown=5, direction=climb, chord=0.01, lead=1, feed=600, plunge=200, lift=5, spindle=10000, coolant=on)
+";
+
+#[test]
+#[ignore = "slow"]
+fn the_ribbed_disc_s_floor_is_cleared_between_its_bosses_and_its_bottom_is_left() {
+    let vmc = machine(include_str!("../../../bedev-oracle/cases/vmc_a.machine")).unwrap();
+    let text = disc_ribs();
+    let library = Library::read(DISC_LIBRARY).unwrap();
+    let proposal = propose(&text, &vmc, &library, &asked(Scope::Project)).unwrap();
+    // The two bosses stand 11 apart on the floor.
+    let project = Project::read(&text).unwrap();
+    let floor = project
+        .surfaces
+        .iter()
+        .position(|s| s.name == "Floor1")
+        .unwrap();
+    let gap = project
+        .surface_facts(floor, Some(&vmc))
+        .unwrap()
+        .gap
+        .unwrap();
+    assert!((gap - 11.0).abs() < 1e-6, "{gap}");
+    let pockets: Vec<&ProposedRun> = proposal
+        .runs
+        .iter()
+        .filter(|r| r.kind == "Pocket")
+        .collect();
+    assert!(!pockets.is_empty(), "{proposal:?}");
+    for pocket in pockets {
+        assert!(pocket.text.contains("tool=T2"), "{}", pocket.text);
+    }
+    // Nothing of the blank stands under the disc, where its bottom is.
+    assert_eq!(why(&proposal, "Flat1"), Some(&Skip::NothingStands));
+    plans_checks_and_fits_its_gaps(&text, &proposal, &vmc);
+}

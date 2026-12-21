@@ -132,6 +132,9 @@ pub enum Skip {
     /// No setup holds a tool along the axis it is cut along on the
     /// machine.
     NoSetup,
+    /// Nothing of the blank stands over it: the blank's top along its
+    /// axis is no higher than it, so there is nothing to cut.
+    NothingStands,
     /// Neither the library nor the project has a tool of a kind that
     /// cuts it.
     NoTool(&'static str),
@@ -139,6 +142,10 @@ pub enum Skip {
     /// inside arc, of this radius, or it has a sharp inside corner that
     /// no tool goes into, where the radius is nothing.
     Corner { radius: f64 },
+    /// Every tool that fits its inside arcs is wider than the narrowest
+    /// gap between its loops, of this width, which a tool goes through to
+    /// cut all of it.
+    Gap { gap: f64 },
     /// The flutes of every tool that fits it are shorter than it is deep
     /// below the blank's top, or plus its point for a hole.
     TooDeep { depth: f64 },
@@ -171,7 +178,8 @@ pub enum Skip {
         fields: Vec<&'static str>,
     },
     /// The text or the planner refuses the run with every tool that fits,
-    /// and this is why it refuses the last.
+    /// and this is why it refuses the first: the widest, which would have
+    /// been proposed.
     Refused(Refusal),
 }
 
@@ -205,6 +213,7 @@ impl fmt::Display for Skip {
         match self {
             Skip::Cut => write!(f, "a run already cuts it"),
             Skip::NoSetup => write!(f, "no setup holds a tool along its axis on the machine"),
+            Skip::NothingStands => write!(f, "nothing of the blank stands over it"),
             Skip::NoTool(kind) => write!(f, "there is no `{kind}`"),
             Skip::Corner { radius } if *radius > 0.0 => write!(
                 f,
@@ -212,6 +221,11 @@ impl fmt::Display for Skip {
                 written(*radius)
             ),
             Skip::Corner { .. } => write!(f, "no tool goes into its sharp inside corner"),
+            Skip::Gap { gap } => write!(
+                f,
+                "every tool that would cut it is wider than the gap of {} between its loops",
+                written(*gap)
+            ),
             Skip::TooDeep { depth } => write!(
                 f,
                 "no tool that fits it has flutes {} long, as deep as it goes",
@@ -430,7 +444,8 @@ fn run_takes(kind: &str) -> &'static Takes {
 /// as far as the scope asks, with the library's tools and presets and the
 /// machine the project is cut on.
 ///
-/// For each surface and hole, in the setup that first reaches it: a
+/// For each surface and hole with something of the blank over it, in
+/// the setup that first reaches it: a
 /// `Face` for a region with nothing of the part beyond its edges, and a
 /// `Pocket` for any other region; a `Side` for walls, with a
 /// `TSlotCutter` where the part stands over them; a `Drill` for holes
@@ -441,8 +456,9 @@ fn run_takes(kind: &str) -> &'static Takes {
 /// are cut in that order of kinds, the higher before the lower.
 ///
 /// An end mill is the widest whose radius fits the narrowest inside arc
-/// of what it cuts and whose flutes reach as far below the blank's top as
-/// that goes, a drill one of the hole's diameter and point whose flutes
+/// of what it cuts, that is no wider than the narrowest gap between its
+/// loops, and whose flutes reach as far below the blank's top as that
+/// goes, a drill one of the hole's diameter and point whose flutes
 /// reach its depth and point. Of two alike, the project's own comes
 /// first, then the library's in its order.
 ///
@@ -554,6 +570,10 @@ impl Ask<'_> {
                 self.skipped.push(skip(Skip::NoSetup));
                 continue;
             };
+            if facts.heights.below_top <= SAME {
+                self.skipped.push(skip(Skip::NothingStands));
+                continue;
+            }
             let made = match &s.kind {
                 SurfaceKind::Region(_) => vec![self.region(at, setup, &facts)],
                 SurfaceKind::Extrude(walls) => {
@@ -604,6 +624,10 @@ impl Ask<'_> {
                 self.skipped.push(skip(Skip::NoSetup));
                 continue;
             };
+            if hole.facts.heights.below_top <= SAME {
+                self.skipped.push(skip(Skip::NothingStands));
+                continue;
+            }
             // The holes alike that are not cut yet and are first reached
             // in the same setup go with it.
             let alike: Vec<usize> = (i..holes.len())
@@ -880,9 +904,10 @@ impl Ask<'_> {
     }
 
     /// The tools of a list that fit what the facts say: whose radius fits
-    /// the narrowest inside arc, and whose flutes, and the neck for a
-    /// cutter on one, reach as far below the blank's top as it goes. And
-    /// why none does where none of them does.
+    /// the narrowest inside arc, which are no wider than the narrowest gap
+    /// between its loops, and whose flutes, and the neck for a cutter on
+    /// one, reach as far below the blank's top as it goes. And why none
+    /// does where none of them does.
     fn fitting(
         &self,
         tools: &[usize],
@@ -897,6 +922,16 @@ impl Ask<'_> {
             .collect();
         if fits.is_empty() {
             return (fits, Some(Skip::Corner { radius }));
+        }
+        // A wider tool leaves material standing in the gap for no run
+        // proposed here to clear.
+        let gap = facts.gap.unwrap_or(f64::INFINITY);
+        let fits: Vec<usize> = fits
+            .into_iter()
+            .filter(|&k| self.kept[k].tool.dia <= gap + SAME)
+            .collect();
+        if fits.is_empty() {
+            return (fits, Some(Skip::Gap { gap }));
         }
         let depth = facts.heights.below_top;
         let reaches = |tool: &Tool| {
@@ -1354,8 +1389,10 @@ fn push_skips(skipped: &mut Vec<(usize, Skipped)>, job: &Job, why: Skip) {
 /// Tries each job's runs in the order they are cut, with the project's
 /// own runs, and gives the runs of each job the text and the planner
 /// take. A job whose runs are refused with one tool is tried with the
-/// next, and one refused with every tool is left out with the last
-/// refusal.
+/// next, and one refused with every tool is left out with the refusal of
+/// the first it was tried with. That is the tool that would have been
+/// proposed; a narrower one is as often refused only because a preset's
+/// values do not suit it, as a stepover wider than it is.
 fn tried(
     tooled: &str,
     kept: &[Kept],
@@ -1398,7 +1435,7 @@ fn tried(
                 }
             }
         };
-        refused[j] = Some(refusal);
+        refused[j].get_or_insert(refusal);
         at[j] += 1;
     }
     let mut chosen = Vec::new();
