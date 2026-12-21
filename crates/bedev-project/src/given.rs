@@ -8,7 +8,7 @@ use bedev_surface::ToolSide;
 use bedev_tool::Kind;
 
 use crate::takes::{chosen, ENTRIES, SIDES};
-use crate::{Line, Project, SurfaceKind, Takes};
+use crate::{Fault, Line, Project, SurfaceKind, Takes};
 
 /// Where a setup's part x and z point on the machine: both, or neither.
 pub(crate) const TURNED: [&str; 2] = ["x", "z"];
@@ -23,6 +23,48 @@ const TOGETHER: [(Line, Option<&str>, &[&str]); 2] = [
     (Line::Setup, None, &TURNED),
     (Line::Run, Some("Drill"), &PECKED),
 ];
+
+/// Fields of walls that have no place beside each other, and the fault
+/// walls with both are refused with: where one of them is given, the
+/// other is refused. The edge at the walls' high end is broken one way
+/// or not, and walls that end in a drill's point are a hole's, whose
+/// mouth no run breaks, whose foot has no round, and in which nothing
+/// stands.
+pub(crate) const APART: [(&str, &str, Fault); 5] = [
+    (
+        "chamfer",
+        "round",
+        Fault::NotBoth {
+            one: "chamfer",
+            other: "round",
+        },
+    ),
+    (
+        "point",
+        "chamfer",
+        Fault::NotBoth {
+            one: "point",
+            other: "chamfer",
+        },
+    ),
+    (
+        "point",
+        "round",
+        Fault::NotBoth {
+            one: "point",
+            other: "round",
+        },
+    ),
+    ("point", "foot_round", Fault::PointedFoot),
+    ("point", "less", Fault::PointedLess),
+];
+
+/// Whether walls may end in a drill's point, given the side of them the
+/// tool is on and whether their loop is a circle, each where it is
+/// known: only the walls of a circle with the tool inside them do.
+pub(crate) fn may_point(side: Option<ToolSide>, circle: Option<bool>) -> bool {
+    side != Some(ToolSide::Outside) && circle != Some(false)
+}
 
 /// Whether the path of a run of this kind, by its kind word, that cuts
 /// this surface goes round an arc it writes as chords, and so states how
@@ -89,12 +131,29 @@ impl Takes {
     /// them: it has all of them or none. Empty for a field that goes
     /// alone, and one it does not have.
     pub fn together(&self, field: &str) -> &'static [&'static str] {
-        TOGETHER
+        self.groups()
+            .find(|fields| fields.contains(&field))
+            .unwrap_or(&[])
+    }
+
+    /// The groups of its fields it has all of or none of.
+    fn groups(&self) -> impl Iterator<Item = &'static [&'static str]> + '_ {
+        let ours = TOGETHER
             .iter()
-            .find(|(line, kind, fields)| {
-                *line == self.line && *kind == self.kind && fields.contains(&field)
-            })
-            .map_or(&[], |(_, _, fields)| fields)
+            .filter(|(line, kind, _)| *line == self.line && *kind == self.kind)
+            .map(|(_, _, fields)| *fields);
+        let tool = self.tool().map_or(&[][..], Kind::together);
+        let has = |field: &&str| self.needs.contains(field) || self.may.contains(field);
+        ours.chain(tool.iter().copied())
+            .filter(move |fields| fields.iter().all(has))
+    }
+
+    /// The kind of tool it is. None for a statement that is no tool.
+    fn tool(&self) -> Option<Kind> {
+        match (self.line, self.kind) {
+            (Line::Tool, Some(word)) => Kind::named(word),
+            _ => None,
+        }
     }
 
     /// Past the fields it always needs, those it needs given what these
@@ -138,10 +197,16 @@ impl Takes {
                 .filter(|text| !text.is_empty())
         };
         let mut rules = Vec::new();
-        for (line, kind, fields) in TOGETHER {
-            let ours = line == self.line && kind == self.kind;
-            if ours && fields.iter().any(|field| said(field).is_some()) {
+        for fields in self.groups() {
+            if fields.iter().any(|field| said(field).is_some()) {
                 rules.extend(fields.iter().map(|field| (*field, true)));
+            }
+        }
+        if let Some(tool) = self.tool() {
+            for (field, by) in tool.needed_by() {
+                if by.iter().any(|field| said(field).is_some()) {
+                    rules.push((field, true));
+                }
             }
         }
         match (self.line, self.kind) {
@@ -175,9 +240,25 @@ impl Takes {
                 let side = said("side").and_then(|word| chosen(&SIDES, word));
                 let has = side.and_then(|side| within(side, said("less").is_some()));
                 rules.extend(has.map(|has| ("within", has)));
+                for (one, other, _) in APART {
+                    for (given, refused) in [(one, other), (other, one)] {
+                        if said(given).is_some() {
+                            rules.push((refused, false));
+                        }
+                    }
+                }
+                let curve =
+                    said("loop").and_then(|name| project.curves.iter().find(|c| c.name == name));
+                let circle = curve.map(|curve| curve.circle().is_some());
+                if !may_point(side, circle) {
+                    rules.push(("point", false));
+                }
             }
             _ => {}
         }
+        // What it always needs, and what it has no place for whatever is
+        // said, are not past what its kind says.
+        rules.retain(|(field, _)| self.may.contains(field));
         rules
     }
 }
