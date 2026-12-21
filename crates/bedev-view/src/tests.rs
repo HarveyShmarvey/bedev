@@ -2,12 +2,15 @@ use super::*;
 use crate::camera::{TOAST_FADE, TOAST_HOLD};
 use crate::topbar::{recent_labels, TopbarFit, RECENT_SHOWN};
 use bedev_math::P3;
-use bedev_project::{Fault, Placed, ProjectError};
+use bedev_project::{Fault, Placed, Project, ProjectError};
 use bedev_verify::Finding;
 use lines::Numbered;
 use outline::Entry;
 use part::Stage;
 use program::{NoProgram, Program, SetupProgram};
+
+/// The least a project's text says.
+const NOTHING: &str = "units mm\nstock Box(w=10, l=10, h=10, x=0, y=0, z=0)\n";
 
 fn entry(line: Line, name: Option<&str>, stage: Option<usize>) -> Entry {
     Entry {
@@ -49,6 +52,7 @@ fn fake_part(name: &str, runs: usize) -> Arc<Part> {
     Arc::new(Part {
         name: name.to_string(),
         text: Numbered::default(),
+        project: Arc::new(Project::read(NOTHING).expect("it reads")),
         program: Err(NoProgram::Machine),
         machine: None,
         shapes: Arc::new(Shapes(Vec::new())),

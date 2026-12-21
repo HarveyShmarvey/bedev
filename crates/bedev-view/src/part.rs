@@ -198,6 +198,8 @@ pub struct Part {
     pub name: String,
     /// The project's text, as it was read.
     pub text: Numbered,
+    /// What the project's reader made of that text.
+    pub project: Arc<Project>,
     /// The project's program for the machine it names, or why it has none.
     pub program: Result<Program, NoProgram>,
     /// The parsed machine data from the file the project names, when it
@@ -774,6 +776,7 @@ impl Part {
             program,
             machine,
             text: Numbered::of(text.to_string()),
+            project: Arc::new(project.clone()),
             name,
             shapes: Arc::new(Shapes(shapes)),
             outline,
@@ -832,6 +835,7 @@ impl Part {
         Part {
             name: self.name.clone(),
             text: self.text.clone(),
+            project: self.project.clone(),
             program,
             machine,
             shapes,
@@ -865,6 +869,7 @@ impl Part {
                     .map(Arc::new),
                 name,
                 text: Numbered::of(text.to_string()),
+                project: Arc::new(project.clone()),
                 program: Err(NoProgram::Unplanned),
                 shapes: Arc::new(Shapes(vec![
                     Arc::new(revolved::segment()),

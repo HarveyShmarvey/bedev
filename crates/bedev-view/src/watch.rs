@@ -152,6 +152,8 @@ pub(crate) struct Faulted {
 #[derive(Debug)]
 pub(crate) struct Unplanned {
     pub text: Numbered,
+    /// What the project's reader made of that text.
+    pub project: Arc<Project>,
     pub outline: Vec<Entry>,
 }
 
@@ -159,25 +161,30 @@ impl Unplanned {
     /// The text and its statements. Nothing when the text does not read.
     #[cfg(test)]
     pub(crate) fn of(text: &str) -> Option<Self> {
-        Some(Self::read(&Project::read(text).ok()?, text, None))
+        Some(Self::read(Arc::new(Project::read(text).ok()?), text, None))
     }
 
     /// The text of the project's file `name` and its statements, with
     /// what can be told of them. Nothing when the text does not read.
     fn named(name: &str, text: &str) -> Option<Self> {
-        Some(Self::read(&Project::read(text).ok()?, text, Some(name)))
+        Some(Self::read(
+            Arc::new(Project::read(text).ok()?),
+            text,
+            Some(name),
+        ))
     }
 
     /// The text `project` was read from, from the project's file `name`,
     /// and its statements, with what can be told of them by the machine's
     /// file beside it.
-    fn read(project: &Project, text: &str, name: Option<&str>) -> Self {
-        let mut outline = outline::unplanned(project);
+    fn read(project: Arc<Project>, text: &str, name: Option<&str>) -> Self {
+        let mut outline = outline::unplanned(&project);
         let machine =
-            name.and_then(|name| crate::program::load_machine(Path::new(name), project).ok());
-        facts::tell(&mut outline, project, machine.as_ref());
+            name.and_then(|name| crate::program::load_machine(Path::new(name), &project).ok());
+        facts::tell(&mut outline, &project, machine.as_ref());
         Self {
             text: Numbered::of(text.to_string()),
+            project,
             outline,
         }
     }
@@ -531,7 +538,7 @@ impl Loaded {
         let mut planned = self.planned[..kept].to_vec();
         let mut shapes = Vec::new();
         let next = plan_each(project.clone(), planned.clone());
-        let read = Arc::new(Unplanned::read(&project, text, Some(&self.name)));
+        let read = Arc::new(Unplanned::read(project.clone(), text, Some(&self.name)));
         let (began, mut told) = (Instant::now(), None);
         while planned.len() < project.runs.len() {
             let done = planned.len();
