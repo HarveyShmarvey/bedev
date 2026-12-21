@@ -1,0 +1,39 @@
+# A five-axis mill: three slides carry the tool; a trunnion
+# tilts the part about a line along X (A) and turns it on a table about a
+# line along Z (C) that A carries. Where the lines are, how far each joint
+# turns, and every word are stand-ins. C's line is given where it is with
+# every joint at zero; the two lines meet at the table's top centre.
+units mm
+
+spindle 0 0 1
+
+joint X Linear(carries=tool, direction=1 0 0, min=-300, max=300)
+joint Y Linear(carries=tool, direction=0 1 0, min=-250, max=250)
+joint Z Linear(carries=tool, direction=0 0 1, min=-400, max=0)
+joint A Rotary(carries=part, axis=1 0 0, through=0 0 -350, min=-120, max=30)
+joint C Rotary(carries=part, axis=0 0 1, through=0 0 -350, min=-3600, max=3600)
+
+decimals 3
+rapid G00
+feed G01
+feed_rate F
+offsets G54 G55 G56 G57 G58 G59
+
+start "%"
+start "G21"
+start "G90 G17"
+
+ready "G53 G00 Z0"
+ready "M06 T{tool}"
+ready "{offset}"
+ready "M03 S{speed}"
+ready "G43 H{tool}"
+
+coolant "M08"
+
+stop "M09"
+stop "M05"
+stop "G53 G00 Z0"
+
+end "M30"
+end "%"

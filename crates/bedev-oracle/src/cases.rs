@@ -51,7 +51,9 @@
 //!
 //! One case, `tilted_face`, is no project of the previous engine's. It
 //! takes a path that stands along no axis of its frame through the same
-//! stages, on a machine with a table that turns.
+//! stages, on a machine with a table that turns. `compound_face` cuts a
+//! corner off a block, square to a plane that leans from every axis of
+//! its frame, on a machine whose table both tilts and turns.
 //!
 //! `cbore` holds the two holes its old project drills and not the seats an
 //! end mill then sinks on them. The old program takes the drill's tip to
@@ -144,6 +146,12 @@ pub fn tilting_machine() -> Machine {
         .expect("the cases' machine file reads")
 }
 
+/// A mill whose table tilts the part and turns it on the tilt.
+pub fn trunnion_machine() -> Machine {
+    bedev_project::machine(include_str!("../cases/trunnion_mill.machine"))
+        .expect("the cases' machine file reads")
+}
+
 /// The same mill with a control that takes a program in inches or in
 /// millimetres.
 pub fn inch_machine() -> Machine {
@@ -212,10 +220,11 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 11] = [
+pub const OWN: [&str; 12] = [
     "chamfer_boss",
     "chamfer_post",
     "chamfer_post_arcs",
+    "compound_face",
     "drilled_plate",
     "pocket_boss",
     "pocket_foot",
@@ -285,6 +294,10 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         ),
         "chamfer_profile" => (include_str!("../cases/chamfer_profile.part"), machine()),
         "chamfer_whole" => (include_str!("../cases/chamfer_whole.part"), machine()),
+        "compound_face" => (
+            include_str!("../cases/compound_face.part"),
+            trunnion_machine(),
+        ),
         "cylinder_bore" => (include_str!("../cases/cylinder_bore.part"), machine()),
         "cylinder_boss" => (include_str!("../cases/cylinder_boss.part"), machine()),
         "cylinder_boss_arcs" => (
@@ -532,6 +545,34 @@ mod tests {
         assert_eq!(moves[0], "G00 A-30.000");
         assert!(moves[2..].iter().all(|l| l.contains(" A-30.000")), "{text}");
         // The program read back puts the tool where the path does.
+        let sections = bedev_machine::read(&case.machine, &text).expect("read");
+        assert_eq!(sections[0].moves.len(), path.steps.len());
+        for (m, s) in sections[0].moves.iter().zip(&path.steps) {
+            let pose = case.machine.pose(&m.values, case.project.setups[0].sits);
+            assert!((pose.tip - s.pose.tip).length() < 2e-3);
+            assert!((pose.axis - s.pose.axis).length() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn the_compound_face_tilts_and_turns_the_table_and_holds_both_through_the_path() {
+        let case = case("compound_face").expect("a case").expect("plans");
+        let path = case.paths().next().expect("one path");
+        // The tool leans from every axis of the frame.
+        let axis = path.steps[0].pose.axis;
+        assert!((axis - V3::new(-1.0, -1.0, 1.0) * (1.0 / 3.0_f64.sqrt())).length() < 1e-9);
+        assert!(path.has_fixed_axis());
+        let found = case.findings(0.01).expect("checked");
+        assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
+        // Both joints are turned before the tool comes down, and every
+        // move after says both.
+        let text = case.program().expect("written");
+        let moves: Vec<&str> = text.lines().filter(|l| l.starts_with("G0")).collect();
+        assert_eq!(moves[0], "G00 A-54.736 C45.000");
+        assert!(
+            moves[2..].iter().all(|l| l.contains(" A-54.736 C45.000")),
+            "{text}"
+        );
         let sections = bedev_machine::read(&case.machine, &text).expect("read");
         assert_eq!(sections[0].moves.len(), path.steps.len());
         for (m, s) in sections[0].moves.iter().zip(&path.steps) {

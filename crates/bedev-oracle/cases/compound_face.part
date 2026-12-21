@@ -1,0 +1,27 @@
+# compound_face: a 10 mm end mill cuts a corner off a 60 by 60 block, a
+# triangle 12 along each of the three edges that meet at the corner. The
+# tool stands square to the cut, which leans from every axis of the
+# frame, so the table both tilts and turns to bring it to the spindle.
+#
+# The triangle's corners are 12 along the block's top edges and 12 down
+# its upright one. The block stands on the line the table turns about,
+# 30 above where the tilting line meets it.
+units mm
+machine "trunnion_mill.machine"
+
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0, flute_len=22, shank_dia=10, stickout=40, gauge_len=63.5,
+     holder_nose_dia=32, holder_nose_len=20, holder_body_dia=50)
+
+setup Top(offset=G54, sits=-30 -30 -300)
+
+frame Corner(origin=0 0 -12, normal=-1 -1 1, u=1 -1 0)
+curve Cut Loop(frame=Corner
+    0 0
+    8.4852813742 9.7979589711
+    -8.4852813742 9.7979589711
+)
+surface Chamfer Region(loop=Cut)
+
+run Face(setup=Top, tool=T1, on=Chamfer, stepover=4.0, stepdown=3,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
