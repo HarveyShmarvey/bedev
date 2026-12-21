@@ -178,7 +178,7 @@ loop inside it that the part does not stand on, the mouth of a hole or
 of a pocket, is not: the space over it is as empty as the space over the
 face. A face that leans along none of the part's axes, and is neither a
 slope nor a chamfer, is a region in no setup, unless it looks the way a
-slope does.
+slope does or walls cut in a setup say it.
 
 A flat face whose edges are broken ends where the chamfer or the round
 begins. Its region is drawn past them, out to the walls beyond, where
@@ -236,10 +236,23 @@ surface Walls3 Extrude(loop=Walls3Loop, low=8, high=12, side=outside)
 surface Walls4 Extrude(loop=Walls4Loop, within=Walls4Within, low=0, high=8, side=outside)
 ```
 
-`within=` says one loop. Bosses on one floor that state the round at
-their foot, as below, are each written `within=` the floor's loop and
-with the others `less=`. Of two bosses in one pocket with no round at
-their foot neither is written, and both are listed.
+`within=` says one loop. Bosses on one floor or in one pocket are each
+written `within=` the floor's or the pocket's loop and with the others
+`less=`, when nothing else stands between that loop and theirs.
+
+Walls with the tool outside them that stand in no loop, with other walls
+with the tool outside them beside them all the way between their two
+heights and nothing else outside all of them, as the ribs on a disc's
+top are, are written `within=` a loop drawn past the blank, and with the
+others `less=`. The loop is a rectangle in the walls' plane, past the
+blank as far again as the blank is across, so a tool that fits over the
+blank fits between it and anything on the blank. All that is beyond it is
+outside the blank. The comment over them says so:
+
+```
+# F5 F10 F3 F1, standing in a loop out past the blank
+surface Walls3 Extrude(loop=Walls3Loop, less=Walls3Island1 Walls3Island2 Walls3Island3, within=Walls3Within, low=0, high=10, side=outside)
+```
 
 One set of wall faces is written once in the first setup that sees it,
 or once for each of those two stretches of it.
@@ -482,7 +495,7 @@ the wall says it if a run must cut there.
 | `an edge of its boundary is neither a line nor an arc of a circle (ellipse)` | A flat face with another curve in its boundary. |
 | `the part stands over it` | A flat face under the part's own material, as a pocket's wall is under the wall opposite. The space over a region there would take some of the part. |
 | `the part stands inside these walls, where the tool would be` | Walls with something inside them up to their top that is no loop they can leave out. |
-| `the part stands outside these walls between their ends, where the tool would be` | The walls of a boss that has more of the part beside it all the way up, and no one loop round it that the space inside is empty up to: one of two bosses in a pocket. |
+| `the part stands outside these walls between their ends, where the tool would be` | The walls of a boss that has more of the part beside it all the way up that no walls with the tool outside them say, as a cap that stands over its neck is, and no one loop round it that the space inside is empty up to. |
 | `the part stands inside these walls, where the tool would be, but for 5 to 8 above their low end; that much of them is said` | Walls that are written over part of their height. The same line is written for `outside`. |
 | `the part stands over both ends of these walls, which go round no loop` | Walls that no setup along their direction sees from an end, whose two ends come out at no one flat side of the part. |
 | `these walls go round no loop` | Faces a setup reaches as walls that are in no closed loop of walls, at a flat face or beyond the broken edges of one. |

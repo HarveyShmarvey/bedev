@@ -184,6 +184,10 @@ pub struct Proposal {
     /// The loop that walls with the tool outside them stand in: the space
     /// they say is gone is between the two.
     pub within: Option<Outline>,
+    /// Whether that loop is no face's own but is drawn past the blank:
+    /// the walls stand beside other things on the part and in nothing,
+    /// and the space outside all of them is gone however far it goes.
+    pub within_past: bool,
     /// Whether a region's loop is the face's own carried out to the walls
     /// beyond its broken edges.
     pub beyond: bool,
@@ -1610,6 +1614,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 outline,
                 islands,
                 within: None,
+                within_past: false,
                 beyond: shape
                     .flat
                     .as_ref()
@@ -1723,6 +1728,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 outline: low,
                 islands: Vec::new(),
                 within: None,
+                within_past: false,
                 beyond: false,
                 footed: false,
                 out: Vec::new(),
@@ -1884,10 +1890,18 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
             };
             Some((frame, outline, less?, within, added))
         });
-        let Some((frame, outline, less, within, added)) = drawn else {
+        let Some((frame, outline, less, mut within, added)) = drawn else {
             unsaid.push(refused(Why::NoArea));
             continue;
         };
+        // Walls with the tool outside them that stand in no loop, with
+        // others beside them and nothing else outside them all, stand in a
+        // loop drawn past the blank: what is beyond it is no blank.
+        let past_within =
+            walls.side == ToolSide::Outside && !walls.clear && !less.is_empty() && within.is_none();
+        if past_within {
+            within = Some(blank.passed_wide(&frame));
+        }
         // The stretches of the walls that can be said, each with whether
         // it is said of the space between the walls and the loop they
         // stand in. The part stands on the tool's side of the rest.
@@ -1899,6 +1913,8 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
         let inside = walls.side == ToolSide::Inside;
         if walls.clear || (inside && !less.is_empty()) {
             stretches.push((whole, false));
+        } else if past_within {
+            stretches.push((whole, true));
         } else {
             let free = walls.clear_above.filter(|&free| free < head - OFF);
             if let Some(free) = free {
@@ -2004,6 +2020,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                         Vec::new()
                     },
                     within: within.clone().filter(|_| stood),
+                    within_past: past_within && stood,
                     beyond: false,
                     footed: false,
                     out: run_out,
@@ -2025,6 +2042,20 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
             });
         }
     }
+
+    // A face that leans is a region in no setup only while no walls cut
+    // in a setup say it.
+    let walled: BTreeSet<String> = drafts
+        .iter()
+        .filter(|draft| matches!(draft.proposal.kind, Kind::Extrude { .. }))
+        .filter(|draft| draft.proposal.setup.is_some())
+        .flat_map(|draft| draft.proposal.faces.iter().cloned())
+        .collect();
+    drafts.retain(|draft| {
+        let p = &draft.proposal;
+        let leaning = p.kind == Kind::Region && p.setup.is_none() && !p.past;
+        !leaning || !p.faces.iter().all(|id| walled.contains(id))
+    });
 
     // Holes: a circle at the mouth, on a frame that looks out of it.
     for hole in &holes {
@@ -2127,6 +2158,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 },
                 islands: Vec::new(),
                 within: None,
+                within_past: false,
                 beyond: false,
                 footed: false,
                 out: Vec::new(),
@@ -2160,6 +2192,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 outline: blank.passed(&frame),
                 islands: Vec::new(),
                 within: None,
+                within_past: false,
                 beyond: false,
                 footed: false,
                 out: Vec::new(),
@@ -2295,6 +2328,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                     ]),
                     islands: Vec::new(),
                     within: None,
+                    within_past: false,
                     beyond: false,
                     footed: false,
                     out: Vec::new(),
@@ -2896,10 +2930,14 @@ fn write_proposal(out: &mut String, p: &Proposal, past: &str) {
         ),
         _ => writeln!(
             out,
-            "\n# {}{}{}{}{}",
+            "\n# {}{}{}{}{}{}",
             p.faces.join(" "),
             match p.footed {
                 true => ", out to the walls beyond the rounds at their foot",
+                false => "",
+            },
+            match p.within_past {
+                true => ", standing in a loop out past the blank",
                 false => "",
             },
             match p.closed.is_empty() {
@@ -3054,7 +3092,7 @@ mod tests {
     /// Every carried model with what it proposes.
     fn carried() -> Vec<(String, Model, Proposals)> {
         let names = fixtures_named(".faces.golden.json");
-        assert_eq!(names.len(), 37);
+        assert_eq!(names.len(), 38);
         names
             .into_iter()
             .map(|name| {
@@ -3522,7 +3560,7 @@ mod tests {
     #[test]
     fn every_extrude_is_its_wall_faces_with_the_tool_on_their_open_side() {
         let (mut inside_sets, mut outside_sets, mut round, mut stated) = (0, 0, 0, 0);
-        let (mut less, mut within, mut beside) = (0, 0, 0);
+        let (mut less, mut within, mut beside, mut past_within) = (0, 0, 0, 0);
         for (name, model, proposals) in carried() {
             let project = Project::read(&proposals.text()).unwrap();
             let mut seen = BTreeSet::new();
@@ -3584,8 +3622,28 @@ mod tests {
                 }
                 if let Some(round) = &p.within {
                     assert_eq!(side, ToolSide::Outside, "{name}: {}", p.name);
-                    assert!(ring.within.is_some(), "{name}: {}", p.name);
+                    // The loop is the model's, or drawn past the blank
+                    // where they stand in none.
+                    assert_eq!(ring.within.is_none(), p.within_past, "{name}: {}", p.name);
                     let (read, _) = read_outline(&project, &p.within_name());
+                    if p.within_past {
+                        let blank = proposals.stock;
+                        for corner in 0..8 {
+                            let pick = |bit: usize, low: f64, high: f64| match corner & bit {
+                                0 => low,
+                                _ => high,
+                            };
+                            let point = P3::new(
+                                pick(1, blank.min.x, blank.max.x),
+                                pick(2, blank.min.y, blank.max.y),
+                                pick(4, blank.min.z, blank.max.z),
+                            );
+                            let off = read.off(frame.drawn(point));
+                            assert!(read.holds(frame.drawn(point)), "{name}: {}", p.name);
+                            assert!(off > NEAR, "{name}: {}", p.name);
+                        }
+                        past_within += 1;
+                    }
                     assert!(read.holds(on(&p.outline)), "{name}: {}", p.name);
                     assert!(read.off(on(&p.outline)) > NEAR, "{name}: {}", p.name);
                     assert!(!outline.holds(on(round)), "{name}: {}", p.name);
@@ -3667,8 +3725,8 @@ mod tests {
             "{inside_sets} {outside_sets} {round} {stated}"
         );
         assert!(
-            less >= 5 && within >= 5 && beside >= 2,
-            "{less} less, {within} within, {beside} beside"
+            less >= 5 && within >= 5 && beside >= 2 && past_within >= 2,
+            "{less} less, {within} within, {beside} beside, {past_within} past the blank"
         );
     }
 
@@ -4025,16 +4083,16 @@ mod tests {
 
     #[test]
     fn walls_with_the_part_on_the_tools_side_are_listed_not_proposed() {
-        // Two posts stand in this pocket. Its walls are said less both,
-        // but neither post's walls can be: the space between a post and
-        // the pocket's loop holds the other post.
-        let (_, proposals) = proposed("pocket_post.faces.golden.json");
+        // Beside the boss and the plateau on this plate stands a mushroom,
+        // whose cap stands over its neck: no loop says what is beside
+        // them, and none of the three is said.
+        let (_, proposals) = proposed("outer_profile.faces.golden.json");
         let taken: Vec<&Unsaid> = proposals
             .unsaid
             .iter()
             .filter(|u| matches!(u.why, Why::ToolSideTaken(_)))
             .collect();
-        assert_eq!(taken.len(), 2);
+        assert_eq!(taken.len(), 3);
         for unsaid in taken {
             let mut key = unsaid.faces.clone();
             key.sort();
@@ -4044,6 +4102,17 @@ mod tests {
                 assert_ne!(said, key, "{} is proposed", p.name);
             }
         }
+    }
+
+    #[test]
+    fn two_posts_in_a_pocket_each_stand_in_its_loop_less_the_other() {
+        // Two posts stand in this pocket. Its walls are said less both,
+        // and each post's walls within its loop, less the other post.
+        let (_, proposals) = proposed("pocket_post.faces.golden.json");
+        assert!(!proposals
+            .unsaid
+            .iter()
+            .any(|u| matches!(u.why, Why::ToolSideTaken(_))));
         let pocket = proposals
             .surfaces
             .iter()
@@ -4056,6 +4125,75 @@ mod tests {
             .find(|p| p.kind == Kind::Region && p.islands.len() == 2)
             .unwrap();
         assert_eq!(floor.islands, pocket.islands);
+        let posts: Vec<&Proposal> = proposals
+            .surfaces
+            .iter()
+            .filter(|p| p.within.is_some())
+            .collect();
+        assert_eq!(posts.len(), 2);
+        for (post, other) in [(posts[0], posts[1]), (posts[1], posts[0])] {
+            assert_eq!(post.within.as_ref(), Some(&pocket.outline));
+            assert!(!post.within_past);
+            assert_eq!(post.islands, std::slice::from_ref(&other.outline));
+        }
+    }
+
+    #[test]
+    fn things_on_a_floor_no_loop_goes_round_stand_in_a_loop_past_the_blank() {
+        // The owner's ribbed disc: two L-shaped bosses on its floor, and
+        // two pads at its rim, whose outer walls are the disc's side. The
+        // bosses stand within the floor's loop, each less the other; the
+        // pads, which cut into that loop, in a loop past the blank, each
+        // less the other three. Their faces are said by nothing else.
+        let (_, proposals) = proposed("disc_ribs.faces.golden.json");
+        assert!(proposals.unsaid.is_empty(), "{:?}", proposals.unsaid);
+        let floor = proposals
+            .surfaces
+            .iter()
+            .find(|p| p.faces == ["F2"])
+            .unwrap();
+        let standing: Vec<&Proposal> = proposals
+            .surfaces
+            .iter()
+            .filter(|p| p.within.is_some())
+            .collect();
+        assert_eq!(standing.len(), 4);
+        let outlines: Vec<&Outline> = standing.iter().map(|p| &p.outline).collect();
+        for p in &standing {
+            let Kind::Extrude {
+                low, high, side, ..
+            } = p.kind
+            else {
+                panic!("{} is no walls", p.name)
+            };
+            assert_eq!(
+                (low, high, side),
+                (0.0, 10.0, ToolSide::Outside),
+                "{}",
+                p.name
+            );
+            assert_eq!(p.setup, Some(0));
+            let rim = p.faces.contains(&"F1".to_string());
+            assert_eq!(p.within_past, rim, "{}", p.name);
+            if !rim {
+                assert_eq!(p.within.as_ref(), Some(&floor.outline), "{}", p.name);
+            }
+            // The others, and those alone, are left out.
+            let others: Vec<&Outline> = outlines
+                .iter()
+                .copied()
+                .filter(|o| *o != &p.outline)
+                .collect();
+            let wanted = if rim { 3 } else { 1 };
+            assert_eq!(p.islands.len(), wanted, "{}", p.name);
+            assert!(p.islands.iter().all(|i| others.contains(&i)), "{}", p.name);
+        }
+        // No face of the walls is a region besides.
+        for p in proposals.surfaces.iter().filter(|p| p.kind == Kind::Region) {
+            for id in &p.faces {
+                assert!(standing.iter().all(|w| !w.faces.contains(id)), "{id}");
+            }
+        }
     }
 
     #[test]

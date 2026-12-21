@@ -322,13 +322,24 @@ A flat face (`plane`) has as well:
     loops, each as edges with `curve`, `to` and an arc's `centre` and
     `mid`, in the plane the walls are measured from, of what stands
     inside them, when the space inside the walls' loop and outside those
-    loops, between the walls' two ends, holds none of the part.
+    loops, between the walls' two ends, holds none of the part. For walls
+    with `side` `outside` that are not `clear` and have no `within` of
+    their own: the loops of the other walls with `side` `outside` along
+    the same normal that reach from at or under these walls' low end to
+    at or over their high end, but those inside another of them, those
+    that hold these walls' loop and those it holds, when the space
+    outside all of those loops and the walls' own, between the walls' two
+    ends, holds none of the part.
   - `within` — for walls with `side` `outside` that are not `clear`:
     `loop`, the loop of walls with `side` `inside` that goes round them,
     as edges in the same plane, and `high`, the height along the face's
     normal up to which the space between the two loops, from the walls'
-    low end, holds none of the part. It is present only when no other
-    thing stands in that space, but on walls that rise from rounds.
+    low end, holds none of the part. It is present when no other thing
+    stands in that space, and then has no `less`. Failing that, it is
+    present with `less`, the loops `less` would be that lie inside it,
+    when the space between it and all of those, between the walls' two
+    ends, holds none of the part. Walls that rise from rounds have it as
+    `foot` says.
 - `walls_beyond` — present when a loop of the face makes walls beyond its
   broken edges: every edge of the loop is a line or an arc, and the face
   across each is a wall that descends from the face, or a chamfer or a
