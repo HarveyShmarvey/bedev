@@ -99,7 +99,7 @@ impl Window {
         self.places = lines::Places::default();
         self.replaced = true;
         self.filing = None;
-        self.importing = None;
+        self.end_import();
         self.unopened = None;
         self.hovered = None;
         self.unsaid = unsaid.to_vec();

@@ -120,6 +120,9 @@ pub(crate) enum Update {
     Copied(String),
     /// What the window asked for of a file could not be done.
     Unopened(Arc<FileError>),
+    /// A look at a STEP file being imported came, or why it did not, by
+    /// the serial it was asked for under.
+    Looked(u64, Result<Arc<crate::preview::Looked>, Arc<FileError>>),
 }
 
 /// How far planning the runs of a text has come.

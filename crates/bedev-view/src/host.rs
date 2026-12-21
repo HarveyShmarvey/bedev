@@ -450,6 +450,21 @@ fn file_work(
     });
 }
 
+/// Has the sidecar look at a STEP file on a thread of its own, and wakes
+/// the event loop with what it saw.
+fn look_work(
+    look: crate::import::Look,
+    sidecar: std::path::PathBuf,
+    proxy: EventLoopProxy<Update>,
+) {
+    std::thread::spawn(move || {
+        let looked = crate::preview::look(&sidecar, &look.step, look.solid);
+        let looked = looked.map(Arc::new).map_err(Arc::new);
+        // A window that has closed has no use for it.
+        let _ = proxy.send_event(Update::Looked(look.serial, looked));
+    });
+}
+
 impl Host {
     /// Watches a project's file and writes to it from now on, in the
     /// place of the one that was shown, and has the window show it.
@@ -574,6 +589,9 @@ impl ApplicationHandler<Update> for Host {
             Update::Copied(name) => standing.window.update(Message::Copied(name)),
             Update::Planning(planning) => standing.window.update(Message::Planning(planning)),
             Update::Unopened(why) => standing.window.update(Message::Unopened(why)),
+            Update::Looked(serial, looked) => {
+                standing.window.update(Message::Looked(serial, looked));
+            }
             Update::Part(part) => standing.window.update(Message::Reloaded(part)),
             Update::Finished(part) => standing.window.update(Message::Finished(part)),
             Update::Fault(faulted) => standing.window.faulted(faulted),
@@ -637,6 +655,9 @@ impl ApplicationHandler<Update> for Host {
                         folder: standing.window.default_folder(),
                     };
                     file_work(want, dialogs, self.sidecar.clone(), self.proxy.clone());
+                }
+                if let Some(look) = standing.window.take_look() {
+                    look_work(look, self.sidecar.clone(), self.proxy.clone());
                 }
                 if let (Some(text), Some(saver)) = (standing.window.take_remembered(), &self.saver)
                 {

@@ -5,7 +5,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, shader, stack, text};
 use iced::{Center, Element, Fill};
 
-use crate::{outline, palette, part, viewport, views, Message, Show, Window, STATUS};
+use crate::{import, outline, palette, part, viewport, views, Message, Show, Window, STATUS};
 
 impl Window {
     /// The camera aim we are at, or heading toward if a transition is running.
@@ -86,6 +86,14 @@ impl Window {
 
     /// The 3D view pane.
     pub(crate) fn view_3d(&self) -> Element<'_, Message> {
+        // A STEP file being imported is shown in the place of the project.
+        if let Some(scene) = self
+            .importing
+            .as_ref()
+            .and_then(|importing| import::scene(importing, self.palette))
+        {
+            return scene;
+        }
         match &self.show {
             Show::Solids(shapes) => shader(viewport::Turning {
                 shapes: shapes.clone(),
