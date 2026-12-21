@@ -417,6 +417,7 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
             line: Line::Surface,
             kind: "Region".to_string(),
             given: Vec::new(),
+            run: None,
         },
     );
     let Stage::Choosing { kinds, .. } = &bench.window.adding.as_ref().unwrap().stage else {
@@ -446,6 +447,7 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
             line: Line::Curve,
             kind: "Circle".to_string(),
             given: Vec::new(),
+            run: None,
         },
     );
     let Stage::Filling(form) = &bench.window.adding.as_ref().unwrap().stage else {
@@ -454,6 +456,47 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
     assert_eq!(form.takes.kind, Some("Drill"));
     assert_eq!(form.typed(Part::Field("holes")), Some("H1"));
     assert_eq!(form.typed(Part::Field("setup")), Some(""));
+}
+
+#[test]
+fn a_run_of_a_kind_named_is_filled_in_at_once_with_what_it_is_begun_with() {
+    let mut bench = Bench::open("add-run-of-kind", BARE);
+    let pocket = runs_for(Line::Surface, "Region")
+        .into_iter()
+        .find(|takes| takes.kind == Some("Pocket"))
+        .unwrap();
+    act(
+        &mut bench,
+        Act::RunFor {
+            target: "Deck".to_string(),
+            line: Line::Surface,
+            kind: "Region".to_string(),
+            given: vec![("setup", "Top".to_string())],
+            run: Some(pocket),
+        },
+    );
+    let Stage::Filling(form) = &bench.window.adding.as_ref().unwrap().stage else {
+        panic!("a kind named is filled in at once");
+    };
+    assert_eq!(form.takes.kind, Some("Pocket"));
+    assert_eq!(form.typed(Part::Field("floor")), Some("Deck"));
+    assert_eq!(form.typed(Part::Field("setup")), Some("Top"));
+    assert_eq!(form.typed(Part::Field("tool")), Some(""));
+
+    // A kind that may not cut in it begins nothing.
+    act(&mut bench, Act::Abandon);
+    let drill = runs_for(Line::Curve, "Circle")[0];
+    act(
+        &mut bench,
+        Act::RunFor {
+            target: "Deck".to_string(),
+            line: Line::Surface,
+            kind: "Region".to_string(),
+            given: Vec::new(),
+            run: Some(drill),
+        },
+    );
+    assert!(bench.window.adding.is_none());
 }
 
 /// Every field a statement of this kind may have, those it needs first.

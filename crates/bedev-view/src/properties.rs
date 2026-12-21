@@ -557,12 +557,13 @@ fn setup_names(entries: &[Entry]) -> Vec<&str> {
 }
 
 /// A card of what is told: one quiet name and what goes by it to a row,
-/// and under the row named `under` what is given to stand there.
+/// and under each row named in `under` what is given to stand there.
 fn told_card<'a>(
     said: Vec<(&'static str, String)>,
-    mut under: Option<(&'static str, Element<'a, Message>)>,
+    under: impl IntoIterator<Item = (&'static str, Element<'a, Message>)>,
     palette: Palette,
 ) -> Element<'a, Message> {
+    let mut under: Vec<_> = under.into_iter().map(Some).collect();
     let mut body = column![].spacing(3);
     for (name, said) in said {
         body = body.push(
@@ -576,7 +577,10 @@ fn told_card<'a>(
             ]
             .spacing(BESIDE),
         );
-        if let Some((_, element)) = under.take_if(|(row, _)| *row == name) {
+        for (_, element) in under
+            .iter_mut()
+            .filter_map(|under| under.take_if(|(row, _)| *row == name))
+        {
             body = body.push(row![space::horizontal().width(NAMES), element].spacing(BESIDE));
         }
     }
@@ -608,10 +612,21 @@ pub fn choose_alike(n: usize) -> String {
     format!("choose the {n} like it")
 }
 
+/// The statement of a hole's walls, by its place in the outline.
+pub fn walls(entry: &Entry, entries: &[Entry]) -> Option<usize> {
+    let Some(facts::Facts::Hole(hole)) = &entry.told.facts else {
+        return None;
+    };
+    let walls = hole.walls?;
+    let at = |e: &Entry| e.placed.line == Line::Surface && e.placed.index == walls;
+    entries.iter().position(at)
+}
+
 /// What can be told of a surface or a hole, and the comment above any
 /// statement, over its fields: one quiet name and what goes by it to a
 /// row. A hole with others like it has under its `alike` what chooses
-/// them all. Nothing for a statement with nothing told.
+/// them all, and one with walls has them named under its `depth`, to be
+/// chosen. Nothing for a statement with nothing told.
 fn facts_card<'a>(
     statement: usize,
     entry: &Entry,
@@ -622,6 +637,23 @@ fn facts_card<'a>(
     if said.is_empty() {
         return None;
     }
+    let walls = walls(entry, entries).and_then(|at| {
+        let name = entries[at].label.clone()?;
+        let line = row![
+            text(name).size(STATUS).wrapping(Wrapping::None),
+            text("walls")
+                .size(STATUS)
+                .color(palette.quiet)
+                .wrapping(Wrapping::None),
+            button(text("inspect").size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::Choose(at))
+                .padding([1, 7])
+                .style(move |_, status| palette.small(true, status)),
+        ]
+        .spacing(6)
+        .align_y(Center);
+        Some(("depth", line.into()))
+    });
     let alike = alike(entry, entries);
     let choose = (!alike.is_empty()).then(|| {
         let all: Vec<usize> = std::iter::once(statement)
@@ -637,7 +669,7 @@ fn facts_card<'a>(
         .style(move |_, status| palette.small(true, status));
         ("alike", press.into())
     });
-    Some(told_card(said, choose, palette))
+    Some(told_card(said, walls.into_iter().chain(choose), palette))
 }
 
 /// What is pressed with several holes chosen to begin a run that drills
@@ -669,6 +701,39 @@ pub fn drill_these(chosen: &[usize], entries: &[Entry]) -> Option<adding::Act> {
         line: Line::Curve,
         kind: "Circle".to_string(),
         given: given.into_iter().collect(),
+        run: None,
+    })
+}
+
+/// What begins a run that cuts in the statement at `statement` of
+/// `entries`, a surface or a `Circle`: its name in the run's target, and
+/// in its `setup` the one setup that reaches it, when only one does. The
+/// run is of the kind `run` when that is given, and otherwise of one of
+/// those that may cut in it, chosen in the form.
+pub fn run_for(
+    statement: usize,
+    entries: &[Entry],
+    run: Option<&'static Takes>,
+) -> Option<adding::Act> {
+    let entry = entries.get(statement)?;
+    if !cut_by_runs(&entry.placed) {
+        return None;
+    }
+    let name = entry.placed.name.as_deref()?;
+    let kind = entry.placed.kind.as_ref()?.text.as_str();
+    let setup = match entry.told.facts.as_ref().and_then(facts::Facts::setups) {
+        Some([only]) => setup_names(entries).get(*only).copied(),
+        _ => None,
+    };
+    Some(adding::Act::RunFor {
+        target: name.to_string(),
+        line: entry.placed.line,
+        kind: kind.to_string(),
+        given: setup
+            .map(|setup| ("setup", setup.to_string()))
+            .into_iter()
+            .collect(),
+        run,
     })
 }
 
@@ -754,18 +819,16 @@ pub fn several<'a>(
 }
 
 /// Targeted-by runs section for a surface or `Circle` curve, with `edit ->`
-/// jumps and a `+ add run` action that seeds the target field.
+/// jumps and a `+ add run` action that seeds the target field, and the
+/// setup when only one reaches it.
 fn surface_runs_section<'a>(
+    statement: usize,
     entry: &'a Entry,
     entries: &'a [Entry],
     palette: Palette,
 ) -> Option<Element<'a, Message>> {
-    if !cut_by_runs(&entry.placed) {
-        return None;
-    }
+    let add = run_for(statement, entries, None)?;
     let is_circle = entry.placed.line == Line::Curve;
-    let name = entry.placed.name.as_deref()?;
-    let kind = entry.placed.kind.as_ref()?.text.as_str();
     let targeting = runs_targeting(entries, entry);
     let mut section = column![report::heading("runs", palette)].spacing(5);
     if targeting.is_empty() {
@@ -815,12 +878,7 @@ fn surface_runs_section<'a>(
     }
     section = section.push(
         button(text("+ add run").size(STATUS).wrapping(Wrapping::None))
-            .on_press(Message::Add(adding::Act::RunFor {
-                target: name.to_string(),
-                line: entry.placed.line,
-                kind: kind.to_string(),
-                given: Vec::new(),
-            }))
+            .on_press(Message::Add(add))
             .padding([2, 8])
             .style(move |_, status| palette.small(true, status)),
     );
@@ -1091,7 +1149,7 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             rows = rows.push(put_in(editing, ""));
         }
     }
-    if let Some(runs) = surface_runs_section(entry, ctx.entries, palette) {
+    if let Some(runs) = surface_runs_section(statement, entry, ctx.entries, palette) {
         rows = rows.push(runs);
     }
     if placed.line == Line::Machine {

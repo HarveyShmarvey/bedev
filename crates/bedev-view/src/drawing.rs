@@ -26,6 +26,9 @@ pub struct Item {
     pub always: bool,
     /// True when a run is pointed at it.
     pub cut: bool,
+    /// For the walls of a hole, the statement of the hole: a press on
+    /// them picks the hole, which is what is meant by one.
+    pub hole: Option<usize>,
 }
 
 /// Every frame, curve and surface of a project, as the 3D view draws them.
@@ -57,6 +60,8 @@ pub struct Made {
     /// As [`Item::always`] and [`Item::cut`] say.
     pub always: bool,
     pub cut: bool,
+    /// For the walls of a hole, which of the project's curves the hole is.
+    pub walls_of: Option<usize>,
 }
 
 /// The length of a frame's arrow, as a share of the stock's reach.
@@ -339,12 +344,19 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
     let drilled = |curve: usize| runs().any(|cut| cut.holes().contains(&curve));
     // A hole is a circle a run drills, or one whose walls have the tool
     // inside them.
+    let inside = |surface: &bedev_project::Surface| {
+        matches!(&surface.kind, SurfaceKind::Extrude(walls)
+            if walls.tool_side() == ToolSide::Inside)
+    };
     let bored = |curve: usize| {
-        project.surfaces.iter().any(|surface| {
-            surface.curve == curve
-                && matches!(&surface.kind, SurfaceKind::Extrude(walls)
-                    if walls.tool_side() == ToolSide::Inside)
-        })
+        project
+            .surfaces
+            .iter()
+            .any(|surface| surface.curve == curve && inside(surface))
+    };
+    let hole = |curve: usize| {
+        let circle = project.curves.get(curve).and_then(|c| c.circle());
+        circle.is_some() && (drilled(curve) || bored(curve))
     };
     let mut all = Vec::new();
     for (index, shown) in project.frames.iter().enumerate() {
@@ -355,6 +367,7 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
             faces: None,
             always: false,
             cut: false,
+            walls_of: None,
         });
     }
     // A curve is drawn as its corners with each arc as lines that lie
@@ -368,8 +381,9 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
             index,
             lines,
             faces: None,
-            always: curve.circle().is_some() && (drilled(index) || bored(index)),
+            always: hole(index),
             cut: drilled(index),
+            walls_of: None,
         });
     }
     for (index, surface) in project.surfaces.iter().enumerate() {
@@ -422,14 +436,16 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
             faces: Some(faces),
             always: true,
             cut: runs().any(|cut| cut.surface() == Some(index)) || drilled(surface.curve),
+            walls_of: (inside(surface) && hole(surface.curve)).then_some(surface.curve),
         });
     }
     all
 }
 
 /// For each statement of a project, which of `items` are lit when it is
-/// chosen: a frame's, a curve's or a surface's own, and for a run the
-/// surface it cuts, or the holes it drills with the walls drawn round them.
+/// chosen: a frame's, a curve's or a surface's own, a hole's with its
+/// walls, and for a run the surface it cuts, or the holes it drills with
+/// the walls drawn round them.
 pub fn lit(project: &Project, items: &[Item]) -> Vec<Vec<usize>> {
     let of = |statement: Option<usize>| {
         items
@@ -453,7 +469,11 @@ pub fn lit(project: &Project, items: &[Item]) -> Vec<Vec<usize>> {
         .iter()
         .enumerate()
         .map(|(at, placed)| match placed.line {
-            Line::Frame | Line::Curve | Line::Surface => of(Some(at)).into_iter().collect(),
+            Line::Frame | Line::Surface => of(Some(at)).into_iter().collect(),
+            Line::Curve => {
+                let walls = (0..items.len()).filter(|item| items[*item].hole == Some(at));
+                of(Some(at)).into_iter().chain(walls).collect()
+            }
             Line::Run => project.runs.get(placed.index).map_or_else(Vec::new, cut),
             _ => Vec::new(),
         })
@@ -660,7 +680,8 @@ impl Drawing {
     /// the cursor is within [`NEAR`] of stands clearly in front of it. With
     /// no face there, the line nearest the eye is. Of two lines that lie
     /// along each other the item made first is picked: a curve before the
-    /// surface made of it.
+    /// surface made of it. What is found on the walls of a hole that is
+    /// drawn is the hole.
     pub fn pick(
         &self,
         shapes: &[Arc<Shape>],
@@ -712,11 +733,16 @@ impl Drawing {
                 }
             }
         }
-        match (line, face) {
-            (Some((near, line)), Some((far, _))) if near < far * (1.0 - CLEAR) => Some(line),
-            (_, Some((_, item))) | (Some((_, item)), None) => Some(item),
-            (None, None) => None,
-        }
+        let found = match (line, face) {
+            (Some((near, line)), Some((far, _))) if near < far * (1.0 - CLEAR) => line,
+            (_, Some((_, item))) | (Some((_, item)), None) => item,
+            (None, None) => return None,
+        };
+        let hole = self.items[found].hole.and_then(|hole| {
+            let item = self.items.iter().position(|item| item.statement == hole)?;
+            shown(item).then_some(item)
+        });
+        Some(hole.unwrap_or(found))
     }
 }
 
@@ -959,6 +985,9 @@ surface Floor Region(loop=Rim, less=Post Pin)
                 faces,
                 always: made.always,
                 cut: made.cut,
+                hole: made
+                    .walls_of
+                    .and_then(|c| project.statement(Line::Curve, c)),
             });
         }
         let drawing = Drawing {
@@ -1164,6 +1193,7 @@ run Drill(setup=Top, tool=T1, holes=One, depth=13, peck=4, back=0.5,
                 faces: None,
                 always: true,
                 cut: false,
+                hole: None,
             })
             .collect();
         let lit = lit(&project, &items);
@@ -1214,6 +1244,7 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
                 faces: None,
                 always: true,
                 cut: false,
+                hole: None,
             })
             .collect();
         let lit = lit(&project, &items);
@@ -1224,6 +1255,40 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
             .collect();
         names.sort_unstable();
         assert_eq!(names, ["One", "Round", "Two"]);
+    }
+
+    #[test]
+    fn the_walls_of_a_hole_are_the_holes_and_are_lit_with_it() {
+        let text = "units mm
+stock Box(w=60, l=60, h=12, x=0, y=0, z=0)
+tool T1 Drill(dia=4.0, point=118, flute_len=30)
+setup Top(offset=G54, sits=0 0 0)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Hole Circle(frame=Deck, centre=10 10, dia=4)
+curve Boss Circle(frame=Deck, centre=30 10, dia=8)
+curve Ring Circle(frame=Deck, centre=50 10, dia=8)
+surface Bore Extrude(loop=Hole, low=-12, high=0, side=inside)
+surface Post Extrude(loop=Boss, low=-12, high=0, side=outside)
+surface Disc Region(loop=Ring)
+";
+        let project = Project::read(text).unwrap();
+        let (drawing, _) = drawing(&project);
+        let named = |name: &str| {
+            let at = |placed: &bedev_project::Placed| placed.name.as_deref() == Some(name);
+            project.statements.iter().position(at).unwrap()
+        };
+        let item = |name: &str| {
+            let at = |item: &Item| item.statement == named(name);
+            drawing.items.iter().position(at).unwrap()
+        };
+        // Walls with the tool inside on a hole are the hole's; walls with
+        // the tool outside, and a region, are no hole's.
+        let holes: Vec<_> = ["Bore", "Post", "Disc", "Hole"]
+            .map(|name| drawing.items[item(name)].hole)
+            .into();
+        assert_eq!(holes, [Some(named("Hole")), None, None, None]);
+        assert_eq!(drawing.lit[named("Hole")], [item("Hole"), item("Bore")]);
+        assert_eq!(drawing.lit[named("Bore")], [item("Bore")]);
     }
 
     /// An eye at the origin looking down -Z, in a picture 200 by 100.
@@ -1278,6 +1343,7 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
                 faces: Some(at * 2 + 1),
                 always: true,
                 cut: false,
+                hole: None,
             });
         }
         (drawing, shapes)
@@ -1383,6 +1449,7 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
                 faces: None,
                 always: false,
                 cut: false,
+                hole: None,
             },
         );
         assert_eq!(
@@ -1402,6 +1469,36 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
         assert_eq!(
             drawing.pick(&shapes, &EYE, SIZE, [152.0, 50.0], region),
             Some(1)
+        );
+    }
+
+    #[test]
+    fn a_press_on_a_holes_walls_picks_the_hole_while_it_is_drawn() {
+        // The square's inside stands for walls, and a line-only item made
+        // of its sides for the hole they are.
+        let (mut drawing, shapes) = squares(&[(10.0, 10.0)]);
+        drawing.items[0].hole = Some(7);
+        drawing.items.push(Item {
+            statement: 7,
+            lines: 0,
+            faces: None,
+            always: true,
+            cut: false,
+            hole: None,
+        });
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all),
+            Some(1)
+        );
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], all),
+            Some(1)
+        );
+        // With the hole not drawn the walls are picked as they are.
+        let walls = |item: usize| item == 0;
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], walls),
+            Some(0)
         );
     }
 
@@ -1443,6 +1540,7 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
                 faces: None,
                 always: true,
                 cut: false,
+                hole: None,
             }],
             ..Drawing::default()
         };
