@@ -104,10 +104,6 @@ impl Window {
         self.unsaid = unsaid.to_vec();
         remembered::note(&mut self.recent, path);
         self.changed = true;
-        // What an import could not say is what the person reads first.
-        if !self.unsaid.is_empty() {
-            self.bring_front(Kind::Report);
-        }
     }
 
     /// Shows the part of a text that reads, with nothing planned.

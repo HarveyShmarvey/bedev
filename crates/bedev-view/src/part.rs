@@ -12,6 +12,7 @@ use iced::widget::shader::{self, Action};
 use iced::{keyboard, mouse, Event, Point, Rectangle, Size};
 
 use crate::drawing::{self, Drawing, Item};
+use crate::facts;
 use crate::ladder::Ladder;
 use crate::lines::Numbered;
 use crate::outline::{self, Entry};
@@ -734,6 +735,8 @@ impl Part {
                 }
             }
         }
+        let mut outline = outline::entries(project, &stages);
+        facts::tell(&mut outline, project, machine.as_deref());
         Part {
             hold,
             tools,
@@ -744,7 +747,7 @@ impl Part {
             text: Numbered::of(text.to_string()),
             name,
             shapes: Arc::new(Shapes(shapes)),
-            outline: outline::entries(project, &stages),
+            outline,
             stages,
             drawing,
             normals: normals(project),
@@ -813,6 +816,7 @@ impl Part {
             },
         };
         part.outline = outline::unplanned(project);
+        facts::tell(&mut part.outline, project, part.machine.as_deref());
         // The stock still shows the blank, where there is one.
         if blank.is_some() {
             for entry in &mut part.outline {

@@ -7,6 +7,7 @@ use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Center, Element, Fill};
 
 use crate::edit::Act;
+use crate::facts::{self, Told};
 use crate::palette::Palette;
 use crate::part::Stage;
 use crate::properties::Retarget;
@@ -43,6 +44,17 @@ impl Group {
             Line::Surface => Group::Surfaces,
             Line::Run => Group::Runs,
             Line::Frame | Line::Curve => Group::Geometry,
+        }
+    }
+
+    /// The section a statement is listed in: a hole among the surfaces,
+    /// as what a run may be pointed at, and every other statement by its
+    /// kind of line.
+    pub fn listing(entry: &Entry) -> Self {
+        if entry.told.is_hole() {
+            Group::Surfaces
+        } else {
+            Group::of(entry.placed.line)
         }
     }
 
@@ -90,16 +102,16 @@ impl Collapsed {
 
     /// True when at least one non-empty group in `entries` is collapsed.
     pub fn any_collapsed(self, entries: &[Entry]) -> bool {
-        Group::ALL.into_iter().any(|group| {
-            self.is(group) && entries.iter().any(|e| Group::of(e.placed.line) == group)
-        })
+        Group::ALL
+            .into_iter()
+            .any(|group| self.is(group) && entries.iter().any(|e| Group::listing(e) == group))
     }
 
     /// True when at least one non-empty group in `entries` is expanded.
     pub fn any_expanded(self, entries: &[Entry]) -> bool {
-        Group::ALL.into_iter().any(|group| {
-            !self.is(group) && entries.iter().any(|e| Group::of(e.placed.line) == group)
-        })
+        Group::ALL
+            .into_iter()
+            .any(|group| !self.is(group) && entries.iter().any(|e| Group::listing(e) == group))
     }
 }
 
@@ -114,6 +126,8 @@ pub struct Entry {
     /// The stage that choosing the statement shows: the blank for the stock
     /// and its own for a run. Nothing for any other statement.
     pub stage: Option<usize>,
+    /// What is told of it beyond what it is written with.
+    pub told: Told,
 }
 
 impl Entry {
@@ -188,6 +202,7 @@ pub fn entries(project: &Project, stages: &[Stage]) -> Vec<Entry> {
                 placed: placed.clone(),
                 label: placed.name.clone(),
                 stage: None,
+                told: Told::default(),
             };
             match placed.line {
                 Line::Stock => entry.stage = Some(0),
@@ -229,6 +244,7 @@ pub fn unplanned(project: &Project) -> Vec<Entry> {
                 placed: placed.clone(),
                 label,
                 stage: None,
+                told: Told::default(),
             }
         })
         .collect()
@@ -285,21 +301,92 @@ pub fn moves(line: Line) -> bool {
     matches!(line, Line::Run | Line::Setup | Line::Tool)
 }
 
-/// Statement indices visible in the grouped outline, in display order.
-pub fn visible(entries: &[Entry], collapsed: Collapsed) -> Vec<usize> {
-    let mut order = Vec::with_capacity(entries.len());
+/// One row of the grouped outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    /// A section's heading, pressed to open or close it.
+    Section(Group),
+    /// Over the surfaces and holes that stand by this setup, by its place
+    /// among the project's setups, or over those no setup reaches.
+    Reached(Option<usize>),
+    /// A statement, by its place in the outline.
+    Statement(usize),
+}
+
+/// The rows of the grouped outline, in the order they stand: each
+/// section with statements, under its heading, and its statements unless
+/// it is closed. The surfaces and holes stand by a setup, as
+/// [`Told::setup`] says, in the setups' order and then those none
+/// reaches, each under a row that says which, where the machine says
+/// which setups reach them. Within each the statements stand as they
+/// are written.
+pub fn rows(entries: &[Entry], collapsed: Collapsed) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(entries.len() + Group::ALL.len());
     for group in Group::ALL {
+        let mut members: Vec<usize> = (0..entries.len())
+            .filter(|&at| Group::listing(&entries[at]) == group)
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        rows.push(Row::Section(group));
         if collapsed.is(group) {
             continue;
         }
-        for (at, entry) in entries.iter().enumerate() {
-            if Group::of(entry.placed.line) == group {
-                order.push(at);
+        let reached = |at: usize| entries[at].told.setup();
+        let known = group == Group::Surfaces && members.iter().any(|&at| reached(at).is_some());
+        if !known {
+            rows.extend(members.into_iter().map(Row::Statement));
+            continue;
+        }
+        // Those that none reaches, or where it is not known, stand last.
+        let key = |at: usize| reached(at).flatten().unwrap_or(usize::MAX);
+        members.sort_by_key(|&at| key(at));
+        let mut under = None;
+        for at in members {
+            let setup = reached(at).flatten();
+            if under != Some(setup) {
+                rows.push(Row::Reached(setup));
+                under = Some(setup);
             }
+            rows.push(Row::Statement(at));
         }
     }
-    order
+    rows
 }
+
+/// Statement indices visible in the grouped outline, in display order.
+pub fn visible(entries: &[Entry], collapsed: Collapsed) -> Vec<usize> {
+    let rows = rows(entries, collapsed).into_iter();
+    rows.filter_map(|row| match row {
+        Row::Statement(at) => Some(at),
+        _ => None,
+    })
+    .collect()
+}
+
+/// How many of the surfaces and holes of these statements runs are
+/// pointed at, and how many there are.
+pub fn cut<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> (usize, usize) {
+    let told = entries.into_iter().filter_map(|entry| entry.told.runs);
+    told.fold((0, 0), |(cut, of), runs| {
+        (cut + usize::from(runs > 0), of + 1)
+    })
+}
+
+/// What a surface's or a hole's row says of the runs pointed at it.
+pub fn runs_said(runs: usize) -> String {
+    match runs {
+        0 => UNCUT.to_string(),
+        n => facts::counted(n, "run", "runs"),
+    }
+}
+
+/// What is said of a surface or a hole no run is pointed at.
+pub const UNCUT: &str = "uncut";
+
+/// What stands over the surfaces and holes no setup reaches.
+pub const NONE_REACHES: &str = "no setup reaches";
 
 /// The strip of the grouped list that `at` stands on, given total content
 /// height `high`. Nothing when `at` is inside a collapsed group.
@@ -309,27 +396,20 @@ pub fn strip_grouped(
     target: usize,
     high: f32,
 ) -> Option<(f32, f32)> {
-    const HEADER_WEIGHT: f32 = 0.85;
+    const SECTION_WEIGHT: f32 = 0.85;
+    const REACHED_WEIGHT: f32 = 0.7;
     let mut total = 0.0_f32;
     let mut found: Option<f32> = None;
-    for group in Group::ALL {
-        let members: Vec<usize> = entries
-            .iter()
-            .enumerate()
-            .filter_map(|(at, e)| (Group::of(e.placed.line) == group).then_some(at))
-            .collect();
-        if members.is_empty() {
-            continue;
-        }
-        total += HEADER_WEIGHT;
-        if collapsed.is(group) {
-            continue;
-        }
-        for at in members {
-            if at == target {
-                found = Some(total);
+    for row in rows(entries, collapsed) {
+        match row {
+            Row::Section(_) => total += SECTION_WEIGHT,
+            Row::Reached(_) => total += REACHED_WEIGHT,
+            Row::Statement(at) => {
+                if at == target {
+                    found = Some(total);
+                }
+                total += 1.0;
             }
-            total += 1.0;
         }
     }
     let start = found?;
@@ -404,6 +484,67 @@ fn doing<'a>(word: &'a str, act: Option<Act>, palette: Palette) -> Element<'a, M
 const OPEN: &str = "\u{25be}";
 const SHUT: &str = "\u{25b8}";
 
+/// A section's heading, pressed to open or close it: its word, and how
+/// many statements it has, or for the surfaces how many of those runs
+/// may be pointed at are cut.
+fn section<'a>(
+    group: Group,
+    entries: &[Entry],
+    collapsed: Collapsed,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let arrow = if collapsed.is(group) { SHUT } else { OPEN };
+    let members = || entries.iter().filter(|e| Group::listing(e) == group);
+    let counted = match cut(members()) {
+        (cut, of) if group == Group::Surfaces && of > 0 => format!("{cut} / {of} cut"),
+        _ => members().count().to_string(),
+    };
+    let header = row![
+        text(arrow)
+            .size(NUMBER)
+            .color(palette.accent)
+            .wrapping(Wrapping::None),
+        text(group.heading().to_uppercase())
+            .size(NUMBER)
+            .font(crate::STRONG)
+            .color(palette.text)
+            .wrapping(Wrapping::None),
+        space::horizontal(),
+        text(counted)
+            .size(NUMBER)
+            .color(palette.quiet)
+            .wrapping(Wrapping::None),
+    ]
+    .spacing(6)
+    .align_y(Center);
+    button(header)
+        .on_press(Message::ToggleGroup(group))
+        .padding([3, 8])
+        .width(Fill)
+        .style(move |_, status| palette.section_header(status))
+        .into()
+}
+
+/// What stands over the surfaces and holes that a setup is the first to
+/// reach, or that none reaches.
+fn reached<'a>(setup: Option<usize>, entries: &[Entry], palette: Palette) -> Element<'a, Message> {
+    let said = match setup {
+        Some(setup) => {
+            let named = nth(entries, Line::Setup, setup).and_then(|at| entries[at].label.clone());
+            format!("{} {}", word(Line::Setup), named.unwrap_or_default())
+        }
+        None => NONE_REACHES.to_string(),
+    };
+    container(
+        text(said)
+            .size(NUMBER)
+            .color(palette.quiet)
+            .wrapping(Wrapping::None),
+    )
+    .padding([2, 10])
+    .into()
+}
+
 /// The grouped, collapsible list of a project's statements, each a row that
 /// chooses it. `retarget`, when present, highlights what an active run
 /// retarget may pick.
@@ -436,122 +577,98 @@ pub fn view<'a>(
 
     let mut rows = column![].spacing(GAP);
     let mut first_group = true;
-    for group in Group::ALL {
-        let members: Vec<(usize, &Entry)> = entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| Group::of(e.placed.line) == group)
-            .collect();
-        if members.is_empty() {
-            continue;
-        }
-        if !first_group {
-            rows = rows.push(space::vertical().height(6));
-        }
-        first_group = false;
-        let is_shut = collapsed.is(group);
-        let arrow = if is_shut { SHUT } else { OPEN };
-        let header = row![
-            text(arrow)
-                .size(NUMBER)
-                .color(palette.accent)
-                .wrapping(Wrapping::None),
-            text(group.heading().to_uppercase())
-                .size(NUMBER)
-                .font(crate::STRONG)
-                .color(palette.text)
-                .wrapping(Wrapping::None),
-            space::horizontal(),
-            text(members.len().to_string())
-                .size(NUMBER)
-                .color(palette.quiet)
-                .wrapping(Wrapping::None),
-        ]
-        .spacing(6)
+    for at in self::rows(entries, collapsed) {
+        let at = match at {
+            Row::Section(group) => {
+                if !first_group {
+                    rows = rows.push(space::vertical().height(6));
+                }
+                first_group = false;
+                rows = rows.push(section(group, entries, collapsed, palette));
+                continue;
+            }
+            Row::Reached(setup) => {
+                rows = rows.push(reached(setup, entries, palette));
+                continue;
+            }
+            Row::Statement(at) => at,
+        };
+        let entry = &entries[at];
+        let is_chosen = chosen == Some(at);
+        let is_candidate = retarget.is_some_and(|retarget| retarget.accepts(entry));
+        // What stands beside a statement's name is quiet, but on the
+        // chosen row, where everything is read.
+        let beside = if is_chosen {
+            palette.text
+        } else {
+            palette.quiet
+        };
+        // A row keeps to one line, and a pane too narrow for it cuts it off.
+        let mut line = row![text(word(entry.placed.line))
+            .color(beside)
+            .wrapping(Wrapping::None)]
+        .spacing(8)
         .align_y(Center);
-        rows = rows.push(
-            button(header)
-                .on_press(Message::ToggleGroup(group))
-                .padding([3, 8])
-                .width(Fill)
-                .style(move |_, status| palette.section_header(status)),
-        );
-        if is_shut {
-            continue;
-        }
-        for (at, entry) in members {
-            let is_chosen = chosen == Some(at);
-            let is_candidate = retarget.is_some_and(|retarget| retarget.accepts(entry));
-            // What stands beside a statement's name is quiet, but on the
-            // chosen row, where everything is read.
-            let beside = if is_chosen {
-                palette.text
-            } else {
-                palette.quiet
-            };
-            // A row keeps to one line, and a pane too narrow for it cuts it off.
-            let mut line = row![text(word(entry.placed.line))
-                .color(beside)
-                .wrapping(Wrapping::None)]
-            .spacing(8)
-            .align_y(Center);
-            // A name too long for the row is cut off, and not what stands at
-            // the row's right.
-            let label = text(entry.label.as_deref().unwrap_or("")).wrapping(Wrapping::None);
-            let mut name = row![label].spacing(8);
-            if let Some(tool) = entry.tool() {
-                name = name.push(text(tool).color(beside).wrapping(Wrapping::None));
-            } else if let Some(kind) = entry.kind_tag() {
-                name = name.push(
-                    text(kind)
-                        .size(NUMBER)
-                        .color(beside)
-                        .wrapping(Wrapping::None),
-                );
-            }
-            line = line.push(container(name).width(Fill).clip(true));
-            let report = entry.run().and_then(|run| reports.get(run));
-            if let Some(mark) = report.and_then(mark) {
-                line = line.push(text(mark).color(palette.fault).wrapping(Wrapping::None));
-            }
-            // The chosen row has its buttons there, and its properties say it.
-            if let Some(setup) = entry.setup().filter(|_| several && !is_chosen) {
-                let setup = text(setup).size(NUMBER).color(beside);
-                line = line.push(setup.wrapping(Wrapping::None));
-            }
-            line = line.push(
-                text(entry.placed.first)
+        // A name too long for the row is cut off, and not what stands at
+        // the row's right.
+        let label = text(entry.label.as_deref().unwrap_or("")).wrapping(Wrapping::None);
+        let mut name = row![label].spacing(8);
+        if let Some(tool) = entry.tool() {
+            name = name.push(text(tool).color(beside).wrapping(Wrapping::None));
+        } else if let Some(kind) = entry.kind_tag() {
+            name = name.push(
+                text(kind)
                     .size(NUMBER)
                     .color(beside)
                     .wrapping(Wrapping::None),
             );
-            let chooses = button(line)
-                .on_press(Message::Choose(at))
-                .padding([4, 10])
-                .width(Fill)
-                .clip(true)
-                .style(move |_, status| {
-                    if is_candidate && !is_chosen {
-                        palette.switch(true, status)
-                    } else {
-                        palette.outline_row(is_chosen, status)
-                    }
-                });
-            if is_chosen {
-                let mut line = row![chooses].spacing(4);
-                if moves(entry.placed.line) {
-                    let nth = entry.placed.index;
-                    let up = (nth > 0).then_some(Act::Move { down: false });
-                    let alike = count(entry.placed.line);
-                    let down = (nth + 1 < alike).then_some(Act::Move { down: true });
-                    line = line
-                        .push(doing(UP, up, palette))
-                        .push(doing(DOWN, down, palette));
+        }
+        line = line.push(container(name).width(Fill).clip(true));
+        let report = entry.run().and_then(|run| reports.get(run));
+        if let Some(mark) = report.and_then(mark) {
+            line = line.push(text(mark).color(palette.fault).wrapping(Wrapping::None));
+        }
+        if let Some(runs) = entry.told.runs {
+            let said = text(runs_said(runs)).size(NUMBER).color(beside);
+            line = line.push(said.wrapping(Wrapping::None));
+        }
+        // The chosen row has its buttons there, and its properties say it.
+        if let Some(setup) = entry.setup().filter(|_| several && !is_chosen) {
+            let setup = text(setup).size(NUMBER).color(beside);
+            line = line.push(setup.wrapping(Wrapping::None));
+        }
+        line = line.push(
+            text(entry.placed.first)
+                .size(NUMBER)
+                .color(beside)
+                .wrapping(Wrapping::None),
+        );
+        let chooses = button(line)
+            .on_press(Message::Choose(at))
+            .padding([4, 10])
+            .width(Fill)
+            .clip(true)
+            .style(move |_, status| {
+                if is_candidate && !is_chosen {
+                    palette.switch(true, status)
+                } else {
+                    palette.outline_row(is_chosen, status)
                 }
-                rows = rows.push(line.push(doing(TAKE, Some(Act::Remove), palette)));
-            } else {
-                rows = rows.push(chooses);
+            });
+        if is_chosen {
+            let mut line = row![chooses].spacing(4);
+            if moves(entry.placed.line) {
+                let nth = entry.placed.index;
+                let up = (nth > 0).then_some(Act::Move { down: false });
+                let alike = count(entry.placed.line);
+                let down = (nth + 1 < alike).then_some(Act::Move { down: true });
+                line = line
+                    .push(doing(UP, up, palette))
+                    .push(doing(DOWN, down, palette));
             }
+            rows = rows.push(line.push(doing(TAKE, Some(Act::Remove), palette)));
+        } else {
+            rows = rows.push(chooses);
         }
     }
     let list = scrollable(rows)
@@ -581,6 +698,7 @@ mod tests {
             },
             label: name.map(str::to_string),
             stage: None,
+            told: Told::default(),
         }
     }
 
@@ -762,5 +880,130 @@ setup Top(offset=G54, sits=0 0 0)
         assert_eq!(visible(&entries, collapsed).len(), entries.len());
         assert!(!collapsed.any_collapsed(&entries));
         assert!(collapsed.any_expanded(&entries));
+    }
+    /// The statements of an oracle case, with what can be told of them by
+    /// its machine.
+    fn case(name: &str) -> Vec<Entry> {
+        let cases = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
+        let file = cases.join(name);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let project = Project::read(&text).unwrap();
+        let machine = crate::program::load_machine(&file, &project).unwrap();
+        let mut entries = unplanned(&project);
+        facts::tell(&mut entries, &project, Some(&machine));
+        entries
+    }
+
+    #[test]
+    fn surfaces_stand_by_the_first_setup_that_reaches_them() {
+        let entries = case("cad_demo_three.part");
+        let open = Collapsed::default();
+        let rows = rows(&entries, open);
+        let surfaces = rows
+            .iter()
+            .position(|row| *row == Row::Section(Group::Surfaces))
+            .unwrap();
+        let mut under = None;
+        let mut reached = Vec::new();
+        for row in &rows[surfaces + 1..] {
+            match *row {
+                Row::Section(_) => break,
+                Row::Reached(setup) => {
+                    reached.push(setup);
+                    under = Some(setup);
+                }
+                Row::Statement(at) => {
+                    let told = &entries[at].told;
+                    assert_eq!(Some(told.setup().unwrap()), under);
+                    assert_eq!(Group::listing(&entries[at]), Group::Surfaces);
+                }
+            }
+        }
+        // Each setup stands once, in the setups' order, and none last.
+        let mut sorted = reached.clone();
+        sorted.sort_by_key(|setup| setup.unwrap_or(usize::MAX));
+        sorted.dedup();
+        assert_eq!(reached, sorted);
+        assert!(reached.len() >= 2, "{reached:?}");
+        // Up and Down go through the rows as they stand.
+        let listed: Vec<usize> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Statement(at) => Some(*at),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(visible(&entries, open), listed);
+        assert_eq!(
+            listed.len(),
+            entries.len() - count(&entries, Group::Geometry)
+        );
+        // Every surface of the case is cut.
+        let surfaces = entries.iter().filter(|e| e.placed.line == Line::Surface);
+        assert_eq!(cut(&entries), (6, surfaces.count()));
+        // A section closed has no rows under its heading.
+        let mut shut = open;
+        shut.toggle(Group::Surfaces);
+        let rows = self::rows(&entries, shut);
+        assert!(!rows.iter().any(|row| matches!(row, Row::Reached(_))));
+        let at = rows
+            .iter()
+            .position(|row| *row == Row::Section(Group::Surfaces));
+        assert_eq!(rows[at.unwrap() + 1], Row::Section(Group::Runs));
+        let chosen = entries.iter().position(|e| e.placed.line == Line::Surface);
+        assert_eq!(strip_grouped(&entries, shut, chosen.unwrap(), 1.0), None);
+    }
+
+    fn count(entries: &[Entry], group: Group) -> usize {
+        entries
+            .iter()
+            .filter(|e| Group::listing(e) == group)
+            .count()
+    }
+
+    #[test]
+    fn holes_stand_with_the_surfaces_and_are_said_to_be_cut_or_not() {
+        let text = "units mm
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T2 Drill(dia=5, point=118, flute_len=30)
+setup Top(offset=G54, sits=0 0 0)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck, 5 5, 55 5, 55 55, 5 55)
+curve One Circle(frame=Deck, centre=15 15, dia=5)
+curve Two Circle(frame=Deck, centre=45 15, dia=5)
+curve Post Circle(frame=Deck, centre=30 40, dia=8)
+surface Face1 Region(loop=Rim, less=Post)
+surface TwoWalls Extrude(loop=Two, low=-8, high=0, side=inside)
+run Drill(setup=Top, tool=T2, holes=One, depth=8, feed=100, lift=5, spindle=2000,
+          coolant=on)
+";
+        let project = Project::read(text).unwrap();
+        let mut entries = unplanned(&project);
+        facts::tell(&mut entries, &project, None);
+        let at = |name: &str| {
+            let named = entries
+                .iter()
+                .position(|e| e.placed.name.as_deref() == Some(name));
+            named.unwrap()
+        };
+        assert_eq!(Group::listing(&entries[at("One")]), Group::Surfaces);
+        assert_eq!(Group::listing(&entries[at("Two")]), Group::Surfaces);
+        assert_eq!(Group::listing(&entries[at("Post")]), Group::Geometry);
+        assert_eq!(Group::listing(&entries[at("Rim")]), Group::Geometry);
+        // Without the machine, which setups reach them is not known, and
+        // they stand as they are written.
+        let rows = rows(&entries, Collapsed::default());
+        assert!(!rows.iter().any(|row| matches!(row, Row::Reached(_))));
+        let surfaces: Vec<usize> = ["One", "Two", "Face1", "TwoWalls"].map(at).to_vec();
+        let shown = visible(&entries, Collapsed::default());
+        let first = shown.iter().position(|s| *s == surfaces[0]).unwrap();
+        assert_eq!(shown[first..first + 4], surfaces);
+        assert_eq!(cut(&entries), (1, 4));
+        let said: Vec<String> = surfaces
+            .iter()
+            .map(|&at| runs_said(entries[at].told.runs.unwrap()))
+            .collect();
+        assert_eq!(said, ["1 run", UNCUT, UNCUT, UNCUT]);
+        assert_eq!(runs_said(3), "3 runs");
     }
 }

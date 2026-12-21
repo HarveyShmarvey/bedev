@@ -20,6 +20,7 @@ use bedev_project::{
 use bedev_stock::{Stock, StockError};
 
 use crate::edit::Done;
+use crate::facts;
 use crate::file::{FileError, Opened};
 use crate::ladder::Made;
 use crate::lines::Numbered;
@@ -154,15 +155,28 @@ pub(crate) struct Unplanned {
 
 impl Unplanned {
     /// The text and its statements. Nothing when the text does not read.
+    #[cfg(test)]
     pub(crate) fn of(text: &str) -> Option<Self> {
-        Some(Self::read(&Project::read(text).ok()?, text))
+        Some(Self::read(&Project::read(text).ok()?, text, None))
     }
 
-    /// The text `project` was read from, and its statements.
-    fn read(project: &Project, text: &str) -> Self {
+    /// The text of the project's file `name` and its statements, with
+    /// what can be told of them. Nothing when the text does not read.
+    fn named(name: &str, text: &str) -> Option<Self> {
+        Some(Self::read(&Project::read(text).ok()?, text, Some(name)))
+    }
+
+    /// The text `project` was read from, from the project's file `name`,
+    /// and its statements, with what can be told of them by the machine's
+    /// file beside it.
+    fn read(project: &Project, text: &str, name: Option<&str>) -> Self {
+        let mut outline = outline::unplanned(project);
+        let machine =
+            name.and_then(|name| crate::program::load_machine(Path::new(name), project).ok());
+        facts::tell(&mut outline, project, machine.as_ref());
         Self {
             text: Numbered::of(text.to_string()),
-            outline: outline::unplanned(project),
+            outline,
         }
     }
 }
@@ -340,7 +354,10 @@ impl Loaded {
             }
             Err(why) => (None, Err(why)),
         };
-        self.part = Arc::new(self.part.with_program(program, machine));
+        let mut part = self.part.with_program(program, machine);
+        // Which setups reach what is told by the machine.
+        facts::tell(&mut part.outline, &self.project, part.machine.as_deref());
+        self.part = Arc::new(part);
         self.sheet.now_of(self.part.clone());
         Some(self.part.clone())
     }
@@ -348,7 +365,7 @@ impl Loaded {
     /// The fault of a text that was read from the file and refused by
     /// [`Loaded::reload`], with what of the text there is to show.
     pub(crate) fn faulted(&mut self, why: LoadError, text: &str) -> Faulted {
-        let read = Unplanned::of(text).map(Arc::new);
+        let read = Unplanned::named(&self.name, text).map(Arc::new);
         let unread = match read {
             Some(_) => None,
             None => Some(Arc::new(Numbered::of(text.to_string()))),
@@ -397,7 +414,7 @@ impl Loaded {
         let mut planned = self.planned[..kept].to_vec();
         let mut shapes = Vec::new();
         let next = plan_each(project.clone(), planned.clone());
-        let read = Arc::new(Unplanned::read(&project, text));
+        let read = Arc::new(Unplanned::read(&project, text, Some(&self.name)));
         let (began, mut told) = (Instant::now(), None);
         while planned.len() < project.runs.len() {
             let done = planned.len();

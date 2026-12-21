@@ -17,6 +17,7 @@ use iced::{Center, Element, Fill, Font, Length};
 
 use crate::adding;
 use crate::edit::{self, Act, Editing, Spot};
+use crate::facts;
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
 use crate::play;
@@ -498,6 +499,48 @@ fn run_target_card<'a>(
     )
 }
 
+/// What can be told of a surface or a hole, and the comment above any
+/// statement, over its fields: one quiet name and what goes by it to a
+/// row. Nothing for a statement with nothing told.
+fn facts_card<'a>(
+    entry: &Entry,
+    entries: &[Entry],
+    palette: Palette,
+) -> Option<Element<'a, Message>> {
+    let mut setups: Vec<(usize, &str)> = entries
+        .iter()
+        .filter(|e| e.placed.line == Line::Setup)
+        .map(|e| (e.placed.index, e.placed.name.as_deref().unwrap_or("")))
+        .collect();
+    setups.sort_by_key(|(at, _)| *at);
+    let setups: Vec<&str> = setups.into_iter().map(|(_, name)| name).collect();
+    let said = facts::said(&entry.told, &setups);
+    if said.is_empty() {
+        return None;
+    }
+    let mut body = column![].spacing(3);
+    for (name, said) in said {
+        body = body.push(
+            row![
+                text(name)
+                    .size(STATUS)
+                    .color(palette.quiet)
+                    .width(NAMES)
+                    .wrapping(Wrapping::None),
+                text(said).size(STATUS).wrapping(Wrapping::Word),
+            ]
+            .spacing(BESIDE),
+        );
+    }
+    Some(
+        container(body)
+            .padding([6, 8])
+            .width(Fill)
+            .style(move |_| palette.card())
+            .into(),
+    )
+}
+
 /// Targeted-by runs section for a surface or `Circle` curve, with `edit ->`
 /// jumps and a `+ add run` action that seeds the target field.
 fn surface_runs_section<'a>(
@@ -735,6 +778,9 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         .spacing(8),
     }]
     .spacing(6);
+    if let Some(card) = facts_card(entry, ctx.entries, palette) {
+        rows = rows.push(card);
+    }
     if let Some(card) = run_target_card(statement, entry, ctx.entries, ctx.retarget, palette) {
         rows = rows.push(card);
     }
