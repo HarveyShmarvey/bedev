@@ -12,6 +12,8 @@ phone-home. This file is the spec.
 sidecar/.venv/bin/python sidecar/import_step.py <model.step> -o <outdir>/
     [--solid N] [--up {x+,x-,y+,y-,z+,z-}] [--allowance MM]
     [--origin X,Y,Z] [--given PROJECT --blank WORDS]
+sidecar/.venv/bin/python sidecar/import_step.py <model.step> -o <outdir>/
+    --preview [--solid N]
 ```
 
 argv + files, nothing else. No stdin protocol, no long-running process, no
@@ -96,14 +98,25 @@ guessed:
   differs. The report carries `given` and `blank`; the header of
   `proposed.part` says both.
 
+- `--preview` — a first look, before anything else is declared: the
+  solid `--solid` names in the STEP file's own frame, its faces read for
+  nothing but what they are. It writes `preview.json` (below) and
+  `model.stl`, and nothing else: no recognition runs, so no report, no
+  `faces.json` and no `proposed.part`. Beside any flag but `--solid` it is
+  an error, since a preview is the unturned, unmoved model. A file of
+  several solids is refused without `--solid`, with `refused.json`, as an
+  import is; a model the mesher refuses is refused too, since the picture
+  is what a preview is for. stdout: `N faces: T triangles`.
+
 Outputs, written into `<outdir>/`:
 
 | File            | When                | What                                        |
 |-----------------|---------------------|---------------------------------------------|
-| `report.json`   | always on success   | the total-accounting recognition report     |
-| `faces.json`    | always on success   | every face's boundary and the directions it lies open from, and the walls the flat ones' loops make |
+| `report.json`   | on success, but not with `--preview` | the total-accounting recognition report     |
+| `faces.json`    | on success, but not with `--preview` | every face's boundary and the directions it lies open from, and the walls the flat ones' loops make |
 | `proposed.part` | when ≥ 1 proposal   | `feature` lines ready for human review      |
 | `model.stl`     | when the mesher succeeds | the whole solid as triangles, a picture of the model |
+| `preview.json`  | with `--preview`, alone with `model.stl` | the faces of the unturned solid and which triangles are each one's |
 
 `model.stl` is a picture, not a contract: ASCII STL in the frame `--up` and
 `--origin` leave the model in, facets within 0.1 mm of the surface. Nothing
@@ -968,6 +981,51 @@ number through the shared `fmt()`. The committed goldens
 `sidecar/fixtures/patch_cap.surface.golden.patch`, from
 `sidecar/fixtures/make_patch_cap_step.py`) are the normative examples.
 
+## `preview.json` — schema v1
+
+What `--preview` writes beside `model.stl`: the faces of the solid in the
+STEP file's own frame, each with the triangles of `model.stl` that are
+its own, so a caller that turns the picture and finds a triangle under a
+pointer knows the face. Which axis is up and the blank's allowance are
+the caller's to apply: `--up`'s turn is `turn_point` in closed form, and
+the blank is `box` grown by the allowance, each side by its own margin.
+
+```json
+{
+ "schema": "bedev-preview",
+ "version": 1,
+ "source": "tilted_plate.step",
+ "units": "mm",
+ "solid": 1,
+ "solids": 1,
+ "box": {"max": [100.0, 15.0, 0.0], "min": [0.0, 0.0, -80.0]},
+ "faces": [
+  {"id": "F1", "normal": [-1.0, 0.0, 0.0], "surface": "plane", "triangles": [0, 2]},
+  {"id": "F7", "surface": "cylinder", "triangles": [144, 228]}
+ ]
+}
+```
+
+(The example leaves out faces.)
+
+- `solid` — which solid this is, `S<solid>`; `solids` — how many the
+  file has.
+- `box` — as `faces.json`'s, taken before the solid is meshed: the box an
+  import with `--up z+` and no `--origin` writes.
+- `faces` — every face, in the order and under the ids an import gives
+  the same faces. `surface` is the report's word. `triangles` is
+  `[start, end)` into `model.stl`'s facets in file order: each face's
+  start is the end of the one before, the first starts at 0 and the last
+  ends at the facet count. A face the mesher leaves without triangles has
+  an empty range. A flat face has `normal`: its outward normal, a part of
+  it under `SQUARE_TOL` taken as none, at unit length, to nine decimals,
+  as `faces.json` writes it. A face that is not flat has none.
+
+`model.stl` is the same bytes an import with no `--up` and no `--origin`
+writes, since it is the same solid meshed the same way. Turned, the
+kernel meshes it afresh: a preview turned in the caller and an import
+turned in the sidecar are the same surface, not the same triangles.
+
 ## `refused.json` — schema v1
 
 Written into `<outdir>/` on a refusal the caller can act on, before the
@@ -1009,7 +1067,7 @@ can be goldens:
 ## Versioning
 
 A version grows **additively only**: new optional fields and new `surface`
-values may appear under it. The report is at `"version": 1`. `faces.json`
+values may appear under it. The report and `preview.json` are at `"version": 1`. `faces.json`
 is at `"version": 2`: its `walls` came to mean walls of lines and arcs,
 flat and round, where version 1's were flat rectangles only, and every
 face came to carry `loops` and `open`. `walls_beyond`, `loop_beyond`,
@@ -1040,8 +1098,9 @@ the setup-declaration fields) are the normative examples of this schema.
 
 ## What the Rust side reads
 
-`crates/bedev-import` runs `import_step.py` and reads `report.json` and
-`faces.json`, and on a refusal `refused.json`.
+`crates/bedev-import` runs `import_step.py` and reads `report.json`,
+`faces.json` and `model.stl`, with `--preview` `preview.json` and
+`model.stl`, and on a refusal `refused.json`.
 `bedev_geom::mesh::parse_stl` reads the STL form, and
 `bedev_geom::nurbs::parse_spline` / `parse_patch` read the `.spline` and
 `.patch` forms. Nothing in this repo reads `.part` text yet.
