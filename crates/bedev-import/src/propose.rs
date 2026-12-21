@@ -4286,7 +4286,7 @@ mod tests {
             // Each stands inside the floor's loop beside the other, the
             // loops drawn where the floor's are.
             assert_eq!(boss.within.as_ref(), Some(&floor.outline), "{}", boss.name);
-            assert_eq!(boss.islands, [beside.outline.clone()], "{}", boss.name);
+            assert_eq!(boss.islands, std::slice::from_ref(&beside.outline), "{}", boss.name);
             assert!(floor.islands.contains(&boss.outline), "{}", boss.name);
         }
         Project::read(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
