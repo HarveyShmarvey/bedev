@@ -7,8 +7,8 @@
 
 use std::fmt;
 
-use bedev_math::{P3, V3};
-use bedev_path::{Motion, Path, Pose, Step};
+use bedev_math::{Portable as _, P3, V3};
+use bedev_path::{between, Motion, Path, Pose, Step};
 use bedev_stock::{Stock, StockError};
 use bedev_tool::Silhouette;
 
@@ -82,9 +82,10 @@ impl fmt::Display for Engagement {
 /// A tool states no limit on either amount, so none is compared: the
 /// amounts are reported, with the flute length when it is stated.
 ///
-/// Each step is taken in pieces of at most eight cells of travel, and
-/// the cells of material whose centres a piece is the first to reach are
-/// what it met. Pieces that follow one another are measured together as
+/// Each step is taken in pieces of at most eight cells of travel, in
+/// which the axis turns by no more than moves the place farthest from the
+/// tip that the tool cuts by a cell, and the cells of material whose
+/// centres a piece is the first to reach are what it met. Pieces that follow one another are measured together as
 /// one stretch, until they have four cells of travel, a reposition comes,
 /// or the travel has turned fifteen degrees from where the stretch began.
 /// A stretch is measured in the frame of its first pose: the span of the
@@ -99,8 +100,10 @@ impl fmt::Display for Engagement {
 /// direction may read as less than that, or not at all; and what is met
 /// at one moment of a stretch and what is met at another are measured as
 /// one. A stretch belongs to the step it begins in. The first step has
-/// no move and is not measured. A stretch that turns the tool axis is
-/// measured along the axis it began with.
+/// no move and is not measured. Where the tool axis turns during a
+/// stretch, each cell is measured as the tool stood when it reached it:
+/// carried back with the tool, turned as the axis turned since the
+/// stretch began, about where the tip then was.
 pub fn engagement(
     before: &Stock,
     tool: &Silhouette,
@@ -111,7 +114,12 @@ pub fn engagement(
         .cutting_sweeps(tool, path)
         .map_err(VerifyError::Stock)?;
     let cell = before.cell();
-    let (pieces, owners) = in_pieces(path, PIECE_CELLS * cell);
+    // The farthest from the tip a place the tool cuts may be: up its
+    // flutes, or through the whole blank where it states none.
+    let (lo, hi) = before.blank().bounds();
+    let through = (0..3).map(|a| (hi[a] - lo[a]).powi(2)).sum::<f64>().sqrt();
+    let far = cutting_radius(tool) + tool.cutting_top().unwrap_or(through);
+    let (pieces, owners) = in_pieces(path, PIECE_CELLS * cell, cell / far);
     let mut reached = Reached::new(before, tool, &pieces).map_err(|e| match e {
         VerifyError::Stock(StockError::Pose { step }) => {
             VerifyError::Stock(StockError::Pose { step: owners[step] })
@@ -174,7 +182,10 @@ pub fn engagement(
         });
         stretch.to = piece.pose.tip;
         stretch.travel += travel.length();
-        stretch.cells.extend(first);
+        let start = stretch.from;
+        stretch
+            .cells
+            .extend(first.into_iter().map(|c| carried(&start, &piece.pose, c)));
         if stretch.travel >= STRETCH_CELLS * cell {
             close(open.take());
         }
@@ -202,7 +213,9 @@ struct Stretch {
     /// The way its first piece travels.
     dir: V3,
     travel: f64,
-    cells: Vec<P3>,
+    /// The cells it was the first to reach, each where it stands from
+    /// the tip of its first pose, as [`carried`] gives it.
+    cells: Vec<V3>,
 }
 
 impl Stretch {
@@ -219,7 +232,7 @@ impl Stretch {
         let span = |of: &dyn Fn(V3) -> f64| {
             let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
             for &c in &self.cells {
-                let x = of(c - self.from.tip);
+                let x = of(c);
                 (lo, hi) = (lo.min(x), hi.max(x));
             }
             hi - lo
@@ -236,15 +249,30 @@ impl Stretch {
             // farthest from the axis that anything was met.
             None => {
                 let off = |d: V3| (d - axis * d.dot(axis)).length();
-                2.0 * self
-                    .cells
-                    .iter()
-                    .map(|&c| off(c - self.from.tip))
-                    .fold(0.0, f64::max)
+                2.0 * self.cells.iter().map(|&c| off(c)).fold(0.0, f64::max)
             }
         };
         Some((axial, (radial + limits.cell).min(limits.diameter)))
     }
+}
+
+/// Where a cell met with the tool standing at `pose` stands from the tip
+/// of `start`, the pose a stretch began at, as the tool stood then: what
+/// the tip has travelled since, and the cell's place from the tip turned
+/// back as the axis turned from `start`'s to `pose`'s, along the shortest
+/// arc. With the axis as it was, it is where the cell stands from
+/// `start`'s tip.
+fn carried(start: &Pose, pose: &Pose, cell: P3) -> V3 {
+    // The turn that takes `pose`'s axis to `start`'s, about the line
+    // square to both.
+    let (a, b) = (pose.axis, start.axis);
+    let (w, cos) = (a.cross(b), a.dot(b));
+    if a == b || cos <= -1.0 + 1e-12 {
+        return cell - start.tip;
+    }
+    let (travelled, from_tip) = (pose.tip - start.tip, cell - pose.tip);
+    let turned = from_tip * cos + w.cross(from_tip) + w * (w.dot(from_tip) / (1.0 + cos));
+    travelled + turned
 }
 
 /// The widest the cutting part of a tool gets.
@@ -260,29 +288,30 @@ fn cutting_radius(tool: &Silhouette) -> f64 {
     }
 }
 
-/// `path` with every step taken in pieces no longer than `longest`, and
-/// for each piece the step of `path` it is a piece of. The tip goes
-/// straight and the axis turns along its arc, as a path's steps do.
-fn in_pieces(path: &Path, longest: f64) -> (Path, Vec<usize>) {
+/// `path` with every step taken in pieces no longer than `longest`, in
+/// each of which the axis turns by no more than `turn` radians, and for
+/// each piece the step of `path` it is a piece of. The tip goes straight
+/// and the axis turns along its arc, as a path's steps do.
+fn in_pieces(path: &Path, longest: f64, turn: f64) -> (Path, Vec<usize>) {
     let mut steps: Vec<Step> = Vec::with_capacity(path.steps.len());
     let mut owners = Vec::with_capacity(path.steps.len());
     for (i, step) in path.steps.iter().enumerate() {
         let from = path.steps[i.saturating_sub(1)].pose;
         let travel = step.pose.tip - from.tip;
-        let pieces = (travel.length() / longest).ceil();
+        let angle = if step.pose.axis == from.axis {
+            0.0
+        } else {
+            from.axis.dot(step.pose.axis).clamp(-1.0, 1.0).pacos()
+        };
+        let pieces = (travel.length() / longest).max(angle / turn).ceil();
         let pieces = if pieces.is_finite() {
             pieces.clamp(1.0, MAX_PIECES) as usize
         } else {
             1
         };
         for k in 1..pieces {
-            let t = k as f64 / pieces as f64;
-            let between = from.axis * (1.0 - t) + step.pose.axis * t;
             steps.push(Step {
-                pose: Pose {
-                    tip: from.tip + travel * t,
-                    axis: between.unit().unwrap_or(from.axis),
-                },
+                pose: between(&from, &step.pose, k as f64 / pieces as f64),
                 motion: step.motion,
             });
             owners.push(i);
@@ -302,6 +331,7 @@ fn in_pieces(path: &Path, longest: f64) -> (Path, Vec<usize>) {
 mod tests {
     use super::*;
     use crate::testing::Bench;
+    use bedev_path::{Contact, SetupId, ToolId};
     use bedev_tool::{Kind, Tool};
 
     /// Whether an amount is what it should be, as nearly as cells tell.
@@ -409,6 +439,88 @@ mod tests {
         assert!(about(found.radial, 1, 6.0), "{found:?}");
         // The end of a flat tool meets material at one height.
         assert!(found.axial.is_some_and(|w| w.amount <= 1.0), "{found:?}");
+    }
+
+    /// The bench's axis leant `degrees` toward its second direction.
+    fn leant(bench: &Bench, degrees: f64) -> V3 {
+        let (s, c) = degrees.to_radians().psin_cos();
+        bench.axis * c + bench.v * s
+    }
+
+    #[test]
+    fn a_cut_whose_axis_turns_is_measured_as_the_tool_stood_when_it_met_each_place() {
+        let bench = Bench::new(20.0);
+        let step = |a: f64, degrees: f64| Step {
+            pose: Pose {
+                tip: bench.at(a, 0.0, -3.0),
+                axis: leant(&bench, degrees),
+            },
+            motion: Motion::Cut {
+                contact: Contact::Flank,
+                feed: 500.0,
+            },
+        };
+        // Five below the blank's top, from air, leaning one way, and then
+        // turning over four millimetres to lean as far the other way.
+        let path = Path {
+            setup: SetupId(0),
+            tool: ToolId(1),
+            steps: vec![step(-26.0, -40.0), step(-2.0, -40.0), step(2.0, 40.0)],
+        };
+        let found = engagement(&bench.stock, &bench.rod(6.0), &path).expect("engagement");
+        // Along its own axis, however it leans, the tool is in the cut as
+        // far up as its side that leans out of the cut meets the top,
+        // and its whole diameter wide.
+        let (s, c) = 40f64.to_radians().psin_cos();
+        let deep = (5.0 + 3.0 * s) / c;
+        let axial = found.axial.expect("met material").amount;
+        assert!((deep - 1.25..=deep + 0.5).contains(&axial), "{found:?}");
+        let radial = found.radial.expect("met material").amount;
+        assert!((6.0 - 1.25..=6.0).contains(&radial), "{found:?}");
+    }
+
+    #[test]
+    fn a_step_whose_axis_turns_is_taken_in_pieces_as_the_path_turns_it() {
+        let bench = Bench::new(20.0);
+        let mut path = bench.cuts(&[(-20.0, 0.0, 1.0), (20.0, 0.0, 1.0)]);
+        path.steps[1].pose.axis = leant(&bench, 70.0);
+        let (from, to) = (path.steps[0].pose, path.steps[1].pose);
+        // Forty pieces for the travel, or as many as turn the axis by no
+        // more than a hundredth of the turn's whole.
+        for (turn, count) in [(1.0, 40), (70f64.to_radians() / 100.0, 100)] {
+            let (pieces, owners) = in_pieces(&path, 1.0, turn);
+            assert_eq!(pieces.steps.len(), count + 1);
+            for (k, piece) in pieces.steps.iter().enumerate().take(count).skip(1) {
+                assert_eq!(owners[k], 1);
+                assert_eq!(piece.pose, between(&from, &to, k as f64 / count as f64));
+            }
+            assert_eq!(pieces.steps[count].pose, to);
+        }
+    }
+
+    #[test]
+    fn a_cell_met_with_the_axis_turned_is_carried_back_with_it() {
+        let start = Pose {
+            tip: P3::new(1.0, 2.0, 3.0),
+            axis: V3::Z,
+        };
+        let (s, c) = 30f64.to_radians().psin_cos();
+        let pose = Pose {
+            tip: P3::new(2.0, 2.0, 3.0),
+            axis: V3::new(s, 0.0, c),
+        };
+        // Four up the turned axis and one beside it is four up and one
+        // beside, from where the tip has come to.
+        let side = V3::new(c, 0.0, -s);
+        let cell = pose.tip + pose.axis * 4.0 + side * 1.0;
+        let back = carried(&start, &pose, cell);
+        assert!((back - V3::new(2.0, 0.0, 4.0)).length() < 1e-12, "{back:?}");
+        // With the axis as it was, a cell is where it stands.
+        let still = Pose {
+            axis: V3::Z,
+            ..pose
+        };
+        assert_eq!(carried(&start, &still, cell), cell - start.tip);
     }
 
     #[test]
