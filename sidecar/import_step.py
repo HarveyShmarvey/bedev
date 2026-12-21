@@ -5649,6 +5649,77 @@ def faces_text(step_path, solid, entries):
             for loop in loops[i]]
         out.append(e)
 
+    # A round of the edge between two flat faces whose planes the whole
+    # part lies behind, one of them leaning: whether it runs out, so that
+    # the corner between the two planes, outside the round, holds none of
+    # the part when carried along the round's axis out of the box both ways.
+    behind = {}
+
+    def lies_behind(j):
+        if j not in behind:
+            behind[j] = bool(out[j - 1].get("outermost")) or \
+                behind_plane(solid, loops[j][0][0][0], normals[j])
+        return behind[j]
+
+    def rounds_between(i):
+        """The two flat faces a round cylinder meets along lines on its
+        axis, each tangent to it, or None."""
+        shape = shapes[i]
+        a, at, r = shape["along"], shape["at"], shape["radius"]
+        sides = []
+        for start, end, kind, other, _ in loops[i][0]:
+            if kind != GeomAbs_CurveType.GeomAbs_Line or other not in normals:
+                continue
+            d = [end[k] - start[k] for k in range(3)]
+            size = math.sqrt(dot(d, d))
+            if size < LIN_TOL or abs(dot(d, a)) < (1.0 - SQUARE_TOL) * size:
+                continue
+            off = [end[k] - at[k] for k in range(3)]
+            radial = [off[k] - dot(off, a) * a[k] for k in range(3)]
+            if abs(dot(radial, normals[other]) - r) > LIN_TOL:
+                return None
+            if other not in sides:
+                sides.append(other)
+        return sides if len(sides) == 2 else None
+
+    def corner_clear(i, sides):
+        """Whether the corner between the planes of two faces a round
+        cylinder meets, outside the cylinder, holds none of the part along
+        the whole of the cylinder's axis through the box. The space stays
+        WALL_GAP off the round and stands that far past the planes, where
+        the whole part lies behind them: the kernel is unsure of a space
+        whose sides lie in the part's own faces."""
+        shape = shapes[i]
+        a, at, r = shape["along"], shape["at"], shape["radius"] + WALL_GAP
+        nj, nk = (normals[j] for j in sides)
+        c = dot(nj, nk)
+        middle = [nj[k] + nk[k] for k in range(3)]
+        size = math.sqrt(dot(middle, middle))
+        centre = [(bb.xmin + bb.xmax) / 2.0, (bb.ymin + bb.ymax) / 2.0,
+                  (bb.zmin + bb.zmax) / 2.0]
+        start = dot([centre[k] - at[k] for k in range(3)], a) - reach
+        foot = [at[k] + start * a[k] for k in range(3)]
+
+        def point(d, by):
+            return cq.Vector(*[foot[k] + by * d[k] for k in range(3)])
+        tj, tk = point(nj, r), point(nk, r)
+        corner = point(middle, r / (1.0 + c))
+        mid = point([x / size for x in middle], r)
+        ring = cq.Wire.assembleEdges([cq.Edge.makeLine(tj, corner),
+                                      cq.Edge.makeLine(corner, tk),
+                                      cq.Edge.makeThreePointArc(tk, mid, tj)])
+        space = cq.Face.makeFromWires(ring)
+        return not part_stands_in(carried(space.wrapped, a, 2.0 * reach), solid)
+
+    for i in sorted(shapes):
+        if faces[i - 1].geomType() != "CYLINDER" or not shapes[i]["convex"]:
+            continue
+        sides = rounds_between(i)
+        if sides is None or not any(out[j - 1].get("outermost") for j in sides):
+            continue
+        if all(lies_behind(j) for j in sides):
+            out[i - 1]["runs_out"] = corner_clear(i, sides)
+
     # One line for each face and one for each edge of it, so a change to a
     # model reads as a change to the lines of the faces it touched.
     def line(value):

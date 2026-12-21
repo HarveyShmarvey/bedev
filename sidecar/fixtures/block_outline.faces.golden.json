@@ -33,7 +33,7 @@
     {"across": "F1", "curve": "line", "to": [12.0, 1.0, 26.0]}
    ]
   ]},
-  {"along": [0.707106781, 0.0, 0.707106781], "at": [-6.292893, 39.0, 6.292893], "convex": true, "id": "F3", "open": ["x-", "y+", "z+"], "radius": 1.0, "span": [9.899495, 26.870058], "surface": "cylinder", "loops": [
+  {"along": [0.707106781, 0.0, 0.707106781], "at": [-6.292893, 39.0, 6.292893], "convex": true, "id": "F3", "open": ["x-", "y+", "z+"], "radius": 1.0, "runs_out": true, "span": [9.899495, 26.870058], "surface": "cylinder", "loops": [
    [
     {"across": "F1", "curve": "line", "to": [12.0, 39.0, 26.0]},
     {"across": "F15", "curve": "ellipse", "to": [12.414214, 40.0, 25.0]},
@@ -83,7 +83,7 @@
     {"across": "F1", "curve": "line", "to": [7.0, 28.0, 21.0]}
    ]
   ]},
-  {"along": [0.707106781, 0.0, 0.707106781], "at": [-6.292893, 1.0, 6.292893], "convex": true, "id": "F8", "open": ["x-", "y-", "z+"], "radius": 1.0, "span": [9.899495, 26.870058], "surface": "cylinder", "loops": [
+  {"along": [0.707106781, 0.0, 0.707106781], "at": [-6.292893, 1.0, 6.292893], "convex": true, "id": "F8", "open": ["x-", "y-", "z+"], "radius": 1.0, "runs_out": true, "span": [9.899495, 26.870058], "surface": "cylinder", "loops": [
    [
     {"across": "F5", "curve": "ellipse", "to": [1.414214, 0.0, 14.0]},
     {"across": "F21", "curve": "line", "to": [12.414214, 0.0, 25.0]},

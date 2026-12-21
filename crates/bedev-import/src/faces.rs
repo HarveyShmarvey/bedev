@@ -202,6 +202,11 @@ pub struct Round {
     /// least and greatest heights.
     pub span: [f64; 2],
     pub about: About,
+    /// For a cylinder that rounds the edge between two flat faces whose
+    /// planes the whole solid lies behind, one of them leaning: whether
+    /// the corner between the two planes, outside the cylinder, holds none
+    /// of the solid along the whole of the axis. False for any other face.
+    pub runs_out: bool,
 }
 
 /// One face of the imported solid.
@@ -545,6 +550,10 @@ fn shape(position: usize, entry: &Value) -> Result<Shape, ModelError> {
                 convex: entry.flag("convex")?,
                 span: span.ok_or(entry.missing("span"))?,
                 about,
+                runs_out: match entry.map.get("runs_out") {
+                    None => false,
+                    Some(_) => entry.flag("runs_out")?,
+                },
             })
         }
     };
@@ -796,11 +805,15 @@ mod tests {
                 along: V3::new(0.0, 0.0, 1.0),
                 convex: true,
                 span: [0.0, 2.0],
-                about: About::Cylinder { radius: 2.0 }
+                about: About::Cylinder { radius: 2.0 },
+                runs_out: false,
             })
         );
         assert_eq!(side.loops[0][0].curve, Curve::Other("ellipse".to_string()));
         assert!(m.face("F3").is_none() && m.face("F0").is_none());
+        let (plain, said) = (r#""convex": true,"#, r#""convex": true, "runs_out": true,"#);
+        let runs_out = Model::parse(&SMALL.replacen(plain, said, 1)).unwrap();
+        assert!(runs_out.faces[1].round.unwrap().runs_out);
     }
 
     /// `SMALL` with its top face's walls found beyond the break of its
