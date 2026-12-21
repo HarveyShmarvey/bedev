@@ -15,6 +15,8 @@
 //! read back as where it goes and held against the poses it stands for.
 
 mod arcs;
+#[cfg(test)]
+mod ending_tests;
 mod program;
 #[cfg(test)]
 mod setup_tests;
@@ -200,6 +202,10 @@ pub enum MachineError {
     /// has no word or another unit's, or no line that begins every
     /// program holds `{units}` for the word to stand in.
     Units,
+    /// Programs are to end with the joint of this word at a value, and it
+    /// is no joint that turns, is named twice, or the value is not within
+    /// its limits.
+    EndAt(String),
 }
 
 impl fmt::Display for MachineError {
@@ -268,6 +274,10 @@ impl fmt::Display for MachineError {
             MachineError::ArcPlanes => write!(
                 f,
                 "arcs need a plane, and of several planes each needs a line that chooses it"
+            ),
+            MachineError::EndAt(word) => write!(
+                f,
+                "a program may end with {word} at a value only if {word} is a joint that turns, named once, and the value is within its limits"
             ),
         }
     }
@@ -377,6 +387,18 @@ impl Machine {
                 return Err(MachineError::SameTurn(joint.word().to_string()));
             }
         }
+        for (i, (word, value)) in self.words.end_at.iter().enumerate() {
+            let within = self.joints.iter().any(|j| match j {
+                Joint::Rotary {
+                    word: w, min, max, ..
+                } => w == word && value.is_finite() && min <= value && value <= max,
+                Joint::Linear { .. } => false,
+            });
+            let twice = self.words.end_at[..i].iter().any(|(w, _)| w == word);
+            if !within || twice {
+                return Err(MachineError::EndAt(word.clone()));
+            }
+        }
         let words: Vec<&str> = self.joints.iter().map(Joint::word).collect();
         let slides: Vec<&str> = self
             .joints
@@ -426,6 +448,8 @@ impl Machine {
         });
         let mut words = self.words.clone();
         words.decimals = writes.decimals;
+        words.speed_decimals = writes.speed_decimals;
+        words.feed_decimals = writes.feed_decimals;
         words.start = self.words.start_in(writes);
         words.writes = Vec::new();
         if let Some(arcs) = &mut words.arcs {
@@ -436,6 +460,26 @@ impl Machine {
             spindle: self.spindle,
             words,
         }
+    }
+
+    /// The line that takes the joints to where every program ends, after
+    /// the last path's stop: a move that does not cut, with the joints
+    /// that end at a value in the joints' order. `None` on a machine
+    /// whose programs end wherever the last path left them.
+    pub(crate) fn ending(&self) -> Option<String> {
+        let words = &self.words;
+        if words.end_at.is_empty() {
+            return None;
+        }
+        let at: String = self
+            .joints
+            .iter()
+            .filter_map(|joint| {
+                let (word, value) = words.end_at.iter().find(|(w, _)| w == joint.word())?;
+                Some(format!(" {word}{}", words.number(*value)))
+            })
+            .collect();
+        Some(format!("{}{at}", words.rapid))
     }
 
     /// The joints that turn, from the machine's base outward.
@@ -693,6 +737,8 @@ pub(crate) mod tests {
         let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
         Words {
             decimals: 3,
+            speed_decimals: None,
+            feed_decimals: None,
             writes: Vec::new(),
             rapid: "G00".to_string(),
             feed: "G01".to_string(),
@@ -710,6 +756,7 @@ pub(crate) mod tests {
             setup_change: Vec::new(),
             stop: lines(&["M09", "M05", "G53 G00 Z0"]),
             end: lines(&["M30", "%"]),
+            end_at: Vec::new(),
             arcs: None,
         }
     }

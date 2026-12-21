@@ -398,7 +398,7 @@ fn fill(machine: &Machine, line: &str, run: &Run) -> String {
         match piece {
             Piece::Text(text) => out.push_str(&text),
             Piece::Blank(Blank::Tool) => out.push_str(&run.path.tool.0.to_string()),
-            Piece::Blank(Blank::Speed) => out.push_str(&words.number(run.speed)),
+            Piece::Blank(Blank::Speed) => out.push_str(&words.speed_number(run.speed)),
             Piece::Blank(Blank::Offset) => out.push_str(&words.offsets[run.offset]),
         }
     }
@@ -583,7 +583,7 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
             .iter()
             .map(|s| match s.motion {
                 Motion::Reposition => None,
-                Motion::Cut { feed, .. } => Some(words.number(feed)),
+                Motion::Cut { feed, .. } => Some(words.feed_number(feed)),
             })
             .collect();
         let mut stops: Vec<usize> = (0..steps.len()).collect();
@@ -687,6 +687,10 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
             steps: step_lines,
         });
         all_stand.push(stands);
+    }
+    // The tool was taken clear by the last stop, so the part may turn.
+    if let Some(ending) = machine.ending() {
+        line(&ending);
     }
     for text in &words.end {
         line(text);
@@ -938,7 +942,12 @@ fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> 
         exact(&mut n, due)?;
     }
     let mut sections = Vec::new();
-    let end: Vec<&str> = words.end.iter().map(String::as_str).collect();
+    let ending = machine.ending();
+    let end: Vec<&str> = ending
+        .iter()
+        .chain(&words.end)
+        .map(String::as_str)
+        .collect();
     let change: Vec<&str> = words.setup_change.iter().map(String::as_str).collect();
     let shared = words.shared();
     while lines[n.min(lines.len())..] != end[..] {
@@ -1016,12 +1025,13 @@ fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> 
 /// if it does. `stands` is how many steps each line that moves the tool
 /// to a pose was written for: one, or for an arc every step it replaces.
 fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) -> Option<Differs> {
-    let half = machine.words.half_step();
-    let near = |a: f64, b: f64| (a - b).abs() <= half + SLACK;
+    let words = &machine.words;
+    let half = words.half_step();
+    let near_by = |a: f64, b: f64, half: f64| (a - b).abs() <= half + SLACK;
     if section.tool != run.path.tool
         || section.offset != run.offset
         || section.coolant != run.coolant
-        || !near(section.speed, run.speed)
+        || !near_by(section.speed, run.speed, words.half_speed_step())
     {
         return Some(Differs::Readied);
     }
@@ -1044,7 +1054,7 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
             match (s.motion, m.feed) {
                 (Motion::Reposition, None) => {}
                 (Motion::Cut { feed, .. }, Some(read)) => {
-                    if !near(feed, read) {
+                    if !near_by(feed, read, words.half_feed_step()) {
                         return Some(Differs::Feed { step });
                     }
                 }

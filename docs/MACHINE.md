@@ -55,8 +55,9 @@ end "%"
 | `spindle x y z` | The direction from the tool's tip toward the spindle, in the machine's frame. Any length. Once. |
 | `joint Word Linear(carries=, direction=, min=, max=)` | A slide: the word the control knows it by, whether it moves the `tool` or the `part`, the way it moves, of any length, and the least and greatest values it reaches. |
 | `joint Word Rotary(carries=, axis=, through=, min=, max=)` | A joint that turns: the line it turns about, as a direction and a point on it where it is with every joint at nothing, and its limits in degrees. |
-| `decimals n` | How many decimal places every number is written with. Once, on a machine with no `writes` line, and not on one with any. |
-| `writes mm(word=, decimals=)`, `writes inch(word=, decimals=)` | A unit the machine's programs may be written in: the word that tells the control so, and how many decimal places every number of such a program is written with. Once for a unit. None on a machine that is given millimetres and no word for them. |
+| `decimals n` | How many decimal places every number is written with, but a speed or a feed whose own are stated. Once, on a machine with no `writes` line, and not on one with any. |
+| `speed_decimals n`, `feed_decimals n` | How many decimal places a spindle's speed, and a feed, are written with: `speed_decimals 0` writes `S6000`. Each once or left out, which is `decimals`, on a machine with no `writes` line, and not on one with any. |
+| `writes mm(word=, decimals=)`, `writes inch(word=, decimals=)` | A unit the machine's programs may be written in: the word that tells the control so, and how many decimal places every number of such a program is written with. `speed_decimals=` and `feed_decimals=` may follow, the places of a speed and of a feed in that unit, each `decimals` where it is left out. Once for a unit. None on a machine that is given millimetres and no word for them. |
 | `rapid Word`, `feed Word`, `feed_rate Word` | The words for a move that does not cut, a move that cuts, and the feed. Once each. |
 | `offsets Word ...` | The words for the work offsets. A project's setup names one of them. Once. |
 | `start "line"` | One line every program begins with. On a machine with a `writes` line, one of them holds `{units}`, where the word of the program's unit is written. |
@@ -65,6 +66,7 @@ end "%"
 | `setup_change "line"` | One line that stops the program for the part to be moved, written between two paths of different setups in the one program for the whole part that the window shows. `cargo bedev emit` writes a program for each setup, and none of them holds it. None on a machine whose programs each hold one setup. The first of them is not the first `ready` line, the first `ready` line after those `stop` ends with, or the first `end` line. |
 | `stop "line"` | One line that stops the tool and takes it clear after a path. |
 | `end "line"` | One line every program ends with. |
+| `end_at Word value` | A joint that turns, and the value in degrees every program ends with it at. Once for a joint, or left out. See below. |
 | `arc_clockwise Word`, `arc_counter Word` | The words that begin an arc, clockwise and counter-clockwise. Once each. |
 | `arc_within mm` | How far an arc may lie from the poses it is written for, and from the straight moves between them. Once. |
 | `arc_largest degrees` | The most one line goes round: `360` for a full circle, or less. Once. |
@@ -82,6 +84,46 @@ Joints are listed from the machine's base outward. That is the order their
 words are written in on a line that moves. A joint carries every joint
 listed after it that moves the same thing: the line a second joint that
 turns the part turns about is turned with the first.
+
+## Where a program ends
+
+```
+end_at A 0
+```
+
+A program ends wherever its last path left the machine, unless the file
+says where a joint that turns is to be. Then, after the last path's
+`stop` lines have taken the tool clear and before the `end` lines, one
+move that does not cut takes each joint named to its value:
+
+```
+M09
+M05
+G53 G00 Z0
+G00 A0.000
+M30
+%
+```
+
+It is written whether or not the joint is there already, with the
+places `decimals` gives, and is read back with the rest of the program. Its
+value must lie within the joint's limits.
+
+A machine with two joints that turn may name both, each on a line of its
+own and once, and both are written on the one line, in the joints'
+order: `end_at A 0` and `end_at C 0` write `G00 A0.000 C0.000`.
+
+Only a joint that turns is named. Its value is its own, the same in every
+setup. A slide's value in a program is measured from the setup's work
+offset, so one value would put it in a different place for each setup:
+a slide is taken somewhere at the end by an `end` line that says where in
+the machine's own terms, as `G53 G00 Z0` does in the example. Such a line
+may not begin with a word that moves the tool, so a turn is never an `end`
+line: `end "G00 A0"` is refused.
+
+Checking does not see this move. The part turns there under a tool the
+`stop` lines took clear, as it does at the turn written before each path,
+and neither is a pose of any path.
 
 ## Arcs
 
@@ -150,8 +192,9 @@ first of them when it is not. Every length and every feed of the paths,
 which are millimetres, is turned into the program's unit once, as it is
 written, and has that unit's decimal places. So has every other number,
 a spindle's speed and a joint's angle among them, which are turns a
-minute and degrees in any unit. The unit's word stands where a `start`
-line holds `{units}`.
+minute and degrees in any unit. A speed and a feed have the places the
+unit's `speed_decimals` and `feed_decimals` state, where it states them.
+The unit's word stands where a `start` line holds `{units}`.
 
 The lengths in the machine's own file are millimetres whatever its
 programs are written in: a slide's limits, the point a joint turns
