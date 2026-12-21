@@ -386,13 +386,12 @@ pub fn read(text: &str) -> Result<Remembered, Unread> {
 pub const PLACE: &str = "BEDEV_WINDOW";
 
 /// The file the window remembers in: the one the environment names, or
-/// `window.txt` beside the user's library, which is `bedev/library.txt`
-/// where this system keeps a user's settings (`bedev_project::library_place`).
-/// Nothing when the environment says neither.
+/// `window.txt` in the user's settings (`bedev_project::settings_place`),
+/// wherever the library is. Nothing when the environment says neither.
 pub fn place() -> Option<PathBuf> {
     match std::env::var_os(PLACE).filter(|value| !value.is_empty()) {
         Some(file) => Some(PathBuf::from(file)),
-        None => Some(bedev_project::library_place()?.with_file_name("window.txt")),
+        None => Some(bedev_project::settings_place()?.join("window.txt")),
     }
 }
 

@@ -114,9 +114,10 @@ to one side: it may depend on any core crate and nothing depends on it.
   which 3D layers are shown, any saved camera views, hidden panes,
   whether Properties auto-collapses, how the panes of a window on a
   project are arranged, and the projects last opened, to a small text,
-  `window.txt` beside the user's library, where
-  `bedev_project::library_place` says it is, or the file `BEDEV_WINDOW`
-  names, off the thread that draws, whenever one of them changes. A
+  `window.txt` in the user's settings, where
+  `bedev_project::settings_place` says they are whatever `BEDEV_LIBRARY`
+  says, or the file `BEDEV_WINDOW` names, off the thread that draws,
+  whenever one of them changes. A
   window opens as that text says. A text that does not read is taken to
   say nothing, and is left as it is until something changes.
 - **One statement is chosen, and others beside it.** `Window` holds which
@@ -171,7 +172,33 @@ to one side: it may depend on any core crate and nothing depends on it.
   the word of each kind of run whose target field may name it, as
   `Takes::target` says, and for several holes `+ drill these`. Each opens
   the add form as `+ add run` and `+ drill these` do, of that kind of run.
+  For any surfaces and holes chosen it offers `propose runs…` for them.
   Beside them `normal` looks down what is chosen's axis.
+- **Runs are proposed, and looked over before they go in.**
+  `propose runs…` under the outline proposes for the whole project, on a
+  setup's row and over the surfaces it reaches for what that setup is the
+  first to reach, and in the strip over the 3D view and the properties for
+  the surfaces and holes chosen (`proposing.rs`). It needs the machine the
+  project names and the user's library with tools in it; where either is
+  missing it says so, and what to do, in the properties' place.
+  `bedev_project::propose` plans what it proposes, so it is asked for on a
+  thread of its own, with the seconds it has taken shown and `cancel`,
+  which drops what comes. The machine's file is read there. What comes is
+  shown in the place of the properties: the tools to add, the runs to add
+  under their setups, each with its kind, its targets and its preset and
+  a mark that keeps or drops it, and what was left out, each with why in
+  a sentence. A run pressed lights its targets in the 3D view and the
+  outline, as choosing them does, and shows its statement in full; what
+  was left out, pressed, is chosen. Where the library's presets name
+  materials, one is chosen there and it is proposed again. Nothing is
+  written before `apply`, which puts in the runs kept and only the tools
+  they use (`Proposal::applied`) as one change, undone as any other, and
+  the watcher reads, plans and checks it as any save. Each run's tool is
+  found off the thread that draws, by putting the run in alone. A
+  proposal for a text the file no longer holds says so and offers
+  `propose again`. What is proposed is how the window looks at a change
+  it may make: Escape or `cancel` drops it, and none of it is
+  remembered.
 - **Properties bridge surfaces, runs and machines.** On a run, the
   properties show its target surface(s) or hole(s) with `inspect` jumps
   and, for single-surface runs, a `retarget` mode that writes the next
@@ -498,7 +525,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   project read from the text shown, which is kept with that text, and
   `Takes::together` which go together.
   `Library::read` reads the user's library, `library_place` says where it
-  is, and `Library::machine_text`, `Library::tool_text`,
+  is, `settings_place` where the user's settings are, `propose` proposes
+  runs from the library, and `Library::machine_text`, `Library::tool_text`,
   `Library::presets_for`, `Library::preset_fields` and `Preset::may` say
   what of it a project is given.
   `Project::comments` holds the comment written right above each
@@ -528,7 +556,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   and `remove_statement` put a whole statement in and take one out, and
   `move_before` and `move_after` move one statement's lines. Each takes
   the project's text and gives the new text, the rest of it byte for
-  byte, or refuses a change whose result does not read. The library's
+  byte, or refuses a change whose result does not read.
+  `Proposal::applied` puts proposed tools and runs in as one change. The library's
   text, to its file: `Library::add_tool` and `Library::add_preset` give
   its new text in the same way.
 

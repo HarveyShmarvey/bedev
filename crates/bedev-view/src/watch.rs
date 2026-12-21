@@ -127,6 +127,9 @@ pub(crate) enum Update {
     Kept(Arc<crate::library::Kept>),
     /// The library's file was written, saying this, or why it was not.
     Shelved(Result<String, Arc<crate::library::Unshelved>>),
+    /// Runs proposed came, by the serial they were asked for under, or
+    /// why none did.
+    Proposed(u64, crate::proposing::Came),
 }
 
 /// How far planning the runs of a text has come.

@@ -28,6 +28,7 @@ mod play;
 mod preview;
 mod program;
 mod properties;
+mod proposing;
 mod reload;
 mod remembered;
 mod report;
@@ -260,6 +261,9 @@ struct Window {
     shelving: Option<library::Shelving>,
     /// What is kept while something is saved to the library.
     shelf: library::Shelf,
+    /// Runs asked to be proposed, while they are being proposed or looked
+    /// over.
+    proposing: Option<proposing::Proposing>,
 }
 
 #[derive(Debug, Clone)]
@@ -378,6 +382,11 @@ enum Message {
     Kept(Arc<library::Kept>),
     /// Save something to the library, or take in what came of it.
     Shelf(library::Act),
+    /// Ask for runs to be proposed, or do something with what came.
+    Propose(proposing::Act),
+    /// Runs proposed came, under the serial they were asked for under, or
+    /// why none did.
+    Proposed(u64, proposing::Came),
 }
 
 impl Window {
@@ -438,6 +447,7 @@ impl Window {
             kept: None,
             shelving: None,
             shelf: library::Shelf::default(),
+            proposing: None,
             stage,
             chosen,
             also: Vec::new(),
@@ -794,6 +804,8 @@ impl Window {
             Message::Fault(fault) => self.file_fault(fault),
             Message::Kept(kept) => self.kept(kept),
             Message::Shelf(act) => self.shelf_act(act),
+            Message::Propose(act) => self.propose(act),
+            Message::Proposed(serial, came) => self.proposed(serial, came),
             Message::Unplanned(unplanned) => {
                 self.faulty = None;
                 self.unplanned(unplanned);
@@ -902,6 +914,12 @@ impl Window {
                     "duplicate",
                     run.then_some(Message::Edit(edit::Act::Duplicate))
                 ),
+                small(
+                    proposing::PROPOSE,
+                    Some(Message::Propose(proposing::Act::Ask(
+                        bedev_project::Scope::Project
+                    )))
+                ),
             ]
             .spacing(4)
             .into(),
@@ -1008,6 +1026,9 @@ impl Window {
                 project: self.project(),
             };
             return adding::view(adding, around, self.palette);
+        }
+        if let Some(proposing) = self.proposing.as_ref().filter(|_| self.part().is_some()) {
+            return self.proposal_view(proposing);
         }
         if self.part().is_some() && !self.also.is_empty() {
             return properties::several(&self.every_chosen(), self.entries(), self.palette);

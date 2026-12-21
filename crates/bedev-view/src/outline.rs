@@ -535,22 +535,49 @@ fn section<'a>(
 }
 
 /// What stands over the surfaces and holes that a setup is the first to
-/// reach, or that none reaches.
+/// reach, or that none reaches. A setup's offers to propose runs for what
+/// it reaches.
 fn reached<'a>(setup: Option<usize>, entries: &[Entry], palette: Palette) -> Element<'a, Message> {
-    let said = match setup {
-        Some(setup) => {
-            let named = nth(entries, Line::Setup, setup).and_then(|at| entries[at].label.clone());
-            format!("{} {}", word(Line::Setup), named.unwrap_or_default())
-        }
-        None => NONE_REACHES.to_string(),
+    let named = setup.and_then(|setup| {
+        let at = nth(entries, Line::Setup, setup)?;
+        entries[at].placed.name.clone()
+    });
+    let said = match (setup, &named) {
+        (Some(_), named) => format!(
+            "{} {}",
+            word(Line::Setup),
+            named.clone().unwrap_or_default()
+        ),
+        (None, _) => NONE_REACHES.to_string(),
     };
-    container(
+    let mut line = row![container(
         text(said)
             .size(NUMBER)
             .color(palette.quiet)
             .wrapping(Wrapping::None),
     )
-    .padding([2, 10])
+    .width(Fill)
+    .clip(true)]
+    .spacing(6)
+    .align_y(Center);
+    if let Some(named) = named {
+        line = line.push(propose_for(named, palette));
+    }
+    container(line).padding([2, 10]).into()
+}
+
+/// What asks for runs to be proposed for what a setup, by its name, is
+/// the first to reach.
+fn propose_for<'a>(setup: String, palette: Palette) -> Element<'a, Message> {
+    let asks = crate::proposing::Act::Ask(bedev_project::Scope::Setup(setup));
+    button(
+        text(crate::proposing::PROPOSE)
+            .size(NUMBER)
+            .wrapping(Wrapping::None),
+    )
+    .on_press(Message::Propose(asks))
+    .padding([1, 7])
+    .style(move |_, status| palette.small(true, status))
     .into()
 }
 
@@ -687,6 +714,14 @@ pub fn view<'a>(
                 line = line
                     .push(doing(UP, up, palette))
                     .push(doing(DOWN, down, palette));
+            }
+            let setup = entry
+                .placed
+                .name
+                .clone()
+                .filter(|_| entry.placed.line == Line::Setup);
+            if let Some(setup) = setup {
+                line = line.push(propose_for(setup, palette));
             }
             rows = rows.push(line.push(doing(TAKE, Some(Act::Remove), palette)));
         } else {

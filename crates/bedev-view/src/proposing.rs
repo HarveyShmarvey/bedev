@@ -1,0 +1,919 @@
+//! Runs proposed for the project, from the user's library, looked over
+//! before any goes in. `bedev_project::propose` plans what it proposes,
+//! which takes seconds, so it is asked for on a thread of its own and the
+//! window draws while it works. What comes is shown in the place of the
+//! properties: the tools to add, the runs to add by their setups, each to
+//! keep or drop, and what was left out, with why. Nothing is written until
+//! `apply`, which puts in the runs kept and the tools they use as one
+//! change, undone as any other. A proposal being looked over is how the
+//! window looks at a change it may make, and none of it is the project's.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bedev_project::{
+    propose, Asked, Break, Library, Line, Project, ProjectError, Proposal, ProposeError,
+    ProposedRun, Refusal, Scope, Skip, Skipped,
+};
+use iced::widget::text::Wrapping;
+use iced::widget::{button, column, container, row, scrollable, space, text};
+use iced::{Center, Element, Fill, Font};
+
+use crate::edit::Change;
+use crate::library::{self, Kept};
+use crate::outline::{self, Entry};
+use crate::panes::Kind;
+use crate::program::{self, NoProgram};
+use crate::{facts, report, Message, Window, STATUS};
+
+/// What is pressed to have runs proposed.
+pub const PROPOSE: &str = "propose runs\u{2026}";
+
+/// What puts the runs kept in.
+const APPLY: &str = "apply";
+
+/// What drops what is proposed, or being proposed.
+const CANCEL: &str = "cancel";
+
+/// What asks for the proposal again, for the text as it now is.
+const AGAIN: &str = "propose again";
+
+/// What is said over a proposal made for a text the file no longer holds.
+const CHANGED: &str = "the project has changed since these were proposed";
+
+/// What is said where nothing is proposed and nothing left out.
+const NOTHING: &str = "nothing to propose: every surface and hole is cut";
+
+/// What a run kept and one dropped are marked with.
+const KEEP: &str = "\u{2713}";
+const DROPPED: &str = " ";
+
+/// Each proposal asked for, so that only the last is taken.
+fn serial() -> u64 {
+    static SERIALS: AtomicU64 = AtomicU64::new(1);
+    SERIALS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Why nothing can be proposed yet, and what to do about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cannot {
+    /// The project names no machine.
+    NoMachine,
+    /// The library has not been read yet.
+    Reading,
+    /// The system names no place for the library.
+    NoPlace,
+    /// There is no library at its place yet.
+    NoLibrary(PathBuf),
+    /// The library does not read: why.
+    Unread(String),
+    /// The library keeps no tools.
+    NoTools,
+}
+
+impl fmt::Display for Cannot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Cannot::NoMachine => write!(
+                f,
+                "the project names no machine: put a `machine` line in with `add`, where the \
+                 library's machines are offered"
+            ),
+            Cannot::Reading => write!(f, "the library is still being read"),
+            Cannot::NoPlace => write!(
+                f,
+                "the system names no place for the library: give one with BEDEV_LIBRARY"
+            ),
+            Cannot::NoLibrary(place) => write!(
+                f,
+                "there is no library yet at {}: save a tool to it from a tool's properties \
+                 with `save to library`",
+                place.display()
+            ),
+            Cannot::Unread(why) => write!(f, "{why}"),
+            Cannot::NoTools => write!(
+                f,
+                "the library keeps no tools: save one to it from a tool's properties with \
+                 `save to library`"
+            ),
+        }
+    }
+}
+
+/// What is handed to the thread that proposes.
+#[derive(Debug, Clone)]
+pub struct Job {
+    pub serial: u64,
+    /// The project's text.
+    pub text: String,
+    /// The project's file, beside which its machine's file is.
+    pub file: PathBuf,
+    pub library: Library,
+    pub asked: Asked,
+}
+
+/// Why nothing was proposed.
+#[derive(Debug)]
+pub enum Unproposed {
+    /// The project's text does not read.
+    Read(ProjectError),
+    /// The machine the project names could not be read.
+    Machine(NoProgram),
+    /// The core proposed nothing.
+    Propose(ProposeError),
+}
+
+impl fmt::Display for Unproposed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unproposed::Read(e) => write!(f, "{e}"),
+            Unproposed::Machine(e) => write!(f, "{e}"),
+            Unproposed::Propose(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Unproposed {}
+
+/// What was proposed, and which of its tools each run is cut with.
+#[derive(Debug)]
+pub struct Drafted {
+    pub proposal: Proposal,
+    /// For each run, the tools of the proposal it needs: none when it is
+    /// cut with one of the project's own.
+    pub uses: Vec<Vec<usize>>,
+    /// How long it took.
+    pub took: Duration,
+}
+
+/// What came of a proposal asked for.
+pub type Came = Result<Arc<Drafted>, Arc<Unproposed>>;
+
+/// Proposes what a job asks, off the thread that draws: the machine is
+/// read from beside the project's file, runs are proposed, and each run's
+/// tool is found by putting it in alone.
+pub fn draft(job: &Job) -> Came {
+    let began = Instant::now();
+    let project = Project::read(&job.text).map_err(|e| Arc::new(Unproposed::Read(e)))?;
+    let machine =
+        program::load_machine(&job.file, &project).map_err(|e| Arc::new(Unproposed::Machine(e)))?;
+    let proposal = propose(&job.text, &machine, &job.library, &job.asked)
+        .map_err(|e| Arc::new(Unproposed::Propose(e)))?;
+    let uses = uses(&job.text, &proposal);
+    Ok(Arc::new(Drafted {
+        proposal,
+        uses,
+        took: began.elapsed(),
+    }))
+}
+
+/// For each run of a proposal, which of its tools it needs: the text with
+/// the run put in alone reads with none of them where its tool is the
+/// project's, and with the one it is cut with otherwise. A run that reads
+/// with neither is taken to need them all.
+fn uses(text: &str, proposal: &Proposal) -> Vec<Vec<usize>> {
+    let reads = |tools: &[String], run: &ProposedRun| {
+        let alone = Proposal {
+            tools: tools.to_vec(),
+            runs: vec![run.clone()],
+            skipped: Vec::new(),
+        };
+        alone.applied(text).is_ok()
+    };
+    let all = || (0..proposal.tools.len()).collect();
+    proposal
+        .runs
+        .iter()
+        .map(|run| {
+            if reads(&[], run) {
+                return Vec::new();
+            }
+            let one = (0..proposal.tools.len())
+                .find(|&at| reads(std::slice::from_ref(&proposal.tools[at]), run));
+            one.map_or_else(all, |at| vec![at])
+        })
+        .collect()
+}
+
+/// What a proposal puts in once looked over: the tools and the runs kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Applied {
+    pub tools: Vec<String>,
+    pub runs: Vec<ProposedRun>,
+}
+
+// What a proposal holds is text and names, which are equal or not.
+impl Eq for Applied {}
+
+impl Applied {
+    /// The text with these put in, as `Proposal::applied` puts them.
+    pub fn text(&self, base: &str) -> Result<String, bedev_project::EditError> {
+        let proposal = Proposal {
+            tools: self.tools.clone(),
+            runs: self.runs.clone(),
+            skipped: Vec::new(),
+        };
+        proposal.applied(base)
+    }
+}
+
+/// A proposal that came, as it is looked over.
+#[derive(Debug, Clone)]
+pub struct Review {
+    pub drafted: Arc<Drafted>,
+    /// For each run, whether it is kept.
+    pub kept: Vec<bool>,
+    /// The run whose targets are lit, if one is.
+    pub lit: Option<usize>,
+}
+
+impl Review {
+    fn of(drafted: Arc<Drafted>) -> Self {
+        Self {
+            kept: vec![true; drafted.proposal.runs.len()],
+            drafted,
+            lit: None,
+        }
+    }
+
+    /// Whether the proposal's tool at `at` is used by a run kept.
+    pub fn used(&self, at: usize) -> bool {
+        let uses = self.drafted.uses.iter().zip(&self.kept);
+        uses.filter(|(_, kept)| **kept)
+            .any(|(uses, _)| uses.contains(&at))
+    }
+
+    /// What `apply` puts in: the runs kept, and the tools they use, each
+    /// in the proposal's order.
+    pub fn applied(&self) -> Applied {
+        let proposal = &self.drafted.proposal;
+        let tools = (0..proposal.tools.len()).filter(|at| self.used(*at));
+        let runs = proposal.runs.iter().zip(&self.kept);
+        Applied {
+            tools: tools.map(|at| proposal.tools[at].clone()).collect(),
+            runs: runs
+                .filter(|(_, kept)| **kept)
+                .map(|(run, _)| run.clone())
+                .collect(),
+        }
+    }
+}
+
+/// Where a proposal stands.
+#[derive(Debug, Clone)]
+pub enum State {
+    /// Nothing can be proposed yet, as [`Window::cannot`] says.
+    Cannot,
+    /// It is being proposed, since then.
+    Asked { serial: u64, since: Instant },
+    /// It came, and is looked over.
+    Came(Review),
+    /// Nothing was proposed.
+    Failed(Arc<Unproposed>),
+}
+
+/// Runs asked to be proposed, and what came.
+#[derive(Debug, Clone)]
+pub struct Proposing {
+    pub scope: Scope,
+    /// The material the presets are for, if one is asked.
+    pub material: Option<String>,
+    /// The project's text it is proposed for.
+    pub text: String,
+    pub state: State,
+    /// A job that has yet to be handed over.
+    job: Option<Job>,
+    /// Why `apply` was refused, if it was.
+    pub refused: Option<String>,
+    /// True from when `apply` is asked until it is done.
+    pub applying: bool,
+}
+
+/// What is asked of a proposal.
+#[derive(Debug, Clone)]
+pub enum Act {
+    /// Propose runs for this.
+    Ask(Scope),
+    /// Propose again, for this material, or for none.
+    Material(Option<String>),
+    /// Propose again for the text as it now is.
+    Again,
+    /// Keep the run at this place, or drop it.
+    Keep(usize),
+    /// Light the targets of the run at this place.
+    Look(usize),
+    /// Choose what was left out at this place.
+    Skipped(usize),
+    /// Put in the runs kept.
+    Apply,
+    /// Drop what is proposed, or being proposed.
+    Cancel,
+}
+
+/// The materials the library's presets are for, in the order they are
+/// first named.
+pub fn materials(library: &Library) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for preset in &library.presets {
+        if let Some(material) = &preset.material {
+            if !found.contains(material) {
+                found.push(material.clone());
+            }
+        }
+    }
+    found
+}
+
+/// What a scope is said as.
+pub fn scope_said(scope: &Scope) -> String {
+    match scope {
+        Scope::Project => "the whole project".to_string(),
+        Scope::Setup(name) => format!("{} {name}", Line::Setup.word()),
+        Scope::Named(names) => report::listed(names),
+    }
+}
+
+/// Why something was left out, in a sentence.
+pub fn why(skip: &Skip) -> String {
+    let length = |mm: &f64| facts::length(*mm);
+    match skip {
+        Skip::Cut => "a run already cuts it".to_string(),
+        Skip::NoSetup => "no setup holds a tool along its axis on the machine".to_string(),
+        Skip::NoTool(kind) => format!("neither the library nor the project has a {kind}"),
+        Skip::Corner { radius } if *radius > 0.0 => format!(
+            "every tool that would cut it is wider than its inside arc of radius {}",
+            length(radius)
+        ),
+        Skip::Corner { .. } => "no tool goes into its sharp inside corner".to_string(),
+        Skip::TooDeep { depth } => format!(
+            "no tool that fits it has flutes {} long, as deep as it goes",
+            length(depth)
+        ),
+        Skip::NoDrill { dia } => format!(
+            "no drill is {} across with a point that leaves its bottom",
+            length(dia)
+        ),
+        Skip::NoWalls => "no walls say how deep the hole goes".to_string(),
+        Skip::Overhung => "the part stands over them and no TSlotCutter fits them".to_string(),
+        Skip::FootRound { radius } => format!(
+            "no end mill has a corner of radius {}, the round at their foot",
+            length(radius)
+        ),
+        Skip::NoBreakTool(Break::Chamfer(_)) => {
+            "no ChamferMill cuts its chamfer at 45 degrees".to_string()
+        }
+        Skip::NoBreakTool(Break::Round(radius)) => {
+            format!(
+                "no CornerRounder cuts its round of radius {}",
+                length(radius)
+            )
+        }
+        Skip::NoPreset {
+            run,
+            tool,
+            materials,
+        } => match materials.as_slice() {
+            [] => format!("no preset is for a {run} run with {tool}"),
+            others => format!(
+                "no preset is for a {run} run with {tool} and this material; there are for {}",
+                report::listed(others)
+            ),
+        },
+        Skip::PresetLacks {
+            run,
+            preset,
+            fields,
+        } => {
+            let fields: Vec<String> = fields.iter().map(|field| (*field).to_string()).collect();
+            format!(
+                "preset {preset} gives a {run} run no {}",
+                report::listed(&fields)
+            )
+        }
+        Skip::Refused(Refusal::Read(e)) => format!("the text refuses it: {e}"),
+        Skip::Refused(Refusal::Plan(e)) => format!("it cannot be planned: {e}"),
+    }
+}
+
+/// What a tool statement says after the name it gives the tool: its kind
+/// and its fields.
+fn tool_said(statement: &str) -> &str {
+    let name = library::given_name(statement);
+    let after = statement
+        .split_once(name)
+        .map_or(statement, |(_, after)| after);
+    after.trim_start()
+}
+
+/// The statement of a surface by its name, or of a hole's curve.
+fn named(entries: &[Entry], name: &str, lines: &[Line]) -> Option<usize> {
+    entries
+        .iter()
+        .position(|e| lines.contains(&e.placed.line) && e.placed.name.as_deref() == Some(name))
+}
+
+/// The scope that proposes for the statements `chosen` of `entries`, when
+/// each is a surface or a hole.
+pub fn named_scope(chosen: &[usize], entries: &[Entry]) -> Option<Scope> {
+    let names: Option<Vec<String>> = chosen
+        .iter()
+        .map(|at| {
+            let entry = entries.get(*at)?;
+            let target = entry.placed.line == Line::Surface
+                || (entry.placed.line == Line::Curve && entry.told.is_hole());
+            entry.placed.name.clone().filter(|_| target)
+        })
+        .collect();
+    names.filter(|names| !names.is_empty()).map(Scope::Named)
+}
+
+impl Window {
+    /// Why nothing can be proposed for the project shown yet, if so.
+    pub(crate) fn cannot(&self) -> Option<Cannot> {
+        if self.project()?.machine.is_none() {
+            return Some(Cannot::NoMachine);
+        }
+        let Some(kept) = self.kept.as_deref() else {
+            return Some(match bedev_project::library_place() {
+                Some(_) => Cannot::Reading,
+                None => Cannot::NoPlace,
+            });
+        };
+        if let Some(fault) = kept.fault() {
+            return Some(Cannot::Unread(fault));
+        }
+        match kept.library() {
+            None => Some(Cannot::NoLibrary(kept.place.clone())),
+            Some(library) if library.tools.is_empty() => Some(Cannot::NoTools),
+            Some(_) => None,
+        }
+    }
+
+    /// Asks for runs to be proposed for `scope`, with presets for
+    /// `material`, of the text the file holds, or says why none can be.
+    fn ask_proposal(&mut self, scope: Scope, material: Option<String>) {
+        let Some(text) = self.held().map(str::to_string) else {
+            return;
+        };
+        let file = self.part().map(|part| PathBuf::from(&part.name));
+        let library = self.kept.as_deref().and_then(Kept::library).cloned();
+        let (state, job) = match (self.cannot(), file, library) {
+            (Some(_), ..) => (State::Cannot, None),
+            (None, Some(file), Some(library)) => {
+                let serial = serial();
+                let job = Job {
+                    serial,
+                    text: text.clone(),
+                    file,
+                    library,
+                    asked: Asked {
+                        scope: scope.clone(),
+                        material: material.clone(),
+                    },
+                };
+                let since = self.last;
+                (State::Asked { serial, since }, Some(job))
+            }
+            _ => return,
+        };
+        self.adding = None;
+        self.retarget = None;
+        self.edits.editing = None;
+        self.proposing = Some(Proposing {
+            scope,
+            material,
+            text,
+            state,
+            job,
+            refused: None,
+            applying: false,
+        });
+        self.update(Message::Front(Kind::Properties));
+    }
+
+    /// Takes the proposal that has yet to be handed to a thread of its
+    /// own.
+    pub(crate) fn take_proposal(&mut self) -> Option<Job> {
+        self.proposing.as_mut()?.job.take()
+    }
+
+    /// Takes in a proposal that came. One that was not the last asked
+    /// for, or was dropped, is nothing.
+    pub(crate) fn proposed(&mut self, serial: u64, came: Came) {
+        let Some(proposing) = &mut self.proposing else {
+            return;
+        };
+        if !matches!(proposing.state, State::Asked { serial: asked, .. } if asked == serial) {
+            return;
+        }
+        if let Ok(drafted) = &came {
+            println!(
+                "proposed: {} tools, {} runs, {} left out, in {:.1} s",
+                drafted.proposal.tools.len(),
+                drafted.proposal.runs.len(),
+                drafted.proposal.skipped.len(),
+                drafted.took.as_secs_f64()
+            );
+        }
+        proposing.state = match came {
+            Ok(drafted) => State::Came(Review::of(drafted)),
+            Err(why) => State::Failed(why),
+        };
+    }
+
+    /// The statements of the targets of a proposed run, as the outline
+    /// lists them.
+    fn targets(&self, run: &ProposedRun) -> Vec<usize> {
+        let entries = self.entries();
+        run.surfaces
+            .iter()
+            .filter_map(|name| named(entries, name, &[Line::Surface]))
+            .collect()
+    }
+
+    pub(crate) fn propose(&mut self, act: Act) {
+        match act {
+            Act::Ask(scope) => {
+                let material = self.proposing.as_ref().and_then(|p| p.material.clone());
+                self.ask_proposal(scope, material);
+            }
+            Act::Material(material) => {
+                if let Some(scope) = self.proposing.as_ref().map(|p| p.scope.clone()) {
+                    self.ask_proposal(scope, material);
+                }
+            }
+            Act::Again => {
+                if let Some(p) = self.proposing.as_ref() {
+                    let (scope, material) = (p.scope.clone(), p.material.clone());
+                    self.ask_proposal(scope, material);
+                }
+            }
+            Act::Keep(at) => {
+                if let Some(review) = self.review_mut() {
+                    if let Some(kept) = review.kept.get_mut(at) {
+                        *kept = !*kept;
+                    }
+                }
+            }
+            Act::Look(at) => {
+                let Some(review) = self.review_mut() else {
+                    return;
+                };
+                let Some(run) = review.drafted.proposal.runs.get(at).cloned() else {
+                    return;
+                };
+                review.lit = Some(at);
+                let targets = self.targets(&run);
+                self.choose_all(&targets);
+            }
+            Act::Skipped(at) => {
+                let Some(review) = self.review_mut() else {
+                    return;
+                };
+                review.lit = None;
+                let skipped = review.drafted.proposal.skipped.get(at).cloned();
+                let Some(skipped) = skipped else {
+                    return;
+                };
+                let entries = self.entries();
+                let statement = named(entries, &skipped.name, &[Line::Surface, Line::Curve]);
+                if let Some(statement) = statement {
+                    self.choose(statement);
+                }
+            }
+            Act::Apply => {
+                let Some(proposing) = &self.proposing else {
+                    return;
+                };
+                // A proposal is put into the text it was made for, and
+                // nothing is put in while another change is being made.
+                let State::Came(review) = &proposing.state else {
+                    return;
+                };
+                if self.held() != Some(proposing.text.as_str()) {
+                    return;
+                }
+                let applied = review.applied();
+                if applied.runs.is_empty() {
+                    return;
+                }
+                let base = proposing.text.clone();
+                self.ask(Some(base), Change::Propose(applied));
+                if let Some(proposing) = &mut self.proposing {
+                    proposing.applying = true;
+                    proposing.refused = None;
+                }
+            }
+            Act::Cancel => self.proposing = None,
+        }
+    }
+
+    fn review_mut(&mut self) -> Option<&mut Review> {
+        match &mut self.proposing.as_mut()?.state {
+            State::Came(review) => Some(review),
+            _ => None,
+        }
+    }
+
+    /// Takes in that `apply` was done: what is proposed is the project's
+    /// now, or why it was not put in.
+    pub(crate) fn applied(&mut self, refused: Option<String>) {
+        match refused {
+            None => self.proposing = None,
+            Some(why) => {
+                if let Some(proposing) = &mut self.proposing {
+                    proposing.applying = false;
+                    proposing.refused = Some(why);
+                }
+            }
+        }
+    }
+
+    /// The proposal being asked for or looked over, in the place of the
+    /// properties.
+    pub(crate) fn proposal_view<'a>(&'a self, proposing: &'a Proposing) -> Element<'a, Message> {
+        let palette = self.palette;
+        let quiet = |said: String| {
+            text(said)
+                .color(palette.quiet)
+                .wrapping(Wrapping::WordOrGlyph)
+        };
+        let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
+        let fault = |said: String| {
+            text(said)
+                .color(palette.fault)
+                .wrapping(Wrapping::WordOrGlyph)
+        };
+        let does = |said: &str, act: Option<Act>| {
+            let can = act.is_some();
+            button(small(said.to_string()))
+                .on_press_maybe(act.map(Message::Propose))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(can, status))
+        };
+        let mut rows = column![row![
+            text("propose runs")
+                .color(palette.quiet)
+                .width(crate::properties::NAMES)
+                .wrapping(Wrapping::None),
+            text(format!("for {}", scope_said(&proposing.scope)))
+                .font(crate::STRONG)
+                .wrapping(Wrapping::WordOrGlyph),
+        ]
+        .spacing(8)]
+        .spacing(6);
+        let library = self.kept.as_deref().and_then(Kept::library);
+        let materials = library.map(materials).unwrap_or_default();
+        let asking = matches!(proposing.state, State::Asked { .. });
+        if !materials.is_empty() {
+            let mut chips = row![text("material")
+                .color(palette.quiet)
+                .width(crate::properties::NAMES)
+                .wrapping(Wrapping::None)]
+            .spacing(4)
+            .align_y(Center);
+            let offered = std::iter::once(None).chain(materials.into_iter().map(Some));
+            for material in offered {
+                let on = material == proposing.material;
+                let said = material.clone().unwrap_or_else(|| "none".to_string());
+                let act = (!on).then(|| Message::Propose(Act::Material(material)));
+                chips = chips.push(
+                    button(small(said))
+                        .on_press_maybe(act)
+                        .padding([1, 7])
+                        .style(move |_, status| palette.switch(on, status)),
+                );
+            }
+            rows = rows.push(chips);
+        }
+        let mut can_apply = None;
+        match &proposing.state {
+            // What was missing may have been put in since.
+            State::Cannot => match self.cannot() {
+                Some(cannot) => {
+                    let machine = cannot == Cannot::NoMachine;
+                    rows = rows.push(quiet(cannot.to_string()));
+                    if machine {
+                        let add = button(small("add".to_string()))
+                            .on_press(Message::Add(crate::adding::Act::Open))
+                            .padding([2, 8])
+                            .style(move |_, status| palette.small(true, status));
+                        rows = rows.push(add);
+                    }
+                }
+                None => rows = rows.push(does(AGAIN, Some(Act::Again))),
+            },
+            State::Asked { since, .. } => {
+                let seconds = self.last.saturating_duration_since(*since).as_secs();
+                rows = rows.push(
+                    text(format!("proposing\u{2026} {seconds} s")).wrapping(Wrapping::WordOrGlyph),
+                );
+                rows = rows.push(quiet(
+                    "each run is planned before it is proposed; the window may be used meanwhile"
+                        .to_string(),
+                ));
+            }
+            State::Failed(why) => {
+                rows = rows.push(fault(why.to_string()));
+            }
+            State::Came(review) => {
+                let stale = self.held() != Some(proposing.text.as_str());
+                if stale {
+                    rows = rows.push(
+                        row![quiet(CHANGED.to_string()), does(AGAIN, Some(Act::Again))]
+                            .spacing(8)
+                            .align_y(Center),
+                    );
+                }
+                rows = rows.push(self.reviewed(review, stale));
+                let applied = review.applied();
+                let free = !stale && !proposing.applying && !applied.runs.is_empty();
+                can_apply = Some((free, applied.runs.len(), review.kept.len()));
+            }
+        }
+        if let Some(why) = &proposing.refused {
+            rows = rows.push(fault(why.clone()));
+        }
+        let contents = scrollable(rows)
+            .id(crate::scrolled(Kind::Properties))
+            .direction(scrollable::Direction::Vertical(outline::bar()))
+            .style(move |_, status| palette.scroll(status))
+            .width(Fill)
+            .height(Fill);
+        let mut foot = row![].spacing(4).align_y(Center);
+        if let Some((free, kept, of)) = can_apply {
+            foot = foot.push(does(APPLY, free.then_some(Act::Apply)));
+            let said = format!("{kept} of {}", facts::counted(of, "run", "runs"));
+            foot = foot.push(does(CANCEL, Some(Act::Cancel)));
+            foot = foot.push(small(said).color(palette.quiet));
+        } else {
+            foot = foot.push(does(CANCEL, Some(Act::Cancel)));
+            if asking {
+                foot = foot.push(small("drops what comes".to_string()).color(palette.quiet));
+            }
+        }
+        column![contents, foot].spacing(8).into()
+    }
+
+    /// What came, to be looked over: the tools to add, the runs to add by
+    /// their setups, and what was left out.
+    fn reviewed<'a>(&'a self, review: &'a Review, stale: bool) -> Element<'a, Message> {
+        let palette = self.palette;
+        let proposal = &review.drafted.proposal;
+        let quiet = |said: String| {
+            text(said)
+                .size(STATUS)
+                .color(palette.quiet)
+                .wrapping(Wrapping::WordOrGlyph)
+        };
+        let mut rows = column![].spacing(5);
+        if proposal.runs.is_empty() && proposal.skipped.is_empty() {
+            rows = rows.push(quiet(NOTHING.to_string()));
+        }
+        if !proposal.tools.is_empty() {
+            rows = rows.push(report::heading("tools to add", palette));
+            for (at, tool) in proposal.tools.iter().enumerate() {
+                let used = review.used(at);
+                let mut line = row![text(library::given_name(tool).to_string())
+                    .font(crate::STRONG)
+                    .color(if used { palette.text } else { palette.quiet })
+                    .wrapping(Wrapping::None)]
+                .spacing(8)
+                .align_y(Center);
+                line = line.push(
+                    text(tool_said(tool).to_string())
+                        .size(STATUS)
+                        .font(Font::MONOSPACE)
+                        .color(palette.quiet)
+                        .width(Fill)
+                        .wrapping(Wrapping::WordOrGlyph),
+                );
+                if !used {
+                    line = line.push(
+                        text("no run kept uses it")
+                            .size(STATUS)
+                            .color(palette.quiet)
+                            .wrapping(Wrapping::None),
+                    );
+                }
+                rows = rows.push(line);
+            }
+        }
+        if !proposal.runs.is_empty() {
+            rows = rows.push(space::vertical().height(4));
+            rows = rows.push(report::heading("runs to add", palette));
+            let mut setup: Option<&str> = None;
+            for (at, run) in proposal.runs.iter().enumerate() {
+                if setup != Some(run.setup.as_str()) {
+                    setup = Some(&run.setup);
+                    rows = rows.push(
+                        text(format!("{} {}", Line::Setup.word(), run.setup))
+                            .size(STATUS)
+                            .color(palette.quiet)
+                            .wrapping(Wrapping::None),
+                    );
+                }
+                rows = rows.push(self.proposed_run(review, at, run, stale));
+            }
+        }
+        if !proposal.skipped.is_empty() {
+            rows = rows.push(space::vertical().height(4));
+            rows = rows.push(report::heading("left out", palette));
+            for (at, skipped) in proposal.skipped.iter().enumerate() {
+                rows = rows.push(self.left_out(at, skipped));
+            }
+        }
+        rows.into()
+    }
+
+    /// A run proposed: what keeps or drops it, and what lights its
+    /// targets, with its kind, its targets and its preset; lit, its
+    /// statement in full.
+    fn proposed_run<'a>(
+        &'a self,
+        review: &'a Review,
+        at: usize,
+        run: &'a ProposedRun,
+        stale: bool,
+    ) -> Element<'a, Message> {
+        let palette = self.palette;
+        let kept = review.kept.get(at).copied().unwrap_or(false);
+        let lit = review.lit == Some(at);
+        let mark = if kept { KEEP } else { DROPPED };
+        let keeps = button(
+            text(mark)
+                .size(STATUS)
+                .width(10)
+                .align_x(Center)
+                .wrapping(Wrapping::None),
+        )
+        .on_press_maybe((!stale).then_some(Message::Propose(Act::Keep(at))))
+        .padding([2, 5])
+        .style(move |_, status| palette.switch(kept, status));
+        let colour = if kept { palette.text } else { palette.quiet };
+        let line = row![
+            text(run.kind).color(colour).wrapping(Wrapping::None),
+            container(
+                text(run.surfaces.join(" "))
+                    .font(crate::STRONG)
+                    .color(colour)
+                    .wrapping(Wrapping::None)
+            )
+            .width(Fill)
+            .clip(true),
+            text(run.preset.clone())
+                .size(STATUS)
+                .color(palette.quiet)
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(8)
+        .align_y(Center);
+        let looks = button(line)
+            .on_press(Message::Propose(Act::Look(at)))
+            .padding([3, 8])
+            .width(Fill)
+            .clip(true)
+            .style(move |_, status| palette.outline_row(lit, status));
+        let mut shown = column![row![keeps, looks].spacing(4).align_y(Center)].spacing(2);
+        if lit {
+            shown = shown.push(
+                container(
+                    text(run.text.clone())
+                        .size(STATUS)
+                        .font(Font::MONOSPACE)
+                        .color(palette.quiet)
+                        .wrapping(Wrapping::WordOrGlyph),
+                )
+                .padding([0, 26]),
+            );
+        }
+        shown.into()
+    }
+
+    /// What was left out, by its name, with why: pressed, it is chosen.
+    fn left_out<'a>(&'a self, at: usize, skipped: &'a Skipped) -> Element<'a, Message> {
+        let palette = self.palette;
+        let line = column![
+            text(skipped.name.clone())
+                .font(crate::STRONG)
+                .wrapping(Wrapping::None),
+            text(why(&skipped.why))
+                .size(STATUS)
+                .color(palette.quiet)
+                .wrapping(Wrapping::WordOrGlyph),
+        ]
+        .spacing(1);
+        button(line)
+            .on_press(Message::Propose(Act::Skipped(at)))
+            .padding([3, 8])
+            .width(Fill)
+            .style(move |_, status| palette.outline_row(false, status))
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests;

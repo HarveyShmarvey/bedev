@@ -95,6 +95,7 @@ impl Window {
         self.faulty = None;
         self.edits = edit::Edits::default();
         self.adding = None;
+        self.proposing = None;
         self.unrevealed = Kind::LIT.to_vec();
         self.places = lines::Places::default();
         self.replaced = true;
