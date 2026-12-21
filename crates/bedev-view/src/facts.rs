@@ -1,0 +1,442 @@
+//! What the outline and the properties say of a statement beyond what it
+//! is written with: for a surface or a hole what `Project::surface_facts`
+//! and `Project::hole_facts` tell of it and how many runs are pointed at
+//! it, and for any statement the comment above it. It is told where the
+//! project is read, off the thread that draws, once for each text.
+
+use bedev_machine::Machine;
+use bedev_project::{Bottom, Break, Cut, HoleFacts, Line, Project, SurfaceFacts, ToolSide};
+
+use crate::outline::Entry;
+
+/// What can be told of a surface or a hole from the project's text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Facts {
+    Surface(SurfaceFacts),
+    Hole(HoleFacts),
+}
+
+impl Facts {
+    /// The setups that reach it, by their place among the project's
+    /// setups. Nothing where the project's machine was not read.
+    pub fn setups(&self) -> Option<&[usize]> {
+        match self {
+            Facts::Surface(facts) => facts.setups.as_deref(),
+            Facts::Hole(facts) => facts.setups.as_deref(),
+        }
+    }
+}
+
+/// What is told of one statement beyond what it is written with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Told {
+    /// What can be told of it, for a surface or a hole.
+    pub facts: Option<Facts>,
+    /// How many runs are pointed at it, for what a run may be pointed at:
+    /// a surface or a hole. Nothing for any other statement.
+    pub runs: Option<usize>,
+    /// The comment written just above it, a line to each line.
+    pub comment: Vec<String>,
+    /// The setup the first run pointed at it is cut in, by its place
+    /// among the project's setups.
+    pub cut_in: Option<usize>,
+}
+
+impl Told {
+    /// True for a hole: a `Circle` that a run drills, or whose walls have
+    /// the tool inside them.
+    pub fn is_hole(&self) -> bool {
+        matches!(self.facts, Some(Facts::Hole(_)))
+    }
+
+    /// The setup it stands by in the outline: the one the first run
+    /// pointed at it is cut in, and with no run the first of those that
+    /// reach it. `Some(None)` where no setup reaches it, and nothing where
+    /// which reach it is not known.
+    pub fn setup(&self) -> Option<Option<usize>> {
+        let setups = self.facts.as_ref()?.setups()?;
+        Some(self.cut_in.or(setups.first().copied()))
+    }
+}
+
+/// Tells each of `entries`, the project's statements as the outline lists
+/// them, what can be told of it. `machine` is the one the project names,
+/// where it was read: without it, which setups reach what is not told.
+pub fn tell(entries: &mut [Entry], project: &Project, machine: Option<&Machine>) {
+    // The runs pointed at a surface, or that drill a hole, by their places.
+    let pointed = |at: &dyn Fn(&Cut) -> bool| -> Vec<usize> {
+        let runs = project.runs.iter().enumerate();
+        runs.filter(|(_, run)| at(&run.cut))
+            .map(|(n, _)| n)
+            .collect()
+    };
+    let drills = |curve: usize| move |cut: &Cut| cut.holes().contains(&curve);
+    let cuts = |surface: usize| move |cut: &Cut| cut.surface() == Some(surface);
+    for (at, entry) in entries.iter_mut().enumerate() {
+        let placed = &entry.placed;
+        let mut told = Told {
+            comment: comment(project, at),
+            ..Told::default()
+        };
+        let index = placed.index;
+        let runs = match placed.line {
+            Line::Surface => {
+                told.facts = project
+                    .surface_facts(index, machine)
+                    .ok()
+                    .map(Facts::Surface);
+                // Walls on a hole are cut by what drills the hole too.
+                let curve = project.surfaces.get(index).map(|s| s.curve);
+                let (cuts, drills) = (cuts(index), curve.map(drills));
+                Some(pointed(&|cut| cuts(cut) || drills.is_some_and(|d| d(cut))))
+            }
+            Line::Curve => {
+                let hole = project.hole_facts(index, machine).ok();
+                let drills = drills(index);
+                let drilled = project.runs.iter().any(|run| drills(&run.cut));
+                hole.filter(|hole| hole.walls.is_some() || drilled)
+                    .map(|hole| {
+                        let bores = hole.walls.map(cuts);
+                        told.facts = Some(Facts::Hole(hole));
+                        pointed(&|cut| drills(cut) || bores.is_some_and(|b| b(cut)))
+                    })
+            }
+            _ => None,
+        };
+        if let Some(runs) = runs {
+            told.runs = Some(runs.len());
+            told.cut_in = runs.first().map(|&run| project.runs[run].setup);
+        }
+        entry.told = told;
+    }
+}
+
+/// The comment above the statement at this place among the project's
+/// statements. A surface or a curve with none of its own has the one
+/// above what it is made of: a surface its curve's, and a curve its
+/// frame's, as an import writes a comment over the lines that say one
+/// surface.
+fn comment(project: &Project, at: usize) -> Vec<String> {
+    let own = |at: Option<usize>| {
+        let said = at.and_then(|at| project.comments.get(at));
+        said.filter(|said| !said.is_empty()).cloned()
+    };
+    let placed = project.statements.get(at);
+    let curve = |curve: usize| {
+        let frame = project.curves.get(curve).map(|c| c.frame);
+        own(project.statement(Line::Curve, curve))
+            .or_else(|| own(frame.and_then(|frame| project.statement(Line::Frame, frame))))
+    };
+    let made = || match placed.map(|p| (p.line, p.index)) {
+        Some((Line::Surface, index)) => curve(project.surfaces.get(index)?.curve),
+        Some((Line::Curve, index)) => {
+            let frame = project.curves.get(index)?.frame;
+            own(project.statement(Line::Frame, frame))
+        }
+        _ => None,
+    };
+    own(Some(at)).or_else(made).unwrap_or_default()
+}
+
+/// A length as the window says it: in millimetres, to three places,
+/// without the zeros at its end.
+pub fn length(mm: f64) -> String {
+    let said = format!("{mm:.3}");
+    let said = said.trim_end_matches('0').trim_end_matches('.');
+    match said {
+        "-0" => "0".to_string(),
+        said => said.to_string(),
+    }
+}
+
+/// Counted, as it is said: `1 run`, `3 runs`.
+pub fn counted(n: usize, one: &str, many: &str) -> String {
+    match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    }
+}
+
+/// The names of the setups at these places among the project's setups,
+/// as `setups` lists them.
+fn named(at: &[usize], setups: &[&str]) -> String {
+    let names: Vec<String> = at
+        .iter()
+        .map(|&at| {
+            setups
+                .get(at)
+                .map_or_else(|| at.to_string(), |s| s.to_string())
+        })
+        .collect();
+    names.join(", ")
+}
+
+/// What the properties say of a statement over its fields: one name and
+/// what goes by it to a row. `setups` names the project's setups in their
+/// order. Nothing for a statement with nothing told.
+pub fn said(told: &Told, setups: &[&str]) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    let reached = |at: Option<&[usize]>| match at {
+        None => "not known without the project's machine".to_string(),
+        Some([]) => "no setup reaches it".to_string(),
+        Some(at) => named(at, setups),
+    };
+    let height = |low: f64, high: f64, below: f64| {
+        let at = if (high - low).abs() < 1e-9 {
+            format!("at {} mm", length(low))
+        } else {
+            format!("{} to {} mm", length(low), length(high))
+        };
+        format!("{at}, {} below the blank's top", length(below))
+    };
+    match &told.facts {
+        Some(Facts::Surface(facts)) => {
+            rows.push(("setups", reached(facts.setups.as_deref())));
+            let h = &facts.heights;
+            rows.push(("height", height(h.low, h.high, h.below_top)));
+            let corners = &facts.corners;
+            let sharp = (corners.sharp > 0)
+                .then(|| counted(corners.sharp, "sharp inside corner", "sharp inside corners"));
+            let round = corners.radius.map(|r| {
+                format!(
+                    "smallest inside radius {}: a tool of dia {} or less fits",
+                    length(r),
+                    length(2.0 * r)
+                )
+            });
+            let corners = match (sharp, round) {
+                (None, None) => "no inside corners".to_string(),
+                (Some(said), None) | (None, Some(said)) => said,
+                (Some(sharp), Some(round)) => format!("{sharp}; {round}"),
+            };
+            rows.push(("corners", corners));
+            let chord = if facts.chord {
+                "a run round it states one"
+            } else {
+                "not stated"
+            };
+            rows.push(("chord", chord.to_string()));
+            if let Some(walls) = &facts.walls {
+                let mut said = vec![match walls.side {
+                    ToolSide::Inside => "tool inside".to_string(),
+                    ToolSide::Outside => "tool outside".to_string(),
+                }];
+                match walls.broken {
+                    Some(Break::Chamfer(width)) => said.push(format!("chamfer {}", length(width))),
+                    Some(Break::Round(radius)) => said.push(format!("round {}", length(radius))),
+                    None => {}
+                }
+                if let Some(foot) = walls.foot_round {
+                    said.push(format!("foot round {}", length(foot)));
+                }
+                rows.push(("walls", said.join(", ")));
+            }
+            if facts.islands > 0 {
+                rows.push(("islands", facts.islands.to_string()));
+            }
+        }
+        Some(Facts::Hole(facts)) => {
+            rows.push(("dia", format!("{} mm", length(facts.dia))));
+            let depth = match (facts.depth, facts.bottom) {
+                (Some(depth), Some(bottom)) => {
+                    let bottom = match bottom {
+                        Bottom::Through => "through".to_string(),
+                        Bottom::Point(angle) => format!("to a point of {}\u{b0}", length(angle)),
+                        Bottom::Flat => "flat bottom".to_string(),
+                    };
+                    format!("{} mm, {bottom}", length(depth))
+                }
+                _ => "no walls".to_string(),
+            };
+            rows.push(("depth", depth));
+            let alike = match facts.alike.len() {
+                0 => "no other hole".to_string(),
+                n => format!("{} like it", counted(n, "other hole", "other holes")),
+            };
+            rows.push(("alike", alike));
+            rows.push(("setups", reached(facts.setups.as_deref())));
+            let h = &facts.heights;
+            rows.push(("height", height(h.low, h.high, h.below_top)));
+        }
+        None => {}
+    }
+    if !told.comment.is_empty() {
+        rows.push(("comment", told.comment.join("\n")));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outline;
+
+    const TEXT: &str = "units mm
+machine \"m.machine\"
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=6)
+tool T2 Drill(dia=5, point=118, flute_len=30)
+setup Top(offset=G54, sits=0 0 0)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Low(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Low, 5 5, 55 5, 55 55, 5 55)
+curve One Circle(frame=Deck, centre=15 15, dia=5)
+curve Two Circle(frame=Deck, centre=45 15, dia=5)
+curve Post Circle(frame=Low, centre=30 40, dia=8)
+# The floor of the pocket
+surface Floor Region(loop=Rim, less=Post)
+surface Pocket Extrude(loop=Rim, low=0, high=5, side=inside)
+surface OneWalls Extrude(loop=One, low=-8, high=0, side=inside)
+surface TwoWalls Extrude(loop=Two, low=-8, high=0, side=inside)
+run Pocket(setup=Top, tool=T1, floor=Floor, stepover=2, stepdown=5, chord=0.01,
+           direction=climb, entry=plunge, feed=800, plunge=300, lift=5, spindle=3000,
+           coolant=on)
+run Drill(setup=Top, tool=T2, holes=One, depth=8, feed=100, lift=5, spindle=2000,
+          coolant=on)
+";
+
+    fn told(text: &str) -> Vec<Entry> {
+        let project = Project::read(text).unwrap();
+        let mut entries = outline::unplanned(&project);
+        tell(&mut entries, &project, None);
+        entries
+    }
+
+    fn named<'a>(entries: &'a [Entry], name: &str) -> &'a Entry {
+        let found = entries
+            .iter()
+            .find(|e| e.placed.name.as_deref() == Some(name));
+        found.unwrap()
+    }
+
+    #[test]
+    fn surfaces_and_holes_are_told_how_many_runs_cut_them_and_nothing_else_is() {
+        let entries = told(TEXT);
+        let runs = |name: &str| named(&entries, name).told.runs;
+        assert_eq!(runs("Floor"), Some(1));
+        assert_eq!(runs("Pocket"), Some(0));
+        // A hole is cut by what drills it, and so are its walls.
+        assert_eq!(runs("One"), Some(1));
+        assert_eq!(runs("OneWalls"), Some(1));
+        assert_eq!(runs("Two"), Some(0));
+        assert_eq!(named(&entries, "Two").told.runs, Some(0));
+        // A circle that is an island and no hole is no hole.
+        assert_eq!(runs("Post"), None);
+        assert!(!named(&entries, "Post").told.is_hole());
+        assert!(named(&entries, "One").told.is_hole());
+        assert_eq!(runs("Rim"), None);
+        assert_eq!(runs("T1"), None);
+        for entry in &entries {
+            assert_eq!(entry.told.runs.is_some(), entry.told.facts.is_some());
+        }
+    }
+
+    #[test]
+    fn the_comment_above_a_statement_is_told_with_it() {
+        let entries = told(TEXT);
+        assert_eq!(
+            named(&entries, "Floor").told.comment,
+            ["The floor of the pocket"]
+        );
+        assert!(named(&entries, "Pocket").told.comment.is_empty());
+        // One written over the lines that make a surface is the surface's.
+        let made = TEXT.replace("frame Low(", "# F7: a floor\nframe Low(");
+        let entries = told(&made);
+        assert_eq!(named(&entries, "Rim").told.comment, ["F7: a floor"]);
+        assert_eq!(named(&entries, "Pocket").told.comment, ["F7: a floor"]);
+        assert_eq!(
+            named(&entries, "Floor").told.comment,
+            ["The floor of the pocket"]
+        );
+        assert!(named(&entries, "OneWalls").told.comment.is_empty());
+        let said = said(&named(&entries, "Floor").told, &["Top"]);
+        assert!(said.contains(&("comment", "The floor of the pocket".to_string())));
+    }
+
+    #[test]
+    fn a_surface_says_where_it_stands_and_what_its_corners_ask_of_a_tool() {
+        let entries = told(TEXT);
+        let said = said(&named(&entries, "Floor").told, &["Top"]);
+        let by = |name: &str| {
+            let row = said.iter().find(|(n, _)| *n == name);
+            row.map(|(_, said)| said.as_str())
+        };
+        // Without its machine read, which setups reach it is not known.
+        assert_eq!(
+            by("setups"),
+            Some("not known without the project's machine")
+        );
+        assert_eq!(by("height"), Some("at -5 mm, 5 below the blank's top"));
+        // The island is round, and the tool goes round it outside.
+        assert_eq!(by("corners"), Some("4 sharp inside corners"));
+        assert_eq!(by("chord"), Some("a run round it states one"));
+        assert_eq!(by("islands"), Some("1"));
+        assert_eq!(by("walls"), None);
+        let walls = super::said(&named(&entries, "Pocket").told, &["Top"]);
+        assert!(walls.contains(&("walls", "tool inside".to_string())));
+        assert!(walls.contains(&("height", "-5 to 0 mm, 5 below the blank's top".to_string())));
+        // Inside round walls the tool is no wider than they are.
+        let bore = super::said(&named(&entries, "TwoWalls").told, &["Top"]);
+        let round = "smallest inside radius 2.5: a tool of dia 5 or less fits";
+        assert!(bore.contains(&("corners", round.to_string())), "{bore:?}");
+    }
+
+    #[test]
+    fn a_hole_says_its_size_its_bottom_and_how_many_are_like_it() {
+        let entries = told(TEXT);
+        let said = said(&named(&entries, "One").told, &["Top"]);
+        let by = |name: &str| {
+            let row = said.iter().find(|(n, _)| *n == name);
+            row.map(|(_, said)| said.as_str())
+        };
+        assert_eq!(by("dia"), Some("5 mm"));
+        assert_eq!(by("depth"), Some("8 mm, flat bottom"));
+        assert_eq!(by("alike"), Some("1 other hole like it"));
+    }
+
+    #[test]
+    fn the_setups_that_reach_are_named_and_none_is_said() {
+        let mut told = Told {
+            facts: Some(Facts::Hole(HoleFacts {
+                dia: 5.0,
+                mouth: bedev_math::P3::new(0.0, 0.0, 0.0),
+                walls: None,
+                depth: None,
+                bottom: None,
+                heights: bedev_project::Heights {
+                    axis: bedev_math::V3::new(0.0, 0.0, 1.0),
+                    low: 0.0,
+                    high: 0.0,
+                    top: 0.0,
+                    below_top: 0.0,
+                },
+                setups: Some(vec![1, 0]),
+                alike: Vec::new(),
+            })),
+            runs: Some(0),
+            comment: Vec::new(),
+            cut_in: None,
+        };
+        let setups = |told: &Told| said(told, &["Top", "Back"])[3].1.clone();
+        assert_eq!(setups(&told), "Back, Top");
+        assert_eq!(told.setup(), Some(Some(1)));
+        // What is cut stands by the setup it is cut in.
+        told.cut_in = Some(0);
+        assert_eq!(told.setup(), Some(Some(0)));
+        told.cut_in = None;
+        if let Some(Facts::Hole(hole)) = &mut told.facts {
+            hole.setups = Some(Vec::new());
+        }
+        assert_eq!(setups(&told), "no setup reaches it");
+        assert_eq!(told.setup(), Some(None));
+    }
+
+    #[test]
+    fn a_length_is_said_without_the_zeros_at_its_end() {
+        assert_eq!(length(15.0), "15");
+        assert_eq!(length(118.0725), "118.073");
+        assert_eq!(length(0.5), "0.5");
+        assert_eq!(length(-0.0001), "0");
+        assert_eq!(length(-12.25), "-12.25");
+    }
+}

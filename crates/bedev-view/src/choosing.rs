@@ -122,7 +122,7 @@ impl Window {
         let Some(entry) = self.entries().get(statement) else {
             return;
         };
-        let line = entry.placed.line;
+        let group = outline::Group::listing(entry);
         // Another run is looked at from its end, as it was left. One that
         // is not planned is looked at as it was before, if it was.
         let was = || {
@@ -136,7 +136,7 @@ impl Window {
             self.stage = stage;
             self.rewind();
         }
-        self.collapsed.expand(outline::Group::of(line));
+        self.collapsed.expand(group);
         self.edits.chose();
         self.chosen = Some(statement);
         if self.properties_auto_hidden {

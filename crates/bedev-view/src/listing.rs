@@ -179,7 +179,11 @@ impl Window {
             Ok(None) => space::vertical().into(),
             Err(why) => column![
                 text(why.to_string())
-                    .color(palette.fault)
+                    .color(if why.quiet() {
+                        palette.quiet
+                    } else {
+                        palette.fault
+                    })
                     .wrapping(Wrapping::WordOrGlyph),
                 space::vertical()
             ]

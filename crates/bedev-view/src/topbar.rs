@@ -8,6 +8,9 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, container, responsive, row, space, stack, text};
 use iced::{Center, Element, Fill, Font};
 
+use bedev_project::Line;
+
+use crate::outline;
 use crate::panes::{self, Kind};
 use crate::report::Tally;
 use crate::{chrome, dot, edit, file, Message, Window, STATUS};
@@ -21,6 +24,11 @@ impl Window {
         }
         if let Some((done, of)) = self.planning {
             return Some((format!("planning {done}/{of}"), false, false));
+        }
+        // A project with no runs yet has nothing wrong with it, and is
+        // said to be where it is.
+        if let Some(said) = unbegun(self.entries()) {
+            return Some((said, false, false));
         }
         if part.bare {
             return Some(("unplanned".to_string(), false, false));
@@ -294,6 +302,20 @@ impl Window {
     }
 }
 
+/// What the top bar says of a project with no runs: that it has none,
+/// and how many surfaces and holes are uncut. Nothing for a project with
+/// a run.
+pub(crate) fn unbegun(entries: &[outline::Entry]) -> Option<String> {
+    if entries.iter().any(|e| e.placed.line == Line::Run) {
+        return None;
+    }
+    let (cut, of) = outline::cut(entries);
+    Some(match of - cut {
+        0 => "0 runs".to_string(),
+        uncut => format!("0 runs \u{b7} {uncut} {}", outline::UNCUT),
+    })
+}
+
 /// Height of the slim top bar in logical pixels.
 pub(crate) const TOPBAR_HEIGHT: f32 = 32.0;
 
@@ -380,3 +402,40 @@ pub(crate) fn recent_labels(paths: &[&Path]) -> Vec<String> {
 /// How many of the projects last opened the strip at the window's foot
 /// offers.
 pub(crate) const RECENT_SHOWN: usize = 3;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facts;
+    use bedev_project::Project;
+
+    #[test]
+    fn a_project_with_no_runs_says_so_and_how_much_is_uncut() {
+        let text = "units mm
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=6)
+setup Top(offset=G54, sits=0 0 0)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck, 5 5, 55 5, 55 55, 5 55)
+surface Top Region(loop=Rim)
+surface Walls Extrude(loop=Rim, low=-5, high=0, side=outside)
+";
+        let told = |text: &str| {
+            let project = Project::read(text).unwrap();
+            let mut entries = outline::unplanned(&project);
+            facts::tell(&mut entries, &project, None);
+            entries
+        };
+        assert_eq!(
+            unbegun(&told(text)).as_deref(),
+            Some("0 runs \u{b7} 2 uncut")
+        );
+        let bare = "units mm\nstock Box(w=60, l=60, h=20, x=0, y=0, z=0)\n";
+        assert_eq!(unbegun(&told(bare)).as_deref(), Some("0 runs"));
+        let face = format!(
+            "{text}run Face(setup=Top, tool=T1, on=Top, stepover=3, stepdown=1, feed=800, \
+             plunge=300, lift=5, spindle=3000, coolant=on)\n"
+        );
+        assert_eq!(unbegun(&told(&face)), None);
+    }
+}

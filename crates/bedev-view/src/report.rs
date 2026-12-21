@@ -10,7 +10,7 @@ use bedev_math::P3;
 use bedev_project::RunReport;
 use bedev_verify::{BodyPart, Finding, Leftover, Touch, VerifyError, Worst};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, scrollable, space, text};
+use iced::widget::{button, column, row, scrollable, space, text};
 use iced::{Element, Fill};
 
 use crate::outline;
@@ -271,9 +271,17 @@ pub fn view<'a>(
         );
     }
     if !unsaid.is_empty() {
-        rows = rows
-            .push(space::vertical().height(6))
-            .push(heading("not said", palette));
+        // What the import could not say is counted quietly beside its
+        // heading.
+        let counted = row![
+            heading("not said", palette),
+            text(unsaid.len().to_string())
+                .size(HEADING)
+                .color(palette.quiet)
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(6);
+        rows = rows.push(space::vertical().height(6)).push(counted);
         for line in unsaid {
             rows = rows.push(text(line.as_str()).wrapping(Wrapping::WordOrGlyph));
         }

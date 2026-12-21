@@ -50,7 +50,7 @@ pub enum NoProgram {
 impl fmt::Display for NoProgram {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NoProgram::Machine => write!(f, "the project has no `machine` line"),
+            NoProgram::Machine => write!(f, "no program yet: the project has no `machine` line"),
             NoProgram::File(path, e) => write!(f, "{}: {e}", path.display()),
             NoProgram::Reads(path, e) => write!(f, "{}: {e}", path.display()),
             NoProgram::Written(e) => write!(f, "{e}"),
@@ -60,6 +60,15 @@ impl fmt::Display for NoProgram {
 }
 
 impl std::error::Error for NoProgram {}
+
+impl NoProgram {
+    /// True where nothing is wrong, only not said yet: a project that
+    /// names no machine has no program until it does, as a project with
+    /// no runs has nothing cut.
+    pub fn quiet(&self) -> bool {
+        matches!(self, NoProgram::Machine)
+    }
+}
 
 /// Reads the machine's file that `project` names beside `file`.
 pub fn load_machine(file: &Path, project: &Project) -> Result<Machine, NoProgram> {
@@ -139,6 +148,15 @@ impl SetupProgram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_with_no_machine_is_said_quietly_and_a_fault_is_not() {
+        assert!(NoProgram::Machine.quiet());
+        assert!(NoProgram::Machine.to_string().starts_with("no program yet"));
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(!NoProgram::File(PathBuf::from("m.machine"), missing).quiet());
+        assert!(!NoProgram::Unplanned.quiet());
+    }
 
     #[test]
     fn a_line_is_the_run_that_wrote_it_and_the_machines_own_lines_are_no_runs() {

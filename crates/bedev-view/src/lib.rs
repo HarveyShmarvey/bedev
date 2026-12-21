@@ -7,6 +7,7 @@ mod chrome;
 mod clouds;
 mod drawing;
 mod edit;
+mod facts;
 mod file;
 mod glass;
 mod grid;

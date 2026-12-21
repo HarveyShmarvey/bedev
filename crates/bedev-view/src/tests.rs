@@ -24,6 +24,7 @@ fn entry(line: Line, name: Option<&str>, stage: Option<usize>) -> Entry {
         },
         label: name.map(str::to_string),
         stage,
+        told: facts::Told::default(),
     }
 }
 
@@ -960,13 +961,16 @@ fn a_project_opened_is_shown_in_the_place_of_the_one_that_was() {
     let text = window.take_remembered().unwrap();
     assert!(text.contains("recent /work/b.part\n"), "{text}");
 
-    // What an import could not say brings the report to the front.
+    // What an import could not say is kept for the report, and leaves
+    // the panes in front as they were.
+    let pane = holding(&window, Kind::Report);
+    let front = window.panes.get(pane).map(Tabs::shown);
     let said: Arc<[String]> = Arc::new(["a face is not flat".to_string()]);
     let other = PathBuf::from("/work/c.part");
     let part = fake_part("/work/c.part", 0);
     window.update(Message::Opened(part, other.clone(), said));
     let pane = holding(&window, Kind::Report);
-    assert_eq!(window.panes.get(pane).map(Tabs::shown), Some(Kind::Report));
+    assert_eq!(window.panes.get(pane).map(Tabs::shown), front);
     assert_eq!(window.unsaid, ["a face is not flat"]);
     assert_eq!(window.recent, [other, path]);
 }
