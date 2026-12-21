@@ -53,7 +53,8 @@
 //! takes a path that stands along no axis of its frame through the same
 //! stages, on a machine with a table that turns. `compound_face` cuts a
 //! corner off a block, square to a plane that leans from every axis of
-//! its frame, on a machine whose table both tilts and turns.
+//! its frame, on a machine whose table both tilts and turns, and faces
+//! the block's front side at the end of the tilt.
 //!
 //! `cbore` holds the two holes its old project drills and not the seats an
 //! end mill then sinks on them. The old program takes the drill's tip to
@@ -565,20 +566,22 @@ mod tests {
         let found = case.findings(0.01).expect("checked");
         assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
         // Both joints are turned before the tool comes down, and every
-        // move after says both.
+        // move after says both. The front side is faced with the tilt at
+        // its limit.
         let text = case.program().expect("written");
-        let moves: Vec<&str> = text.lines().filter(|l| l.starts_with("G0")).collect();
-        assert_eq!(moves[0], "G00 A-54.736 C45.000");
-        assert!(
-            moves[2..].iter().all(|l| l.contains(" A-54.736 C45.000")),
-            "{text}"
-        );
+        let turns: Vec<&str> = text.lines().filter(|l| l.starts_with("G00 A")).collect();
+        assert_eq!(turns, ["G00 A-54.736 C45.000", "G00 A-90.000 C0.000"]);
         let sections = bedev_machine::read(&case.machine, &text).expect("read");
-        assert_eq!(sections[0].moves.len(), path.steps.len());
-        for (m, s) in sections[0].moves.iter().zip(&path.steps) {
-            let pose = case.machine.pose(&m.values, case.project.setups[0].sits);
-            assert!((pose.tip - s.pose.tip).length() < 2e-3);
-            assert!((pose.axis - s.pose.axis).length() < 1e-5);
+        assert_eq!(sections.len(), 2);
+        for (section, path) in sections.iter().zip(case.paths()) {
+            assert_eq!(section.moves.len(), path.steps.len());
+            let turned = &section.moves[0].values[3..];
+            for (m, s) in section.moves.iter().zip(&path.steps) {
+                assert_eq!(&m.values[3..], turned);
+                let pose = case.machine.pose(&m.values, case.project.setups[0].sits);
+                assert!((pose.tip - s.pose.tip).length() < 2e-3);
+                assert!((pose.axis - s.pose.axis).length() < 1e-5);
+            }
         }
     }
 

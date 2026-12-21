@@ -165,7 +165,7 @@ decimal place it writes.
 joint X Linear(carries=tool, direction=1 0 0, min=-300, max=300)
 joint Y Linear(carries=tool, direction=0 1 0, min=-250, max=250)
 joint Z Linear(carries=tool, direction=0 0 1, min=-400, max=0)
-joint A Rotary(carries=part, axis=1 0 0, through=0 0 -350, min=-120, max=30)
+joint A Rotary(carries=part, axis=1 0 0, through=0 0 -350, min=-90, max=120)
 joint C Rotary(carries=part, axis=0 0 1, through=0 0 -350, min=-3600, max=3600)
 ```
 
@@ -188,7 +188,8 @@ from what it needs, within its limits. Which is written is chosen so:
   turned back toward nothing, but on from where it is.
 - **The way that moves least.** Of the two ways, the one whose two
   values together are the fewest degrees from where they were. Of two as
-  near, the one whose first value is greater, then whose second is.
+  near, to a millionth of a degree, the one whose first value is greater,
+  then whose second is.
 - **Along the second line.** An axis along the second joint's line is
   reached whatever that joint is at, so it stays where it was, or at its
   limit nearest that.

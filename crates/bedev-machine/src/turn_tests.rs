@@ -28,8 +28,8 @@ fn trunnion(c_min: f64, c_max: f64) -> Machine {
         Carried::Part,
         V3::X,
         P3::new(0.0, 20.0, -60.0),
-        -120.0,
-        30.0,
+        -90.0,
+        120.0,
     ));
     machine.joints.push(turn(
         "C",
@@ -137,7 +137,7 @@ fn every_reachable_pose_comes_back_from_its_joint_values() {
     let machine = free();
     let tip = P3::new(12.5, -7.25, 3.125);
     let tilts = [
-        -120.0, -119.9999, -60.0, -1e-7, -1e-11, 0.0, 1e-11, 1e-7, 15.0, 29.9999, 30.0,
+        -90.0, -89.9999, -60.0, -1e-7, -1e-11, 0.0, 1e-11, 1e-7, 15.0, 90.0, 119.9999, 120.0,
     ];
     let turns = [-170.0, -90.0, 0.0, 45.0, 179.9, 180.0, 359.0, 725.0];
     for a in tilts {
@@ -149,7 +149,7 @@ fn every_reachable_pose_comes_back_from_its_joint_values() {
                     .unwrap_or_else(|| panic!("A{a} C{c} reached"));
                 // Within the limits, to the slack a limit is held to.
                 assert!(
-                    (-120.0 - 1e-9..=30.0 + 1e-9).contains(&values[3]),
+                    (-90.0 - 1e-9..=120.0 + 1e-9).contains(&values[3]),
                     "{values:?}"
                 );
                 let back = machine.pose(&values, SITS);
@@ -179,7 +179,7 @@ fn a_second_line_that_leans_comes_back_from_its_joint_values_too() {
     );
     machine.check().expect("sound");
     let tip = P3::new(-4.0, 9.5, 1.25);
-    for a in [-110.0, -36.87, -5.0, 0.0, 1e-9, 20.0] {
+    for a in [-89.0, -36.87, -5.0, 0.0, 1e-9, 20.0, 110.0] {
         for c in [-300.0, -45.0, 0.0, 1e-9, 90.0, 180.0, 333.0] {
             let pose = at(tip, axis(&machine, a, c));
             let values = machine.values(&pose, SITS).expect("reached");
@@ -208,8 +208,40 @@ fn an_axis_past_the_tilts_limits_has_no_joint_values() {
     assert_eq!(machine.values(&at(tip, V3::new(sin, 0.0, cos)), SITS), None);
     // Leaning less than the tilt reaches, any way round, is reached.
     for c in [0.0, 90.0, 200.0] {
-        let lean = axis(&machine, -119.0, c);
+        let lean = axis(&machine, 119.0, c);
         assert!(machine.values(&at(tip, lean), SITS).is_some());
+    }
+}
+
+#[test]
+fn a_part_on_its_side_is_turned_to_either_end_of_the_tilt() {
+    let machine = free();
+    let tip = P3::new(2.0, -3.0, 4.0);
+    let side = |a: f64| at(tip, axis(&machine, a, 0.0));
+    // From nothing, a quarter turn back is less than a quarter turn on
+    // and a half turn of the table.
+    let back = machine.values(&side(-90.0), SITS).expect("reached");
+    assert!(close(back[3], -90.0) && close(back[4], 0.0), "{back:?}");
+    let on = machine.values(&side(90.0), SITS).expect("reached");
+    assert!(close(on[3], 90.0) && close(on[4], 0.0), "{on:?}");
+    // From one end to the other side, the tilt over and the table's half
+    // turn move as far, and the greater tilt is taken.
+    let over = machine
+        .values_near(&side(90.0), SITS, &back)
+        .expect("reached");
+    assert!(close(over[3], 90.0) && close(over[4], 0.0), "{over:?}");
+    let over = machine
+        .values_near(&side(-90.0), SITS, &on)
+        .expect("reached");
+    assert!(
+        close(over[3], 90.0) && close(over[4].abs(), 180.0),
+        "{over:?}"
+    );
+    // A tilt a hair past the limit is reached the other way.
+    let past = machine.values(&side(-90.001), SITS).expect("reached");
+    assert!(close(past[3], 90.001), "{past:?}");
+    for values in [back, on, past] {
+        assert!((machine.pose(&values, SITS).tip - tip).length() < 1e-9);
     }
 }
 

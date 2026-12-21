@@ -297,6 +297,10 @@ fn turned(v: V3, n: V3, degrees: f64) -> V3 {
 /// the direction.
 const FREE_EPS: f64 = DIR_EPS / 4.0;
 
+/// How many degrees apart two ways of turning to one axis may move and
+/// still move as far.
+const TIE_EPS: f64 = 1e-6;
+
 /// The part of `v` that lies across the unit direction `n`.
 fn across(n: V3, v: V3) -> V3 {
     v - n * n.dot(v)
@@ -530,8 +534,8 @@ impl Machine {
     /// the one it needs that is nearest its own value in `near`. Of the
     /// two ways two joints can turn the tool to one axis, the one whose
     /// values together move least from `near` is taken, and of two as
-    /// near, the one whose first value is greater, then the one whose
-    /// second is. Where the axis lies along the second joint's line, that
+    /// near, to a millionth of a degree, the one whose first value is
+    /// greater, then the one whose second is. Where the axis lies along the second joint's line, that
     /// joint does not change it and is kept at its value in `near`, or at
     /// the limit nearest it.
     pub fn values_near(&self, pose: &Pose, origin: P3, near: &[f64]) -> Option<Vec<f64>> {
@@ -637,8 +641,11 @@ impl Machine {
                 continue;
             }
             let moves = (one - near_first).abs() + (two - near_second).abs();
+            // Two ways within a sliver of a degree of each other move as
+            // far, whatever the last digits of their values say.
             let better = best.is_none_or(|(least, b1, b2)| {
-                moves < least || (moves == least && (one > b1 || (one == b1 && two > b2)))
+                let level = (moves - least).abs() <= TIE_EPS;
+                (!level && moves < least) || (level && (one > b1 || (one == b1 && two > b2)))
             });
             if better {
                 best = Some((moves, one, two));

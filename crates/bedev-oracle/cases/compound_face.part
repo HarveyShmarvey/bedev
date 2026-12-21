@@ -2,6 +2,8 @@
 # triangle 12 along each of the three edges that meet at the corner. The
 # tool stands square to the cut, which leans from every axis of the
 # frame, so the table both tilts and turns to bring it to the spindle.
+# Then its front side is faced 1 deep with the part tilted a quarter turn
+# onto its back, the end of the tilt.
 #
 # The triangle's corners are 12 along the block's top edges and 12 down
 # its upright one. The block stands on the line the table turns about,
@@ -24,4 +26,17 @@ curve Cut Loop(frame=Corner
 surface Chamfer Region(loop=Cut)
 
 run Face(setup=Top, tool=T1, on=Chamfer, stepover=4.0, stepdown=3,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+
+# The block's front side, faced 1 deep with the part tilted onto its back.
+frame Front(origin=0 1 -20, normal=0 -1 0, u=1 0 0)
+curve Side Loop(frame=Front
+    0 0
+    60 0
+    60 20
+    0 20
+)
+surface Wall Region(loop=Side)
+
+run Face(setup=Top, tool=T1, on=Wall, stepover=6.0, stepdown=3,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
