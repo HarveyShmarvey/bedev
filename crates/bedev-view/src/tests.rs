@@ -68,6 +68,9 @@ fn fake_part(name: &str, runs: usize) -> Arc<Part> {
         segment: 0,
         marker: 0,
         bare: false,
+        runs,
+        finished: None,
+        reading: crate::part::reading(),
     })
 }
 
@@ -123,6 +126,40 @@ fn with_no_project_nothing_is_chosen() {
     let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
     window.update(Message::Choose(0));
     assert_eq!((window.stage, window.chosen), (0, None));
+}
+
+#[test]
+fn the_finished_part_comes_in_the_place_of_the_part_and_nothing_else_changes() {
+    let part = fake_part("a.part", 2);
+    let mut window = opened(Show::Part(part.clone()));
+    window.update(Message::Choose(2));
+    let looked = (window.stage, window.chosen, window.head.is_some());
+    // One that is not the part shown, with its finished part put in, is
+    // nothing.
+    let other = fake_part("a.part", 2);
+    let stray = Arc::new(other.with_finished(Arc::new(crate::solid::shape())));
+    window.update(Message::Finished(stray));
+    assert!(Arc::ptr_eq(shown(&window), &part));
+    let finished = Arc::new(part.with_finished(Arc::new(crate::solid::shape())));
+    window.update(Message::Finished(finished.clone()));
+    assert!(Arc::ptr_eq(shown(&window), &finished));
+    assert_eq!((window.stage, window.chosen, window.head.is_some()), looked);
+    window.update(Message::Finished(finished.clone()));
+    assert!(Arc::ptr_eq(shown(&window), &finished));
+}
+
+#[test]
+fn the_finished_layer_is_switched_from_how_the_project_shows_it() {
+    let mut window = opened(Show::Part(fake_part("a.part", 0)));
+    assert!(window.shown_layers().get(views::Layer::Finished));
+    window.update(Message::View(views::Act::Layer(views::Layer::Finished)));
+    assert_eq!(window.layers.finished, Some(false));
+    assert!(window.remembered().layers.finished == Some(false));
+
+    let mut ran = opened(Show::Part(fake_part("a.part", 2)));
+    assert!(!ran.shown_layers().get(views::Layer::Finished));
+    ran.update(Message::View(views::Act::Layer(views::Layer::Finished)));
+    assert!(ran.shown_layers().get(views::Layer::Finished));
 }
 
 #[test]

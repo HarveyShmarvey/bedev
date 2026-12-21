@@ -948,8 +948,12 @@ impl shader::Primitive for Frame {
             });
             let [width, height] = pictures.used;
             pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-            if let Some(blocks) = &self.blocks {
-                pass.set_pipeline(&kept.solid);
+            let blocks = |pass: &mut wgpu::RenderPass<'_>, blocks: &Blocks| {
+                pass.set_pipeline(if blocks.colour[3] < 1.0 {
+                    &kept.glass
+                } else {
+                    &kept.solid
+                });
                 let offset = kept.offset(self.drawn.len());
                 pass.set_bind_group(0, &uniforms.group, &[offset]);
                 for block in blocks.shown.iter() {
@@ -966,8 +970,11 @@ impl shader::Primitive for Frame {
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..*count, 0, 0..1);
                 }
-            }
+            };
             for (index, drawn) in self.drawn.iter().enumerate() {
+                if let Some(shown) = self.blocks.as_ref().filter(|b| b.after == index) {
+                    blocks(&mut pass, shown);
+                }
                 let Some(shape) = uploaded.whole(drawn.shape).filter(|s| s.count > 0) else {
                     continue;
                 };
@@ -993,6 +1000,9 @@ impl shader::Primitive for Frame {
                         pass.draw(0..6, from.min(to)..to);
                     }
                 }
+            }
+            if let Some(shown) = self.blocks.as_ref().filter(|b| b.after >= self.drawn.len()) {
+                blocks(&mut pass, shown);
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

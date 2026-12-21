@@ -283,6 +283,8 @@ enum Message {
     Resized(pane_grid::ResizeEvent),
     /// The file changed and planned cleanly.
     Reloaded(Arc<Part>),
+    /// The part shown, with the finished part put in.
+    Finished(Arc<Part>),
     /// The file changed and could not be read or planned.
     Fault(Arc<LoadError>),
     /// The file changed to a text that reads and could not be planned.
@@ -515,6 +517,12 @@ impl Window {
         }
     }
 
+    /// The 3D view's layers as they are shown on the part shown.
+    fn shown_layers(&self) -> views::Layers {
+        self.layers
+            .of(self.part().is_some_and(|part| part.runs > 0))
+    }
+
     /// What the window remembers of how it is looked at.
     fn remembered(&self) -> Remembered {
         Remembered {
@@ -677,6 +685,7 @@ impl Window {
                 }
             }
             Message::Reloaded(part) => self.reloaded(part),
+            Message::Finished(part) => self.finished(part),
             Message::SaveProgram => self.save_program(),
             Message::ConfirmSaveProgram => self.save_program_now(),
             Message::CancelSaveProgram => self.save_guard = None,

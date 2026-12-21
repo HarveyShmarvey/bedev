@@ -544,6 +544,9 @@ impl ApplicationHandler<Update> for Host {
                     *shown = part;
                     self.faulted = None;
                 }
+                (Update::Finished(part), Show::Part(shown)) if part.finishes(shown) => {
+                    *shown = part;
+                }
                 (Update::Fault(faulted), Show::Part(shown)) => {
                     if let Some(bare) = &faulted.bare {
                         *shown = bare.clone();
@@ -565,6 +568,7 @@ impl ApplicationHandler<Update> for Host {
             Update::Planning(planning) => standing.window.update(Message::Planning(planning)),
             Update::Unopened(why) => standing.window.update(Message::Unopened(why)),
             Update::Part(part) => standing.window.update(Message::Reloaded(part)),
+            Update::Finished(part) => standing.window.update(Message::Finished(part)),
             Update::Fault(faulted) => standing.window.faulted(faulted),
             Update::Checked(checked) => standing.window.update(Message::Checked(checked)),
             Update::Done(done) => standing.window.update(Message::Edit(Act::Done(done))),
@@ -631,6 +635,8 @@ impl ApplicationHandler<Update> for Host {
                 {
                     saver.send(text);
                 }
+                // The finished part is made only while it may be shown.
+                self.watching.want(standing.window.layers.finished);
                 // The view turns without being asked, so every frame asks
                 // for the next.
                 standing.shown.request_redraw();

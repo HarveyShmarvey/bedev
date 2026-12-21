@@ -58,7 +58,11 @@ pub struct Blocks {
     pub first: usize,
     /// The blocks shown, each by how far after the first it is.
     pub shown: Arc<[u32]>,
+    /// A colour that covers less than all of what is behind it is seen
+    /// through, as a shape of that colour is.
     pub colour: [f32; 4],
+    /// How many of the frame's other shapes are drawn before the blocks.
+    pub after: usize,
 }
 
 /// Where a frame is seen from.

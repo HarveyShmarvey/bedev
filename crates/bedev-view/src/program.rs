@@ -68,6 +68,19 @@ impl NoProgram {
     pub fn quiet(&self) -> bool {
         matches!(self, NoProgram::Machine)
     }
+
+    /// The same reason again, saying what this says.
+    pub fn again(&self) -> NoProgram {
+        match self {
+            NoProgram::Machine => NoProgram::Machine,
+            NoProgram::File(path, e) => {
+                NoProgram::File(path.clone(), std::io::Error::new(e.kind(), e.to_string()))
+            }
+            NoProgram::Reads(path, e) => NoProgram::Reads(path.clone(), e.clone()),
+            NoProgram::Written(e) => NoProgram::Written(e.clone()),
+            NoProgram::Unplanned => NoProgram::Unplanned,
+        }
+    }
 }
 
 /// Reads the machine's file that `project` names beside `file`.
