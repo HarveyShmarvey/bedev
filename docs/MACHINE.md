@@ -67,6 +67,7 @@ end "%"
 | `stop "line"` | One line that stops the tool and takes it clear after a path. |
 | `end "line"` | One line every program ends with. |
 | `end_at Word value` | A joint that turns, and the value in degrees every program ends with it at. Once for a joint, or left out. See below. |
+| `clamp Word "line"`, `release Word "line"` | One line that clamps the brake of the joint that turns which the word names, and one that releases it. For each joint, both or neither. See below. |
 | `arc_clockwise Word`, `arc_counter Word` | The words that begin an arc, clockwise and counter-clockwise. Once each. |
 | `arc_within mm` | How far an arc may lie from the poses it is written for, and from the straight moves between them. Once. |
 | `arc_largest degrees` | The most one line goes round: `360` for a full circle, or less. Once. |
@@ -124,6 +125,60 @@ line: `end "G00 A0"` is refused.
 Checking does not see this move. The part turns there under a tool the
 `stop` lines took clear, as it does at the turn written before each path,
 and neither is a pose of any path.
+
+## A brake
+
+```
+clamp A "M10"
+release A "M11"
+```
+
+A joint that turns may have a brake. The file says the lines that clamp
+it and the lines that release it, each in its order, and a program then
+says when it holds:
+
+- **It is released before a line that turns the joint.** A line turns
+  it where it gives the joint a value other than the one last written,
+  or the first value of the program, since where the joint stands when a
+  program begins is not known.
+- **It is clamped once the joint stands where a path is cut**, right
+  after the line that turns the part before the path, so every cut of a
+  path that keeps the joint still is made clamped. A path whose joint
+  stands where the last left it is cut as the brake already holds.
+- **A path that turns the joint is cut released**, from its first move
+  to its last. No such path is written yet: a path whose tool axis
+  turns within it is refused.
+
+```
+G43 H7
+M11
+G00 A90.000
+M10
+G00 X-5.000 Y1.000
+```
+
+A machine with two joints that turn may give each a brake of its own,
+and each is told only of its own joint: a line that turns one and leaves
+the other where it was releases the one brake. Where both are told at
+one place, their lines are written in the joints' order.
+
+```
+M11
+M13
+G00 A-54.736 C45.000
+M10
+M12
+```
+
+With `end_at`, a brake is released before the turn that ends the
+program if that turn moves its joint, and nothing clamps it after.
+
+A program is read back with what it says of the brake at each move, and
+one whose moves are not as their paths need is refused. The first line
+that clamps, and the first that releases, may not be the other's, nor
+those of another brake, nor
+the first line of the `ready`, `coolant`, `setup_change`, `stop` or `end`
+lines, nor the first `ready` line after those `stop` ends with.
 
 ## Arcs
 
