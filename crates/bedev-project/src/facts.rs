@@ -3,6 +3,7 @@
 //! corners ask of a tool, and how it is bounded. Nothing is planned for
 //! it.
 
+use std::f64::consts::FRAC_1_SQRT_2;
 use std::fmt;
 
 use bedev_machine::Machine;
@@ -10,7 +11,7 @@ use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::DRILL_WITHIN;
 use bedev_path::Pose;
 use bedev_stock::Blank;
-use bedev_surface::{Break, Edge, Outline, ToolSide};
+use bedev_surface::{Break, Edge, Extrude, Outline, ToolSide};
 
 use crate::{Project, Surface, SurfaceKind};
 
@@ -117,7 +118,8 @@ pub struct SurfaceFacts {
 /// What is at the bottom of a hole.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Bottom {
-    /// It goes through: its walls reach the blank's far side.
+    /// It goes through: nothing of the finished part lies past the low
+    /// end of its walls, whatever of the blank does.
     Through,
     /// The cone a drill's point leaves, with this included angle in
     /// degrees.
@@ -382,6 +384,32 @@ impl Project {
             .collect()
     }
 
+    /// Whether nothing of the finished part lies just past the low end of
+    /// round walls with the tool inside them, anywhere across their
+    /// circle: the hole they are goes through the part, however much of
+    /// the blank is left under it. Looked at a drill's tolerance past the
+    /// low end, at the circle's centre and at eight points round it most
+    /// of the way to its edge.
+    fn opens_under(&self, walls: &Extrude, centre: [f64; 2], radius: f64) -> bool {
+        let (r, d) = (0.9 * radius, 0.9 * radius * FRAC_1_SQRT_2);
+        let across = [
+            [0.0, 0.0],
+            [r, 0.0],
+            [d, d],
+            [0.0, r],
+            [-d, d],
+            [-r, 0.0],
+            [-d, -d],
+            [0.0, -r],
+            [d, -d],
+        ];
+        let below = walls.low() - DRILL_WITHIN;
+        across.iter().all(|[u, v]| {
+            let p = walls.at([centre[0] + u, centre[1] + v], below);
+            self.finished(p) > 0.0
+        })
+    }
+
     /// What a hole is: a `Circle` curve and the walls on it.
     fn shape(&self, curve: usize) -> Result<Shape, FactsError> {
         let c = self.curves.get(curve).ok_or(FactsError::NoCurve(curve))?;
@@ -398,15 +426,8 @@ impl Project {
             Some((_, s, extrude)) => {
                 let bottom = match s.point {
                     Some(point) => Bottom::Point(point.angle),
-                    None => {
-                        let (far, _) = blank_along(&self.stock, axis);
-                        let low = height(extrude.at(centre, extrude.low()), axis);
-                        if low <= far + DRILL_WITHIN {
-                            Bottom::Through
-                        } else {
-                            Bottom::Flat
-                        }
-                    }
+                    None if self.opens_under(extrude, centre, dia / 2.0) => Bottom::Through,
+                    None => Bottom::Flat,
                 };
                 (Some(-extrude.low()), Some(bottom))
             }

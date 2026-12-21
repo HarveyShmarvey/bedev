@@ -439,3 +439,94 @@ fn every_case_keeps_each_comment_line_that_stands_right_above_a_statement() {
         }
     }
 }
+
+/// A case's text, read.
+fn case(name: &str) -> String {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../bedev-oracle/cases");
+    std::fs::read_to_string(format!("{dir}/{name}.part")).expect("the case")
+}
+
+/// The bottom of each of a project's holes with walls, by the circle's
+/// name.
+fn bottoms(project: &Project) -> Vec<(String, Bottom)> {
+    circles(project)
+        .into_iter()
+        .filter_map(|c| {
+            let facts = project.hole_facts(c, None).expect("facts");
+            Some((project.curves[c].name.clone(), facts.bottom?))
+        })
+        .collect()
+}
+
+/// A case's text with 5 more of the blank under its part, and the part's
+/// face there a region that leaves all under it out.
+fn with_more_under(text: &str, blank: &str, more: &str, bottom: &str) -> String {
+    let grown = text.replace(blank, more);
+    format!(
+        "{grown}
+frame Under(origin=0 0 {bottom}, normal=0 0 -1, u=1 0 0)
+curve UnderLoop Loop(frame=Under, -500 -500, 500 -500, 500 500, -500 500)
+surface Underside Region(loop=UnderLoop)
+"
+    )
+}
+
+#[test]
+fn a_hole_goes_through_the_part_whatever_of_the_blank_is_under_it() {
+    let point = |name: &str| (name.to_string(), Bottom::Point(118.0));
+    let through = |name: &str| (name.to_string(), Bottom::Through);
+    let plate = case("drilled_plate");
+    let said = vec![
+        through("H1"),
+        through("H2"),
+        through("H3"),
+        through("H4"),
+        point("Middle"),
+    ];
+    assert_eq!(bottoms(&Project::read(&plate).expect("read")), said);
+    let blank = "stock Box(w=80, l=60, h=12, x=0, y=0, z=0)";
+    let more = with_more_under(
+        &plate,
+        blank,
+        "stock Box(w=80, l=60, h=17, x=0, y=0, z=0)",
+        "-12",
+    );
+    assert_eq!(bottoms(&Project::read(&more).expect("read")), said);
+    // With the blank under the part kept, the part is the blank's, and
+    // the holes stop in it.
+    let kept = plate.replace(blank, "stock Box(w=80, l=60, h=17, x=0, y=0, z=0)");
+    let flat = |name: &str| (name.to_string(), Bottom::Flat);
+    assert_eq!(
+        bottoms(&Project::read(&kept).expect("read")),
+        vec![
+            flat("H1"),
+            flat("H2"),
+            flat("H3"),
+            flat("H4"),
+            point("Middle")
+        ]
+    );
+    // Holes that stop short of the part's far side are blind, with the
+    // blank under the part or without it.
+    let cbore = case("cbore");
+    assert_eq!(
+        bottoms(&Project::read(&cbore).expect("read")),
+        vec![point("Hole1"), point("Hole2")]
+    );
+    let bore = case("cylinder_bore");
+    assert_eq!(
+        bottoms(&Project::read(&bore).expect("read")),
+        vec![flat("Round")]
+    );
+    let blank = "stock Box(w=100, l=100, h=20, x=0, y=0, z=0)";
+    let more = with_more_under(
+        &bore,
+        blank,
+        "stock Box(w=100, l=100, h=25, x=0, y=0, z=0)",
+        "-20",
+    );
+    assert_eq!(
+        bottoms(&Project::read(&more).expect("read")),
+        vec![flat("Round")]
+    );
+}
