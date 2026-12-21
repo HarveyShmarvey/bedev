@@ -80,6 +80,7 @@ fn mill() -> Machine {
             end_at: Vec::new(),
             brakes: Vec::new(),
             arcs: None,
+            turning: None,
         },
     }
 }

@@ -3,9 +3,10 @@
 use std::fmt;
 
 use bedev_math::P3;
-use bedev_path::{Motion, Path, ToolId};
+use bedev_path::{Motion, Path, Pose, ToolId};
 
 use crate::arcs::{strays, Arc, Chain, Round};
+use crate::turning::{follow, minutes, sweep};
 use crate::words::{pieces, Blank, Piece};
 use crate::words::{Held, Unit, Writes};
 use crate::{scaled, Machine, MachineError, DIR_EPS};
@@ -75,6 +76,9 @@ pub struct Move {
     /// made, in the joints' order: [`Held::Unsaid`] for a joint with no
     /// brake.
     pub held: Vec<Held>,
+    /// Whether the feed of a move that cuts is in inverse time: the
+    /// inverse of the minutes the move takes, not a length a minute.
+    pub inverse: bool,
 }
 
 /// What a program says between readying a tool and stopping it.
@@ -199,6 +203,13 @@ pub enum Differs {
     /// path needs: clamped where the path keeps the joint still, and
     /// released where it turns it.
     Brake { step: usize },
+    /// The tip strays this far from the straight line between the step
+    /// before and this one, in millimetres, while the joints that turn
+    /// move on the way to it.
+    Stray { step: usize, by: f64 },
+    /// On the way to a step the joints that turn leap from one way of
+    /// reaching the tool's axis to another, and do not follow it.
+    Leaps { step: usize },
 }
 
 /// Why no program was written.
@@ -227,9 +238,23 @@ pub enum EmitError {
         path: usize,
         step: usize,
     },
-    /// A step stands along another axis than the path's first. A joint
-    /// that turns is set before a path and held through it.
+    /// A step cuts while a joint that turns moves, on a machine whose
+    /// words have no feed in inverse time to write such a cut with.
     Turns {
+        path: usize,
+        step: usize,
+    },
+    /// On the way to a step from the one before, the joints that turn
+    /// cannot follow the tool's axis within their limits without leaping
+    /// from one way of reaching it to another.
+    Leaps {
+        path: usize,
+        step: usize,
+    },
+    /// A step cuts while a joint that turns moves, and neither moves the
+    /// tip nor turns a joint whose most rate is stated, so there is
+    /// nothing to time it by.
+    Untimed {
         path: usize,
         step: usize,
     },
@@ -293,7 +318,15 @@ impl fmt::Display for EmitError {
             ),
             EmitError::Turns { path, step } => write!(
                 f,
-                "path {path}, step {step}: the tool's axis turns within the path, and moving while turning is not written yet"
+                "path {path}, step {step}: the part turns while the tool cuts, and the machine's file states no `inverse_time`, `per_minute` and `turn_within` lines to write such a cut with"
+            ),
+            EmitError::Leaps { path, step } => write!(
+                f,
+                "path {path}, step {step}: the joints that turn cannot follow the tool's axis here from the step before within their limits"
+            ),
+            EmitError::Untimed { path, step } => write!(
+                f,
+                "path {path}, step {step}: the cut turns the part about the tool's tip, and the machine's file states no `turn_rate` to time it by"
             ),
             EmitError::Feed { path, step } => {
                 write!(
@@ -352,6 +385,14 @@ impl fmt::Display for EmitError {
                         f,
                         "step {step} is made with the brake not as its path needs"
                     ),
+                    Differs::Stray { step, by } => write!(
+                        f,
+                        "the tip strays {by:.6} mm from the straight line to step {step}"
+                    ),
+                    Differs::Leaps { step } => write!(
+                        f,
+                        "the joints that turn leap on the way to step {step}"
+                    ),
                 }
             }
         }
@@ -378,6 +419,14 @@ impl EmitError {
                 step,
             },
             EmitError::Turns { path, step } => EmitError::Turns {
+                path: on(path),
+                step,
+            },
+            EmitError::Leaps { path, step } => EmitError::Leaps {
+                path: on(path),
+                step,
+            },
+            EmitError::Untimed { path, step } => EmitError::Untimed {
                 path: on(path),
                 step,
             },
@@ -423,12 +472,62 @@ fn moved(runs: &[Run], path: usize) -> bool {
     path > 0 && runs[path].path.setup != runs[path - 1].path.setup
 }
 
+/// The joint values a path is written with.
+struct Solved {
+    /// Each step's values.
+    values: Vec<Vec<f64>>,
+    /// For each step, the values of the lines written on the way to it
+    /// from the step before, before its own: none but where the joints
+    /// that turn move and one line would stray from the move the path
+    /// means.
+    on_way: Vec<Vec<Vec<f64>>>,
+}
+
+fn finite(pose: &Pose) -> bool {
+    let (tip, axis) = (pose.tip, pose.axis);
+    [tip.x, tip.y, tip.z, axis.x, axis.y, axis.z]
+        .iter()
+        .all(|v| v.is_finite())
+}
+
+/// Whether a line from one set of values to another turns a joint that
+/// turns: whether it writes one at another number.
+fn turns_between(machine: &Machine, from: &[f64], to: &[f64]) -> bool {
+    let words = &machine.words;
+    machine
+        .joints
+        .iter()
+        .enumerate()
+        .any(|(j, joint)| joint.turns() && words.number(from[j]) != words.number(to[j]))
+}
+
+/// The feed of a cut that turns, as it is written: the inverse of the
+/// minutes it takes. `None` where it takes no time, or so long that its
+/// feed is written as nothing.
+fn inverse_feed(
+    machine: &Machine,
+    origin: P3,
+    from: &[f64],
+    to: &[f64],
+    feed: f64,
+) -> Option<String> {
+    let minutes = minutes(machine, origin, from, to, feed, 0.0, 0.0);
+    if !(minutes.is_finite() && minutes > 0.0) {
+        return None;
+    }
+    let text = machine.words.number(1.0 / minutes);
+    number(&text).filter(|f| *f > 0.0).map(|_| text)
+}
+
 /// The joint values of every step of every path, or why one has none.
 ///
 /// The joints that turn are kept as near as they can be to where the step
 /// before left them: to where the path before ended for a path's first
-/// step, and to nothing for the first path of each setup.
-fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Vec<Vec<f64>>>, EmitError> {
+/// step, and to nothing for the first path of each setup. Where they move
+/// within a path they follow its axis from step to step, and a path whose
+/// axis they could follow only by leaping is taken from the other way of
+/// reaching its first axis, if they can follow it from there.
+fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Solved>, EmitError> {
     let positive = |v: f64| v.is_finite() && v > 0.0;
     let mut all = Vec::with_capacity(runs.len());
     let mut before: Vec<f64> = Vec::new();
@@ -454,42 +553,106 @@ fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Vec<Vec<f64>>>, EmitErro
         if moved(runs, path) {
             before.clear();
         }
-        let mut values: Vec<Vec<f64>> = Vec::with_capacity(steps.len());
-        for (step, s) in steps.iter().enumerate() {
-            let (tip, axis) = (s.pose.tip, s.pose.axis);
-            let numbers = [tip.x, tip.y, tip.z, axis.x, axis.y, axis.z];
-            if !numbers.iter().all(|v| v.is_finite()) {
-                return Err(EmitError::NotFinite { path, step });
-            }
-            if let Motion::Cut { feed, .. } = s.motion {
-                if !positive(feed) {
-                    return Err(EmitError::Feed { path, step });
+        if !finite(&steps[0].pose) {
+            return Err(EmitError::NotFinite { path, step: 0 });
+        }
+        let starts = machine.ways(&steps[0].pose, run.origin, &before);
+        let mut leap = None;
+        let mut solved = None;
+        for start in starts {
+            match follow_path(machine, run, path, start) {
+                Ok(found) => {
+                    solved = Some(found);
+                    break;
                 }
-            }
-            let near = values.last().unwrap_or(&before);
-            let at = machine
-                .values_near(&s.pose, run.origin, near)
-                .ok_or(EmitError::Axis { path, step })?;
-            values.push(at);
-            if (s.pose.axis - steps[0].pose.axis).length() > DIR_EPS {
-                return Err(EmitError::Turns { path, step });
+                Err(e @ EmitError::Leaps { .. }) => {
+                    leap.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
             }
         }
-        before = values.last().cloned().unwrap_or(before);
-        all.push(values);
+        let solved = match (solved, leap) {
+            (Some(solved), _) => solved,
+            (None, Some(leap)) => return Err(leap),
+            (None, None) => return Err(EmitError::Axis { path, step: 0 }),
+        };
+        before = solved.values.last().cloned().unwrap_or(before);
+        all.push(solved);
     }
     Ok(all)
+}
+
+/// The joint values of a path's steps, its first at `start`, each
+/// step's the nearest to the step before's.
+fn follow_path(
+    machine: &Machine,
+    run: &Run,
+    path: usize,
+    start: Vec<f64>,
+) -> Result<Solved, EmitError> {
+    let steps = &run.path.steps;
+    let mut values: Vec<Vec<f64>> = Vec::with_capacity(steps.len());
+    let mut on_way: Vec<Vec<Vec<f64>>> = Vec::with_capacity(steps.len());
+    values.push(start);
+    on_way.push(Vec::new());
+    for (step, s) in steps.iter().enumerate().skip(1) {
+        if !finite(&s.pose) {
+            return Err(EmitError::NotFinite { path, step });
+        }
+        let feed = match s.motion {
+            Motion::Cut { feed, .. } if !(feed.is_finite() && feed > 0.0) => {
+                return Err(EmitError::Feed { path, step })
+            }
+            Motion::Cut { feed, .. } => Some(feed),
+            Motion::Reposition => None,
+        };
+        let near = &values[step - 1];
+        let at = machine
+            .values_near(&s.pose, run.origin, near)
+            .ok_or(EmitError::Axis { path, step })?;
+        if !turns_between(machine, near, &at) {
+            values.push(at);
+            on_way.push(Vec::new());
+            continue;
+        }
+        // A cut is held to the straight line between the two tips; a
+        // move that does not cut only to its axis following the path's.
+        let within = match (feed, &machine.words.turning) {
+            (None, _) => None,
+            (Some(_), Some(turning)) => Some(turning.within),
+            (Some(_), None) => return Err(EmitError::Turns { path, step }),
+        };
+        let from = &steps[step - 1].pose;
+        let mut lines = follow(machine, run.origin, from, &s.pose, near, within)
+            .ok_or(EmitError::Leaps { path, step })?;
+        if let Some(feed) = feed {
+            let mut before = near;
+            for to in &lines {
+                if turns_between(machine, before, to)
+                    && inverse_feed(machine, run.origin, before, to, feed).is_none()
+                {
+                    let minutes = minutes(machine, run.origin, before, to, feed, 0.0, 0.0);
+                    return Err(if minutes > 0.0 {
+                        EmitError::Feed { path, step }
+                    } else {
+                        EmitError::Untimed { path, step }
+                    });
+                }
+                before = to;
+            }
+        }
+        let own = lines.pop().unwrap_or(at);
+        values.push(own);
+        on_way.push(lines);
+    }
+    Ok(Solved { values, on_way })
 }
 
 /// Refuses a program that moves a joint farther than the joint travels.
 /// Where a setup sits on the machine is not known here, so how far the
 /// values spread within each setup is what can be held against the
 /// limits. The values of two setups are measured from two places.
-fn check_travel(
-    machine: &Machine,
-    runs: &[Run],
-    values: &[Vec<Vec<f64>>],
-) -> Result<(), EmitError> {
+fn check_travel(machine: &Machine, runs: &[Run], values: &[Solved]) -> Result<(), EmitError> {
     let mut setups: Vec<_> = runs.iter().map(|run| run.path.setup).collect();
     setups.dedup();
     for (at, setup) in setups.iter().enumerate() {
@@ -502,7 +665,10 @@ fn check_travel(
                     .iter()
                     .zip(values)
                     .filter(|(r, _)| r.path.setup == *setup);
-                held.flat_map(|(_, values)| values).map(|v| v[j])
+                held.flat_map(|(_, solved)| {
+                    solved.values.iter().chain(solved.on_way.iter().flatten())
+                })
+                .map(|v| v[j])
             };
             let needs = of_joint().fold(f64::NEG_INFINITY, f64::max)
                 - of_joint().fold(f64::INFINITY, f64::min);
@@ -528,7 +694,7 @@ struct Written {
 }
 
 /// Writes the program.
-fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
+fn write(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Written {
     let words = &machine.words;
     let along = machine.along_spindle();
     let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
@@ -561,7 +727,13 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
     let braked = machine.brakes();
     let mut held = vec![Held::Unsaid; machine.joints.len()];
     let mut turned_to: Vec<Option<String>> = vec![None; machine.joints.len()];
-    for (path, (run, values)) in runs.iter().zip(values).enumerate() {
+    // Whether the lines last written give feeds in inverse time, and the
+    // word that gives them as a length a minute again.
+    let mut inverse = false;
+    let per_minute = words.turning.as_ref().map(|t| t.per_minute.as_str());
+    let inverse_time = words.turning.as_ref().map(|t| t.inverse_time.as_str());
+    for (path, (run, solved)) in runs.iter().zip(solved).enumerate() {
+        let (values, on_way) = (&solved.values, &solved.on_way);
         let moved = moved(runs, path);
         if moved {
             for text in &words.setup_change {
@@ -598,7 +770,10 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
             line(&format!("{}{turn}", words.rapid));
             for &(j, brake) in &braked {
                 let first = words.number(values[0][j]);
-                let still = values.iter().all(|v| words.number(v[j]) == first);
+                let still = values
+                    .iter()
+                    .chain(on_way.iter().flatten())
+                    .all(|v| words.number(v[j]) == first);
                 if let Some(told) = held[j].for_path(still) {
                     for text in brake.lines(told) {
                         line(text);
@@ -660,6 +835,10 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
                 _ => None,
             };
             if let (Some((fit, feed)), Some(arcs)) = (fit, &words.arcs) {
+                if std::mem::take(&mut inverse) {
+                    line(per_minute.unwrap_or_default());
+                    fed.clear();
+                }
                 let plane = &arcs.planes[fit.plane];
                 if let Some(select) = plane.select.as_ref().filter(|_| chosen != Some(fit.plane)) {
                     line(select);
@@ -698,22 +877,49 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
                 }
                 continue;
             }
-            let all = joints_at(&values[step], &|_| true);
-            let at = match &feeds[step] {
-                None => line(&format!("{}{all}", words.rapid)),
-                Some(feed) => {
-                    if *feed == fed {
-                        line(&format!("{}{all}", words.feed))
-                    } else {
-                        let at = line(&format!("{}{all} {}{feed}", words.feed, words.feed_rate));
-                        fed.clone_from(feed);
-                        at
+            // The lines on the way to the step, then its own.
+            let mut from = step.checked_sub(1).map(|before| &values[before]);
+            let mut at = 0;
+            for (k, to) in on_way[step].iter().chain([&values[step]]).enumerate() {
+                let all = joints_at(to, &|_| true);
+                let timed = match (&steps[step].motion, from) {
+                    (Motion::Cut { feed, .. }, Some(from)) if turns_between(machine, from, to) => {
+                        inverse_feed(machine, run.origin, from, to, *feed)
                     }
-                }
-            };
-            stands.push(1);
+                    _ => None,
+                };
+                at = match (&feeds[step], timed) {
+                    (_, Some(timed)) => {
+                        if !std::mem::replace(&mut inverse, true) {
+                            line(inverse_time.unwrap_or_default());
+                        }
+                        line(&format!("{}{all} {}{timed}", words.feed, words.feed_rate))
+                    }
+                    (feed, None) => {
+                        if std::mem::take(&mut inverse) {
+                            line(per_minute.unwrap_or_default());
+                            fed.clear();
+                        }
+                        match feed {
+                            None => line(&format!("{}{all}", words.rapid)),
+                            Some(feed) if *feed == fed => line(&format!("{}{all}", words.feed)),
+                            Some(feed) => {
+                                let at =
+                                    line(&format!("{}{all} {}{feed}", words.feed, words.feed_rate));
+                                fed.clone_from(feed);
+                                at
+                            }
+                        }
+                    }
+                };
+                stands.push(usize::from(k == on_way[step].len()));
+                from = Some(to);
+            }
             step_lines.push(at);
             step += 1;
+        }
+        if std::mem::take(&mut inverse) {
+            line(per_minute.unwrap_or_default());
         }
         for text in &words.stop {
             last = line(text);
@@ -839,6 +1045,7 @@ fn read_move(
     at: &mut [Option<f64>],
     fed: &mut Option<f64>,
     chosen: Option<usize>,
+    inverse: bool,
 ) -> Result<Option<Move>, Fault> {
     let words = &machine.words;
     let mut tokens = line.split(' ');
@@ -912,7 +1119,11 @@ fn read_move(
             _ => return Err(Fault::Centre),
         },
     };
+    // A feed in inverse time is the move's own and is given on its line.
     let feed = if cuts {
+        if inverse && !given[feed_slot] {
+            return Err(Fault::NoFeed);
+        }
         Some(fed.ok_or(Fault::NoFeed)?)
     } else {
         None
@@ -925,6 +1136,7 @@ fn read_move(
         feed,
         arc,
         held: Vec::new(),
+        inverse: cuts && inverse,
     }))
 }
 
@@ -960,7 +1172,9 @@ pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
                 *value *= per;
             }
         }
-        m.feed = m.feed.map(|feed| feed * per);
+        if !m.inverse {
+            m.feed = m.feed.map(|feed| feed * per);
+        }
         if let Some(arc) = &mut m.arc {
             arc.centre = arc.centre.map(|c| c * per);
         }
@@ -1022,6 +1236,8 @@ fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> 
     // What the lines have said of each joint's brake, over the whole
     // program.
     let mut held = vec![Held::Unsaid; machine.joints.len()];
+    // Whether the lines have said that feeds are in inverse time.
+    let mut inverse = false;
     // The lines that tell a brake to hold or to let go, if these lines
     // begin with them: which joint's, what they tell it, and how many.
     let told = |n: usize| {
@@ -1080,10 +1296,14 @@ fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> 
             let Some(line) = lines.get(n).filter(|l| words.moves(l)) else {
                 break;
             };
-            match words.selects(line) {
-                Some(plane) => chosen = Some(plane),
-                None => {
-                    let read = read_move(machine, line, &mut at, &mut fed, chosen)
+            match (words.selects(line), words.switches(line)) {
+                (Some(plane), _) => chosen = Some(plane),
+                (None, Some(switched)) => {
+                    inverse = switched;
+                    fed = None;
+                }
+                (None, None) => {
+                    let read = read_move(machine, line, &mut at, &mut fed, chosen, inverse)
                         .map_err(|f| fail(n, f))?;
                     moves.extend(read.map(|m| Move {
                         held: held.clone(),
@@ -1118,10 +1338,11 @@ fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> 
 
 /// How one section read back differs from the run it was written from,
 /// if it does. `stands` is how many steps each line that moves the tool
-/// to a pose was written for: one, or for an arc every step it replaces.
+/// to a pose was written for: one, for an arc every step it replaces,
+/// and none for a line on the way to a step that the joints that turn
+/// move toward.
 fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) -> Option<Differs> {
     let words = &machine.words;
-    let half = words.half_step();
     let near_by = |a: f64, b: f64, half: f64| (a - b).abs() <= half + SLACK;
     if section.tool != run.path.tool
         || section.offset != run.offset
@@ -1166,8 +1387,19 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
     }
     let within = machine.words.arcs.as_ref().map_or(0.0, |a| a.within);
     let mut step = 0;
+    // The first move on the way to the next step, where there are moves
+    // before its own.
+    let mut way: Option<usize> = None;
     for (i, (m, stand)) in section.moves.iter().zip(stands).enumerate() {
-        if *stand == 0 || (*stand > 1 && m.arc.is_none()) {
+        if *stand == 0 {
+            if m.arc.is_some() || step == 0 {
+                return Some(Differs::Motion { step });
+            }
+            way.get_or_insert(i);
+            continue;
+        }
+        let first = way.take().unwrap_or(i);
+        if *stand > 1 && (m.arc.is_none() || first < i) {
             return Some(Differs::Motion { step });
         }
         let last = step + stand - 1;
@@ -1175,27 +1407,23 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
             match (s.motion, m.feed) {
                 (Motion::Reposition, None) => {}
                 (Motion::Cut { feed, .. }, Some(read)) => {
-                    if !near_by(feed, read, words.half_feed_step()) {
+                    if !m.inverse && !near_by(feed, read, words.half_feed_step()) {
                         return Some(Differs::Feed { step });
                     }
                 }
                 _ => return Some(Differs::Motion { step }),
             }
         }
-        // A written number is within half a step of the one it was
-        // written from, and each joint carries its own share to the pose:
-        // as far as the pose moves when that joint alone moves half a
-        // step.
+        let cuts = m.feed.is_some();
+        if section.moves[first..i]
+            .iter()
+            .any(|w| w.feed.is_some() != cuts)
+        {
+            return Some(Differs::Motion { step });
+        }
         let s = &steps[last];
         let read = machine.pose(&m.values, run.origin);
-        let (mut reach, mut lean) = (SLACK, DIR_EPS);
-        for j in 0..m.values.len() {
-            let mut nudged = m.values.clone();
-            nudged[j] += half;
-            let nudged = machine.pose(&nudged, run.origin);
-            reach += (nudged.tip - read.tip).length();
-            lean += (nudged.axis - read.axis).length();
-        }
+        let (reach, lean) = reach(machine, &m.values, run.origin);
         let by = (s.pose.tip - read.tip).length();
         if by > reach || (s.pose.axis - read.axis).length() > lean {
             return Some(Differs::Pose { step: last, by });
@@ -1232,7 +1460,110 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
                 Ok(_) => {}
             }
         }
+        if *stand == 1 && step > 0 {
+            if let Some(differs) = along(machine, run, &section.moves, first..=i, step) {
+                return Some(differs);
+            }
+        }
         step = last + 1;
+    }
+    None
+}
+
+/// How far the pose of a move's values may be from the pose they were
+/// written for, its tip and its axis: a written number is within half a
+/// step of the one it was written from, and each joint carries its own
+/// share to the pose, as far as the pose moves when that joint alone
+/// moves half a step.
+pub(crate) fn reach(machine: &Machine, values: &[f64], origin: P3) -> (f64, f64) {
+    let half = machine.words.half_step();
+    let read = machine.pose(values, origin);
+    let (mut reach, mut lean) = (SLACK, DIR_EPS);
+    for j in 0..values.len() {
+        let mut nudged = values.to_vec();
+        nudged[j] += half;
+        let nudged = machine.pose(&nudged, origin);
+        reach += (nudged.tip - read.tip).length();
+        lean += (nudged.axis - read.axis).length();
+    }
+    (reach, lean)
+}
+
+/// How the moves `lines` of a section, which go from the step before
+/// `step` to it, differ from the move the path means between the two,
+/// if they do. A move that turns a joint that turns keeps its axis
+/// following the path's, and a cut that does keeps its tip within the
+/// machine's `turn_within` of the straight line between the two steps'
+/// tips, going on along it, and is fed in inverse time at the step's
+/// feed, slowed only where a joint would turn faster than its most rate.
+fn along(
+    machine: &Machine,
+    run: &Run,
+    moves: &[Move],
+    lines: std::ops::RangeInclusive<usize>,
+    step: usize,
+) -> Option<Differs> {
+    let words = &machine.words;
+    let steps = &run.path.steps;
+    let line = (steps[step - 1].pose.tip, steps[step].pose.tip);
+    let long = (line.1 - line.0).length();
+    let feed = match steps[step].motion {
+        Motion::Cut { feed, .. } => Some(feed),
+        Motion::Reposition => None,
+    };
+    let on_way = lines.start() < lines.end();
+    let turn = 2.0 * words.half_step();
+    for k in lines {
+        let (p, q) = (&moves[k - 1], &moves[k]);
+        let turned = machine
+            .joints
+            .iter()
+            .enumerate()
+            .any(|(j, joint)| joint.turns() && p.values[j] != q.values[j]);
+        if feed.is_some() && q.inverse != turned {
+            return Some(Differs::Feed { step });
+        }
+        if !(turned || on_way) {
+            continue;
+        }
+        let ((reach_p, lean_p), (reach_q, lean_q)) = (
+            reach(machine, &p.values, run.origin),
+            reach(machine, &q.values, run.origin),
+        );
+        let slack = reach_p + reach_q;
+        if let (Some(feed), Some(read), true) = (feed, q.feed, q.inverse) {
+            let (p, q) = (&p.values, &q.values);
+            let slow = minutes(machine, run.origin, p, q, feed, slack, turn);
+            let fast = minutes(machine, run.origin, p, q, feed, -slack, -turn);
+            let half = words.half_step() + SLACK;
+            let too_fast = fast > 0.0 && read > 1.0 / fast + half;
+            if read < 1.0 / slow - half || too_fast {
+                return Some(Differs::Feed { step });
+            }
+        }
+        let swept = sweep(machine, run.origin, &p.values, &q.values, line);
+        if feed.is_some() {
+            let within = words.turning.as_ref().map_or(0.0, |t| t.within);
+            if swept.tip > within + slack {
+                return Some(Differs::Stray {
+                    step,
+                    by: swept.tip,
+                });
+            }
+        }
+        if !swept.follows(lean_p + lean_q) {
+            return Some(Differs::Leaps { step });
+        }
+        // Each move ends on along the line from where the one before did.
+        if long > 0.0 {
+            let share = |m: &Move| {
+                let tip = machine.pose(&m.values, run.origin).tip;
+                (tip - line.0).dot(line.1 - line.0) / long
+            };
+            if share(q) < share(p) - slack {
+                return Some(Differs::Order { step });
+            }
+        }
     }
     None
 }
@@ -1305,6 +1636,7 @@ pub fn emit_lines_in(
             differs: match differs {
                 Differs::Pose { step, by } => Differs::Pose { step, by: by * per },
                 Differs::Arc { step, by } => Differs::Arc { step, by: by * per },
+                Differs::Stray { step, by } => Differs::Stray { step, by: by * per },
                 other => other,
             },
         },
@@ -1356,6 +1688,30 @@ fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>), E
         }
     }
     Ok((text, wrote))
+}
+
+/// How many steps each line that moves the tool stands for, for each
+/// path, as [`emit`] writes them.
+#[cfg(test)]
+pub(crate) fn stands(machine: &Machine, runs: &[Run]) -> Vec<Vec<usize>> {
+    let solved = solve(machine, runs).expect("solved");
+    write(machine, runs, &solved).stands
+}
+
+/// How a program, read, differs from the paths it is held against, its
+/// lines standing for the steps `stands` says.
+#[cfg(test)]
+pub(crate) fn check(
+    machine: &Machine,
+    runs: &[Run],
+    text: &str,
+    stands: &[Vec<usize>],
+) -> Option<Differs> {
+    let sections = read(machine, text).expect("read");
+    runs.iter()
+        .zip(&sections)
+        .zip(stands)
+        .find_map(|((run, section), stands)| differs(machine, run, section, stands))
 }
 
 #[cfg(test)]
@@ -1654,7 +2010,7 @@ M30
     }
 
     #[test]
-    fn a_path_that_turns_the_tool_within_itself_is_refused() {
+    fn a_cut_that_turns_the_tool_is_refused_where_the_words_have_no_inverse_time() {
         let machine = tilting();
         let mut path = tilted(&machine, -30.0);
         path.steps[2].pose.axis = tilted(&machine, -31.0).steps[2].pose.axis;
