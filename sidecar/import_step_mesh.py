@@ -49,7 +49,7 @@ from OCP.TopLoc import TopLoc_Location
 # declarations, one multi-solid guard. Imported (not duplicated) because both
 # scripts live in this directory and importing import_step has no side effects
 # until its main() runs under __main__.
-from import_step import UP_ROTATIONS, fmt, select_solid
+from import_step import UP_ROTATIONS, fmt, select_solid, write_refused
 
 # The five analytic surface types recognition handles as primitives; every
 # other face is freeform and taken here. geomType() strings, matching the rest
@@ -211,6 +211,7 @@ def main():
     try:
         stl, part, summary = export(args.step, args.solid, args.up)
     except Exception as e:  # noqa: BLE001 — one-line stderr, exit 1, no files
+        write_refused(args.outdir, e)
         sys.exit(f"error: {e}")
 
     # Both outputs are fully built above; write only now, so a failure never

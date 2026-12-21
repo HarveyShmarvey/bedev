@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bedev_import::{Allowance, AllowanceError};
+use bedev_import::{Allowance, AllowanceError, Asking, OptionError, Options};
 use bedev_project::{Checks, Line, Project};
-use bedev_verify::{BodyPart, Engagement, Leftover};
+use bedev_verify::BodyPart;
 
 const COMMANDS: &[(&str, &str)] = &[
     (
@@ -124,42 +124,6 @@ fn listed(words: &[String]) -> String {
     }
 }
 
-/// One line that says how much of the tool a run put in the cut.
-fn engaged(found: &Engagement) -> String {
-    let (Some(axial), Some(radial)) = (found.axial, found.radial) else {
-        return "no cut meets material".to_string();
-    };
-    let flutes = match found.flute_length {
-        Some(length) => format!(", with flutes {length:.3} mm long"),
-        None => String::new(),
-    };
-    format!(
-        "the tool is at most {:.3} mm deep in the cut, at step {}, and {:.3} mm wide, at step {}{flutes}",
-        axial.amount, axial.step, radial.amount, radial.step
-    )
-}
-
-/// One line that says what is left standing, if anything is.
-fn left_standing(left: &Leftover) -> Option<String> {
-    if left.cells == 0 {
-        return None;
-    }
-    let mut line = format!(
-        "{:.1} cubic mm is left standing that the finished part does not keep",
-        left.volume
-    );
-    if let Some(deepest) = left.deepest {
-        line.push_str(&format!(
-            ", the thickest {:.3} mm at ({:.3}, {:.3}, {:.3})",
-            deepest.thickness, deepest.at.x, deepest.at.y, deepest.at.z
-        ));
-    }
-    if left.unprobed > 0 {
-        line.push_str(", and it may be thicker where it was not measured");
-    }
-    Some(line)
-}
-
 /// Reads a project and the machine it names, plans and checks every run,
 /// and gives the program with what the check found. `engagement` says
 /// whether how much of the tool is in the cut is measured too.
@@ -204,7 +168,7 @@ fn emit(path: &Path, engagement: bool) -> Result<Emitted, String> {
             }
         }
         if let Some(found) = &found.engagement {
-            engagement.push(format!("{at}: line {}: {}", run.line, engaged(found)));
+            engagement.push(format!("{at}: line {}: {found}", run.line));
         }
     }
     for (tool, parts) in unjudged {
@@ -218,8 +182,9 @@ fn emit(path: &Path, engagement: bool) -> Result<Emitted, String> {
             listed(&parts)
         ));
     }
-    if let Some(line) = report.leftover.as_ref().and_then(left_standing) {
-        warnings.push(format!("{at}: {line}"));
+    // Only what is left standing is warned of.
+    if let Some(left) = report.leftover.as_ref().filter(|left| left.cells > 0) {
+        warnings.push(format!("{at}: {left}"));
     }
     let programs = project
         .programs(&machine, &planned)
@@ -261,28 +226,31 @@ enum Unread {
 
 /// Reads what follows `import` on the command line.
 fn import_words(words: &[String]) -> Result<Asked, Unread> {
-    let mut setup = bedev_import::Setup::default();
-    let mut allowance = Allowance::default();
+    let mut options = Options::default();
     let mut file = None;
     let mut words = words.iter();
     while let Some(word) = words.next() {
-        let mut value = || words.next().ok_or(Unread::Usage);
-        match word.as_str() {
-            "--up" => {
-                setup.up = bedev_import::Up::from_word(value()?).ok_or(Unread::Usage)?;
+        let asking = match word.as_str() {
+            "--up" => Asking::Up,
+            "--solid" => Asking::Solid,
+            "--allowance" => Asking::Allowance,
+            path if !path.starts_with('-') && file.is_none() => {
+                file = Some(PathBuf::from(path));
+                continue;
             }
-            "--solid" => setup.solid = Some(value()?.parse().map_err(|_| Unread::Usage)?),
-            "--allowance" => {
-                allowance = Allowance::parse(value()?).map_err(Unread::Allowance)?;
-            }
-            path if !path.starts_with('-') && file.is_none() => file = Some(PathBuf::from(path)),
             _ => return Err(Unread::Usage),
-        }
+        };
+        let value = words.next().ok_or(Unread::Usage)?;
+        // Only an allowance is said to be wrong; the rest is the usage.
+        options.read(asking, value).map_err(|e| match e {
+            OptionError::Allowance(e) => Unread::Allowance(e),
+            OptionError::Up(_) | OptionError::Solid(_) => Unread::Usage,
+        })?;
     }
     Ok(Asked {
         file: file.ok_or(Unread::Usage)?,
-        setup,
-        allowance,
+        setup: options.setup,
+        allowance: options.allowance,
     })
 }
 
