@@ -4328,10 +4328,11 @@ MODEL_DEFLECTION_MM = 0.1
 MODEL_ANGULAR_DEFLECTION = 0.3
 
 
-def model_stl_text(solid):
-    """The whole solid as one ASCII STL, as it stands after --up and
-    --origin: every face's triangles, wound outward, in the kernel's face
-    order, so the same import writes the same bytes."""
+def model_triangles(solid):
+    """The whole solid's triangles, as it stands: for every face in the
+    kernel's face order, its triangles in triangulation order, each three
+    corners wound outward and written through fmt(). A face the mesher
+    leaves without triangles has none."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopAbs import TopAbs_Orientation
@@ -4339,27 +4340,47 @@ def model_stl_text(solid):
 
     BRepMesh_IncrementalMesh(solid.wrapped, MODEL_DEFLECTION_MM, False,
                              MODEL_ANGULAR_DEFLECTION, True)
-    lines = ["solid model"]
+    per_face = []
     for face in solid.Faces():
         loc = TopLoc_Location()
         tri = BRep_Tool.Triangulation_s(face.wrapped, loc)
-        if tri is None:
-            continue
-        trsf = loc.Transformation()
-        flip = face.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED
-        for k in range(1, tri.NbTriangles() + 1):
-            i1, i2, i3 = tri.Triangle(k).Get()
-            if flip:
-                i2, i3 = i3, i2
+        own = []
+        if tri is not None:
+            trsf = loc.Transformation()
+            flip = face.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED
+            for k in range(1, tri.NbTriangles() + 1):
+                i1, i2, i3 = tri.Triangle(k).Get()
+                if flip:
+                    i2, i3 = i3, i2
+                corners = []
+                for idx in (i1, i2, i3):
+                    p = tri.Node(idx).Transformed(trsf)
+                    corners.append((fmt(p.X()), fmt(p.Y()), fmt(p.Z())))
+                own.append(corners)
+        per_face.append(own)
+    return per_face
+
+
+def stl_of(per_face):
+    """`model.stl`: the triangles model_triangles gives, as one ASCII STL."""
+    lines = ["solid model"]
+    for own in per_face:
+        for corners in own:
             lines.append("  facet normal 0 0 0")
             lines.append("    outer loop")
-            for idx in (i1, i2, i3):
-                p = tri.Node(idx).Transformed(trsf)
-                lines.append(f"      vertex {fmt(p.X())} {fmt(p.Y())} {fmt(p.Z())}")
+            for x, y, z in corners:
+                lines.append(f"      vertex {x} {y} {z}")
             lines.append("    endloop")
             lines.append("  endfacet")
     lines.append("endsolid model")
     return "\n".join(lines) + "\n"
+
+
+def model_stl_text(solid):
+    """The whole solid as one ASCII STL, as it stands after --up and
+    --origin: every face's triangles, wound outward, in the kernel's face
+    order, so the same import writes the same bytes."""
+    return stl_of(model_triangles(solid))
 
 
 FACES_SCHEMA = "bedev-model-faces"
@@ -4762,6 +4783,24 @@ def arc_fit(a, b, pts, centre=None):
     return arc_piece(a, b, at(t), p), off(t)
 
 
+def flat_normal(face):
+    """A flat face's outward normal at unit length. A part of it too small
+    to tell from none is none: a face that leans by less is not leaning."""
+    _, n = face_normal(face)
+    n = [0.0 if abs(x) < SQUARE_TOL else x for x in (n.X(), n.Y(), n.Z())]
+    size = math.sqrt(dot(n, n))
+    return tuple(x / size for x in n)
+
+
+def box_of(solid):
+    """The corners of the box that bounds a solid, along the axes. The
+    kernel's box stands a little outside the solid, so it is written no
+    finer than the report's numbers are."""
+    bb = solid.BoundingBox()
+    return dict(min=[round(v, 3) + 0.0 for v in (bb.xmin, bb.ymin, bb.zmin)],
+                max=[round(v, 3) + 0.0 for v in (bb.xmax, bb.ymax, bb.zmax)])
+
+
 def faces_text(step_path, solid, entries):
     """`faces.json` (CONTRACT.md "faces.json"): the solid's box and, for
     every face, what surface it lies on, the directions it lies open from
@@ -4835,12 +4874,7 @@ def faces_text(step_path, solid, entries):
         ad = BRepAdaptor_Surface(face.wrapped)
         pnt, nv = points_on_face(face, 1)[0]
         if kind == "PLANE":
-            _, n = face_normal(face)
-            # A part of the normal too small to tell from none is none: a
-            # face that leans by less is not leaning.
-            n = [0.0 if abs(x) < SQUARE_TOL else x for x in (n.X(), n.Y(), n.Z())]
-            size = math.sqrt(dot(n, n))
-            normals[i] = tuple(x / size for x in n)
+            normals[i] = flat_normal(face)
             continue
         if kind == "CYLINDER":
             surf = ad.Cylinder()
@@ -6089,10 +6123,7 @@ def faces_text(step_path, solid, entries):
     def line(value):
         return json.dumps(value, sort_keys=True)
 
-    # The kernel's box stands a little outside the solid, so it is written
-    # no finer than the report's numbers are.
-    box = dict(min=[round(v, 3) + 0.0 for v in (bb.xmin, bb.ymin, bb.zmin)],
-               max=[round(v, 3) + 0.0 for v in (bb.xmax, bb.ymax, bb.zmax)])
+    box = box_of(solid)
     lines = ["{", f' "schema": {line(FACES_SCHEMA)},', f' "version": {FACES_VERSION},',
              f' "source": {line(step_path.name)},', ' "units": "mm",',
              f' "box": {line(box)},', ' "faces": [']
@@ -6108,6 +6139,43 @@ def faces_text(step_path, solid, entries):
         lines.append(f"  ]}}{end}")
     lines += [" ]", "}"]
     return "\n".join(lines) + "\n"
+
+
+PREVIEW_SCHEMA = "bedev-preview"
+PREVIEW_VERSION = 1
+
+
+def preview(step_path, solid_sel=None):
+    """`preview.json` and `model.stl` (CONTRACT.md "preview.json"): the
+    chosen solid in the STEP file's own frame, its faces read for nothing
+    but what they are and which triangles of the picture are theirs.
+    Returns (preview_text, stl_text, faces, triangles)."""
+    solid, solid_sel, n_solids = select_solid(step_path, solid_sel)
+    # Before the mesher runs: the kernel's box takes in the triangles of a
+    # solid that has them, and they stand off its curves.
+    box = box_of(solid)
+    per_face = model_triangles(solid)
+    if not any(per_face):
+        raise ValueError("the mesher made no triangles of the solid")
+
+    def line(value):
+        return json.dumps(value, sort_keys=True)
+
+    out, start = [], 0
+    for i, (face, own) in enumerate(zip(solid.Faces(), per_face), start=1):
+        kind = face.geomType().lower()
+        e = dict(id=f"F{i}", surface=kind, triangles=[start, start + len(own)])
+        if kind == "plane":
+            e["normal"] = [unit(x) for x in flat_normal(face)]
+        out.append(e)
+        start += len(own)
+    lines = ["{", f' "schema": {line(PREVIEW_SCHEMA)},', f' "version": {PREVIEW_VERSION},',
+             f' "source": {line(step_path.name)},', ' "units": "mm",',
+             f' "solid": {solid_sel},', f' "solids": {n_solids},',
+             f' "box": {line(box)},', ' "faces": [']
+    lines += [f"  {line(e)}{'' if k == len(out) - 1 else ','}" for k, e in enumerate(out)]
+    lines += [" ]", "}"]
+    return "\n".join(lines) + "\n", stl_of(per_face), len(out), start
 
 
 def main():
@@ -6143,7 +6211,30 @@ def main():
                          "part-min, part-mid or part-max of the model; e.g. "
                          "mid,mid,max is the blank's centre and its top "
                          "(default: the model's own origin)")
+    ap.add_argument("--preview", action="store_true",
+                    help="write only preview.json and model.stl: the solid in "
+                         "the STEP file's own frame, its faces unread; with "
+                         "--solid alone")
     args = ap.parse_args()
+    if args.preview:
+        said = [flag for flag, given in (
+            ("--up", args.up != "z+"), ("--allowance", args.allowance != "0"),
+            ("--origin", args.origin is not None),
+            ("--blank", args.blank is not None), ("--given", args.given is not None),
+            ("--given-origin", args.given_origin != "0,0,0")) if given]
+        if said:
+            sys.exit(f"error: --preview with {', '.join(said)}: a preview is the "
+                     f"model in the STEP file's own frame, and takes --solid alone")
+        try:
+            preview_text, stl_text, n_faces, n_tris = preview(args.step, args.solid)
+        except Exception as e:
+            write_refused(args.outdir, e)
+            sys.exit(f"error: {args.step}: {e}")
+        args.outdir.mkdir(parents=True, exist_ok=True)
+        (args.outdir / "model.stl").write_text(stl_text, encoding="utf-8", newline="\n")
+        (args.outdir / "preview.json").write_text(preview_text, encoding="utf-8", newline="\n")
+        print(f"{n_faces} faces: {n_tris} triangles")
+        return
     try:
         allowance = parse_allowance(args.allowance)
     except ValueError as e:

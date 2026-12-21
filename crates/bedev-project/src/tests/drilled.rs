@@ -167,16 +167,7 @@ fn a_run_that_drills_and_is_not_written_right_is_refused_with_its_line() {
     // What a run that drills has, and nothing of another run's.
     assert_eq!(fault("depth=13, ", ""), Some((14, Fault::Missing("depth"))));
     assert_eq!(fault("back=0.5,", ""), Some((14, Fault::Missing("back"))));
-    assert_eq!(
-        fault("peck=4, ", ""),
-        Some((
-            14,
-            Fault::Without {
-                field: "back",
-                beside: "peck"
-            }
-        ))
-    );
+    assert_eq!(fault("peck=4, ", ""), Some((14, Fault::Missing("peck"))));
     assert_eq!(fault("feed=120, ", ""), Some((14, Fault::Missing("feed"))));
     assert_eq!(
         fault("lift=5, spindle=4000", "spindle=4000"),
