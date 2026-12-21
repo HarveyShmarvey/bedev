@@ -14,6 +14,7 @@
 //! the line it stands on.
 
 mod edit;
+mod facts;
 mod given;
 mod kept;
 mod machine;
@@ -44,13 +45,14 @@ use bedev_surface::{
     BoundError, Extrude, ExtrudeError, FootError, Outline, OutlineError, Region, RegionError,
     Ruled, RuledError,
 };
-pub use bedev_surface::{Break, Edge};
+pub use bedev_surface::{Break, Edge, ToolSide};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{
     insert_after, insert_before, insert_field, insert_row, is_row, is_value, move_after,
     move_before, remove_field, remove_row, remove_statement, set, set_fields, EditError, Spot,
 };
+pub use facts::{Bottom, FactsError, Heights, HoleFacts, InsideCorners, SurfaceFacts, WallFacts};
 pub use kept::{kept_findings, kept_runs};
 pub use machine::machine;
 use nearby::Nearby;
@@ -553,6 +555,13 @@ pub struct Project {
     /// Every statement of the text and the lines it stands on, in the
     /// order they are written.
     pub statements: Vec<Placed>,
+    /// The comment written just above each statement, one for each of
+    /// `statements` in their order: the lines that hold nothing but a
+    /// comment and stand right above the statement's first line, with no
+    /// line of another kind between, each without its `#` and the spaces
+    /// round what it says. Empty for a statement with none. What the text
+    /// says and how it is written are the same with them or without.
+    pub comments: Vec<Vec<String>>,
 }
 
 /// The kinds of statement a project holds, in the order they are read:
