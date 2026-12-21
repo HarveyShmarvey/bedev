@@ -867,7 +867,7 @@ impl Ask<'_> {
         };
         let (fitting, why) = match kind {
             "Face" => (faced, None),
-            _ => self.fitting(&mills, facts, None),
+            _ => self.fitting(&mills, facts, false),
         };
         let draft = |tool: usize, preset: &Preset| {
             self.draft(kind, setup, tool, preset, (field, name.clone()), vec![at])
@@ -889,7 +889,7 @@ impl Ask<'_> {
         &self,
         tools: &[usize],
         facts: &SurfaceFacts,
-        reach_neck: Option<()>,
+        neck: bool,
     ) -> (Vec<usize>, Option<Skip>) {
         let radius = facts.corners.radius.unwrap_or(f64::INFINITY);
         let fits: Vec<usize> = tools
@@ -902,7 +902,7 @@ impl Ask<'_> {
         }
         let depth = facts.heights.below_top;
         let reaches = |tool: &Tool| {
-            let neck = reach_neck.and(tool.neck_len).unwrap_or(0.0);
+            let neck = tool.neck_len.filter(|_| neck).unwrap_or(0.0);
             tool.flute_len
                 .is_some_and(|flutes| flutes + neck >= depth - SAME)
         };
@@ -967,7 +967,7 @@ impl Ask<'_> {
                 return job(Vec::new(), Skip::FootRound { radius: foot });
             }
         }
-        let (fitting, why) = self.fitting(&tools, facts, overhung.then_some(()));
+        let (fitting, why) = self.fitting(&tools, facts, overhung);
         // Walls the part stands over are said to be so, whatever keeps
         // every cutter on a neck from them.
         let why = match overhung {

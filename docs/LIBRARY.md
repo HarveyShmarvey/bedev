@@ -168,7 +168,7 @@ What is left out, and why:
 | `no tool that fits it has flutes ... long` | It goes deeper below the blank's top than the flutes of any tool that fits it reach. |
 | `no drill is ... across with a point that leaves its bottom` | No drill is the hole's diameter, or its point does not leave the cone the hole ends in. |
 | `no walls say how deep the hole goes` | A `Circle` no surface is made from. |
-| ``the part stands over them and no `TSlotCutter` fits them`` | The walls are overhung and no cutter on a neck is thin enough for them. |
+| ``the part stands over them and no `TSlotCutter` fits them`` | The walls are overhung and no cutter on a neck is thin enough for them, or reaches as far down as they go. |
 | `no end mill has a corner of radius ...` | No end mill's corner is the walls' `foot_round`. |
 | ``no `ChamferMill` ...``, ``no `CornerRounder` ...`` | No tool cuts the walls' break. |
 | `no preset is for a ... run with ...` | No preset fits the run, its tool and the material. Where presets for other materials would, it names them. |
