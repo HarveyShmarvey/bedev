@@ -316,6 +316,13 @@ impl Standing {
         self.events
             .push(Event::Window(iced::window::Event::RedrawRequested(now)));
 
+        // Whether Shift is held is known before what was pressed is
+        // answered, for a row pressed with it is chosen alongside.
+        for event in &self.events {
+            if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
+                self.window.shift = modifiers.shift();
+            }
+        }
         let viewport = self.viewport();
         let mut messages = Vec::new();
         let operations = self.window.operations();

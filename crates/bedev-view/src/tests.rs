@@ -1291,6 +1291,7 @@ fn add_run_for_surface_or_circle_seeds_target_field() {
         target: "Deck".to_string(),
         line: Line::Surface,
         kind: "Region".to_string(),
+        given: Vec::new(),
     }));
     assert!(window.adding.is_some());
     window.update(Message::Add(adding::Act::Abandon));
@@ -1301,6 +1302,7 @@ fn add_run_for_surface_or_circle_seeds_target_field() {
         target: "H1".to_string(),
         line: Line::Curve,
         kind: "Circle".to_string(),
+        given: Vec::new(),
     }));
     assert!(window.adding.is_some());
 
@@ -1729,4 +1731,207 @@ fn saving_writes_each_setups_program_as_the_project_writes_it_on_a_machine_with_
     window.update(Message::Wrote(files));
     assert_eq!(window.wrote.len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A window on the drilled plate with its corner holes not yet drilled,
+/// and what its machine tells of each statement.
+pub(crate) fn undrilled_plate() -> Window {
+    Window::new(Show::Part(plate(|text| text)), Remembered::default())
+}
+
+/// The drilled plate's part with its corner holes not yet drilled, its
+/// text as `changed` makes it, and what its machine tells of each
+/// statement.
+fn plate(changed: impl Fn(String) -> String) -> Arc<Part> {
+    let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
+    let file = cases.join("drilled_plate.part");
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let first = text.find("run Drill(setup=Top, tool=T3").unwrap();
+    let second = text.find("run Drill(setup=Top, tool=T4").unwrap();
+    let text = changed(format!("{}{}", &text[..first], &text[second..]));
+    let project = Project::read(&text).unwrap();
+    let machine = program::load_machine(&file, &project).unwrap();
+    let stages: Vec<Stage> = (0..=project.runs.len())
+        .map(|at| Stage {
+            label: format!("stage {at}"),
+            ..Stage::default()
+        })
+        .collect();
+    let mut outline = outline::entries(&project, &stages);
+    facts::tell(&mut outline, &project, Some(&machine));
+    Arc::new(Part {
+        name: "drilled_plate.part".to_string(),
+        text: Numbered::of(text),
+        program: Err(NoProgram::Machine),
+        machine: None,
+        shapes: Arc::new(Shapes(Vec::new())),
+        normals: vec![None; outline.len()],
+        outline,
+        stages,
+        centre: [0.0; 3],
+        reach: 1.0,
+        hold: 1.0,
+        tools: Vec::new(),
+        segment: 0,
+        marker: 0,
+        bare: false,
+        runs: project.runs.len(),
+        finished: None,
+        reading: crate::part::reading(),
+        drawing: drawing::Drawing::default(),
+        project: Arc::new(project),
+    })
+}
+
+/// The statement of the outline with this name.
+pub(crate) fn named(window: &Window, name: &str) -> usize {
+    let entries = window.entries();
+    let found = entries
+        .iter()
+        .position(|e| e.placed.name.as_deref() == Some(name));
+    found.unwrap()
+}
+
+#[test]
+fn shift_chooses_alongside_and_a_plain_press_or_escape_chooses_one_or_none() {
+    let mut window = undrilled_plate();
+    let [h1, h2, h3, h4] = ["H1", "H2", "H3", "H4"].map(|name| named(&window, name));
+    window.update(Message::Row(h1));
+    assert_eq!(window.every_chosen(), [h1]);
+    // With Shift held a row pressed is put among those chosen alongside,
+    // and pressed again taken from them; a press in the 3D view does the
+    // same.
+    window.shift = true;
+    window.update(Message::Row(h2));
+    window.update(Message::Row(h3));
+    assert_eq!(window.every_chosen(), [h1, h2, h3]);
+    window.update(Message::Row(h2));
+    window.update(Message::Also(h4));
+    assert_eq!(window.every_chosen(), [h1, h3, h4]);
+    assert_eq!(window.also_drawn(), [h3, h4]);
+    // The chosen one taken out gives its place to the next, and a press on
+    // nothing with Shift held changes nothing.
+    window.update(Message::Also(h1));
+    assert_eq!(window.every_chosen(), [h3, h4]);
+    assert_eq!(window.chosen, Some(h3));
+    window.update(Message::Pick(None));
+    assert!(window.chosen.is_none() && window.also.is_empty());
+    window.update(Message::Also(h2));
+    assert_eq!(window.every_chosen(), [h2]);
+    window.update(Message::Also(h2));
+    assert!(window.chosen.is_none());
+    // A plain press chooses one again.
+    window.update(Message::Row(h1));
+    window.update(Message::Row(h2));
+    window.shift = false;
+    window.update(Message::Row(h3));
+    assert_eq!(window.every_chosen(), [h3]);
+    // Up and Down go from the chosen one, and choose one.
+    window.shift = true;
+    window.update(Message::Row(h4));
+    window.shift = false;
+    let down = window.key(
+        &iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown),
+        iced::keyboard::Modifiers::empty(),
+        false,
+    );
+    let Some(Message::Choose(next)) = down else {
+        panic!("Down chooses the next row");
+    };
+    window.update(Message::Choose(next));
+    assert_eq!(window.every_chosen(), [next]);
+    // Escape chooses none.
+    window.update(Message::ChooseAll(vec![h1, h2]));
+    assert_eq!(window.every_chosen(), [h1, h2]);
+    let escape = window.key(
+        &iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+        iced::keyboard::Modifiers::empty(),
+        false,
+    );
+    window.update(escape.unwrap());
+    assert!(window.chosen.is_none() && window.also.is_empty());
+}
+
+#[test]
+fn a_hole_chooses_the_holes_like_it_and_several_holes_say_what_they_share() {
+    let mut window = undrilled_plate();
+    let [h1, h2, h3, h4, middle] =
+        ["H1", "H2", "H3", "H4", "Middle"].map(|name| named(&window, name));
+    let entries = window.entries();
+    let like = properties::alike(&entries[h1], entries);
+    assert_eq!(like, [h2, h3, h4]);
+    assert!(properties::alike(&entries[middle], entries).is_empty());
+    assert_eq!(properties::choose_alike(like.len()), "choose the 3 like it");
+    window.update(Message::Choose(h1));
+    window.update(Message::ChooseAll([vec![h1], like].concat()));
+    assert_eq!(window.every_chosen(), [h1, h2, h3, h4]);
+    let told = |at: &[usize]| -> Vec<facts::Told> {
+        at.iter()
+            .map(|at| window.entries()[*at].told.clone())
+            .collect()
+    };
+    let corners = told(&[h1, h2, h3, h4]);
+    let corners: Vec<&facts::Told> = corners.iter().collect();
+    assert_eq!(
+        facts::said_of_all(&corners, &["Top"]),
+        [("dia", "3.4 mm".to_string()), ("setups", "Top".to_string())]
+    );
+    assert_eq!(facts::shared_setup(&corners), Some(0));
+    let mixed = told(&[middle, h1]);
+    let mixed: Vec<&facts::Told> = mixed.iter().collect();
+    assert_eq!(facts::said_of_all(&mixed, &["Top"])[0].1, "3.4, 6 mm");
+    // A hole and a surface say nothing together.
+    let walls = told(&[h1, named(&window, "Through1")]);
+    let walls: Vec<&facts::Told> = walls.iter().collect();
+    assert!(facts::said_of_all(&walls, &["Top"]).is_empty());
+    let surfaces = told(&[named(&window, "Through1"), named(&window, "Blind")]);
+    let surfaces: Vec<&facts::Told> = surfaces.iter().collect();
+    assert_eq!(
+        facts::said_of_all(&surfaces, &["Top"]),
+        [("setups", "Top".to_string())]
+    );
+    // Holes are drilled together in the setup they stand by; anything but
+    // holes is not.
+    let every = window.every_chosen();
+    let Some(adding::Act::RunFor {
+        target,
+        line,
+        kind,
+        given,
+    }) = properties::drill_these(&every, window.entries())
+    else {
+        panic!("holes are drilled together");
+    };
+    assert_eq!(target, "H1 H2 H3 H4");
+    assert_eq!((line, kind.as_str()), (Line::Curve, "Circle"));
+    assert_eq!(given, [("setup", "Top".to_string())]);
+    let through = named(&window, "Through1");
+    assert!(properties::drill_these(&[h1, through], window.entries()).is_none());
+}
+
+#[test]
+fn what_is_chosen_alongside_is_found_again_where_it_now_stands() {
+    let mut window = undrilled_plate();
+    let [h1, h3] = ["H1", "H3"].map(|name| named(&window, name));
+    window.update(Message::ChooseAll(vec![h1, h3]));
+    // A tool put in before them moves them all one down.
+    let more = |text: String| {
+        let tool = "tool T5 Drill(dia=8.0, point=118, flute_len=30)\n";
+        text.replace("\nsetup Top", &format!("\n{tool}setup Top"))
+    };
+    window.update(Message::Reloaded(plate(more)));
+    let [h1, h3] = ["H1", "H3"].map(|name| named(&window, name));
+    assert_eq!(window.every_chosen(), [h1, h3]);
+    // What is no longer there is no longer chosen.
+    let fewer = |text: String| {
+        let text = more(text).replace("curve H3 Circle(frame=Deck, centre=72 52, dia=3.4)\n", "");
+        text.replace(
+            "surface Through3 Extrude(loop=H3, low=-12, high=0, side=inside)\n",
+            "",
+        )
+    };
+    window.update(Message::Reloaded(plate(fewer)));
+    assert_eq!(window.every_chosen(), [named(&window, "H1")]);
 }

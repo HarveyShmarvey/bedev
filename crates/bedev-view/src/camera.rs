@@ -103,6 +103,7 @@ impl Window {
                     head: self.head.as_ref(),
                     ladder: self.ladder(),
                     chosen: self.chosen_drawn(),
+                    also: self.also_drawn(),
                     aim: self.aim,
                     aim_epoch: self.aim_epoch,
                     layers: self.shown_layers(),
@@ -110,6 +111,7 @@ impl Window {
                     marked: self.marked,
                     palette: self.palette,
                     choose: Message::Pick,
+                    choose_also: Message::Also,
                     view: Message::View,
                 })
                 .width(Fill)
