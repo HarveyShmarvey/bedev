@@ -1,0 +1,278 @@
+# disc_ribs: the owner's ribbed disc, from disc_ribs.step through
+# `cargo bedev import --allowance top=1`. A disc 120 across and 20 high
+# with four things standing 10 on its top: two pads at its rim, each the
+# ring from 48 to 60 between lines 20 degrees either side of y+ and of y-,
+# whose outer walls are the disc's side going on up; and two L-shaped
+# bosses, mirrored about x, 11 apart. Nothing else stands over the floor
+# at z 20, so the bosses stand within the floor's loop and the pads, which
+# cut into it, within a loop past the blank, each less the others.
+#
+# How it is held: flat on the owner's machine, its z up, in one setup.
+# The blank is a slug of round bar 120 across, as the disc is, sawn 1 over
+# its height: its side is the disc's own, so `Walls5`, the disc's side,
+# and the pads' outer walls have nothing to cut, and the top is faced.
+#
+# The L-shaped bosses have one sharp corner each where their arms meet,
+# which points away from the tool: a round tool leaves its radius standing
+# there, 10 high: T3's, 3. It is the one thing left standing.
+units mm
+machine "vmc_a.machine"
+
+# A round blank in place of import's box, which would leave the box's
+# corners round the disc for no run here to clear.
+stock Cylinder(dia=120, h=31, base=0 0 0, axis=0 0 1)
+
+# Tools, each in a CAT40 holder with an ER collet. Holder sizes, flute
+# lengths, stickouts, speeds and feeds are stand-ins.
+# T1 faces the top.
+tool T1 Endmill(dia=16, flute_len=30, shank_dia=16, stickout=45,
+                holder="CAT40 ER25", holder_nose_dia=42, holder_nose_len=48,
+                holder_body_dia=63.5)
+# T2 clears the floor, passing between the two bosses, 11 apart, and cuts
+# the pads' walls with its side.
+tool T2 Endmill(dia=10, flute_len=22, shank_dia=10, stickout=35,
+                holder="CAT40 ER16", holder_nose_dia=32, holder_nose_len=44,
+                holder_body_dia=63.5)
+# T3 goes round the bosses' walls after T2, into the corner where their
+# arms meet as far as its radius lets it.
+tool T3 Endmill(dia=6, flute_len=16, shank_dia=6, stickout=25,
+                holder="CAT40 ER16", holder_nose_dia=32, holder_nose_len=44,
+                holder_body_dia=63.5)
+
+# `Top`: the part's z up, its middle over the rotary table's centre, A at
+# nothing.
+setup Top(offset=G54, sits=380 205 -320)
+
+# Cut in Top, the part's z+ up.
+
+# The model's z+ side with F4 F7 F24 F25 in it, out past the blank
+frame Outer1Frame(origin=0 0 30, normal=0 0 1, u=1 0 0)
+curve Outer1Loop Loop(frame=Outer1Frame
+    -61 -61
+    61 -61
+    61 61
+    -61 61
+)
+surface Outer1 Region(loop=Outer1Loop)
+
+# F2
+frame Floor1Frame(origin=0 0 20, normal=0 0 1, u=1 0 0)
+curve Floor1Loop Loop(frame=Floor1Frame
+    -20.5212 -56.3816
+    -16.417 -45.1052
+    arc 0 0 ccw
+    16.417 -45.1052
+    20.5212 -56.3816
+    arc 0 0 ccw
+    60 0
+    arc 0 0 ccw
+    20.5212 56.3816
+    16.417 45.1052
+    arc 0 0 ccw
+    -16.417 45.1052
+    -20.5212 56.3816
+    arc 0 0 ccw
+)
+curve Floor1Island1 Loop(frame=Floor1Frame
+    -38 -20
+    -5.5 -20
+    -5.5 20
+    -20.5 20
+    -20.5 -8
+    -38 -8
+)
+curve Floor1Island2 Loop(frame=Floor1Frame
+    5.5 -20
+    38 -20
+    38 -8
+    20.5 -8
+    20.5 20
+    5.5 20
+)
+surface Floor1 Region(loop=Floor1Loop, less=Floor1Island1 Floor1Island2)
+
+# F14 F16 F17 F15 F13 F12
+frame Walls1Frame(origin=0 0 20, normal=0 0 1, u=1 0 0)
+curve Walls1Loop Loop(frame=Walls1Frame
+    -38 -20
+    -5.5 -20
+    -5.5 20
+    -20.5 20
+    -20.5 -8
+    -38 -8
+)
+curve Walls1Island1 Loop(frame=Walls1Frame
+    5.5 -20
+    38 -20
+    38 -8
+    20.5 -8
+    20.5 20
+    5.5 20
+)
+curve Walls1Within Loop(frame=Walls1Frame
+    -20.5212 -56.3816
+    -16.417 -45.1052
+    arc 0 0 ccw
+    16.417 -45.1052
+    20.5212 -56.3816
+    arc 0 0 ccw
+    60 0
+    arc 0 0 ccw
+    20.5212 56.3816
+    16.417 45.1052
+    arc 0 0 ccw
+    -16.417 45.1052
+    -20.5212 56.3816
+    arc 0 0 ccw
+)
+surface Walls1 Extrude(loop=Walls1Loop, less=Walls1Island1, within=Walls1Within, low=0, high=10, side=outside)
+
+# F22 F21 F20 F19 F18 F23
+frame Walls2Frame(origin=0 0 20, normal=0 0 1, u=1 0 0)
+curve Walls2Loop Loop(frame=Walls2Frame
+    5.5 -20
+    38 -20
+    38 -8
+    20.5 -8
+    20.5 20
+    5.5 20
+)
+curve Walls2Island1 Loop(frame=Walls2Frame
+    -38 -20
+    -5.5 -20
+    -5.5 20
+    -20.5 20
+    -20.5 -8
+    -38 -8
+)
+curve Walls2Within Loop(frame=Walls2Frame
+    -20.5212 -56.3816
+    -16.417 -45.1052
+    arc 0 0 ccw
+    16.417 -45.1052
+    20.5212 -56.3816
+    arc 0 0 ccw
+    60 0
+    arc 0 0 ccw
+    20.5212 56.3816
+    16.417 45.1052
+    arc 0 0 ccw
+    -16.417 45.1052
+    -20.5212 56.3816
+    arc 0 0 ccw
+)
+surface Walls2 Extrude(loop=Walls2Loop, less=Walls2Island1, within=Walls2Within, low=0, high=10, side=outside)
+
+# F5 F10 F3 F1, standing in a loop out past the blank
+frame Walls3Frame(origin=0 0 20, normal=0 0 1, u=1 0 0)
+curve Walls3Loop Loop(frame=Walls3Frame
+    -20.5212 56.3816
+    -16.417 45.1052
+    arc 0 0 cw
+    16.417 45.1052
+    20.5212 56.3816
+    arc 0 0 ccw
+)
+curve Walls3Island1 Loop(frame=Walls3Frame
+    -38 -20
+    -5.5 -20
+    -5.5 20
+    -20.5 20
+    -20.5 -8
+    -38 -8
+)
+curve Walls3Island2 Loop(frame=Walls3Frame
+    5.5 -20
+    38 -20
+    38 -8
+    20.5 -8
+    20.5 20
+    5.5 20
+)
+curve Walls3Island3 Loop(frame=Walls3Frame
+    -20.5212 -56.3816
+    arc 0 0 ccw
+    20.5212 -56.3816
+    16.417 -45.1052
+    arc 0 0 cw
+    -16.417 -45.1052
+)
+curve Walls3Within Loop(frame=Walls3Frame
+    -181 -181
+    181 -181
+    181 181
+    -181 181
+)
+surface Walls3 Extrude(loop=Walls3Loop, less=Walls3Island1 Walls3Island2 Walls3Island3, within=Walls3Within, low=0, high=10, side=outside)
+
+# F1 F8 F11 F6, standing in a loop out past the blank
+frame Walls4Frame(origin=0 0 20, normal=0 0 1, u=1 0 0)
+curve Walls4Loop Loop(frame=Walls4Frame
+    -20.5212 -56.3816
+    arc 0 0 ccw
+    20.5212 -56.3816
+    16.417 -45.1052
+    arc 0 0 cw
+    -16.417 -45.1052
+)
+curve Walls4Island1 Loop(frame=Walls4Frame
+    -38 -20
+    -5.5 -20
+    -5.5 20
+    -20.5 20
+    -20.5 -8
+    -38 -8
+)
+curve Walls4Island2 Loop(frame=Walls4Frame
+    5.5 -20
+    38 -20
+    38 -8
+    20.5 -8
+    20.5 20
+    5.5 20
+)
+curve Walls4Island3 Loop(frame=Walls4Frame
+    -20.5212 56.3816
+    -16.417 45.1052
+    arc 0 0 cw
+    16.417 45.1052
+    20.5212 56.3816
+    arc 0 0 ccw
+)
+curve Walls4Within Loop(frame=Walls4Frame
+    -181 -181
+    181 -181
+    181 181
+    -181 181
+)
+surface Walls4 Extrude(loop=Walls4Loop, less=Walls4Island1 Walls4Island2 Walls4Island3, within=Walls4Within, low=0, high=10, side=outside)
+
+# F1
+frame Walls5Frame(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Walls5Loop Circle(frame=Walls5Frame, centre=0 0, dia=120)
+surface Walls5 Extrude(loop=Walls5Loop, low=0, high=20, side=outside)
+
+# Cut in no setup proposed here.
+
+# F9
+frame Flat1Frame(origin=0 0 0, normal=0 0 -1, u=1 0 0)
+curve Flat1Loop Circle(frame=Flat1Frame, centre=0 0, dia=120)
+surface Flat1 Region(loop=Flat1Loop)
+
+run Face(setup=Top, tool=T1, on=Outer1, stepover=10, stepdown=1, feed=1200,
+         plunge=400, lift=5, spindle=6000, coolant=on)
+run Pocket(setup=Top, tool=T2, floor=Floor1, stepover=4, stepdown=2.5,
+           chord=0.01, direction=climb, entry=helix, ramp=3, helix=6,
+           feed=1000, plunge=300, lift=5, spindle=8000, coolant=on)
+run Side(setup=Top, tool=T2, walls=Walls3, stepdown=5, direction=climb,
+         chord=0.01, lead=1, feed=800, plunge=300, lift=5, spindle=8000,
+         coolant=on)
+run Side(setup=Top, tool=T2, walls=Walls4, stepdown=5, direction=climb,
+         chord=0.01, lead=1, feed=800, plunge=300, lift=5, spindle=8000,
+         coolant=on)
+run Side(setup=Top, tool=T3, walls=Walls1, stepdown=5, direction=climb,
+         chord=0.01, lead=1, feed=600, plunge=200, lift=5, spindle=10000,
+         coolant=on)
+run Side(setup=Top, tool=T3, walls=Walls2, stepdown=5, direction=climb,
+         chord=0.01, lead=1, feed=600, plunge=200, lift=5, spindle=10000,
+         coolant=on)

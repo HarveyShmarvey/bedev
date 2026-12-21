@@ -152,6 +152,17 @@ impl Bounds {
     /// A loop in a frame's plane that everything of this box on the side
     /// the frame's normal points to stands over, with room to spare.
     pub(crate) fn passed(&self, frame: &Frame) -> Outline {
+        self.passed_by(frame, false)
+    }
+
+    /// The loop `passed` gives carried out as far again as the box is
+    /// across over the plane, the wider way: a tool that fits over the box
+    /// fits between the loop and anything in the box.
+    pub(crate) fn passed_wide(&self, frame: &Frame) -> Outline {
+        self.passed_by(frame, true)
+    }
+
+    fn passed_by(&self, frame: &Frame, wide: bool) -> Outline {
         let Bounds { min, max } = *self;
         let corner = |i: usize| {
             let pick = |bit: usize, low: f64, high: f64| if i & bit == 0 { low } else { high };
@@ -187,7 +198,9 @@ impl Bounds {
             at: [length(u), length(v)],
             bend: None,
         };
-        let ([u0, v0], [u1, v1]) = (low.map(|v| v - PAST), high.map(|v| v + PAST));
+        let across = (high[0] - low[0]).max(high[1] - low[1]);
+        let by = PAST + if wide { across } else { 0.0 };
+        let ([u0, v0], [u1, v1]) = (low.map(|v| v - by), high.map(|v| v + by));
         Outline::Loop(vec![at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)])
     }
 }
