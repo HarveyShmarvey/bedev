@@ -65,7 +65,7 @@ const TOOL_KINDS: &str =
 
 /// Everything read so far.
 #[derive(Default)]
-struct Reading {
+pub(crate) struct Reading {
     units: Option<Unit>,
     machine: Option<String>,
     stock: Option<Blank>,
@@ -103,7 +103,7 @@ fn bracket(s: &mut Statement, way: &'static str) -> Result<Body, ProjectError> {
 }
 
 /// What stands between quotes, if the text is quoted and nothing else.
-fn quoted(text: &str) -> Option<&str> {
+pub(crate) fn quoted(text: &str) -> Option<&str> {
     let inner = text.strip_prefix('"')?.strip_suffix('"')?;
     (!inner.contains('"')).then_some(inner)
 }
@@ -231,6 +231,18 @@ impl Reading {
     }
 
     fn tool(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
+        if let Some(name) = s.rest.split_whitespace().next() {
+            fresh(s.line, name, &self.tools, |t| &t.name)?;
+        }
+        let tool = Self::named_tool(s, self.per())?;
+        self.tools.push(tool);
+        Ok(())
+    }
+
+    /// Reads a tool statement, its lengths written in a unit `per`
+    /// millimetres long. A project's tools and a library's are read by
+    /// it alike.
+    pub(crate) fn named_tool(s: &mut Statement, per: f64) -> Result<NamedTool, ProjectError> {
         const WAY: &str = "tool T1 Kind(dia=, ...)";
         let [name, kind] = words(s, WAY)?;
         let number = name
@@ -240,7 +252,6 @@ impl Reading {
         let Some(number) = number else {
             return fail(s.line, Fault::ToolName(name.to_string()));
         };
-        fresh(s.line, name, &self.tools, |t| &t.name)?;
         let kind = match kind {
             "Endmill" => Kind::Endmill,
             "Ballmill" => Kind::Ballmill,
@@ -262,7 +273,6 @@ impl Reading {
         };
         let name = name.to_string();
         let mut body = bracket(s, WAY)?;
-        let per = self.per();
         if body.field_at("dia").is_none() {
             return body.missing(s.line, "dia");
         }
@@ -326,12 +336,11 @@ impl Reading {
         if let Err(e) = tool.check() {
             return fail(s.line, Fault::Tool(e));
         }
-        self.tools.push(NamedTool {
+        Ok(NamedTool {
             name,
             id: ToolId(number),
             tool,
-        });
-        Ok(())
+        })
     }
 
     fn setup(&mut self, s: &mut Statement) -> Result<(), ProjectError> {

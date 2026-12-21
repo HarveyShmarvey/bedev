@@ -15,6 +15,7 @@
 
 mod edit;
 mod kept;
+mod library;
 mod machine;
 mod nearby;
 mod read;
@@ -51,6 +52,10 @@ pub use edit::{
     move_before, remove_field, remove_row, remove_statement, set, EditError, Spot,
 };
 pub use kept::{kept_findings, kept_runs};
+pub use library::{
+    library_place, Library, LibraryError, LibraryFault, LibraryMachine, LibraryTool, Preset,
+    PresetTool, UnitsDiffer, EMPTY_LIBRARY, LIBRARY_PLACE,
+};
 pub use machine::machine;
 use nearby::Nearby;
 pub use report::{Checks, Report, RunReport};
