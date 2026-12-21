@@ -977,7 +977,7 @@ impl Reading {
         };
         body.done(false)?;
         let cuts = &self.surfaces[surface];
-        if cuts.kind.word() != cut.cuts() {
+        if !cut.cuts().contains(&cuts.kind.word()) {
             return fail(named_at, Fault::WrongKind(wrong_kind(&cut, cuts)));
         }
         if let (Cut::Edge { .. }, SurfaceKind::Extrude(walls)) = (&cut, &cuts.kind) {
@@ -1001,6 +1001,13 @@ impl Reading {
                     walls.tool_side() == ToolSide::Outside || !walls.is_convex() || walls.has_arc(),
                 ))
             }
+            (Cut::Side { chord, .. }, SurfaceKind::Ruled(walls)) => Some((
+                chord,
+                walls.tool_side() == ToolSide::Outside
+                    || [walls.low(), walls.high()]
+                        .iter()
+                        .any(|outline| !outline.is_convex() || outline.has_arc()),
+            )),
             _ => None,
         };
         match stated {

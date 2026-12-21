@@ -3,7 +3,9 @@
 //! Each takes a surface, the tool, the choices that are the user's to make
 //! and the stock as it is when the path starts, and gives a path of poses
 //! or a reason it cannot. Every pose stands along the surface's own axis:
-//! nothing here knows which way is up.
+//! nothing here knows which way is up. Ruled walls are the one surface
+//! with no one axis to stand along: a tool laid along them stands along
+//! each ruling it lies on.
 //!
 //! A drill is given no surface. It is given holes, each a circle on a
 //! plane with the direction out of the material, and stands along that.
@@ -40,6 +42,7 @@ mod outline;
 mod pocket;
 #[cfg(test)]
 mod rounds;
+mod ruled;
 mod side;
 mod under;
 
@@ -48,7 +51,7 @@ use std::fmt;
 use bedev_math::{P3, V3};
 use bedev_path::{Contact, Motion, Pose, Step};
 use bedev_stock::Stock;
-use bedev_surface::{Extrude, Region};
+use bedev_surface::{Extrude, Region, Ruled};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 
 pub use drill::{drill, Drilling, Hole, Peck, DRILL_WITHIN};
@@ -56,6 +59,7 @@ pub use edge::{edge, Feeds, ANGLE_WITHIN, ROUND_WITHIN};
 pub use entry::Entry;
 pub use face::face;
 pub use pocket::{pocket, pocket_entered, pocket_round};
+pub use ruled::side_ruled;
 pub use side::{side, side_led};
 pub use under::side_under;
 
@@ -237,6 +241,12 @@ pub enum OpsError {
     /// walls where it comes down clear of the stock: none at the end of
     /// the lead stated, or with none stated none at all.
     NoWayDown { lead: Option<f64> },
+    /// Walls the tool lies along have an inside corner it does not fit:
+    /// a round whose radius somewhere between the walls' two ends is less
+    /// than the tool's radius and the stock to leave, or a sharp corner,
+    /// whose radius is nothing. Holds the corner's radius where it is
+    /// least, what the tool needs, both in millimetres, and where.
+    InsideCorner { radius: f64, needs: f64, at: P3 },
 }
 
 impl fmt::Display for OpsError {
@@ -372,6 +382,11 @@ impl fmt::Display for OpsError {
                 f,
                 "there is no place beside the walls where the tool can come down its lift clear of the stock and feed in to them"
             ),
+            OpsError::InsideCorner { radius, needs, at } => write!(
+                f,
+                "an inside corner of the walls is rounded to {radius:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool's radius and the stock to leave come to {needs:.3} mm",
+                at.x, at.y, at.z
+            ),
         }
     }
 }
@@ -400,6 +415,15 @@ impl Framed for Extrude {
     }
     fn at(&self, uv: [f64; 2], height: f64) -> P3 {
         Extrude::at(self, uv, height)
+    }
+}
+
+impl Framed for Ruled {
+    fn axis(&self) -> V3 {
+        Ruled::axis(self)
+    }
+    fn at(&self, uv: [f64; 2], height: f64) -> P3 {
+        Ruled::at(self, uv, height)
     }
 }
 
@@ -539,7 +563,9 @@ fn levels(stands: f64, stepdown: f64, tool: &Tool) -> Result<Vec<f64>, OpsError>
 }
 
 /// The steps of a path being laid over a surface, at heights above its
-/// plane.
+/// plane. A place given by where it is across the surface and how high
+/// stands along the surface's axis; a pose given whole stands along its
+/// own.
 struct Steps<'a> {
     on: &'a dyn Framed,
     steps: Vec<Step>,
@@ -556,15 +582,25 @@ impl Steps<'_> {
     /// Move to a place without cutting.
     fn go(&mut self, uv: [f64; 2], height: f64) {
         let pose = self.pose(uv, height);
+        self.go_to(pose);
+    }
+
+    /// Move to a place at a feed.
+    fn cut(&mut self, uv: [f64; 2], height: f64, contact: Contact, feed: f64) {
+        let pose = self.pose(uv, height);
+        self.cut_to(pose, contact, feed);
+    }
+
+    /// Move to a pose without cutting.
+    fn go_to(&mut self, pose: Pose) {
         self.steps.push(Step {
             pose,
             motion: Motion::Reposition,
         });
     }
 
-    /// Move to a place at a feed.
-    fn cut(&mut self, uv: [f64; 2], height: f64, contact: Contact, feed: f64) {
-        let pose = self.pose(uv, height);
+    /// Move to a pose at a feed.
+    fn cut_to(&mut self, pose: Pose, contact: Contact, feed: f64) {
         self.steps.push(Step {
             pose,
             motion: Motion::Cut { contact, feed },

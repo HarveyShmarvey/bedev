@@ -93,7 +93,7 @@ fn a_run_that_drills_is_read_into_what_it_says() {
     let cut = &project.runs[0].cut;
     assert_eq!(
         (cut.word(), cut.surface(), cut.cuts(), cut.holes()),
-        ("Drill", None, "Circle", &[0, 1][..])
+        ("Drill", None, &["Circle"][..], &[0, 1][..])
     );
     assert_eq!(project.cut_names(cut), "H1 H2");
     assert_eq!(project.cut_names(&plain.cut), "Mid");
