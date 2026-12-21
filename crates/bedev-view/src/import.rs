@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use bedev_import::{Allowance, AllowanceError, Setup, Up};
+use bedev_import::{Asking, ImportError, OptionError, Options, Up};
 use iced::advanced::widget::operation::focusable::focus;
 use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
@@ -39,10 +39,8 @@ impl Field {
 /// Why a model is not imported as it was asked to be.
 #[derive(Debug, Clone)]
 pub enum Refused {
-    /// What is typed is no allowance.
-    Allowance(AllowanceError),
-    /// What is typed is no solid's number.
-    Solid(String),
+    /// What is typed does not say what it is typed for.
+    Typed(OptionError),
     /// The import was tried and failed.
     Import(Arc<FileError>),
 }
@@ -51,22 +49,49 @@ impl Refused {
     /// Where what was refused is typed, when that is known.
     fn field(&self) -> Option<Field> {
         match self {
-            Refused::Allowance(_) => Some(Field::Allowance),
-            Refused::Solid(_) => Some(Field::Solid),
-            Refused::Import(_) => None,
+            Refused::Typed(e) => match e.asking() {
+                Asking::Allowance => Some(Field::Allowance),
+                Asking::Solid => Some(Field::Solid),
+                Asking::Up => None,
+            },
+            Refused::Import(e) => match &**e {
+                FileError::Import(_, ImportError::Solid { .. }) => Some(Field::Solid),
+                _ => None,
+            },
         }
+    }
+}
+
+/// What is said of a solid the sidecar refused, in the words of the
+/// strip: the file `step` holds `solids` solids, and `asked` is the one
+/// that was asked for, if one was.
+fn solid_refused(step: &std::path::Path, asked: Option<u32>, solids: u32) -> String {
+    let name = step.file_name().unwrap_or(step.as_os_str());
+    let name = name.to_string_lossy();
+    match (asked, solids) {
+        (_, 0) => format!("{name} holds no solid to be the part"),
+        (Some(asked), 1) => {
+            format!("{name} holds no solid {asked}: it holds one, so leave solid empty")
+        }
+        (Some(asked), _) => format!(
+            "{name} holds no solid {asked}: say in solid which is the part, from 1 to {solids}"
+        ),
+        (None, _) => format!(
+            "{name} holds {solids} solids: say in solid which is the part, from 1 to {solids}"
+        ),
     }
 }
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Refused::Allowance(e) => write!(f, "{e}"),
-            Refused::Solid(typed) => write!(
-                f,
-                "`{typed}` is no solid: give its number in the file, counted from 1"
-            ),
-            Refused::Import(e) => write!(f, "{e}"),
+            Refused::Typed(e) => write!(f, "{e}"),
+            Refused::Import(e) => match &**e {
+                FileError::Import(step, ImportError::Solid { asked, solids, .. }) => {
+                    f.write_str(&solid_refused(step, *asked, *solids))
+                }
+                e => write!(f, "{e}"),
+            },
         }
     }
 }
@@ -130,25 +155,22 @@ impl Importing {
     /// What the window asks for to have it imported. What is left empty
     /// is not said, as an option left off the command is not.
     fn want(&self) -> Result<Want, Refused> {
-        let allowance = match self.allowance.trim() {
-            "" => Allowance::default(),
-            typed => Allowance::parse(typed).map_err(Refused::Allowance)?,
-        };
-        let solid = match self.solid.trim() {
-            "" => None,
-            typed => {
-                let number = typed.parse();
-                Some(number.map_err(|_| Refused::Solid(typed.to_string()))?)
+        let mut options = Options::default();
+        options.setup.up = self.up;
+        let typed = [
+            (Asking::Allowance, &self.allowance),
+            (Asking::Solid, &self.solid),
+        ];
+        for (asking, typed) in typed {
+            let typed = typed.trim();
+            if !typed.is_empty() {
+                options.read(asking, typed).map_err(Refused::Typed)?;
             }
-        };
+        }
         Ok(Want::Import {
             step: self.step.clone(),
-            setup: Setup {
-                solid,
-                up: self.up,
-                ..Setup::default()
-            },
-            allowance,
+            setup: options.setup,
+            allowance: options.allowance,
         })
     }
 }
@@ -276,7 +298,7 @@ mod tests {
     use crate::remembered::Remembered;
     use crate::scene::Shapes;
     use crate::Show;
-    use bedev_import::ImportError;
+    use bedev_import::{Allowance, Setup};
 
     /// A window in which a STEP file was picked.
     fn picked() -> Window {
@@ -374,6 +396,49 @@ mod tests {
         // Where to write it was not said: it is still there.
         window.update(Message::Filing(None));
         assert!(window.importing.is_some());
+    }
+
+    #[test]
+    fn a_solid_the_sidecar_refuses_is_said_in_the_windows_words_where_it_is_typed() {
+        let mut window = picked();
+        let refuse = |window: &mut Window, asked, solids| {
+            act(window, Act::Begin);
+            assert!(window.take_want().is_some());
+            let why = ImportError::Solid {
+                tool: "import_step.py",
+                asked,
+                solids,
+                message: "pick the part with --solid N".to_string(),
+            };
+            let why = FileError::Import(PathBuf::from("parts/a.step"), why);
+            window.update(Message::Unopened(Arc::new(why)));
+            let refused = refused(window).expect("it is refused");
+            assert_eq!(refused.field(), Some(Field::Solid));
+            assert_eq!(window.importing.as_ref().unwrap().give, Some(Field::Solid));
+            refused.to_string()
+        };
+        // What the sidecar said, in the command's words, is not what is
+        // said.
+        let said = refuse(&mut window, None, 2);
+        assert_eq!(
+            said,
+            "a.step holds 2 solids: say in solid which is the part, from 1 to 2"
+        );
+        act(&mut window, Act::Typed(Field::Solid, "5".to_string()));
+        let said = refuse(&mut window, Some(5), 3);
+        assert_eq!(
+            said,
+            "a.step holds no solid 5: say in solid which is the part, from 1 to 3"
+        );
+        let said = refuse(&mut window, Some(2), 1);
+        assert_eq!(
+            said,
+            "a.step holds no solid 2: it holds one, so leave solid empty"
+        );
+        assert!(!said.contains("--solid"));
+        // Typed over, it is refused no longer.
+        act(&mut window, Act::Typed(Field::Solid, String::new()));
+        assert!(refused(&window).is_none());
     }
 
     #[test]

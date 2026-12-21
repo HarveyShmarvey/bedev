@@ -39,12 +39,14 @@ pub enum Want {
     },
     /// Open the project in this file.
     Recent(PathBuf),
-    /// Write a program to a file where the person says.
+    /// Write the program of each setup to a file beside where the person
+    /// says.
     Program {
-        /// The project's file, which the program's is first offered a
+        /// The project's file, which the programs are first offered a
         /// place beside.
         project: PathBuf,
-        program: String,
+        /// Each setup's name and its program, in their order.
+        programs: Vec<(String, String)>,
     },
     /// List the machines' files in this folder, the project's.
     Machines(PathBuf),
@@ -67,6 +69,9 @@ pub enum FileError {
     /// A machine's file was not copied beside the project: another file of
     /// this name is there.
     Taken(String),
+    /// A setup's program was not written: the setup's name does not name
+    /// a file.
+    Unnamed(String),
 }
 
 impl fmt::Display for FileError {
@@ -79,6 +84,10 @@ impl fmt::Display for FileError {
             FileError::Taken(name) => write!(
                 f,
                 "another {name} is beside the project already, and it is not written over"
+            ),
+            FileError::Unnamed(setup) => write!(
+                f,
+                "setup `{setup}` is not written with letters, digits, `_` and `-` alone, so it does not name a file"
             ),
         }
     }
@@ -268,8 +277,9 @@ pub enum Came {
     Picked(PathBuf),
     /// A project was opened.
     Opened(Box<Opened>),
-    /// A program was written to this file.
-    Wrote(PathBuf),
+    /// The setups' programs were written to these files, in the setups'
+    /// order.
+    Wrote(Vec<PathBuf>),
     /// The machines' files in the folder asked of, by their names.
     Machines(Vec<String>),
     /// A machine's file stands beside the project under this name.
@@ -291,6 +301,33 @@ fn machines(folder: &Path) -> Result<Vec<String>, FileError> {
     }
     names.sort();
     Ok(names)
+}
+
+/// The file a setup's program is written to beside `place`: the name of
+/// the place less its ending, then the setup's name, then the program's
+/// ending, as `cargo bedev emit --out` names them.
+fn program_file(place: &Path, setup: &str) -> Result<PathBuf, FileError> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if setup.is_empty() || !setup.chars().all(plain) {
+        return Err(FileError::Unnamed(setup.to_string()));
+    }
+    let stem = place
+        .file_stem()
+        .map_or_else(|| "program".into(), |s| s.to_string_lossy());
+    Ok(place.with_file_name(format!("{stem}.{setup}.{PROGRAM}")))
+}
+
+/// Writes each setup's program beside `place`, once every one has a file
+/// to be written to.
+fn write_programs(place: &Path, programs: &[(String, String)]) -> Result<Vec<PathBuf>, FileError> {
+    let files = programs
+        .iter()
+        .map(|(setup, _)| program_file(place, setup))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (file, (_, text)) in files.iter().zip(programs) {
+        write(file, text)?;
+    }
+    Ok(files)
 }
 
 /// Copies a file into a folder under its own name. One that is there
@@ -346,14 +383,13 @@ pub fn carry_out(
             write(&path, NEW)?;
             open(&path, Vec::new())
         }
-        Want::Program { project, program } => {
+        Want::Program { project, programs } => {
             let offered = project.with_extension(PROGRAM);
             let placed = ask.place("program", PROGRAM, project.parent(), &named(&offered));
-            let Some(path) = placed else {
+            let Some(place) = placed else {
                 return Ok(None);
             };
-            write(&path, &program)?;
-            Ok(Some(Came::Wrote(path)))
+            Ok(Some(Came::Wrote(write_programs(&place, &programs)?)))
         }
         Want::Machines(folder) => Ok(Some(Came::Machines(machines(&folder)?))),
         Want::Machine(folder) => {
@@ -380,13 +416,17 @@ pub fn carry_out(
         } => {
             let failed = |e| FileError::Import(step.clone(), e);
             let sidecar = Sidecar::at(sidecar).map_err(failed)?;
-            // The project is first offered a place beside the STEP file.
+            doing(format!("importing {}\u{2026}", named(&step)));
+            let proposals = sidecar.propose(&step, &setup, &allowance).map_err(failed)?;
+            // Where to write it is asked only once it is imported, so an
+            // import refused and tried again asks it once. The project is
+            // first offered a place beside the STEP file, and nothing is
+            // said to be being done while it is asked.
+            doing(String::new());
             let offered = step.with_extension("part");
             let Some(path) = ask.place("project", "part", step.parent(), &named(&offered)) else {
                 return Ok(None);
             };
-            doing(format!("importing {}\u{2026}", named(&step)));
-            let proposals = sidecar.propose(&step, &setup, &allowance).map_err(failed)?;
             write(&path, &proposals.text())?;
             let unsaid = proposals.unsaid.iter().map(ToString::to_string);
             open(&path, unsaid.collect())
@@ -493,21 +533,46 @@ mod tests {
     }
 
     #[test]
-    fn a_program_is_written_where_it_is_asked_for_and_first_offered_beside_its_project() {
+    fn each_setups_program_is_written_beside_where_it_is_asked_for_first_offered_beside_its_project(
+    ) {
         let dir = scratch("program");
-        let path = dir.join("made.nc");
+        let place = dir.join("made.nc");
+        let programs = vec![
+            ("Top".to_string(), "G21\nM30\n".to_string()),
+            ("Side".to_string(), "G20\nM30\n".to_string()),
+        ];
         let want = Want::Program {
             project: dir.join("plate.part"),
-            program: "G21\nM30\n".to_string(),
+            programs: programs.clone(),
         };
-        let mut told = Told::of(&[&path]);
+        let mut told = Told::of(&[&place]);
         let came = carry_out(want.clone(), &mut told, &dir, &mut |_| {}).unwrap();
-        assert!(matches!(came, Some(Came::Wrote(at)) if at == path));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "G21\nM30\n");
+        let files = [dir.join("made.Top.nc"), dir.join("made.Side.nc")];
+        assert!(matches!(came, Some(Came::Wrote(at)) if at == files));
+        for (file, (_, text)) in files.iter().zip(&programs) {
+            assert_eq!(&std::fs::read_to_string(file).unwrap(), text);
+        }
+        // Nothing is written at the place itself.
+        assert!(!place.exists());
         let beside = format!("place plate.nc in {}", dir.display());
         assert_eq!(told.asked, [beside]);
         let came = carry_out(want, &mut Told::of(&[]), &dir, &mut |_| {}).unwrap();
         assert!(came.is_none());
+
+        // A setup whose name names no file has nothing written, nor has
+        // any other.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let want = Want::Program {
+            project: dir.join("plate.part"),
+            programs: vec![
+                ("Top".to_string(), "M30\n".to_string()),
+                ("..".to_string(), "M30\n".to_string()),
+            ],
+        };
+        let why = carry_out(want, &mut Told::of(&[&place]), &dir, &mut |_| {});
+        assert!(matches!(&why, Err(FileError::Unnamed(setup)) if setup == ".."));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -645,23 +710,47 @@ mod tests {
 
     #[test]
     #[ignore = "slow"]
-    fn an_import_is_written_as_it_is_asked_for_and_one_refused_writes_nothing() {
+    fn where_an_import_is_written_is_asked_once_it_is_imported_so_one_refused_asks_it_once() {
         let dir = scratch("asked");
         let sidecar = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sidecar");
         let path = dir.join("pair.part");
-        let carried = |want: Want| carry_out(want, &mut Told::of(&[&path]), &sidecar, &mut |_| {});
         let pair = |solid| Setup {
             solid,
             up: bedev_import::Up::ZMinus,
             ..Setup::default()
         };
-        // Which of two solids is the part is not guessed.
-        let why = carried(fixture("assembly_pair.step", pair(None), "2")).unwrap_err();
-        assert!(why.to_string().contains("2 solids"), "{why}");
+        // Which of two solids is the part is not guessed, and where to
+        // write it is not asked.
+        let mut told = Told::of(&[&path]);
+        let refused = fixture("assembly_pair.step", pair(None), "2");
+        let why = carry_out(refused, &mut told, &sidecar, &mut |_| {}).unwrap_err();
+        assert!(
+            matches!(
+                why,
+                FileError::Import(
+                    _,
+                    ImportError::Solid {
+                        asked: None,
+                        solids: 2,
+                        ..
+                    }
+                )
+            ),
+            "{why}"
+        );
+        assert!(told.asked.is_empty());
         assert!(!path.exists());
 
-        let came = carried(fixture("assembly_pair.step", pair(Some(2)), "2,bottom=5")).unwrap();
-        assert!(matches!(came, Some(Came::Opened(_))));
+        // Tried again it is asked once, and once imported.
+        let mut said = Vec::new();
+        let chosen = fixture("assembly_pair.step", pair(Some(2)), "2,bottom=5");
+        let came = carry_out(chosen, &mut told, &sidecar, &mut |doing| said.push(doing));
+        assert!(matches!(came, Ok(Some(Came::Opened(_)))));
+        let beside = sidecar.join("fixtures");
+        let asked = format!("place assembly_pair.part in {}", beside.display());
+        assert_eq!(told.asked, [asked]);
+        // Nothing is said to be being done while it is asked.
+        assert_eq!(said, ["importing assembly_pair.step\u{2026}", ""]);
         let proposed = Sidecar::at(&sidecar)
             .unwrap()
             .propose(

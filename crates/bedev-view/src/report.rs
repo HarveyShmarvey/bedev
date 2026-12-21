@@ -176,7 +176,7 @@ pub fn worst(worst: &Worst) -> String {
 }
 
 /// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
-fn listed(words: &[String]) -> String {
+pub(crate) fn listed(words: &[String]) -> String {
     match words {
         [] => String::new(),
         [one] => one.clone(),

@@ -108,8 +108,9 @@ pub(crate) enum Update {
     Opened(Box<Opened>),
     /// The person picked this STEP file to import.
     Picked(PathBuf),
-    /// The program the window asked to be written was written to this file.
-    Wrote(PathBuf),
+    /// The programs the window asked to be written were written to these
+    /// files.
+    Wrote(Vec<PathBuf>),
     /// The machines' files beside the project, by their names.
     Machines(Vec<String>),
     /// A machine's file stands beside the project under this name.
