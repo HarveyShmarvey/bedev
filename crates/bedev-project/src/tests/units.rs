@@ -220,6 +220,8 @@ fn either_mill() -> Machine {
         unit,
         word: word.to_string(),
         decimals,
+        speed_decimals: None,
+        feed_decimals: None,
     };
     mill.words.writes = vec![writes(Unit::Mm, "G21", 3), writes(Unit::Inch, "G20", 4)];
     mill

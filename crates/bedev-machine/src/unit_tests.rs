@@ -13,6 +13,8 @@ fn writes(unit: Unit, word: &str, decimals: usize) -> Writes {
         unit,
         word: word.to_string(),
         decimals,
+        speed_decimals: None,
+        feed_decimals: None,
     }
 }
 
@@ -269,4 +271,76 @@ fn units_that_could_not_be_written_or_told_apart_are_refused() {
         with(|m| m.words.writes.clear()),
         Err(MachineError::Blank("{units}".to_string()))
     );
+}
+
+#[test]
+fn a_speed_and_a_feed_are_written_with_the_places_stated_for_them() {
+    let mut machine = upright();
+    machine.words.speed_decimals = Some(0);
+    machine.words.feed_decimals = Some(1);
+    let path = path(&machine, &FLAT, P3::ORIGIN);
+    let spun = |speed: f64| Run {
+        speed,
+        ..run(&path, P3::ORIGIN)
+    };
+    let text = emit(&machine, &[spun(3000.4)]).expect("written");
+    assert!(text.contains("\nM03 S3000\n"), "{text}");
+    assert!(
+        text.contains("\nG01 X-12.700 Y25.400 Z-0.508 F304.8\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nG01 X50.000 Y25.400 Z-0.508 F812.8\n"));
+    // A whole number reads back, to half of the last place it shows.
+    let sections = read(&machine, &text).expect("read");
+    assert_eq!(sections[0].speed, 3000.0);
+    // A speed the places cannot show to within half a turn is another.
+    let mut fine = machine.clone();
+    fine.words.speed_decimals = Some(1);
+    let other = text.replace("S3000", "S3000.0");
+    assert!(read(&fine, &other).is_ok());
+    // What states no places of its own writes them with the rest.
+    let plain = emit(&upright(), &[spun(3000.0)]).expect("written");
+    assert!(plain.contains("\nM03 S3000.000\n"));
+    assert!(plain.contains(" F304.800\n"));
+}
+
+#[test]
+fn a_unit_states_the_places_of_a_speed_and_a_feed_of_its_own() {
+    let mut machine = told(upright());
+    machine.words.writes[1].speed_decimals = Some(0);
+    machine.words.writes[1].feed_decimals = Some(2);
+    let path = path(&machine, &FLAT, P3::ORIGIN);
+    let runs = [run(&path, P3::ORIGIN)];
+    let (inch, _) = emit_lines_in(&machine, &runs, Unit::Inch).expect("written");
+    assert!(inch.contains("\nM03 S3000\n"), "{inch}");
+    assert!(
+        inch.contains("\nG01 X-0.5000 Y1.0000 Z-0.0200 F12.00\n"),
+        "{inch}"
+    );
+    let sections = read(&machine, &inch).expect("read");
+    assert!((sections[0].moves[2].feed.expect("a feed") - 812.8).abs() < 1e-9);
+    // The other unit keeps its own.
+    let (metric, _) = emit_lines_in(&machine, &runs, Unit::Mm).expect("written");
+    assert!(metric.contains("\nM03 S3000.000\n") && metric.contains(" F304.800\n"));
+    assert_eq!(
+        emit(&told(upright()), &runs).as_ref(),
+        Ok(&metric),
+        "a unit's places are its own"
+    );
+    let with = |change: fn(&mut Machine)| {
+        let mut machine = told(upright());
+        change(&mut machine);
+        machine.check()
+    };
+    assert_eq!(
+        with(|m| m.words.writes[0].speed_decimals = Some(10)),
+        Err(MachineError::Decimals)
+    );
+    assert_eq!(
+        with(|m| m.words.writes[1].feed_decimals = Some(10)),
+        Err(MachineError::Decimals)
+    );
+    let mut plain = upright();
+    plain.words.feed_decimals = Some(10);
+    assert_eq!(plain.check(), Err(MachineError::Decimals));
 }
