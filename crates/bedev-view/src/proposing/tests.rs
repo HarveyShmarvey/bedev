@@ -249,6 +249,8 @@ fn every_reason_something_is_left_out_is_said_in_plain_words() {
             preset: "Facing".to_string(),
             fields: vec!["stepover", "feed"],
         },
+        Skip::NothingStands,
+        Skip::Gap { gap: 11.0 },
     ];
     for skip in &reasons {
         let said = why(skip);
@@ -260,6 +262,10 @@ fn every_reason_something_is_left_out_is_said_in_plain_words() {
     );
     assert!(why(&reasons[11]).ends_with("there are for 6061"));
     assert!(why(&reasons[12]).ends_with("no stepover and feed"));
+    assert_eq!(
+        why(&reasons[14]),
+        "every tool that would cut it is wider than the gap of 11 between its loops"
+    );
 }
 
 #[test]

@@ -342,12 +342,17 @@ pub fn why(skip: &Skip) -> String {
     match skip {
         Skip::Cut => "a run already cuts it".to_string(),
         Skip::NoSetup => "no setup holds a tool along its axis on the machine".to_string(),
+        Skip::NothingStands => "nothing of the blank stands over it".to_string(),
         Skip::NoTool(kind) => format!("neither the library nor the project has a {kind}"),
         Skip::Corner { radius } if *radius > 0.0 => format!(
             "every tool that would cut it is wider than its inside arc of radius {}",
             length(radius)
         ),
         Skip::Corner { .. } => "no tool goes into its sharp inside corner".to_string(),
+        Skip::Gap { gap } => format!(
+            "every tool that would cut it is wider than the gap of {} between its loops",
+            length(gap)
+        ),
         Skip::TooDeep { depth } => format!(
             "no tool that fits it has flutes {} long, as deep as it goes",
             length(depth)

@@ -111,6 +111,13 @@ pub struct SurfaceFacts {
     /// How many loops it leaves out: a region's islands, or the loops that
     /// stand in the space on the tool's side of walls.
     pub islands: usize,
+    /// The narrowest gap between two of its loops that a tool goes
+    /// through to cut all of it, in millimetres: between any two of a
+    /// region's loop and its islands, and between walls' loop and each
+    /// loop that bounds the space on the tool's side of them. A tool
+    /// wider than it leaves material standing there. None where it has
+    /// no such loops.
+    pub gap: Option<f64>,
     /// What walls state of themselves. None for a region.
     pub walls: Option<WallFacts>,
 }
@@ -275,11 +282,21 @@ impl Project {
             .ok_or(FactsError::NoSurface(surface))?;
         let axis = s.axis();
         let mut corners = InsideCorners::NONE;
+        let mut gap: Option<f64> = None;
+        let mut narrows = |apart: f64| gap = Some(gap.map_or(apart, |least| least.min(apart)));
         let (heights, bounds, axes, walls) = match &s.kind {
             SurfaceKind::Region(floor) => {
                 corners.add(floor.true_outline(), ToolSide::Inside);
                 for island in floor.true_islands() {
                     corners.add(island, ToolSide::Outside);
+                }
+                let loops: Vec<&Outline> = std::iter::once(floor.true_outline())
+                    .chain(floor.true_islands())
+                    .collect();
+                for (i, one) in loops.iter().enumerate() {
+                    for other in &loops[i + 1..] {
+                        narrows(one.apart(other));
+                    }
                 }
                 let at = height(floor.at([0.0, 0.0], 0.0), axis);
                 (
@@ -291,6 +308,9 @@ impl Project {
             }
             SurfaceKind::Extrude(walls) => {
                 corners.add(walls.true_outline(), walls.tool_side());
+                for bound in walls.bounding() {
+                    narrows(walls.true_outline().apart(bound));
+                }
                 let (low, high) = (
                     walls.at([0.0, 0.0], walls.low()),
                     walls.at([0.0, 0.0], walls.high()),
@@ -339,6 +359,7 @@ impl Project {
             chord: s.needs_chord(),
             bounds,
             islands: s.less.len(),
+            gap,
             walls,
         })
     }
