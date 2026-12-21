@@ -40,7 +40,7 @@ const CHAMFER_MOST: f64 = 5.0;
 const OFFSETS: usize = 6;
 
 /// How many decimals a length is written with: a tenth of a micron.
-const DECIMALS: usize = 4;
+pub(crate) const DECIMALS: usize = 4;
 
 /// A plane to draw in. Its normal and its direction across are of unit
 /// length and square to each other.
@@ -566,7 +566,7 @@ fn direction(v: V3) -> V3 {
 }
 
 /// A number's text: no more decimals than it needs.
-fn number(v: f64, decimals: usize) -> String {
+pub(crate) fn number(v: f64, decimals: usize) -> String {
     let text = format!("{v:.decimals$}");
     let text = if text.contains('.') {
         text.trim_end_matches('0').trim_end_matches('.')
@@ -593,7 +593,7 @@ fn pair([a, b]: [f64; 2]) -> String {
 }
 
 /// Which of the part's axes a direction points along, if it is one.
-fn axis_of(v: V3) -> Option<Up> {
+pub(crate) fn axis_of(v: V3) -> Option<Up> {
     let parts = [v.x, v.y, v.z];
     (0..3)
         .find(|&axis| parts[axis].abs() > 1.0 - SQUARE)

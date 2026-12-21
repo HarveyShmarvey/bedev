@@ -120,12 +120,6 @@ impl Up {
             Up::XMinus => [z, y, -x],
         }
     }
-
-    /// The axis a direction points along, when it points along one of
-    /// the six exactly.
-    pub(crate) fn pointing(v: V3) -> Option<Up> {
-        Up::ALL.into_iter().find(|up| up.direction() == v)
-    }
 }
 
 /// The kind of surface under a face, as the kernel names it.
