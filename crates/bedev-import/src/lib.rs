@@ -22,6 +22,7 @@
 
 mod blank;
 mod faces;
+mod options;
 mod propose;
 mod report;
 
@@ -30,6 +31,7 @@ pub use faces::{
     About, Arc, Breaking, Curve, Edge, Flat, Model, ModelError, Round, Shape, Walls, Within,
     FACES_SCHEMA, FACES_VERSION,
 };
+pub use options::{Asking, OptionError, Options};
 pub use propose::{
     propose, propose_from, Apart, Bend, Broken, Corner, Drilled, Edging, Frame, Held, Kind,
     Outline, Proposal, Proposals, Raised, Unsaid, Why,
@@ -56,6 +58,16 @@ pub enum ImportError {
     /// The sidecar refused the input. It writes no files when it does.
     /// `message` is what it said.
     Refused { tool: &'static str, message: String },
+    /// The sidecar refused the setup's solid: none was asked for and the
+    /// file has several, or the one asked for is not among them. Holds
+    /// the number asked for, how many solids the file has, and what the
+    /// sidecar said, which names its own way of asking.
+    Solid {
+        tool: &'static str,
+        asked: Option<u32>,
+        solids: u32,
+        message: String,
+    },
     /// A file the sidecar should have written cannot be read.
     Unreadable {
         path: PathBuf,
@@ -88,7 +100,9 @@ impl fmt::Display for ImportError {
             CannotStart { program, source } => {
                 write!(f, "cannot start {}: {source}", program.display())
             }
-            Refused { tool, message } => write!(f, "{tool} refused the input: {message}"),
+            Refused { tool, message } | Solid { tool, message, .. } => {
+                write!(f, "{tool} refused the input: {message}")
+            }
             Unreadable { path, source } => write!(f, "cannot read {}: {source}", path.display()),
             Report(e) => e.fmt(f),
             Faces(e) => e.fmt(f),
@@ -116,7 +130,11 @@ impl std::error::Error for ImportError {
             Faces(e) => Some(e),
             Mesh { source, .. } => Some(source),
             Nurbs { source, .. } => Some(source),
-            NotInstalled { .. } | Refused { .. } | NothingRead { .. } | FacesDiffer { .. } => None,
+            NotInstalled { .. }
+            | Refused { .. }
+            | Solid { .. }
+            | NothingRead { .. }
+            | FacesDiffer { .. } => None,
         }
     }
 }
@@ -321,7 +339,8 @@ impl Sidecar {
     }
 
     /// Run one sidecar tool on one input file. Success is a zero exit; a
-    /// refusal carries what the tool said on its error stream.
+    /// refusal carries what the tool said on its error stream, and what
+    /// its `refused.json` says where it writes one.
     fn run(
         &self,
         tool: &'static str,
@@ -329,6 +348,9 @@ impl Sidecar {
         out_dir: &Path,
         args: &[String],
     ) -> Result<(), ImportError> {
+        // A refusal an earlier run left is not this one's.
+        let refusal = out_dir.join(REFUSED);
+        let _ = std::fs::remove_file(&refusal);
         let output = Command::new(&self.python)
             .arg(self.dir.join(tool))
             .arg(input)
@@ -341,14 +363,47 @@ impl Sidecar {
                 source,
             })?;
         if output.status.success() {
-            Ok(())
-        } else {
-            Err(ImportError::Refused {
-                tool,
-                message: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-            })
+            return Ok(());
         }
+        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        // A refusal file that does not read says nothing more than the
+        // error stream does.
+        let said = std::fs::read_to_string(&refusal).ok();
+        Err(match said.as_deref().and_then(refused_solid) {
+            Some((asked, solids)) => ImportError::Solid {
+                tool,
+                asked,
+                solids,
+                message,
+            },
+            None => ImportError::Refused { tool, message },
+        })
     }
+}
+
+/// The file a sidecar tool writes, and nothing else, when it refuses in a
+/// way its caller can act on.
+const REFUSED: &str = "refused.json";
+
+/// What a `refused.json` says of a solid refused: the number asked for,
+/// if one was, and how many solids the file has. None for one that says
+/// something else, or does not read.
+fn refused_solid(text: &str) -> Option<(Option<u32>, u32)> {
+    let json: serde_json::Value = serde_json::from_str(text).ok()?;
+    let said = |field: &str, value: serde_json::Value| json.get(field) == Some(&value);
+    if !(said("schema", "bedev-refusal".into())
+        && said("version", 1.into())
+        && said("refused", "solid".into()))
+    {
+        return None;
+    }
+    let number = |value: &serde_json::Value| u32::try_from(value.as_u64()?).ok();
+    let solids = number(json.get("solids")?)?;
+    let asked = match json.get("asked")? {
+        serde_json::Value::Null => None,
+        asked => Some(number(asked)?),
+    };
+    Some((asked, solids))
 }
 
 /// The files a tool numbers from the second on: `stem.ext`, `stem_2.ext`,
@@ -448,6 +503,27 @@ mod tests {
             setup.args(),
             ["--solid", "2", "--up", "z-", "--allowance", "1"]
         );
+    }
+
+    #[test]
+    fn a_solid_refused_is_read_from_what_the_sidecar_writes() {
+        let said = |asked: &str, solids: &str| {
+            format!(
+                "{{\n  \"schema\": \"bedev-refusal\",\n  \"version\": 1,\n  \"refused\": \"solid\",\n  \"asked\": {asked},\n  \"solids\": {solids}\n}}\n"
+            )
+        };
+        assert_eq!(refused_solid(&said("5", "2")), Some((Some(5), 2)));
+        assert_eq!(refused_solid(&said("null", "3")), Some((None, 3)));
+        for (asked, solids) in [("-1", "2"), ("5", "null"), ("\"5\"", "2")] {
+            assert_eq!(
+                refused_solid(&said(asked, solids)),
+                None,
+                "{asked} {solids}"
+            );
+        }
+        let other = said("5", "2").replace("\"solid\"", "\"blank\"");
+        assert_eq!(refused_solid(&other), None);
+        assert_eq!(refused_solid("not json"), None);
     }
 
     #[test]
@@ -632,7 +708,12 @@ mod tests {
         let out = OutDir::new("assembly_refused");
         let pair = fixture_path("assembly_pair.step");
         match sidecar().import_step(&pair, &out.0, &Setup::default()) {
-            Err(ImportError::Refused { tool, message }) => {
+            Err(ImportError::Solid {
+                tool,
+                asked: None,
+                solids: 2,
+                message,
+            }) => {
                 assert_eq!(tool, "import_step.py");
                 assert!(message.contains("2 solids"), "{message}");
             }
@@ -641,6 +722,45 @@ mod tests {
         assert!(
             !out.0.join("report.json").exists(),
             "a refusal writes nothing"
+        );
+        // One past them is refused, by the number asked for, and so is
+        // nought: solids are counted from one.
+        for asked in [3, 0] {
+            let setup = Setup {
+                solid: Some(asked),
+                ..Setup::default()
+            };
+            match sidecar().import_step(&pair, &out.0, &setup) {
+                Err(ImportError::Solid {
+                    asked: said,
+                    solids: 2,
+                    message,
+                    ..
+                }) => {
+                    assert_eq!(said, Some(asked));
+                    assert!(message.contains("out of range"), "{message}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(!out.0.join("report.json").exists());
+        }
+        // The other tools that read a solid refuse it alike.
+        let setup = Setup {
+            solid: Some(3),
+            ..Setup::default()
+        };
+        let meshed = sidecar().export_mesh(&pair, &out.0, &setup);
+        assert!(
+            matches!(meshed, Err(ImportError::Solid { solids: 2, .. })),
+            "{meshed:?}"
+        );
+        // A refusal for another reason says nothing of a solid, whatever
+        // an earlier one left.
+        let bore = fixture_path("block_bore.step");
+        let refused = sidecar().export_mesh(&bore, &out.0, &Setup::default());
+        assert!(
+            matches!(refused, Err(ImportError::Refused { .. })),
+            "{refused:?}"
         );
     }
 

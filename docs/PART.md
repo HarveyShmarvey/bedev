@@ -62,8 +62,8 @@ that, in one level.
 | `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
 | `stock Cylinder(dia=, h=, base=x y z, axis=x y z)` | The blank, round: a cylinder `dia` across that stands on the centre of its base and runs `h` along `axis`, a direction of any length. In place of the box. |
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. An `Endmill` may have `corner_radius` as well, the radius of the round between its flat end and its side, which leaves some of the end flat. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. |
-| `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder` and `flute_count`. |
-| `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder` and `flute_count`. |
+| `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the cone, from where the cone stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
+| `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the arc, from where the arc stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
@@ -670,14 +670,21 @@ whatever setups those were in: the stock is the part's and is carried
 from one setup to the next as it is. The finished part is one, and every
 run is checked against it.
 
-When the program is written, each path's poses are turned into its
+When the programs are written, each path's poses are turned into its
 setup's frame, as the machine sees them. A tool the machine cannot hold
-along its axis there is refused, as it is in any setup. The runs are
-written in the order of the text. Where a run names another setup than
-the run before it, the program stops for the part to be moved, with the
-lines the machine's file gives as `setup_change`. A machine that gives
-none is refused such a project, with the line of the run that moves the
-part.
+along its axis there is refused, as it is in any setup. Each setup that
+has runs has a program of its own, with the machine's first and last
+lines, and its runs in the order of the text. The programs come in the
+order the setups first appear among the runs. A setup's runs follow one
+another: a run in a setup that the runs before it already left is
+refused, with its line, since its setup's program would cut it before
+the runs between.
+
+The window shows the whole part as one program. Where a run names
+another setup than the run before it, that program stops for the part
+to be moved, with the lines the machine's file gives as `setup_change`.
+A machine that gives none is refused it, with the line of the run that
+moves the part.
 
 A setup hides nothing. What holds the part, a vice or clamps, is not
 said, so no path is kept clear of it and no check finds a tool that
@@ -696,7 +703,7 @@ cargo bedev emit path/to/main.part
 ```
 
 reads the project and its machine, plans every run, checks every run and
-prints the program. A gouge or a reposition through material deeper than
+prints the program of a project with one setup. A gouge or a reposition through material deeper than
 0.01 mm is a warning, with the run's line, and the program is still
 printed. So is the tool above its flutes, its neck, shank or holder,
 going that deep into material. A tool that does not state its shank or
@@ -706,6 +713,19 @@ the finished part does not keep, and where it is thickest. If the project
 or the machine cannot be read, a run cannot be planned or the program
 does not read back to its poses, nothing is printed and the line at fault
 is named.
+
+```
+cargo bedev emit path/to/main.part --setup Top
+cargo bedev emit path/to/main.part --out path/to/programs
+```
+
+A project with more than one setup has a program for each. `--setup`
+names the one to print. With `--out` each program, or the one `--setup`
+names, is written to a file of its own in that folder, named for the
+project's file and the setup, as `main.Top.nc`, and the files' names are
+printed in the order of the setups. A setup whose name is not letters,
+digits, `_` and `-` alone is not written to a file. With neither, a
+project with more than one setup prints nothing and names its setups.
 
 ```
 cargo bedev emit path/to/main.part --report

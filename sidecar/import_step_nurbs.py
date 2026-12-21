@@ -67,7 +67,7 @@ from OCP.GProp import GProp_GProps
 # Shared with recognition — one number formatter, one set of setup declarations,
 # one multi-solid guard, one oriented face normal (imported, not duplicated; the
 # same DRY-within-Python as import_step_mesh.py).
-from import_step import UP_ROTATIONS, face_normal, fmt, select_solid
+from import_step import UP_ROTATIONS, face_normal, fmt, select_solid, write_refused
 
 # Axis-parallel tolerance: |axis.Z| within this of 1 counts as parallel to +Z
 # (the cosine of ~2.5°), matching import_step's COS_TOL usage for revolved axes.
@@ -476,6 +476,7 @@ def main():
     try:
         spline_files, part, summary = read(args.step, args.solid, args.up)
     except Exception as e:  # noqa: BLE001 — one-line stderr, exit 1, no files
+        write_refused(args.outdir, e)
         sys.exit(f"error: {e}")
 
     # Everything is fully built above; write only now, so a failure never leaves

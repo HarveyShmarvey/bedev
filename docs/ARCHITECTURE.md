@@ -66,8 +66,9 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **The window holds no state.** It reads and writes the same project files
   the terminal does.
 - **Output is deterministic.** The same inputs give the same bytes on
-  Windows and Linux. `cargo xtask programs` prints the program of every
-  case in `crates/bedev-oracle/cases/`, and CI compares what the two print.
+  Windows and Linux. `cargo xtask programs` prints every program of every
+  case in `crates/bedev-oracle/cases/`, one for each setup, and CI
+  compares what the two print.
 
 ## The window
 
@@ -463,7 +464,7 @@ owner's to give.
 | Machine | A `.machine` file: joints, their limits, the direction the spindle holds the tool along, and a table of words. |
 | Joint | One thing of a machine that moves: a slide along a line, or a turn about one. It carries the tool or the part. |
 | Work offset | The machine's word for where a setup's origin is. |
-| Program | The G-code written for a project's runs on one machine. |
+| Program | The G-code written for a project's runs on one machine: one for each setup, as `cargo bedev emit` writes them, or one for the whole part that stops between setups, as the window shows it. |
 | Arc | A move round part of a circle, written in a program in place of the chords that lie on it, on a machine whose words have one. |
 | Helix | An arc during which the slide that is not of its plane moves evenly. |
 | Spindle swap | Putting a different tool in the spindle during a program. |

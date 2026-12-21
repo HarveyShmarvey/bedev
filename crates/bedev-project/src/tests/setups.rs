@@ -1,5 +1,6 @@
 //! A part held more than one way: setups that turn it, the stock carried
-//! from one to the next, and the program that stops between them.
+//! from one to the next, the program that stops between them and the
+//! program written for each.
 
 use super::*;
 use bedev_machine::EmitError;
@@ -206,6 +207,118 @@ fn the_program_stops_between_setups_and_reads_back_to_the_poses_the_machine_sees
     assert!(sections[1].moves.iter().all(|m| m.values[1] <= 0.0));
     // The same text gives the same program.
     assert_eq!(project.program(&mill, &planned).as_ref(), Ok(&program));
+}
+
+#[test]
+fn each_setup_has_a_program_of_its_own_that_reads_back_to_its_runs_poses() {
+    let project = Project::read(FLIPPED).expect("read");
+    let planned = project.plan().expect("planned");
+    // A machine with no line to stop for the part to be moved writes a
+    // program for each setup, and one that has the line writes the same:
+    // no program moves the part.
+    let programs = project.programs(&mill(), &planned).expect("written");
+    assert_eq!(
+        project.programs(&stopping_mill(), &planned),
+        Ok(programs.clone())
+    );
+    assert_eq!(programs.len(), 2);
+    assert_eq!((programs[0].setup, programs[1].setup), (0, 1));
+    assert_eq!(
+        (programs[0].runs.clone(), programs[1].runs.clone()),
+        (0..1, 1..2)
+    );
+    let mill = mill();
+    for program in &programs {
+        let setup = &project.setups[program.setup];
+        let lines: Vec<&str> = program.text.lines().collect();
+        assert_eq!(lines[0], "%");
+        assert_eq!(lines.last(), Some(&"M30"));
+        assert!(!lines.contains(&"M00"));
+        assert_eq!(program.lines.len(), program.runs.len());
+        let sections = bedev_machine::read(&mill, &program.text).expect("read back");
+        assert_eq!(sections.len(), program.runs.len());
+        for ((section, run), wrote) in sections
+            .iter()
+            .zip(program.runs.clone())
+            .zip(&program.lines)
+        {
+            assert!(!section.moved);
+            assert_eq!(project.setups[project.runs[run].setup].name, setup.name);
+            assert_eq!(section.offset, program.setup);
+            let steps = &planned[run].path.steps;
+            assert_eq!(section.moves.len(), steps.len());
+            assert_eq!(wrote.steps.len(), steps.len());
+            for ((m, s), at) in section.moves.iter().zip(steps).zip(&wrote.steps) {
+                let back = setup.on_part(&mill.pose(&m.values, setup.sits));
+                assert!((back.tip - s.pose.tip).length() < 2e-3);
+                assert!((back.axis - s.pose.axis).length() < 1e-9);
+                assert!(lines[at - 1].starts_with("G0"), "{}", lines[at - 1]);
+            }
+        }
+    }
+    // Cut where the one program stops for the part to be moved, the
+    // program that holds both setups is the two, each given the
+    // machine's first or last lines it lacks.
+    let (whole, wrote) = project
+        .program_lines(&stopping_mill(), &planned)
+        .expect("written");
+    let (before, after) = whole.split_once("M00\n").expect("a stop");
+    let (start, end) = ("%\n", "M30\n");
+    assert_eq!(programs[0].text, format!("{before}{end}"));
+    assert_eq!(programs[1].text, format!("{start}{after}"));
+    assert_eq!(programs[0].lines[0], wrote[0]);
+    assert_eq!(programs[1].lines[0].first, 2);
+}
+
+#[test]
+fn a_project_with_one_setup_has_the_one_program_it_had() {
+    let project = Project::read(POCKET).expect("read");
+    let planned = project.plan().expect("planned");
+    let (text, lines) = project.program_lines(&mill(), &planned).expect("written");
+    assert_eq!(
+        project.programs(&mill(), &planned),
+        Ok(vec![Program {
+            setup: 0,
+            runs: 0..1,
+            text,
+            lines
+        }])
+    );
+    assert_eq!(
+        project.programs(&mill(), &[]),
+        Err(ProgramError::Paths { runs: 1, paths: 0 })
+    );
+}
+
+#[test]
+fn a_setup_the_part_comes_back_to_is_refused_by_the_run_that_comes_back() {
+    let back = format!(
+        "{FLIPPED}run Pocket(setup=Top, tool=T5, floor=Pit, stepover=3.0, direction=climb, entry=plunge,
+           stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)
+"
+    );
+    let project = Project::read(&back).expect("read");
+    let planned = project.plan().expect("planned");
+    assert_eq!(
+        project.programs(&mill(), &planned),
+        Err(ProgramError::Returns {
+            line: 27,
+            setup: "Top".to_string()
+        })
+    );
+    // One program with a stop between setups still cuts them in order.
+    assert!(project.program(&stopping_mill(), &planned).is_ok());
+}
+
+#[test]
+fn a_fault_in_a_setups_program_names_the_run_among_the_projects() {
+    let unturned = FLIPPED.replace(", x=1 0 0, z=0 0 -2", "");
+    let project = Project::read(&unturned).expect("read");
+    let planned = project.plan().expect("planned");
+    assert_eq!(
+        project.programs(&mill(), &planned),
+        Err(ProgramError::Emit(EmitError::Axis { path: 1, step: 0 }))
+    );
 }
 
 #[test]

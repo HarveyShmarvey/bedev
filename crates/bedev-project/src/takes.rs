@@ -1,7 +1,104 @@
 //! What each kind of statement is written with, as a list: for something
 //! that offers statements to be written, and knows no name one may hold.
+//! The words a field may hold are listed here, and the reader reads them
+//! from here.
+
+use bedev_ops::Direction;
+use bedev_surface::ToolSide;
 
 use crate::Line;
+
+/// The words a run's `direction` holds, and the way each says the cutting
+/// edge meets the material.
+pub(crate) const DIRECTIONS: [(&str, Direction); 2] = [
+    ("climb", Direction::Climb),
+    ("conventional", Direction::Conventional),
+];
+
+/// The words a pocket's `entry` holds, one for each way of coming down.
+pub(crate) const ENTRIES: [&str; 3] = ["plunge", "ramp", "helix"];
+
+/// The words walls' `side` holds, and the side of them each puts the tool
+/// on.
+pub(crate) const SIDES: [(&str, ToolSide); 2] =
+    [("inside", ToolSide::Inside), ("outside", ToolSide::Outside)];
+
+/// The words a run's `coolant` holds, and whether each says it flows.
+pub(crate) const COOLANTS: [(&str, bool); 2] = [("on", true), ("off", false)];
+
+/// The words of a table of words and what each stands for.
+const fn words<T, const N: usize>(table: &[(&'static str, T); N]) -> [&'static str; N] {
+    let mut out = [""; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = table[i].0;
+        i += 1;
+    }
+    out
+}
+
+const DIRECTION_WORDS: [&str; 2] = words(&DIRECTIONS);
+const SIDE_WORDS: [&str; 2] = words(&SIDES);
+const COOLANT_WORDS: [&str; 2] = words(&COOLANTS);
+
+/// What a word of a table stands for, if it is one of its words.
+pub(crate) fn chosen<T: Copy>(table: &[(&str, T)], word: &str) -> Option<T> {
+    table
+        .iter()
+        .find(|(said, _)| *said == word)
+        .map(|(_, v)| *v)
+}
+
+/// What a field holds, as its value is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holds {
+    /// A number.
+    Number,
+    /// A whole number, nought or more.
+    Count,
+    /// Two numbers with a space between them: a point drawn in a frame.
+    Pair,
+    /// Three numbers with spaces between them: a point or a direction.
+    Triple,
+    /// Text between quotes, with no quote in it.
+    Quoted,
+    /// The machine's word for a work offset: one word.
+    Offset,
+    /// One of these words.
+    Words(&'static [&'static str]),
+    /// The names of things the project declares.
+    Names(Names),
+}
+
+/// What a field that names things declared may name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Names {
+    /// The kind of statement that declares them.
+    pub line: Line,
+    /// Which of its kinds they may be, by their kind words. Empty when
+    /// they may be of any, and for a kind of statement with no kind word.
+    pub only: &'static [&'static str],
+    /// True when it may name more than one, with spaces between them.
+    pub several: bool,
+}
+
+impl Names {
+    /// Whether a thing of this kind, by its kind word, may be named.
+    pub fn allows(&self, kind: Option<&str>) -> bool {
+        self.only.is_empty() || kind.is_some_and(|kind| self.only.contains(&kind))
+    }
+
+    /// The kind words of the things that may be named, all of its kinds
+    /// where any will do. Empty for a kind of statement with no kind word.
+    pub fn kinds(&self) -> Vec<&'static str> {
+        TAKES
+            .iter()
+            .filter(|takes| takes.line == self.line)
+            .filter_map(|takes| takes.kind)
+            .filter(|kind| self.allows(Some(kind)))
+            .collect()
+    }
+}
 
 /// What one kind of statement is written with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +120,8 @@ pub struct Takes {
 }
 
 /// A kind of tool: what it needs past its diameter, and what it may say
-/// besides what every tool may.
+/// besides what every tool may: how wide its shank is, how far it sticks
+/// out of its holder and how wide that holder is.
 macro_rules! tool {
     ($kind:literal, [$($needs:literal),*], [$($may:literal),*]) => {
         Takes {
@@ -31,22 +129,19 @@ macro_rules! tool {
             kind: Some($kind),
             named: true,
             needs: &["dia", $($needs),*],
-            may: &[$($may,)* "shank_dia", "stickout", "gauge_len", "holder", "flute_count"],
+            may: &[
+                $($may,)*
+                "holder_nose_dia",
+                "holder_nose_len",
+                "holder_body_dia",
+                "shank_dia",
+                "stickout",
+                "gauge_len",
+                "holder",
+                "flute_count",
+            ],
             rows: false,
         }
-    };
-}
-
-/// A kind of tool whose sides stand straight above its cutter, which may
-/// say where they step in and how wide its holder is, as one ground to a
-/// form may not.
-macro_rules! rod {
-    ($kind:literal, [$($needs:literal),*], [$($may:literal),*]) => {
-        tool!(
-            $kind,
-            [$($needs),*],
-            [$($may,)* "holder_nose_dia", "holder_nose_len", "holder_body_dia"]
-        )
     };
 }
 
@@ -86,14 +181,14 @@ pub const TAKES: [Takes; 21] = [
         &["dia", "h", "base", "axis"],
         &[],
     ),
-    rod!(
+    tool!(
         "Endmill",
         [],
         ["corner_radius", "flute_len", "neck_dia", "neck_len"]
     ),
-    rod!("Ballmill", [], ["flute_len", "neck_dia", "neck_len"]),
-    rod!("Drill", [], ["point", "flute_len", "neck_dia", "neck_len"]),
-    rod!("TSlotCutter", ["flute_len", "neck_dia", "neck_len"], []),
+    tool!("Ballmill", [], ["flute_len", "neck_dia", "neck_len"]),
+    tool!("Drill", [], ["point", "flute_len", "neck_dia", "neck_len"]),
+    tool!("TSlotCutter", ["flute_len", "neck_dia", "neck_len"], []),
     tool!(
         "CornerRounder",
         ["radius", "effective_dia", "gauge_z", "pilot"],
@@ -212,6 +307,60 @@ impl Takes {
         let fields: Vec<String> = self.needs.iter().map(|f| format!("{f}=")).collect();
         format!("{}({})", words.join(" "), fields.join(", "))
     }
+
+    /// What a field of it holds. None for a field it does not have.
+    pub fn holds(&self, field: &str) -> Option<Holds> {
+        if !self.needs.contains(&field) && !self.may.contains(&field) {
+            return None;
+        }
+        let names = |line, only, several| {
+            Holds::Names(Names {
+                line,
+                only,
+                several,
+            })
+        };
+        Some(match (self.line, field) {
+            (Line::Stock, "base" | "axis") => Holds::Triple,
+            (Line::Tool, "holder") => Holds::Quoted,
+            (Line::Tool, "flute_count") => Holds::Count,
+            (Line::Setup, "offset") => Holds::Offset,
+            (Line::Setup | Line::Frame, _) => Holds::Triple,
+            (Line::Curve, "frame") => names(Line::Frame, &[], false),
+            (Line::Curve, "centre") => Holds::Pair,
+            (Line::Surface, "loop" | "within") => names(Line::Curve, &[], false),
+            (Line::Surface, "less") => names(Line::Curve, &[], true),
+            (Line::Surface, "side") => Holds::Words(&SIDE_WORDS),
+            (Line::Run, "setup") => names(Line::Setup, &[], false),
+            (Line::Run, "tool") if self.kind == Some("Drill") => {
+                names(Line::Tool, &["Drill"], false)
+            }
+            (Line::Run, "tool") => names(Line::Tool, &[], false),
+            (Line::Run, "on" | "floor") => names(Line::Surface, &["Region"], false),
+            (Line::Run, "walls") => names(Line::Surface, &["Extrude"], false),
+            (Line::Run, "holes") => names(Line::Curve, &["Circle"], true),
+            (Line::Run, "direction") => Holds::Words(&DIRECTION_WORDS),
+            (Line::Run, "entry") => Holds::Words(&ENTRIES),
+            (Line::Run, "coolant") => Holds::Words(&COOLANT_WORDS),
+            _ => Holds::Number,
+        })
+    }
+
+    /// The field a run names what it cuts in, and what it may name there.
+    /// None for a statement that is no run.
+    pub fn target(&self) -> Option<(&'static str, Names)> {
+        if self.line != Line::Run {
+            return None;
+        }
+        self.needs
+            .iter()
+            .find_map(|field| match self.holds(field)? {
+                Holds::Names(names) if matches!(names.line, Line::Surface | Line::Curve) => {
+                    Some((*field, names))
+                }
+                _ => None,
+            })
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +436,16 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
     /// What reading says of the base with this statement in it, made of
     /// these fields.
     fn reading(takes: &Takes, fields: &[&str]) -> Result<Project, Fault> {
+        reading_as(takes, fields, &[])
+    }
+
+    /// What reading says of the base with this statement in it, made of
+    /// these fields and those given, which hold the values given.
+    fn reading_as(
+        takes: &Takes,
+        fields: &[&str],
+        given: &[(&str, &str)],
+    ) -> Result<Project, Fault> {
         let begun = Takes {
             needs: &[],
             ..*takes
@@ -296,10 +455,13 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
         } else {
             "New"
         });
+        let given_as = |field: &str| given.iter().find(|(name, _)| *name == field);
         let mut held: Vec<String> = fields
             .iter()
+            .filter(|field| given_as(field).is_none())
             .map(|field| format!("{field}={}", value(takes, field)))
             .collect();
+        held.extend(given.iter().map(|(field, said)| format!("{field}={said}")));
         if takes.rows {
             held.extend(["0 0", "9 0", "9 9"].map(String::from));
         }
@@ -413,5 +575,200 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
             "run Drill(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)"
         );
         assert_eq!(begun(Line::Units, None), "units mm");
+    }
+
+    /// Every field a statement of this kind has, those it needs first.
+    fn fields(takes: &Takes) -> impl Iterator<Item = &'static str> {
+        takes.needs.iter().chain(takes.may).copied()
+    }
+
+    /// The fields a statement goes only with beside this one, as it needs
+    /// them to be read at all, with their values.
+    fn beside(takes: &Takes, field: &str) -> &'static [(&'static str, &'static str)] {
+        match (takes.line, field) {
+            (Line::Run, "ramp") => &[("entry", "ramp")],
+            (Line::Run, "helix") => &[("entry", "helix"), ("ramp", "5")],
+            (Line::Run, "back") => &[("peck", "2")],
+            (Line::Surface, "within") => &[("side", "outside")],
+            (Line::Setup, "z") => &[("x", "1 0 0")],
+            _ => &[],
+        }
+    }
+
+    /// What reading says of a statement made of what it needs, with this
+    /// field holding this value.
+    fn reading_field(takes: &Takes, field: &'static str, said: &str) -> Result<Project, Fault> {
+        let mut fields = takes.needs.to_vec();
+        let mut given: Vec<(&str, &str)> = beside(takes, field).to_vec();
+        given.push((field, said));
+        let mut read = reading_as(takes, &fields, &given);
+        // What a tool's field goes only beside is put beside it.
+        while let Err(Fault::Tool(ToolError::Needs { field: with, .. })) = read {
+            if fields.contains(&with) || with == field {
+                break;
+            }
+            fields.push(with);
+            read = reading_as(takes, &fields, &given);
+        }
+        read
+    }
+
+    #[test]
+    fn every_field_says_what_it_holds() {
+        let all: Vec<&str> = TAKES.iter().flat_map(fields).collect();
+        for takes in &TAKES {
+            for field in &all {
+                let has = takes.needs.contains(field) || takes.may.contains(field);
+                assert_eq!(takes.holds(field).is_some(), has, "{takes:?} {field}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_field_holds_is_what_reading_takes() {
+        for takes in TAKES.iter().filter(|takes| takes.line > Line::Machine) {
+            for field in fields(takes) {
+                let holds = takes.holds(field).expect("described");
+                let wrong = match holds {
+                    Holds::Number => "x",
+                    Holds::Count => "1.5",
+                    Holds::Pair => "1",
+                    Holds::Triple => "1 2",
+                    Holds::Quoted => "ER20",
+                    Holds::Offset => "G 54",
+                    Holds::Words(_) => "x",
+                    Holds::Names(_) => continue,
+                };
+                let read = reading_field(takes, field, wrong);
+                assert_eq!(read.err(), Some(Fault::Value(field)), "{takes:?} {field}");
+                let right = match holds {
+                    Holds::Words(words) => words.to_vec(),
+                    _ => vec![value(takes, field)],
+                };
+                for said in right {
+                    let read = reading_field(takes, field, said);
+                    let refused = read.err().filter(|fault| *fault == Fault::Value(field));
+                    assert_eq!(refused, None, "{takes:?} {field}={said}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_that_names_things_names_what_reading_takes() {
+        // What the base declares, by the kind of statement, with each
+        // one's kind word.
+        let project = Project::read(BASE).expect("the base reads");
+        let declared = |line: Line| -> Vec<(String, Option<String>)> {
+            let placed = project.statements.iter().filter(|s| s.line == line);
+            placed
+                .map(|s| {
+                    (
+                        s.name.clone().unwrap_or_default(),
+                        s.kind.as_ref().map(|k| k.text.clone()),
+                    )
+                })
+                .collect()
+        };
+        let mut seen = 0;
+        for takes in TAKES.iter().filter(|takes| takes.line > Line::Machine) {
+            for field in fields(takes) {
+                let Some(Holds::Names(names)) = takes.holds(field) else {
+                    continue;
+                };
+                seen += 1;
+                match reading_field(takes, field, "?1 ?2") {
+                    Err(Fault::NoSuch { what, name }) => {
+                        assert_eq!(Line::of(what), Some(names.line), "{takes:?} {field}");
+                        assert_eq!(name == "?1", names.several, "{takes:?} {field}");
+                    }
+                    other => panic!("{takes:?} {field}: {other:?}"),
+                }
+                let all = declared(names.line);
+                assert!(!all.is_empty(), "{takes:?} {field}");
+                for (name, kind) in all {
+                    let read = reading_field(takes, field, &name);
+                    let refused = matches!(
+                        read,
+                        Err(Fault::WrongKind(_) | Fault::NotDrill { .. } | Fault::NotCircle(_))
+                    );
+                    let allowed = names.allows(kind.as_deref());
+                    assert_eq!(refused, !allowed, "{takes:?} {field}={name}: {read:?}");
+                }
+            }
+        }
+        assert!(seen > 10);
+    }
+
+    #[test]
+    fn the_kinds_a_field_may_name_are_listed_whole() {
+        let run = |kind| {
+            TAKES
+                .iter()
+                .find(|t| t.line == Line::Run && t.kind == Some(kind))
+        };
+        let drill = run("Drill").expect("listed");
+        let Some(Holds::Names(tools)) = drill.holds("tool") else {
+            panic!("a drill names its tool");
+        };
+        assert_eq!(tools.kinds(), ["Drill"]);
+        let side = run("Side").expect("listed");
+        let Some(Holds::Names(tools)) = side.holds("tool") else {
+            panic!("a run names its tool");
+        };
+        assert_eq!(tools.kinds().len(), 6);
+        let Some(Holds::Names(setups)) = side.holds("setup") else {
+            panic!("a run names its setup");
+        };
+        assert!(setups.kinds().is_empty() && setups.allows(None));
+    }
+
+    #[test]
+    fn a_run_names_what_it_cuts_in_one_field() {
+        let targets: Vec<(&str, &str, Line, Vec<&str>, bool)> = TAKES
+            .iter()
+            .filter_map(|takes| {
+                let (field, names) = takes.target()?;
+                let kind = takes.kind.expect("a run has a kind");
+                Some((kind, field, names.line, names.kinds(), names.several))
+            })
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                ("Face", "on", Line::Surface, vec!["Region"], false),
+                ("Pocket", "floor", Line::Surface, vec!["Region"], false),
+                ("Side", "walls", Line::Surface, vec!["Extrude"], false),
+                ("Edge", "walls", Line::Surface, vec!["Extrude"], false),
+                ("Drill", "holes", Line::Curve, vec!["Circle"], true),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_project_has_one_of_is_refused_twice() {
+        for takes in TAKES.iter().filter(|takes| takes.line > Line::Machine) {
+            let base = takes.line <= Line::Stock;
+            let doubled = |text: &str| {
+                let first = text.lines().find(|l| l.starts_with(takes.line.word()));
+                format!("{text}{}\n", first.unwrap_or_default())
+            };
+            if base {
+                let read = Project::read(&doubled(BASE)).map_err(|e| e.fault);
+                assert!(matches!(read, Err(Fault::Twice(_))), "{takes:?}");
+            }
+            assert_eq!(takes.line.once(), base, "{takes:?}");
+        }
+        for line in [Line::Units, Line::Machine] {
+            assert!(line.once());
+            let said = if line == Line::Units {
+                "units mm"
+            } else {
+                "machine \"mill.machine\""
+            };
+            let read = Project::read(&format!("{BASE}{said}\n{said}\n")).map_err(|e| e.fault);
+            assert!(matches!(read, Err(Fault::Twice(_))), "{line:?}");
+        }
+        assert!(!Line::Tool.once() && !Line::Run.once());
     }
 }

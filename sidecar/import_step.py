@@ -3738,6 +3738,30 @@ def bbox_str(shape):
             f"({fmt(bb.xmax)},{fmt(bb.ymax)},{fmt(bb.zmax)})")
 
 
+class SolidRefused(ValueError):
+    """The setup names no one solid of the file: none, where the file has
+    several, or one that is not among them. Carries the number asked for
+    (None when none was) and how many solids the file has, which
+    refused.json says."""
+
+    def __init__(self, message, asked, solids):
+        super().__init__(message)
+        self.asked = asked
+        self.solids = solids
+
+
+def write_refused(outdir, e):
+    """Write refused.json for a refusal the caller can act on, before the
+    one-line error is said. Nothing else is written on a refusal."""
+    if not isinstance(e, SolidRefused):
+        return
+    text = json.dumps({"schema": "bedev-refusal", "version": 1, "refused": "solid",
+                       "asked": e.asked, "solids": e.solids},
+                      indent=2, sort_keys=True) + "\n"
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "refused.json").write_text(text, encoding="utf-8", newline="\n")
+
+
 def select_solid(step_path, solid_sel):
     """Pick the one solid recognition runs on. Solids are numbered S1..SM in
     the kernel's deterministic import order. A multi-solid file (an assembly)
@@ -3750,12 +3774,12 @@ def select_solid(step_path, solid_sel):
             inventory = "; ".join(
                 f"S{i} {len(s.Faces())} faces bbox {bbox_str(s)}"
                 for i, s in enumerate(solids, start=1))
-            raise ValueError(f"{n} solids in one STEP (an assembly) -- pick "
-                             f"the part with --solid N: {inventory}")
+            raise SolidRefused(f"{n} solids in one STEP (an assembly) -- pick "
+                               f"the part with --solid N: {inventory}", None, n)
         solid_sel = 1
     if not 1 <= solid_sel <= n:
-        raise ValueError(f"--solid {solid_sel} out of range: the file has "
-                         f"{n} solid(s), S1..S{n}")
+        raise SolidRefused(f"--solid {solid_sel} out of range: the file has "
+                           f"{n} solid(s), S1..S{n}", solid_sel, n)
     return solids[solid_sel - 1], solid_sel, n
 
 
@@ -5794,6 +5818,7 @@ def main():
                                                n_faces, meta)
         geometry_text = faces_text(args.step, solid, entries)
     except Exception as e:
+        write_refused(args.outdir, e)
         sys.exit(f"error: {args.step}: {e}")
 
     args.outdir.mkdir(parents=True, exist_ok=True)
