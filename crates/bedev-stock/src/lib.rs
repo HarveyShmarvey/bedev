@@ -23,14 +23,15 @@
 
 mod surface;
 mod sweep;
+mod threads;
 
 pub use surface::{Surface, SurfacePiece, SurfacePieces};
+pub use threads::{most_threads, side_by_side};
 
 use bedev_math::{P3, V3};
 use bedev_path::Path;
 use bedev_tool::Silhouette;
 use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use sweep::{Cutter, Reach, Stamp};
 
@@ -201,41 +202,6 @@ fn to_point(p: [f64; 3]) -> P3 {
 fn is_unit(v: V3) -> bool {
     let len = v.length();
     len.is_finite() && (len - 1.0).abs() <= 1e-9
-}
-
-/// Does `count` pieces of work, each by its number from zero, on as many
-/// threads as the computer runs at once, and gives what each gave in the
-/// order of their numbers.
-fn side_by_side<T: Send>(count: usize, piece: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(count);
-    if threads < 2 {
-        return (0..count).map(piece).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let one = || {
-        let mut did = Vec::new();
-        loop {
-            let n = next.fetch_add(1, Ordering::Relaxed);
-            if n >= count {
-                return did;
-            }
-            did.push((n, piece(n)));
-        }
-    };
-    let mut did: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(one)).collect();
-        workers
-            .into_iter()
-            .flat_map(|w| {
-                w.join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
-    });
-    did.sort_by_key(|(n, _)| *n);
-    did.into_iter().map(|(_, done)| done).collect()
 }
 
 /// Puts the bricks given in place of the tree's, in the order of its
@@ -592,16 +558,8 @@ impl Stock {
         // enough to build: none depends on another.
         let added = local.len() - old.map_or(0, |(_, b)| local.partition_point(|&i| i < b.stamps));
         let children: [Node; 8] = if node_cells == self.cells && added >= MANY_SWEEPS {
-            std::thread::scope(|scope| {
-                let built = [0, 1, 2, 3, 4, 5, 6, 7].map(|oct| {
-                    let child = &child;
-                    scope.spawn(move || child(oct))
-                });
-                built.map(|one| {
-                    one.join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                })
-            })
+            <[Node; 8]>::try_from(side_by_side(8, child))
+                .unwrap_or_else(|_| unreachable!("eight eighths were built"))
         } else {
             std::array::from_fn(child)
         };
