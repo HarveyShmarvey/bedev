@@ -117,6 +117,19 @@ enum Show {
     Part(Arc<Part>),
 }
 
+/// What may stand under the outline's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Under {
+    /// The fault in the file.
+    Fault,
+    /// Why the last change that was no value's was refused.
+    Refused,
+    /// How much is left standing after the last run.
+    Left,
+    /// What puts a statement in, and writes the chosen run again.
+    Adding,
+}
+
 struct Window {
     show: Show,
     /// Which stage of the part the 3D view shows.
@@ -866,8 +879,25 @@ impl Window {
             .into()
     }
 
+    /// What stands under the outline's list, top to bottom, of what there
+    /// is to say. What puts a statement in stands last, at the pane's
+    /// foot, so that it stays where it is as what is said over it comes
+    /// and goes, such as what is left standing while checking runs.
+    fn under_outline(&self) -> Vec<Under> {
+        let said = [
+            (self.fault.is_some(), Under::Fault),
+            (self.edits.said.is_some(), Under::Refused),
+            (self.left().is_some(), Under::Left),
+            (self.adding().is_some(), Under::Adding),
+        ];
+        said.into_iter()
+            .filter_map(|(is, under)| is.then_some(under))
+            .collect()
+    }
+
     /// The outline pane: the project's statements, then any fault in the
-    /// file, why the last change was refused, or a quiet notice.
+    /// file, why the last change was refused, what is left standing, and
+    /// what puts a statement in.
     fn outline(&self) -> Element<'_, Message> {
         let mut lines = column![].spacing(8);
         lines = match &self.show {
@@ -883,13 +913,15 @@ impl Window {
             )),
             Show::Solids(_) => lines.push(no_project(self.palette)),
         };
-        if let Some(fault) = &self.fault {
-            lines = lines.push(self.said(fault.to_string()));
+        for under in self.under_outline() {
+            lines = lines.push(match under {
+                Under::Fault => self.fault.as_ref().map(|f| self.said(f.to_string())),
+                Under::Refused => self.edits.said.clone().map(|said| self.said(said)),
+                Under::Left => self.left(),
+                Under::Adding => self.adding(),
+            });
         }
-        if let Some(said) = &self.edits.said {
-            lines = lines.push(self.said(said.clone()));
-        }
-        lines.push(self.adding()).push(self.left()).into()
+        lines.into()
     }
 
     /// What stands under the outline to put a statement in: what is

@@ -388,7 +388,9 @@ to one side: it may depend on any core crate and nothing depends on it.
   text leaves as they were is kept and comes with the new part. A run's
   row in the outline counts what was found on it, the properties of a run
   say all of it, and the report pane and a row at the outline's foot say
-  what is left standing.
+  what is left standing. That row stands over `add`, `duplicate` and
+  `propose runs…`, which stand last in the outline's pane, so that they
+  keep their place as it and what else is said there come and go.
 - **A place is marked.** What checking found at a point is pressed to be
   shown there: the 3D view draws a marker at the point, as large in the
   picture wherever it stands and seen through everything, and what was
