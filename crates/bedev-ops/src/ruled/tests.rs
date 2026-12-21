@@ -364,6 +364,80 @@ fn round_a_sharp_corner_the_tool_turns_about_the_ruling_there() {
     }
 }
 
+/// A square boss 20 across at its foot and 16 across 10 above it, the
+/// middle of its front pushed in by `dent` at its foot and by as much
+/// less at its top as it is smaller there, so that each side is flat: a
+/// corner there that points away from a tool outside.
+fn dented_boss(dent: f64) -> Ruled {
+    let dented = |a: f64| {
+        Outline::polygon(vec![
+            [-a, -a],
+            [0.0, -a + dent * a / 10.0],
+            [a, -a],
+            [a, a],
+            [-a, a],
+        ])
+    };
+    ruled(dented(10.0), dented(8.0), 10.0, ToolSide::Outside)
+}
+
+#[test]
+fn a_corner_that_points_away_and_hardly_turns_is_gone_past_standing_off_both_sides() {
+    // Pushed in by 2 microns: the front turns through 0.02 degrees in its
+    // middle, as loops whose arcs are fitted to a model do.
+    let walls = dented_boss(0.002);
+    let path = cut(&walls, Direction::Climb);
+    let pass = pass_along(&walls, 3.0, Some(CHORD), Direction::Climb).expect("pass");
+    for (from, to) in round(&path) {
+        for k in 0..=4 {
+            let pose = between(&from, &to, f64::from(k) / 4.0);
+            let into = into(&walls, &pose, 3.0);
+            assert!(into <= ON, "{into} at {pose:?}");
+        }
+    }
+    // Square to either side of the corner the tool stands off by as much
+    // more as keeps it off the other.
+    let (dent, _) = walls.ruling(1, 0.0);
+    let at: Vec<&Station> = pass
+        .iter()
+        .filter(|s| (s.low - dent).length() < 1e-9)
+        .collect();
+    assert_eq!(at.len(), 2);
+    let turn = at[0].normal.dot(at[1].normal);
+    for s in at {
+        assert!(s.off >= 3.0 / turn - 1e-12, "{}", s.off);
+        assert!(s.off - 3.0 < 1e-6, "{}", s.off);
+    }
+    // Pushed in farther, the corner turns through more than standing off
+    // by the chord tolerance makes up for, and the tool cannot reach in.
+    let refused = plan(&dented_boss(0.5), &endmill(6.0), &PASS, Direction::Climb).err();
+    assert!(
+        matches!(refused, Some(OpsError::InsideCorner { radius, needs, .. }) if radius == 0.0 && needs == 3.0),
+        "{refused:?}"
+    );
+    // So does one with no chord tolerance to stand off by.
+    let stock = blank(&walls);
+    let unsaid = side_ruled(
+        &walls,
+        &endmill(6.0),
+        &stock,
+        &PASS,
+        None,
+        None,
+        Direction::Climb,
+        SetupId(0),
+        ToolId(1),
+    )
+    .err();
+    assert!(
+        matches!(
+            unsaid,
+            Some(OpsError::InsideCorner { .. }) | Some(OpsError::Chord)
+        ),
+        "{unsaid:?}"
+    );
+}
+
 #[test]
 fn where_an_arc_meets_a_line_the_pass_has_one_station_on_the_walls() {
     let walls = boss();

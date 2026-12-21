@@ -371,7 +371,13 @@ the walls, or either loop turns inward or has an arc, and only then.
 The tool's radius and `leave` must fit every inside corner: an arc the
 tool is inside of may at no height between the loops have a smaller
 radius than they come to, and a sharp corner that points away from the
-tool is refused whatever the tool. Only an end mill cuts ruled walls.
+tool is refused whatever the tool. A corner that points away and hardly
+turns, as where a loop's arcs are fitted to a model and meet the pieces
+beside them a little out of line, is no sharp corner where the tool,
+square to either side of it, stays off the other by standing no more
+than `chord` farther off: there it stands that much farther off at the
+end of the one side and the start of the other. Only an end mill cuts
+ruled walls.
 
 With `lead` the tool comes down its own axis that far off the start of
 the pass, square to the walls, and feeds in and out again as on other
