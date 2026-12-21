@@ -2154,3 +2154,75 @@ fn the_machine_is_told_how_far_up_each_runs_tool_cuts() {
     assert_eq!(told(&no_flutes), Some(40.0));
     assert_eq!(told(&POCKET.replace("flute_len=22, ", "")), None);
 }
+
+/// What every drawing of the finished part holds to: a closed mesh, of
+/// something, inside the blank and on the finished part's surface, and
+/// the same each time it is drawn.
+fn assert_draws_the_finished_part(project: &Project, stock: &Stock, text: &str) {
+    let drawn = project.finished_surface(stock);
+    let cell = stock.cell();
+    assert!(!drawn.tris.is_empty(), "nothing drawn of\n{text}");
+    assert_eq!(drawn.verts.len(), drawn.normals.len());
+    for p in &drawn.verts {
+        assert!(project.stock.distance(*p) <= cell, "{p:?} of\n{text}");
+        assert!(project.finished(*p).abs() <= cell, "{p:?} of\n{text}");
+    }
+    // Every edge of a closed mesh is used once in each direction.
+    let mut edges = std::collections::HashMap::new();
+    for t in &drawn.tris {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *edges.entry((a, b)).or_insert(0) += 1;
+        }
+    }
+    for (&(a, b), &n) in &edges {
+        assert!(
+            n == 1 && edges.get(&(b, a)) == Some(&1),
+            "{a}-{b} of\n{text}"
+        );
+    }
+    assert!(project.finished_surface(stock) == drawn);
+}
+
+/// The stock before any path, in cells of a millimetre and a half.
+fn coarse(project: &Project) -> Stock {
+    Stock::new(project.stock.clone(), Some(1.5)).expect("a stock")
+}
+
+#[test]
+fn the_finished_part_with_no_surfaces_is_drawn_as_the_blank() {
+    let mut project = Project::read(POCKET).expect("read");
+    project.surfaces.clear();
+    let stock = coarse(&project);
+    assert!(project.finished_surface(&stock) == stock.surface());
+}
+
+#[test]
+fn the_finished_part_is_drawn_closed_inside_the_blank_and_on_its_surface() {
+    let project = Project::read(POCKET).expect("read");
+    let stock = coarse(&project);
+    assert_draws_the_finished_part(&project, &stock, POCKET);
+    // The pocket is drawn: the mesh encloses less than the blank's.
+    let six = |s: &bedev_stock::Surface| -> f64 {
+        let at = |i: u32| s.verts[i as usize] - P3::ORIGIN;
+        s.tris
+            .iter()
+            .map(|t| at(t[0]).dot(at(t[1]).cross(at(t[2]))))
+            .sum()
+    };
+    let pocket = 6.0 * 60.0 * 60.0 * 5.0;
+    let taken = six(&stock.surface()) - six(&project.finished_surface(&stock));
+    assert!(
+        (taken - pocket).abs() < 0.05 * pocket,
+        "{taken} for {pocket}"
+    );
+}
+
+#[test]
+#[ignore = "slow"]
+fn every_case_draws_its_finished_part() {
+    for text in texts() {
+        let project = Project::read(&text).expect("reads");
+        let stock = project.stock().expect("a stock");
+        assert_draws_the_finished_part(&project, &stock, &text);
+    }
+}

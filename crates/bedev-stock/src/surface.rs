@@ -18,7 +18,7 @@
 //!
 //! The mesh is a picture of the field. Nothing is measured from it.
 
-use crate::{to_point, Changed, Stock};
+use crate::{side_by_side, to_point, Changed, Stock};
 use bedev_math::{P3, V3};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -77,26 +77,49 @@ const CORNER: [[i32; 3]; 8] = [
     [1, 1, 1],
 ];
 
+/// One closed mesh of the pieces of every brick, in the order of their
+/// bricks. A cube two bricks both place a vertex in gets one vertex.
+fn joined<'a>(pieces: impl Iterator<Item = &'a SurfacePiece>) -> Surface {
+    let mut vert_of: HashMap<[i32; 3], u32> = HashMap::new();
+    let mut out = Surface::default();
+    for piece in pieces {
+        let at: Vec<u32> = (0..piece.verts.len())
+            .map(|n| {
+                *vert_of.entry(piece.cubes[n]).or_insert_with(|| {
+                    out.verts.push(piece.verts[n]);
+                    out.normals.push(piece.normals[n]);
+                    out.verts.len() as u32 - 1
+                })
+            })
+            .collect();
+        out.tris
+            .extend(piece.tris.iter().map(|t| t.map(|v| at[v as usize])));
+    }
+    out
+}
+
 impl Stock {
     /// The surface of the material as one closed mesh.
     pub fn surface(&self) -> Surface {
-        // A cube two bricks both place a vertex in gets one vertex.
-        let mut vert_of: HashMap<[i32; 3], u32> = HashMap::new();
-        let mut out = Surface::default();
-        for piece in self.surface_pieces(None).pieces.values() {
-            let at: Vec<u32> = (0..piece.verts.len())
-                .map(|n| {
-                    *vert_of.entry(piece.cubes[n]).or_insert_with(|| {
-                        out.verts.push(piece.verts[n]);
-                        out.normals.push(piece.normals[n]);
-                        out.verts.len() as u32 - 1
-                    })
-                })
-                .collect();
-            out.tris
-                .extend(piece.tris.iter().map(|t| t.map(|v| at[v as usize])));
-        }
-        out
+        joined(self.surface_pieces(None).pieces.values().map(|p| &**p))
+    }
+
+    /// The surface of a solid, drawn as [`Stock::surface`] draws the
+    /// stock's: from the solid's distance at this stock's cell centres,
+    /// clamped to its band. What of the solid lies outside the cube the
+    /// field is kept in is not drawn, and the surface closes on the cube's
+    /// faces there.
+    ///
+    /// `solid` is the solid's signed distance, negative inside. It must
+    /// not change by more than the distance moved: cubes whose distance
+    /// at the centre puts all of them past the band are not measured.
+    pub fn surface_of(&self, solid: &(dyn Fn(P3) -> f64 + Sync)) -> Surface {
+        let held = self.holding(solid);
+        // In the order of [`Stock::surface_pieces`], for the same numbering.
+        let mut leaves = held.leaves();
+        leaves.sort_unstable();
+        let pieces = side_by_side(leaves.len(), |n| held.piece(leaves[n]));
+        joined(pieces.iter())
     }
 
     /// The surface a brick at a time. With the pieces of another stock
@@ -296,6 +319,31 @@ mod tests {
         assert!(volume(&s) < volume(&stock.surface()) - 50.0);
         for p in &s.verts {
             assert!(cut.distance_at(*p).abs() <= cut.cell(), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn the_surface_of_the_blank_as_a_solid_is_the_blanks() {
+        let stock = Stock::new(block(), Some(0.5)).unwrap();
+        let blank = stock.blank().clone();
+        assert!(stock.surface_of(&|p| blank.distance(p)) == stock.surface());
+    }
+
+    #[test]
+    fn the_surface_of_a_solid_is_closed_and_lies_on_it() {
+        let stock = Stock::new(block(), Some(0.5)).unwrap();
+        let blank = stock.blank().clone();
+        // The block less a ball sunk into its top.
+        let centre = P3::new(8.0, 6.0, 1.0);
+        let solid = move |p: P3| blank.distance(p).max(4.0 - (p - centre).length());
+        let s = stock.surface_of(&solid);
+        assert_closed(&s);
+        // The cap of the ball under the top: three high, of radius four.
+        let cap = 27.0 * std::f64::consts::PI;
+        let taken = volume(&stock.surface()) - volume(&s);
+        assert!((taken - cap).abs() < 0.1 * cap, "{taken} taken for {cap}");
+        for p in &s.verts {
+            assert!(solid(*p).abs() <= stock.cell(), "{p:?}");
         }
     }
 

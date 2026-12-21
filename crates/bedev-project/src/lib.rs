@@ -1574,6 +1574,15 @@ impl Project {
         })
     }
 
+    /// The surface of the finished part as one closed mesh, drawn over
+    /// the cells of `stock` as its own surface is drawn: over those of the
+    /// stock before any path, as [`Project::stock`] gives it, the mesh the
+    /// blank is drawn with. With no surfaces it is the blank's mesh.
+    pub fn finished_surface(&self, stock: &Stock) -> bedev_stock::Surface {
+        let nearby = Nearby::new(self);
+        stock.surface_of(&|p| nearby.finished(p))
+    }
+
     /// Writes the runs' paths, as [`Project::plan`] gives them, as a
     /// program for a machine.
     pub fn program(&self, machine: &Machine, planned: &[Planned]) -> Result<String, ProgramError> {

@@ -30,6 +30,7 @@ use bedev_math::{P3, V3};
 use bedev_path::Path;
 use bedev_tool::Silhouette;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use sweep::{Cutter, Reach, Stamp};
 
@@ -200,6 +201,59 @@ fn to_point(p: [f64; 3]) -> P3 {
 fn is_unit(v: V3) -> bool {
     let len = v.length();
     len.is_finite() && (len - 1.0).abs() <= 1e-9
+}
+
+/// Does `count` pieces of work, each by its number from zero, on as many
+/// threads as the computer runs at once, and gives what each gave in the
+/// order of their numbers.
+fn side_by_side<T: Send>(count: usize, piece: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(count);
+    if threads < 2 {
+        return (0..count).map(piece).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let one = || {
+        let mut did = Vec::new();
+        loop {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            if n >= count {
+                return did;
+            }
+            did.push((n, piece(n)));
+        }
+    };
+    let mut did: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(one)).collect();
+        workers
+            .into_iter()
+            .flat_map(|w| {
+                w.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    did.sort_by_key(|(n, _)| *n);
+    did.into_iter().map(|(_, done)| done).collect()
+}
+
+/// Puts the bricks given in place of the tree's, in the order of its
+/// eighths, depth first.
+fn set_bricks(node: &mut Node, bricks: &mut impl Iterator<Item = Arc<[f32; 512]>>) {
+    match node {
+        Node::Leaf(brick) => {
+            if let Some(next) = bricks.next() {
+                *brick = next;
+            }
+        }
+        Node::Branch(children) => {
+            for child in Arc::make_mut(children) {
+                set_bricks(child, bricks);
+            }
+        }
+        Node::Air | Node::Material => {}
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -551,6 +605,76 @@ impl Stock {
         } else {
             std::array::from_fn(child)
         };
+        Node::Branch(Arc::new(children))
+    }
+
+    /// A field over this stock's cells that holds a solid's distance,
+    /// clamped to the band, in place of the blank's and the sweeps'.
+    /// Which cubes are bricks is settled first, and the bricks are then
+    /// measured side by side.
+    fn holding(&self, solid: &(dyn Fn(P3) -> f64 + Sync)) -> Stock {
+        let mut bricks = Vec::new();
+        let unmeasured = Arc::new([0f32; 512]);
+        let mut root = self.solid_node(self.origin, self.cells, solid, &unmeasured, &mut bricks);
+        let measured = side_by_side(bricks.len(), |n| {
+            let min = bricks[n];
+            let mut brick = [0f32; 512];
+            for k in 0..8 {
+                for j in 0..8 {
+                    for i in 0..8 {
+                        let p = [i, j, k].map(|n| (n as f64 + 0.5) * self.cell);
+                        let p = to_point([min[0] + p[0], min[1] + p[1], min[2] + p[2]]);
+                        brick[(k * 8 + j) * 8 + i] = solid(p).clamp(-self.tau, self.tau) as f32;
+                    }
+                }
+            }
+            Arc::new(brick)
+        });
+        set_bricks(&mut root, &mut measured.into_iter());
+        Stock {
+            blank: self.blank.clone(),
+            origin: self.origin,
+            cells: self.cells,
+            cell: self.cell,
+            tau: self.tau,
+            root,
+            stamps: Vec::new(),
+            cuts: 0,
+        }
+    }
+
+    /// The cube of `node_cells` cells from `min` of the field
+    /// [`Stock::holding`] makes, its bricks all `unmeasured` and their
+    /// least corners added to `bricks` in the order [`set_bricks`] meets
+    /// them. The solid's distance is 1-Lipschitz, so the value at the
+    /// centre and the half diagonal bracket every value in the cube.
+    fn solid_node(
+        &self,
+        min: [f64; 3],
+        node_cells: usize,
+        solid: &(dyn Fn(P3) -> f64 + Sync),
+        unmeasured: &Arc<[f32; 512]>,
+        bricks: &mut Vec<[f64; 3]>,
+    ) -> Node {
+        let side = node_cells as f64 * self.cell;
+        let half_diag = side * 0.5 * 3f64.sqrt();
+        let centre = solid(to_point(min.map(|v| v + side * 0.5)));
+        if centre - half_diag > self.tau {
+            return Node::Air;
+        }
+        if centre + half_diag < -self.tau {
+            return Node::Material;
+        }
+        if node_cells == 8 {
+            bricks.push(min);
+            return Node::Leaf(unmeasured.clone());
+        }
+        let half_cells = node_cells / 2;
+        let hs = half_cells as f64 * self.cell;
+        let children: [Node; 8] = std::array::from_fn(|oct| {
+            let omin = [0, 1, 2].map(|a| min[a] + if oct & (1 << a) != 0 { hs } else { 0.0 });
+            self.solid_node(omin, half_cells, solid, unmeasured, bricks)
+        });
         Node::Branch(Arc::new(children))
     }
 
