@@ -4649,6 +4649,119 @@ def walls_round(loop, n, upright, rim):
     return sides, height
 
 
+# How far, mm, the faces of walls that lean between two flat loops may lie
+# from the walls ruled between those loops drawn as lines and arcs, and how
+# far each piece drawn may lie from the model's edge it is drawn for, for
+# the faces to be taken as those walls. A model's corners rounded along
+# walls that lean are often splines a few microns off the arcs they stand
+# for.
+RULED_TOL = 0.01
+
+# How many points along an edge are measured when it is drawn as a line or
+# an arc, and how many across a face each way when the face is measured
+# against ruled walls.
+FIT_SAMPLES = 33
+RULED_GRID = 9
+
+# How many evenly spaced shares along a piece are tried, and then how many
+# times the best is narrowed, to find where ruled walls pass nearest a
+# point; and how many times a fitted arc's centre is narrowed.
+NEAREST_TRIES = 41
+NEAREST_STEPS = 40
+ARC_STEPS = 80
+
+
+def least(f, lo, hi, steps):
+    """Where between `lo` and `hi` the function `f` is least, by narrowing
+    the span `steps` times, and its value there."""
+    g = (math.sqrt(5.0) - 1.0) / 2.0
+    a, b = lo, hi
+    c, d = b - g * (b - a), a + g * (b - a)
+    fc, fd = f(c), f(d)
+    for _ in range(steps):
+        if fc < fd:
+            b, d, fd = d, c, fc
+            c = b - g * (b - a)
+            fc = f(c)
+        else:
+            a, c, fc = c, d, fd
+            d = a + g * (b - a)
+            fd = f(d)
+    t = (a + b) / 2.0
+    return t, f(t)
+
+
+def piece_at(piece, s):
+    """The point `s` of the way along a piece in a plane: ("line", start,
+    end), or ("arc", centre, radius, the start's angle, the angle turned,
+    counter-clockwise more than nothing). Along an arc the share is of the
+    angle."""
+    if piece[0] == "line":
+        _, a, b = piece
+        return (a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s)
+    _, c, r, a0, sweep = piece
+    t = a0 + sweep * s
+    return (c[0] + r * math.cos(t), c[1] + r * math.sin(t))
+
+
+def line_fit(a, b, pts):
+    """The line from `a` to `b` as a piece, and the farthest any of the
+    points lies from it."""
+    size = math.dist(a, b)
+    if size < LIN_TOL:
+        return None
+    d = ((b[0] - a[0]) / size, (b[1] - a[1]) / size)
+
+    def off(q):
+        t = min(max((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1], 0.0), size)
+        return math.dist(q, (a[0] + t * d[0], a[1] + t * d[1]))
+    return ("line", a, b), max(off(q) for q in pts)
+
+
+def arc_piece(a, b, c, through):
+    """The arc about `c` from `a` to `b` that passes nearest `through`."""
+    r = math.dist(c, a)
+    a0 = math.atan2(a[1] - c[1], a[0] - c[0])
+    a1 = math.atan2(b[1] - c[1], b[0] - c[0])
+    at = math.atan2(through[1] - c[1], through[0] - c[0])
+    turn = 2.0 * math.pi
+    sweep = (a1 - a0) % turn
+    if (at - a0) % turn > sweep:
+        sweep -= turn
+    return ("arc", c, r, a0, sweep)
+
+
+def arc_fit(a, b, pts, centre=None):
+    """The arc from `a` to `b` whose circle the points lie nearest, as a
+    piece, and the farthest any of them lies from it; or None. Its centre is
+    as far from both ends, and is `centre` moved to be so where one is
+    given. The points run from `a` to `b`."""
+    chord = math.dist(a, b)
+    if chord < LIN_TOL:
+        return None
+    m = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+    w = (-(b[1] - a[1]) / chord, (b[0] - a[0]) / chord)
+
+    def at(t):
+        return (m[0] + t * w[0], m[1] + t * w[1])
+
+    def off(t):
+        c, r = at(t), math.hypot(t, chord / 2.0)
+        return max(abs(math.dist(q, c) - r) for q in pts)
+    p = pts[len(pts) // 2]
+    if centre is not None:
+        t = (centre[0] - m[0]) * w[0] + (centre[1] - m[1]) * w[1]
+    else:
+        # The circle through both ends and the middle point, and then the
+        # one the points lie nearest, its centre on the same line.
+        across = 2.0 * ((m[0] - p[0]) * w[0] + (m[1] - p[1]) * w[1])
+        if abs(across) < 1e-12:
+            return None
+        t0 = ((chord / 2.0) ** 2 - math.dist(m, p) ** 2) / across
+        t, _ = least(off, t0 - chord / 2.0, t0 + chord / 2.0, ARC_STEPS)
+    return arc_piece(a, b, at(t), p), off(t)
+
+
 def faces_text(step_path, solid, entries):
     """`faces.json` (CONTRACT.md "faces.json"): the solid's box and, for
     every face, what surface it lies on, the directions it lies open from
@@ -4670,12 +4783,13 @@ def faces_text(step_path, solid, entries):
                     return j
         return None
 
-    def loop_of(wire, face, own):
+    def loop_of(wire, face, own, kept=None):
         """A wire's edges in order as (start, end, kind, across index,
         arc), beginning after the edge that ends at the least corner, so the
         same loop is written the same way wherever the kernel began it.
-        `arc` is a circle's centre and the point midway along the edge."""
-        ends = []
+        `arc` is a circle's centre and the point midway along the edge. The
+        kernel's edges, in the same order, go into `kept`."""
+        ends, shapes_of = [], []
         wexp = BRepTools_WireExplorer(wire, face.wrapped)
         while wexp.More():
             edge = wexp.Current()
@@ -4690,20 +4804,28 @@ def faces_text(step_path, solid, entries):
                 m = c.Value((c.FirstParameter() + c.LastParameter()) / 2.0)
                 arc = ((o.X(), o.Y(), o.Z()), (m.X(), m.Y(), m.Z()))
             ends.append(((q.X(), q.Y(), q.Z()), c.GetType(), across(edge, own), arc))
+            shapes_of.append(edge)
             wexp.Next()
         k = min(range(len(ends)), key=lambda i: [num(x) for x in ends[i][0]])
         ends = ends[k + 1:] + ends[:k + 1]
+        if kept is not None:
+            kept += shapes_of[k + 1:] + shapes_of[:k + 1]
         return [(ends[i - 1][0], q, kind, other, arc)
                 for i, (q, kind, other, arc) in enumerate(ends)]
 
     # Every face's loops, the outer one first, and the points round its
     # outer boundary.
-    loops, rims = {}, {}
+    loops, rims, kernel_edges = {}, {}, {}
     for i, face in enumerate(faces, start=1):
         outer = BRepTools.OuterWire_s(face.wrapped)
-        inner = sorted((loop_of(w.wrapped, face, i) for w in face.innerWires()),
-                       key=lambda l: [num(x) for x in l[-1][1]])
-        loops[i] = [loop_of(outer, face, i)] + inner
+        inner = []
+        for w in face.innerWires():
+            kept = []
+            inner.append((loop_of(w.wrapped, face, i, kept), kept))
+        inner.sort(key=lambda found: [num(x) for x in found[0][-1][1]])
+        kept = []
+        loops[i] = [loop_of(outer, face, i, kept)] + [loop for loop, _ in inner]
+        kernel_edges[i] = [kept] + [edges for _, edges in inner]
         rims[i] = boundary_points(outer)
 
     # What each face lies on.
@@ -5495,6 +5617,229 @@ def faces_text(step_path, solid, entries):
             if above is not None:
                 ring["clear_above"] = above
 
+    def edge_samples(edge, start):
+        """FIT_SAMPLES points along a kernel edge, from its end at `start`."""
+        c = BRepAdaptor_Curve(edge)
+        t0, t1 = c.FirstParameter(), c.LastParameter()
+        pts = []
+        for m in range(FIT_SAMPLES):
+            q = c.Value(t0 + (t1 - t0) * m / (FIT_SAMPLES - 1))
+            pts.append((q.X(), q.Y(), q.Z()))
+        if math.dist(pts[-1], start) < math.dist(pts[0], start):
+            pts.reverse()
+        return pts
+
+    def face_samples(j):
+        """Points of a face: a grid of its parameters, less the points that
+        are not on it, and points along each of its edges."""
+        face = faces[j - 1]
+        ad = BRepAdaptor_Surface(face.wrapped)
+        u0, u1 = ad.FirstUParameter(), ad.LastUParameter()
+        v0, v1 = ad.FirstVParameter(), ad.LastVParameter()
+        cls = BRepClass_FaceClassifier()
+        pts = []
+        for a in range(RULED_GRID):
+            for b in range(RULED_GRID):
+                u = u0 + (u1 - u0) * (a + 0.5) / RULED_GRID
+                v = v0 + (v1 - v0) * (b + 0.5) / RULED_GRID
+                cls.Perform(face.wrapped, gp_Pnt2d(u, v), LIN_TOL)
+                if cls.State() == TopAbs_State.TopAbs_IN:
+                    q = ad.Value(u, v)
+                    pts.append((q.X(), q.Y(), q.Z()))
+        for edges in kernel_edges[j]:
+            for edge in edges:
+                pts += edge_samples(edge, rims[j][0])
+        return pts
+
+    def ruled_clear(low, high, n, height, inside, gap):
+        """Whether the tool's side of the walls ruled between two loops of
+        lines and arcs holds none of the part between their planes: inside
+        the walls, or outside them. The `high` loop is `height` from the
+        `low` one along `n`. The loops are moved `gap` off the walls, and
+        the space stops short of both planes."""
+        rings_at = []
+        for loop, lift in ((low, LIN_TOL), (high, -LIN_TOL)):
+            ring = ring_of(loop, n)
+            moved = None
+            for by in (gap, -gap):
+                try:
+                    found = ring.offset2D(by, "arc")
+                except Exception:
+                    continue
+                if len(found) == 1 and found[0].IsClosed() and \
+                        (cq.Face.makeFromWires(found[0]).Area() <
+                         cq.Face.makeFromWires(ring).Area()) == inside:
+                    moved = found[0]
+            if moved is None:
+                return False
+            rings_at.append(moved.translate(cq.Vector(*[x * lift for x in n])))
+        try:
+            walls = cq.Solid.makeLoft(rings_at, True)
+        except Exception:
+            return False
+        if inside:
+            space = walls
+        else:
+            o = low[0][1]
+            u, v = plane_axes(n)
+            square = cq.Wire.makePolygon(
+                [cq.Vector(*[o[k] + 2.0 * reach * (su * u[k] + sv * v[k]) + LIN_TOL * n[k]
+                             for k in range(3)])
+                 for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))], close=True)
+            slab = cq.Shape.cast(carried(cq.Face.makeFromWires(square).wrapped, n,
+                                         height - 2.0 * LIN_TOL))
+            space = slab.cut(walls)
+        return not part_stands_in(space.wrapped, solid)
+
+    def ruled_between(i, k):
+        """Walls that lean between a loop of the flat face `i` and a loop of
+        another flat face in a parallel plane: each edge of the loop has
+        across it a face that runs from that edge to an edge of the other
+        loop, bounded by the two and by the faces beside it, and not every
+        one of them stands along the faces' normal. The entry to write, or
+        None. Each face's two edges are drawn as a line or an arc, the two
+        of one kind, when they are one to within RULED_TOL; the loops are
+        then those pieces, and the walls those ruled between them."""
+        n, loop = normals[i], loops[i][k]
+        ring = [other for _, _, _, other, _ in loop]
+        if len(ring) < 2 or None in ring or i in ring or len(set(ring)) != len(ring) \
+                or all(upright(n)(j) for j in ring):
+            return None
+        far_face, far_ends = None, []
+        def parallel(g):
+            return g in normals and abs(dot(normals[g], n)) > 1.0 - SQUARE_TOL
+
+        for m, j in enumerate(ring):
+            if parallel(j) or len(loops[j]) != 1 or len(loops[j][0]) != 4:
+                return None
+            own = [e for e in loops[j][0] if e[3] == i]
+            far = [e for e in loops[j][0] if parallel(e[3]) and e[3] != i]
+            beside = [e for e in loops[j][0] if e[3] in (ring[m - 1], ring[(m + 1) % len(ring)])]
+            if len(own) != 1 or len(far) != 1 or len(beside) != 2:
+                return None
+            other = far[0][3]
+            if far_face not in (None, other):
+                return None
+            far_face = other
+            # The far ends of the edges beside, by the end of the face's own
+            # edge that each leaves.
+            start, end = loop[m][0], loop[m][1]
+
+            def from_(q):
+                for a, b, _, _, _ in beside:
+                    if math.dist(a, q) < 10.0 * LIN_TOL:
+                        return b
+                    if math.dist(b, q) < 10.0 * LIN_TOL:
+                        return a
+                return None
+            a, b = from_(start), from_(end)
+            if a is None or b is None:
+                return None
+            far_ends.append((a, b, loops[j][0].index(far[0])))
+        homes = [k2 for k2, other in enumerate(loops[far_face])
+                 if sorted(e[3] for e in other if e[3] is not None) == sorted(ring)
+                 and len(other) == len(ring)]
+        if len(homes) != 1:
+            return None
+        base = loop[0][0]
+        height = dot([loops[far_face][homes[0]][0][0][x] - base[x] for x in range(3)], n)
+        if abs(height) < 2.0 * LIN_TOL:
+            return None
+        u, v = plane_axes(n)
+
+        def flat(q):
+            d = [q[x] - base[x] for x in range(3)]
+            return (dot(d, u), dot(d, v))
+
+        def solid_point(q, lift):
+            return tuple(base[x] + q[0] * u[x] + q[1] * v[x] + lift * n[x] for x in range(3))
+
+        # Each face's two edges as one kind of piece, the farthest either
+        # lies from the model's edge, and the two as edges to write.
+        lows, highs, fit = [], [], 0.0
+        circle = GeomAbs_CurveType.GeomAbs_Circle
+        for m, j in enumerate(ring):
+            start, end, kind, _, arc = loop[m]
+            a, b, at = far_ends[m]
+            low_pts = [flat(q) for q in edge_samples(kernel_edges[i][k][m], start)]
+            high_pts = [flat(q) for q in edge_samples(kernel_edges[j][0][at], a)]
+            ends = ((flat(start), flat(end), low_pts), (flat(a), flat(b), high_pts))
+            lines = [line_fit(p, q, pts) for p, q, pts in ends]
+            centres = [flat(arc[0]) if kind == circle else None, None]
+            far_edge = loops[j][0][at]
+            if far_edge[2] == circle:
+                centres[1] = flat(far_edge[4][0])
+            arcs = [arc_fit(p, q, pts, c) for (p, q, pts), c in zip(ends, centres)]
+            by_line = max(f[1] for f in lines) if None not in lines else math.inf
+            turns = None not in arcs and (arcs[0][0][4] > 0.0) == (arcs[1][0][4] > 0.0)
+            by_arc = max(f[1] for f in arcs) if turns else math.inf
+            if by_line <= RULED_TOL:
+                pair, drawn_by = (lines[0][0], lines[1][0]), by_line
+            elif by_arc <= RULED_TOL:
+                pair, drawn_by = (arcs[0][0], arcs[1][0]), by_arc
+            else:
+                pair, drawn_by = (None, None), min(by_line, by_arc)
+            fit = max(fit, drawn_by)
+            lows.append(pair[0])
+            highs.append(pair[1])
+        if math.isinf(fit):
+            # An edge too short to be drawn as either.
+            return None
+        inside = (k == 0) == (height > 0.0)
+        entry = dict(loop=k, faces=ring, height=height, side="inside" if inside else "outside",
+                     to=(far_face, homes[0]), fit=fit)
+        if fit > RULED_TOL:
+            return entry
+
+        def drawn(pieces, lift):
+            out = []
+            for p, j in zip(pieces, ring):
+                a, b = piece_at(p, 0.0), piece_at(p, 1.0)
+                arc = None
+                if p[0] == "arc":
+                    arc = (solid_point(p[1], lift), solid_point(piece_at(p, 0.5), lift))
+                kind = circle if p[0] == "arc" else GeomAbs_CurveType.GeomAbs_Line
+                out.append((solid_point(a, lift), solid_point(b, lift), kind, j, arc))
+            return out
+        entry["trace"], entry["far"] = drawn(lows, 0.0), drawn(highs, height)
+        # How far the faces lie from the walls ruled between the pieces: at
+        # each point's share of the way from the one plane to the other,
+        # the distance across that plane to where the rulings pass.
+        off = 0.0
+        for m, j in enumerate(ring):
+            low, high = lows[m], highs[m]
+            for q in face_samples(j):
+                share = dot([q[x] - base[x] for x in range(3)], n) / height
+                p = flat(q)
+
+                def apart(s):
+                    a, b = piece_at(low, s), piece_at(high, s)
+                    return math.dist(p, (a[0] + (b[0] - a[0]) * share,
+                                         a[1] + (b[1] - a[1]) * share))
+                tries = [apart(t / (NEAREST_TRIES - 1)) for t in range(NEAREST_TRIES)]
+                best = min(range(NEAREST_TRIES), key=lambda t: tries[t])
+                lo = max(best - 1, 0) / (NEAREST_TRIES - 1)
+                hi = min(best + 1, NEAREST_TRIES - 1) / (NEAREST_TRIES - 1)
+                off = max(off, least(apart, lo, hi, NEAREST_STEPS)[1])
+        entry["off"] = off
+        if off <= RULED_TOL:
+            rise = n if height > 0.0 else [-x for x in n]
+            entry["clear"] = ruled_clear(entry["trace"], entry["far"], rise, abs(height),
+                                         inside, WALL_GAP + off)
+        return entry
+
+    # Walls that lean between two flat loops, from each loop no other walls
+    # are found from.
+    ruled_rings = {}
+    walled = {(i, ring["loop"]) for i, _, ring in rings}
+    for i in sorted(normals):
+        for k in range(len(loops[i])):
+            if (i, k) in walled:
+                continue
+            found = ruled_between(i, k)
+            if found is not None:
+                ruled_rings.setdefault(i, []).append(found)
+
     def same_way(g, n):
         return dot(normals[g], n) > 1.0 - SQUARE_TOL
 
@@ -5595,6 +5940,21 @@ def faces_text(step_path, solid, entries):
                                high=num(ring["within"]["high"]))
         return w
 
+    def ruled_out(ring):
+        """Walls that lean between two flat loops as `faces.json` writes
+        them."""
+        w = dict(loop=ring["loop"], faces=[f"F{j}" for j in ring["faces"]],
+                 height=num(ring["height"]), side=ring["side"],
+                 to=dict(face=f"F{ring['to'][0]}", loop=ring["to"][1]),
+                 fit=num(ring["fit"]), tolerance=num(RULED_TOL))
+        if "trace" in ring:
+            w["trace"] = edges_out(ring["trace"], True)
+            w["far"] = edges_out(ring["far"], True)
+            w["off"] = num(ring["off"])
+        if "clear" in ring:
+            w["clear"] = ring["clear"]
+        return w
+
     out = []
     for i, (face, entry) in enumerate(zip(faces, entries), start=1):
         e = dict(id=f"F{i}", surface=entry["surface"])
@@ -5622,6 +5982,9 @@ def faces_text(step_path, solid, entries):
             beyond = [ring_out(ring) for j, _, ring in rings if j == i and "trace" in ring]
             if beyond:
                 e["walls_beyond"] = beyond
+            leaning = [ruled_out(ring) for ring in ruled_rings.get(i, [])]
+            if leaning:
+                e["ruled"] = leaning
             # The face's outer loop carried out to the walls beyond its
             # breaks, where the part stands over none of what that adds.
             whole = carried_out.get(i)
