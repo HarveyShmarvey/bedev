@@ -11,9 +11,13 @@
 //! A machine that takes arcs says so in the lines that begin `arc_`. A
 //! file with none of them is a machine that is given every move as a
 //! straight one.
+//!
+//! A machine that is given cuts while the part turns says so in the lines
+//! `inverse_time`, `per_minute`, `turn_within` and `turn_rate`.
 
 use bedev_machine::{
-    ArcPlane, Arcs, Brake, Carried, Centre, Joint, Machine, MachineError, Unit, Words, Writes,
+    ArcPlane, Arcs, Brake, Carried, Centre, Joint, Machine, MachineError, Turning, Unit, Words,
+    Writes,
 };
 use bedev_math::{P3, V3};
 
@@ -175,16 +179,16 @@ fn places_field(body: &mut Body, name: &'static str) -> Result<Option<usize>, Pr
     }
 }
 
-/// One joint every program ends at, and its value.
-fn end_at(s: &Statement) -> Result<(String, f64), ProjectError> {
-    const WAY: &str = "end_at Word 0";
+/// A joint's word and one number: one joint every program ends at and
+/// its value, or a joint's most rate.
+fn word_number(s: &Statement, way: &'static str) -> Result<(String, f64), ProjectError> {
     let found: Vec<&str> = s.rest.split_whitespace().collect();
     match found[..] {
         [word, value] if s.body.is_none() => match number(value) {
             Some(value) => Ok((word.to_string(), value)),
-            None => fail(s.line, Fault::Written(WAY)),
+            None => fail(s.line, Fault::Written(way)),
         },
-        _ => fail(s.line, Fault::Written(WAY)),
+        _ => fail(s.line, Fault::Written(way)),
     }
 }
 
@@ -251,6 +255,8 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let mut planes: Vec<(usize, ArcPlane)> = Vec::new();
     let mut setup_change = Vec::new();
     let mut written: Vec<(usize, Writes)> = Vec::new();
+    let (mut inverse_time, mut per_minute, mut turn_within) = (None, None, None);
+    let mut rates: Vec<(usize, (String, f64))> = Vec::new();
     for mut s in statements(text)? {
         let twice = |s: &Statement| fail(s.line, Fault::Twice(s.word.clone()));
         match s.word.as_str() {
@@ -314,7 +320,11 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             "setup_change" => program_line(&mut setup_change, &s, "setup_change \"line\"")?,
             "stop" => program_line(&mut stop, &s, "stop \"line\"")?,
             "end" => program_line(&mut end, &s, "end \"line\"")?,
-            "end_at" => ends.push((s.line, end_at(&s)?)),
+            "end_at" => ends.push((s.line, word_number(&s, "end_at Word 0")?)),
+            "inverse_time" => once(&mut inverse_time, &s, "inverse_time Word")?,
+            "per_minute" => once(&mut per_minute, &s, "per_minute Word")?,
+            "turn_within" => once_number(&mut turn_within, &s, "turn_within 0.005")?,
+            "turn_rate" => rates.push((s.line, word_number(&s, "turn_rate Word 3600")?)),
             "clamp" | "release" => {
                 let clamps = s.word == "clamp";
                 let way = if clamps {
@@ -433,6 +443,26 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     } else {
         None
     };
+    // So does a file that says anything of cuts while the part turns,
+    // but for the most rates, which a joint may be without.
+    let says_turning = inverse_time.is_some()
+        || per_minute.is_some()
+        || turn_within.is_some()
+        || !rates.is_empty();
+    let mut turn_within_line = last;
+    let rate_lines: Vec<usize> = rates.iter().map(|(line, _)| *line).collect();
+    let turning = if says_turning {
+        let (at, within) = turn_within.ok_or_else(|| lacks("turn_within"))?;
+        turn_within_line = at;
+        Some(Turning {
+            inverse_time: inverse_time.ok_or_else(|| lacks("inverse_time"))?,
+            per_minute: per_minute.ok_or_else(|| lacks("per_minute"))?,
+            within,
+            rates: rates.into_iter().map(|(_, rate)| rate).collect(),
+        })
+    } else {
+        None
+    };
     let machine = Machine {
         joints: joints.into_iter().map(|(_, joint)| joint).collect(),
         spindle: spindle.ok_or_else(|| lacks("spindle"))?,
@@ -454,6 +484,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             end_at: ends.into_iter().map(|(_, end)| end).collect(),
             brakes,
             arcs,
+            turning,
         },
     };
     if let Err(e) = machine.check() {
@@ -484,6 +515,15 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 .rposition(|(w, _)| w == word)
                 .map_or(last, |at| end_lines[at]),
             MachineError::ArcWithin => within_line,
+            MachineError::TurnWithin => turn_within_line,
+            MachineError::TurnRate(word) => machine
+                .words
+                .turning
+                .as_ref()
+                .map_or(&[][..], |t| &t.rates[..])
+                .iter()
+                .rposition(|(w, _)| w == word)
+                .map_or(last, |at| rate_lines[at]),
             MachineError::ArcLargest => largest_line,
             MachineError::ArcPlane(a, b) => planes
                 .enumerate()
@@ -602,6 +642,84 @@ arc_plane Z X Centre(words=K I, select=G18)
         machine(&format!("{MILL}{}", ARCS.replacen(from, to, 1)))
             .err()
             .map(|e| (e.line, e.fault))
+    }
+
+    /// The lines that say a machine is given cuts while the part turns.
+    const TURNING: &str = "\
+inverse_time G93
+per_minute G94
+turn_within 0.005
+turn_rate A 3600
+";
+
+    fn turning_fault(from: &str, to: &str) -> Option<(usize, Fault)> {
+        assert!(TURNING.contains(from), "{from}");
+        machine(&format!("{MILL}{}", TURNING.replacen(from, to, 1)))
+            .err()
+            .map(|e| (e.line, e.fault))
+    }
+
+    #[test]
+    fn a_machine_given_cuts_while_the_part_turns_is_read_into_how() {
+        let m = machine(&format!("{MILL}{TURNING}")).expect("read");
+        assert_eq!(
+            m.words.turning,
+            Some(Turning {
+                inverse_time: "G93".to_string(),
+                per_minute: "G94".to_string(),
+                within: 0.005,
+                rates: vec![("A".to_string(), 3600.0)],
+            })
+        );
+        // A most rate may be left out.
+        let unrated = machine(&format!(
+            "{MILL}{}",
+            TURNING.replace("turn_rate A 3600\n", "")
+        ));
+        assert_eq!(
+            unrated.expect("read").words.turning.map(|t| t.rates),
+            Some(Vec::new())
+        );
+        assert_eq!(machine(MILL).expect("read").words.turning, None);
+    }
+
+    #[test]
+    fn what_is_said_of_cuts_while_the_part_turns_and_is_not_how_is_refused_with_its_line() {
+        assert_eq!(turning_fault("turn_within", "turn_within"), None);
+        for word in ["inverse_time", "per_minute", "turn_within"] {
+            let line = TURNING
+                .lines()
+                .find(|l| l.starts_with(word))
+                .expect("a line");
+            assert_eq!(
+                turning_fault(&format!("{line}\n"), ""),
+                Some((27, Fault::Lacks(word))),
+            );
+        }
+        assert_eq!(
+            turning_fault("per_minute G94", "per_minute G94\nper_minute G94"),
+            Some((27, Fault::Twice("per_minute".to_string())))
+        );
+        assert!(matches!(
+            turning_fault("turn_rate A 3600", "turn_rate A"),
+            Some((28, Fault::Written(_)))
+        ));
+        let no = |e: MachineError| Fault::Machine(e);
+        assert_eq!(
+            turning_fault("turn_within 0.005", "turn_within 0"),
+            Some((27, no(MachineError::TurnWithin)))
+        );
+        assert_eq!(
+            turning_fault("turn_rate A 3600", "turn_rate A 3600\nturn_rate X 100"),
+            Some((29, no(MachineError::TurnRate("X".to_string()))))
+        );
+        assert_eq!(
+            turning_fault("inverse_time G93", "inverse_time G01"),
+            Some((
+                28,
+                no(MachineError::Words("G01".to_string(), "G01".to_string()))
+            ))
+        );
     }
 
     #[test]

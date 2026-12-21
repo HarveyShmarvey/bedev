@@ -128,6 +128,45 @@ pub struct Words {
     /// How the machine takes arcs. `None` on a machine that is given
     /// every move as a straight one.
     pub arcs: Option<Arcs>,
+    /// How the machine is given a cut that turns a joint that turns.
+    /// `None` on a machine that is given none, whose paths each hold one
+    /// axis while they cut.
+    pub turning: Option<Turning>,
+}
+
+/// How a machine is given a cut during which a joint that turns moves:
+/// with a feed in inverse time, in as many lines as keep the tip near the
+/// straight line between the two poses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turning {
+    /// The word, on a line of its own, after which the feed of every
+    /// move that cuts is the inverse of the minutes the move takes.
+    pub inverse_time: String,
+    /// The word, on a line of its own, after which a feed is a length a
+    /// minute again.
+    pub per_minute: String,
+    /// How far the tool's tip may stray from the straight line between
+    /// two poses while the joints move evenly from one to the other, in
+    /// millimetres.
+    pub within: f64,
+    /// The most degrees a minute a joint that turns is turned at while
+    /// cutting, each with the joint's word. A joint not listed is turned
+    /// as fast as the feed asks.
+    pub rates: Vec<(String, f64)>,
+}
+
+impl Turning {
+    /// Whether a line switches the feed to inverse time, `Some(true)`,
+    /// or back to a length a minute, `Some(false)`.
+    pub(crate) fn switches(&self, line: &str) -> Option<bool> {
+        if line == self.inverse_time {
+            Some(true)
+        } else if line == self.per_minute {
+            Some(false)
+        } else {
+            None
+        }
+    }
 }
 
 /// The lines that clamp and release the brake of a joint that turns.
@@ -342,6 +381,12 @@ impl Words {
             whole.extend([&arcs.clockwise, &arcs.counter]);
             whole.extend(arcs.planes.iter().filter_map(|p| p.select.as_ref()));
         }
+        if let Some(turning) = &self.turning {
+            whole.extend([&turning.inverse_time, &turning.per_minute]);
+            if !(turning.within.is_finite() && turning.within > 0.0) {
+                return Err(MachineError::TurnWithin);
+            }
+        }
         for (i, word) in whole.iter().enumerate() {
             if word.is_empty() || word.contains(char::is_whitespace) {
                 return Err(MachineError::Word(word.to_string()));
@@ -485,8 +530,6 @@ impl Words {
         stated.or(self.writes.first())
     }
 
-    /// Whether a line begins with a word that moves the tool, or chooses
-    /// the plane arcs lie in.
     /// How many lines the lines that stop a tool end with that the lines
     /// that ready one begin with, the most there are: those written once
     /// between two paths of one setup.
@@ -498,12 +541,21 @@ impl Words {
             .unwrap_or(0)
     }
 
+    /// Whether a line begins with a word that moves the tool, chooses
+    /// the plane arcs lie in, or switches how a feed is given.
     pub(crate) fn moves(&self, line: &str) -> bool {
         let first = line.split(' ').next().unwrap_or("");
         first == self.rapid
             || first == self.feed
             || self.round(first).is_some()
             || self.selects(line).is_some()
+            || self.switches(line).is_some()
+    }
+
+    /// Whether a line switches the feed to inverse time, `Some(true)`,
+    /// or back to a length a minute, `Some(false)`.
+    pub(crate) fn switches(&self, line: &str) -> Option<bool> {
+        self.turning.as_ref()?.switches(line)
     }
 
     /// Whether a word begins an arc, and if so whether a clockwise one.
