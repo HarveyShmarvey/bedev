@@ -1223,6 +1223,31 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
         curves: reading.curves,
         surfaces: reading.surfaces,
         runs: reading.runs,
+        comments: {
+            let lines: Vec<&str> = text.lines().collect();
+            placed.iter().map(|p| comment(&lines, p.first)).collect()
+        },
         statements: placed,
     })
+}
+
+/// The comment written just above the statement that begins on this
+/// line, from one, of a text cut into these lines: the lines right above
+/// it that hold a comment and nothing else, from the highest, each
+/// without its `#` and the spaces round what it says.
+fn comment(lines: &[&str], first: usize) -> Vec<String> {
+    let above = &lines[..first.saturating_sub(1).min(lines.len())];
+    let mut said: Vec<String> = above
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(n, line)| match n {
+            0 => line.strip_prefix('\u{feff}').unwrap_or(line),
+            _ => line,
+        })
+        .map_while(|line| line.trim_start().strip_prefix('#'))
+        .map(|line| line.trim().to_string())
+        .collect();
+    said.reverse();
+    said
 }

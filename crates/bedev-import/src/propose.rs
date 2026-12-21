@@ -5432,4 +5432,41 @@ mod tests {
             .count();
         assert_eq!(curved, 16, "{:?}", proposals.unsaid);
     }
+
+    #[test]
+    fn what_the_text_notes_above_a_statement_is_read_with_it_and_its_holes_have_facts() {
+        for (name, _, proposals) in carried() {
+            let text = proposals.text();
+            let project = Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+            let lines: Vec<&str> = text.lines().collect();
+            let noted = |at: usize| lines[at].trim_start().starts_with('#');
+            // Each comment line whose run of comment lines ends right
+            // above a statement belongs to that statement.
+            let firsts: Vec<usize> = project.statements.iter().map(|s| s.first).collect();
+            let kept = (0..lines.len())
+                .filter(|&at| noted(at))
+                .filter(|&at| {
+                    let end = (at..lines.len()).find(|&below| !noted(below));
+                    end.is_some_and(|end| firsts.contains(&(end + 1)))
+                })
+                .count();
+            let read: usize = project.comments.iter().map(Vec::len).sum();
+            assert_eq!(read, kept, "{name}");
+            assert!(kept > 0, "{name}");
+            for (at, surface) in project.surfaces.iter().enumerate() {
+                let facts = project.surface_facts(at, None).expect("a surface");
+                assert_eq!(facts.walls.is_none(), surface.region().is_some(), "{name}");
+            }
+            for (at, curve) in project.curves.iter().enumerate() {
+                let Some((_, dia)) = curve.circle() else {
+                    continue;
+                };
+                let facts = project.hole_facts(at, None).expect("a hole");
+                assert_eq!(facts.dia, dia, "{name}: {}", curve.name);
+                if let Some(walls) = facts.walls {
+                    assert_eq!(project.surfaces[walls].curve, at, "{name}");
+                }
+            }
+        }
+    }
 }
