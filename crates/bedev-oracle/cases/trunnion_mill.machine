@@ -38,6 +38,8 @@ ready "G43 H{tool}"
 
 coolant "M08"
 
+setup_change "M00"
+
 stop "M09"
 stop "M05"
 stop "G53 G00 Z0"

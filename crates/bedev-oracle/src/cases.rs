@@ -97,6 +97,13 @@
 //! boss standing in it and a round all the way along the foot of the
 //! walls of both, kept out of by a tool with a sharp corner and cut to
 //! its form by one whose corner is as large.
+//!
+//! `cad_demo_three` is no project of the previous engine's either: the
+//! owner's tube, from its STEP file through import, on the trunnion. It
+//! is cut through each open end with the table tilted a quarter turn, its
+//! walls with the tool's side along them, the axis turning as it goes
+//! round, and in a second setup its end at z 0, where the blank held it.
+//! It takes about half a minute to check, so its test is slow.
 
 use std::fmt;
 
@@ -221,7 +228,8 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 12] = [
+pub const OWN: [&str; 13] = [
+    "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
     "chamfer_post_arcs",
@@ -285,6 +293,10 @@ pub fn held(name: &str) -> Option<&'static [Held]> {
 /// project there is no case for.
 pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
     let (text, machine) = match name {
+        "cad_demo_three" => (
+            include_str!("../cases/cad_demo_three.part"),
+            trunnion_machine(),
+        ),
         "cbore" => (include_str!("../cases/cbore.part"), machine()),
         "chamfer" => (include_str!("../cases/chamfer.part"), machine()),
         "chamfer_boss" => (include_str!("../cases/chamfer_boss.part"), machine()),
@@ -632,6 +644,49 @@ mod tests {
         for m in sections.iter().flat_map(|s| &s.moves) {
             assert_eq!(m.held[3..], clamped);
         }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_tube_is_cut_through_both_ends_tilted_a_quarter_turn_and_its_held_end_faced_after() {
+        let case = case("cad_demo_three").expect("a case").expect("plans");
+        let found = case.findings(0.01).expect("checked");
+        assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
+        let programs = case.programs().expect("written");
+        let names: Vec<&str> = programs
+            .iter()
+            .map(|p| case.project.setups[p.setup].name.as_str())
+            .collect();
+        assert_eq!(names, ["Ends", "Back"]);
+        let mut turning = 0;
+        for program in &programs {
+            let sections = bedev_machine::read(&case.machine, &program.text).expect("read");
+            assert_eq!(sections.len(), program.runs.len());
+            for (section, run) in sections.iter().zip(program.runs.clone()) {
+                let path = &case.planned[run].path;
+                if !path.has_fixed_axis() {
+                    turning += 1;
+                }
+                // From the end at z 30 with C at nothing, from the end at
+                // z 0 with C a half turn on, the tilt within the walls'
+                // lean of a quarter turn; the end at z 0 faced with
+                // neither turned.
+                let from_top = path.steps[0].pose.axis.z > 0.0;
+                let (a, c) = match case.project.setups[program.setup].name.as_str() {
+                    "Ends" if from_top => (90.0, 0.0),
+                    "Ends" => (90.0, -180.0),
+                    _ => (0.0, 0.0),
+                };
+                for m in &section.moves {
+                    assert!((m.values[3] - a).abs() <= 2.5, "{:?}", m.values);
+                    assert!((m.values[4] - c).abs() <= 2.5, "{:?}", m.values);
+                }
+            }
+        }
+        // Both walls are cut with the axis turning, in inverse time.
+        assert_eq!(turning, 2);
+        assert!(programs[0].text.contains("\nG93\n"));
+        assert!(!programs[1].text.contains("\nG93\n"));
     }
 
     /// How far a point is from the axis of a hole, and how high above
