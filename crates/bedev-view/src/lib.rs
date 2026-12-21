@@ -226,9 +226,9 @@ struct Window {
     filing: Option<String>,
     /// Why what was last asked for of a file was not done.
     unopened: Option<Arc<file::FileError>>,
-    /// The file the program was last written to, while the program is still
-    /// the one that was written.
-    wrote: Option<PathBuf>,
+    /// The files the setups' programs were last written to, while the
+    /// programs are still the ones that were written.
+    wrote: Vec<PathBuf>,
     /// Confirmation warning when `save…` is clicked while checks are running
     /// or have findings/touches/leftover.
     save_guard: Option<String>,
@@ -306,8 +306,8 @@ enum Message {
     Made(Arc<ladder::Made>),
     /// The runs of the text the file holds are being planned.
     Planning(watch::Planning),
-    /// The program was written to this file.
-    Wrote(PathBuf),
+    /// The setups' programs were written to these files.
+    Wrote(Vec<PathBuf>),
     /// The machines' files beside the project, by their names.
     Machines(Vec<String>),
     /// A machine's file stands beside the project under this name.
@@ -391,7 +391,7 @@ impl Window {
             importing: None,
             filing: None,
             unopened: None,
-            wrote: None,
+            wrote: Vec::new(),
             save_guard: None,
             last_program_line: None,
             custom_chrome: false,
@@ -695,10 +695,12 @@ impl Window {
                 self.importing = Some(import::Importing::of(step));
             }
             Message::Import(act) => self.import(act),
-            Message::Wrote(path) => {
-                println!("wrote: {}", path.display());
+            Message::Wrote(files) => {
+                for file in &files {
+                    println!("wrote: {}", file.display());
+                }
                 self.filing = None;
-                self.wrote = Some(path);
+                self.wrote = files;
             }
             Message::Machines(files) => {
                 self.filing = None;
@@ -903,8 +905,13 @@ impl Window {
         if let Some(doing) = self.filing.as_ref().filter(|doing| !doing.is_empty()) {
             strip = strip.push(small(doing.clone()));
         }
-        if let Some(name) = self.wrote.as_ref().and_then(|path| path.file_name()) {
-            strip = strip.push(small(format!("wrote {}", name.to_string_lossy())));
+        if !self.wrote.is_empty() {
+            let name = |file: &PathBuf| {
+                let name = file.file_name().unwrap_or(file.as_os_str());
+                name.to_string_lossy().into_owned()
+            };
+            let names: Vec<String> = self.wrote.iter().map(name).collect();
+            strip = strip.push(small(format!("wrote {}", report::listed(&names))));
         }
         if let Some(toast) = &self.toast {
             strip = strip.push(small(toast.text.clone()).color(palette.quiet));

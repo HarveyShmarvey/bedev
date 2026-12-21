@@ -128,7 +128,8 @@ impl Window {
 
     /// What stands at the right of a pane's top: for the 3D view the stage
     /// it shows, with its setup when there are several, and whether it shows
-    /// the drawing; for the program what writes it to a file; and for a pane with
+    /// the drawing; for the program the setup it is of when there are several,
+    /// and what writes each setup's to a file; and for a pane with
     /// several tabs what splits the one in front out.
     pub(crate) fn controls(&self, pane: pane_grid::Pane, tabs: &Tabs) -> Element<'_, Message> {
         let palette = self.palette;
@@ -179,6 +180,16 @@ impl Window {
             );
         }
         if let (Kind::Program, Some(program)) = (tabs.shown(), self.part().map(|p| &p.program)) {
+            // Of several setups' programs, it says whose it shows.
+            let several = program.as_ref().is_ok_and(|p| p.setups.len() > 1);
+            if let Some(shown) = self.shown_program().filter(|_| several) {
+                controls = controls.push(
+                    text(shown.name.clone())
+                        .size(STATUS)
+                        .color(palette.quiet)
+                        .wrapping(Wrapping::None),
+                );
+            }
             // A program that is not the one of the text the file holds is
             // not written.
             let can = program.is_ok() && self.stale(Kind::Program).is_none();

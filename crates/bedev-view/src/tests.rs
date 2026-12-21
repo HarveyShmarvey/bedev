@@ -7,7 +7,7 @@ use bedev_verify::Finding;
 use lines::Numbered;
 use outline::Entry;
 use part::Stage;
-use program::{NoProgram, Program};
+use program::{NoProgram, Program, SetupProgram};
 
 fn entry(line: Line, name: Option<&str>, stage: Option<usize>) -> Entry {
     Entry {
@@ -268,8 +268,13 @@ fn programmed(name: &str, runs: usize) -> Arc<Part> {
     });
     Arc::new(Part {
         program: Ok(Program {
-            text: Numbered::default(),
-            runs: wrote.collect(),
+            setups: vec![SetupProgram {
+                setup: 0,
+                name: "Top".to_string(),
+                held: 0..runs,
+                text: Numbered::default(),
+                runs: wrote.collect(),
+            }],
         }),
         ..unshared(fake_part(name, runs))
     })
@@ -397,7 +402,7 @@ fn reload_keeps_the_chosen_run_and_lights_where_it_now_stands() {
         entry.placed.last += 1;
     }
     if let Ok(program) = &mut part.program {
-        for run in &mut program.runs {
+        for run in &mut program.setups[0].runs {
             run.first += 4;
             run.last += 4;
         }
@@ -1035,8 +1040,8 @@ fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
         window.take_want(),
         Some(file::Want::Program { .. })
     ));
-    window.update(Message::Wrote(PathBuf::from("a.nc")));
-    assert!(window.filing.is_none() && window.wrote.is_some());
+    window.update(Message::Wrote(vec![PathBuf::from("a.Top.nc")]));
+    assert!(window.filing.is_none() && !window.wrote.is_empty());
 
     let text = "units mm\nstock Box(w=10, l=10, h=10, x=0, y=0, z=0)\n";
     let read = Arc::new(watch::Unplanned::of(text).unwrap());
@@ -1047,7 +1052,7 @@ fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
     }));
     // The statements are the new text's already.
     assert_eq!(window.entries().len(), 2);
-    assert!(window.wrote.is_none());
+    assert!(window.wrote.is_empty());
     for kind in Kind::ALL {
         let said = matches!(kind, Kind::View | Kind::Program | Kind::Report);
         assert_eq!(window.stale(kind).is_some(), said, "{}", kind.word());
@@ -1468,7 +1473,7 @@ fn clicking_a_gcode_move_snaps_the_playhead_and_active_line_follows_playback() {
     part.stages[1].played = Some(run.clone());
     if let Ok(program) = &mut part.program {
         // Map each of the 6 steps onto G-code lines 6..=11.
-        program.runs[0].steps = vec![6, 7, 8, 9, 10, 11];
+        program.setups[0].runs[0].steps = vec![6, 7, 8, 9, 10, 11];
     }
     let mut window = opened(Show::Part(Arc::new(part)));
     // Opened at end of run -> step 5 -> line 11.
@@ -1516,7 +1521,7 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
         window.take_want(),
         Some(file::Want::Program { .. })
     ));
-    window.update(Message::Wrote(PathBuf::from("a.nc")));
+    window.update(Message::Wrote(vec![PathBuf::from("a.Top.nc")]));
 
     // Check with findings -> SaveProgram raises guard; Cancel dismisses it.
     let dirty = Arc::new(Checked {
@@ -1544,4 +1549,139 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
     assert_eq!(window.take_want(), None);
     window.update(Message::CancelSaveProgram);
     assert!(window.save_guard.is_none());
+}
+
+/// A part like [`fake_part`]'s with three runs, the first two in a setup
+/// `Top` and the third in `Side`, and a program for each setup: `Top`'s
+/// with two lines of the machine's own, then ten lines for each run,
+/// `Side`'s with four of the machine's own before its run's ten. Each
+/// run's six steps are written on the six lines from the fourth of its.
+fn two_setups() -> Arc<Part> {
+    let program = |setup: usize, name: &str, held: std::ops::Range<usize>, before: usize| {
+        let runs = (0..held.len()).map(|at| {
+            let first = before + 1 + 10 * at;
+            bedev_project::Lines {
+                first,
+                last: first + 9,
+                steps: (first + 3..first + 9).collect(),
+            }
+        });
+        SetupProgram {
+            setup,
+            name: name.to_string(),
+            held,
+            text: Numbered::default(),
+            runs: runs.collect(),
+        }
+    };
+    let mut part = unshared(fake_part("a.part", 3));
+    part.program = Ok(Program {
+        setups: vec![program(0, "Top", 0..2, 2), program(1, "Side", 2..3, 4)],
+    });
+    for stage in &mut part.stages[1..] {
+        stage.played = Some(play::tests::run());
+    }
+    Arc::new(part)
+}
+
+#[test]
+fn the_program_pane_shows_the_program_of_the_chosen_runs_setup() {
+    let mut window = opened(Show::Part(two_setups()));
+    let shown = |window: &Window| window.shown_program().map(|p| p.name.clone());
+    // Opened on the last run, it shows Side's, played to its end.
+    assert_eq!((window.stage, window.chosen), (3, Some(4)));
+    assert_eq!(shown(&window).as_deref(), Some("Side"));
+    assert_eq!(window.lit_program(), Some((5, 14)));
+    assert_eq!(window.active_program_line(), Some(13));
+
+    // The second run is Top's, and so is the program shown.
+    window.update(Message::Choose(3));
+    assert_eq!(shown(&window).as_deref(), Some("Top"));
+    assert_eq!(window.lit_program(), Some((13, 22)));
+    assert_eq!(window.active_program_line(), Some(21));
+
+    // A line of Top's chooses the run that wrote it, and plays it to its
+    // step.
+    window.update(Message::ProgramLine(8));
+    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!(window.head.as_ref().map(|h| h.at), Some(2.0));
+    assert_eq!(window.active_program_line(), Some(8));
+    window.update(Message::Play(play::Act::Step { on: true }));
+    assert_eq!(window.active_program_line(), Some(9));
+    // A line of the machine's own chooses nothing.
+    window.update(Message::ProgramLine(2));
+    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+
+    // What is not a run keeps the program of the run whose stage is shown.
+    window.update(Message::Choose(1));
+    assert_eq!(shown(&window).as_deref(), Some("Top"));
+    assert_eq!(window.lit_program(), None);
+
+    // In Side's, the same line is of its run.
+    window.update(Message::Choose(4));
+    window.update(Message::ProgramLine(8));
+    assert_eq!((window.stage, window.chosen), (3, Some(4)));
+    assert_eq!(window.head.as_ref().map(|h| h.at), Some(0.0));
+    assert_eq!(window.active_program_line(), Some(8));
+}
+
+/// Answers where to write a file with one place, once.
+struct Somewhere(Option<PathBuf>);
+
+impl file::Ask for Somewhere {
+    fn pick(&mut self, _: &str, _: &[&str]) -> Option<PathBuf> {
+        None
+    }
+
+    fn place(&mut self, _: &str, _: &str, _: Option<&Path>, _: &str) -> Option<PathBuf> {
+        self.0.take()
+    }
+}
+
+#[test]
+fn saving_writes_each_setups_program_as_the_project_writes_it_on_a_machine_with_no_setup_change() {
+    let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
+    let dir = std::env::temp_dir().join(format!("bedev-save-setups-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = std::fs::read_to_string(cases.join("side_slot_setups.part")).unwrap();
+    let path = dir.join("side_slot_setups.part");
+    std::fs::write(&path, &text).unwrap();
+    // The machine says nothing of how the part is moved between setups.
+    let machine = std::fs::read_to_string(cases.join("mill.machine")).unwrap();
+    let machine: String = machine
+        .lines()
+        .filter(|line| !line.starts_with("setup_change"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(dir.join("mill.machine"), machine).unwrap();
+
+    let project = bedev_project::Project::read(&text).unwrap();
+    let planned = project.plan().unwrap();
+    let machine = program::load_machine(&path, &project).unwrap();
+    // One program for the two setups is not written.
+    assert!(project.program(&machine, &planned).is_err());
+    let program = Program::emit(&machine, &project, &planned).unwrap();
+    let mut part = unshared(fake_part(&path.display().to_string(), 2));
+    part.program = Ok(program);
+    let mut window = opened(Show::Part(Arc::new(part)));
+    window.update(Message::SaveProgram);
+    window.update(Message::ConfirmSaveProgram);
+    let want = window.take_want().expect("the programs are to be written");
+
+    let mut ask = Somewhere(Some(dir.join("side_slot_setups.nc")));
+    let came = file::carry_out(want, &mut ask, &dir, &mut |_| {}).unwrap();
+    let Some(file::Came::Wrote(files)) = came else {
+        panic!("{came:?}");
+    };
+    let programs = project.programs(&machine, &planned).unwrap();
+    assert_eq!(files.len(), 2);
+    for (file, program) in files.iter().zip(&programs) {
+        let setup = &project.setups[program.setup].name;
+        assert_eq!(*file, dir.join(format!("side_slot_setups.{setup}.nc")));
+        assert_eq!(std::fs::read(file).unwrap(), program.text.as_bytes());
+    }
+    window.update(Message::Wrote(files));
+    assert_eq!(window.wrote.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
 }
