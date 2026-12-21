@@ -95,7 +95,8 @@ pub struct Words {
     /// states none, whose programs each hold one setup.
     pub setup_change: Vec<String>,
     /// The lines that stop the spindle and the coolant and take the tool
-    /// clear, after each path.
+    /// clear, after each path. Where its last lines are the first lines
+    /// of `ready`, they are written once between two paths of one setup.
     pub stop: Vec<String>,
     /// The lines every program ends with.
     pub end: Vec<String>,
@@ -280,9 +281,11 @@ impl Words {
             return Err(MachineError::Offsets);
         }
         // A stop for the part to be moved is told from what may follow a
-        // path by its first line.
+        // path by its first line: the lines that ready a tool, less those
+        // the stop before them ended with, or the end.
         if let Some(first) = self.setup_change.first() {
-            if self.ready.first() == Some(first) || self.end.first() == Some(first) {
+            let follows = [self.ready.first(), self.ready.get(self.shared())];
+            if follows.contains(&Some(first)) || self.end.first() == Some(first) {
                 return Err(MachineError::SetupChange(first.clone()));
             }
         }
@@ -369,6 +372,17 @@ impl Words {
 
     /// Whether a line begins with a word that moves the tool, or chooses
     /// the plane arcs lie in.
+    /// How many lines the lines that stop a tool end with that the lines
+    /// that ready one begin with, the most there are: those written once
+    /// between two paths of one setup.
+    pub(crate) fn shared(&self) -> usize {
+        let most = self.stop.len().min(self.ready.len());
+        (0..=most)
+            .rev()
+            .find(|n| self.stop[self.stop.len() - n..] == self.ready[..*n])
+            .unwrap_or(0)
+    }
+
     pub(crate) fn moves(&self, line: &str) -> bool {
         let first = line.split(' ').next().unwrap_or("");
         first == self.rapid
@@ -489,6 +503,22 @@ mod tests {
     }
 
     #[test]
+    fn the_lines_shared_are_the_most_that_end_the_stop_and_begin_the_ready() {
+        let shared = |stop: &[&str], ready: &[&str]| {
+            let mut w = words();
+            w.stop = stop.iter().map(|l| l.to_string()).collect();
+            w.ready = ready.iter().map(|l| l.to_string()).collect();
+            w.shared()
+        };
+        assert_eq!(words().shared(), 1);
+        assert_eq!(shared(&["M05", "A", "B"], &["A", "B", "T{tool}"]), 2);
+        assert_eq!(shared(&["M05", "B", "A"], &["A", "B", "T{tool}"]), 1);
+        assert_eq!(shared(&["A", "M05"], &["A", "T{tool}"]), 0);
+        assert_eq!(shared(&["M05"], &["T{tool}"]), 0);
+        assert_eq!(shared(&[], &["T{tool}"]), 0);
+    }
+
+    #[test]
     fn a_table_that_could_not_be_read_back_is_refused() {
         let with = |change: fn(&mut Words)| {
             let mut w = words();
@@ -534,6 +564,12 @@ mod tests {
         assert_eq!(
             with(|w| w.setup_change = vec!["G53 G00 Z0".to_string()]),
             Err(MachineError::SetupChange("G53 G00 Z0".to_string()))
+        );
+        // What follows a stop that ends as the next ready begins is the
+        // rest of the ready.
+        assert_eq!(
+            with(|w| w.setup_change = vec!["M06 T{tool}".to_string()]),
+            Err(MachineError::SetupChange("M06 T{tool}".to_string()))
         );
         assert_eq!(
             with(|w| w.setup_change = vec!["G00 X0".to_string()]),

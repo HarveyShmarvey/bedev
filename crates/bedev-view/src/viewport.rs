@@ -132,7 +132,8 @@ fn fragment() -> @location(0) vec4<f32> {
 
 const OVER: &str = "
 @group(0) @binding(0) var picture: texture_2d<f32>;
-@group(0) @binding(1) var nearest: sampler;
+// How much of the picture is drawn in, in pixels across and down.
+@group(0) @binding(1) var<uniform> used: vec4<f32>;
 
 struct Across {
     @builtin(position) at: vec4<f32>,
@@ -149,7 +150,9 @@ fn vertex(@builtin(vertex_index) index: u32) -> Across {
 
 @fragment
 fn fragment(across: Across) -> @location(0) vec4<f32> {
-    return textureSample(picture, nearest, across.uv);
+    let size = used.xy;
+    let at = min(floor(across.uv * size), size - 1.0);
+    return textureLoad(picture, vec2<i32>(at), 0);
 }
 ";
 
@@ -207,19 +210,31 @@ pub struct Frame {
     pub eye: Eye,
 }
 
-/// The pictures one frame is drawn through, all of one size.
+/// The pictures one frame is drawn through, all of one size. They are
+/// made larger than the view, so that a view that changes its size a little
+/// is drawn in the part of them it covers, and does not wait for them to be
+/// made again.
 struct Pictures {
     width: u32,
     height: u32,
+    /// How much of them the view covers, across and down, in pixels.
+    used: [u32; 2],
+    /// The same, as the picture is laid over the window with it.
+    used_buffer: wgpu::Buffer,
     sampled: wgpu::TextureView,
     depth: wgpu::TextureView,
-    /// The samples of `sampled` brought to one colour a pixel.
+    /// The samples of `sampled` brought to one colour a pixel, with how
+    /// much of them is used.
     resolved: wgpu::BindGroup,
     resolved_view: wgpu::TextureView,
     /// True once a frame all of whose shapes were on the card is drawn in
     /// them.
     stands: bool,
 }
+
+/// Pictures are made as many pixels wide and high as the next multiple of
+/// this past the view.
+const SLACK: u32 = 256;
 
 /// The most bytes of shapes sent to the graphics card in one frame.
 const SENT: usize = 1 << 20;
@@ -299,12 +314,16 @@ pub struct Kept {
     solid_layout: wgpu::BindGroupLayout,
     over: wgpu::RenderPipeline,
     over_layout: wgpu::BindGroupLayout,
-    nearest: wgpu::Sampler,
     /// The shapes last handed over, as the card holds them.
     held: Option<Uploaded>,
-    /// The uniforms of each shape a frame draws, with the group that binds
-    /// them. As many as the fullest frame so far drew.
-    uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// The uniforms of every shape a frame draws, one after another in one
+    /// buffer, with room for as many as the fullest frame so far drew.
+    uniforms: Option<Uniforms>,
+    /// How far apart one shape's uniforms are from the next in that buffer:
+    /// as far as the card lets a group be bound from.
+    stride: usize,
+    /// The bytes of a frame's uniforms, as they are written to the buffer.
+    written: Vec<u8>,
     pictures: Option<Pictures>,
     /// True when the frame is to be drawn anew. While a shape it shows is
     /// still being sent, the picture before it stays.
@@ -341,8 +360,8 @@ impl shader::Pipeline for Kept {
                 wgpu::ShaderStages::VERTEX_FRAGMENT,
                 wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(UNIFORMS as u64),
                 },
             )],
         );
@@ -361,7 +380,11 @@ impl shader::Pipeline for Kept {
                 entry(
                     1,
                     wgpu::ShaderStages::FRAGMENT,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(USED),
+                    },
                 ),
             ],
         );
@@ -510,15 +533,20 @@ impl shader::Pipeline for Kept {
             solid_layout,
             over,
             over_layout,
-            nearest: device.create_sampler(&wgpu::SamplerDescriptor::default()),
             held: None,
-            uniforms: Vec::new(),
+            uniforms: None,
+            stride: UNIFORMS
+                .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as usize),
+            written: Vec::new(),
             pictures: None,
             drawn: false,
             place: [0.0; 4],
         }
     }
 }
+
+/// The bytes of how much of a picture is used, as the card reads them.
+const USED: u64 = 16;
 
 /// The bytes of a segment, of a vertex and of an index on the card.
 const SEGMENT_BYTES: usize = SEGMENT * 4;
@@ -637,11 +665,24 @@ impl Held {
     }
 }
 
+/// The uniforms of the shapes a frame draws, and the group that binds one
+/// shape's of them at a time.
+struct Uniforms {
+    buffer: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    /// How many shapes' uniforms the buffer has room for.
+    room: usize,
+}
+
 impl Kept {
-    fn uniforms(&self, device: &wgpu::Device) -> (wgpu::Buffer, wgpu::BindGroup) {
+    /// Room for the uniforms of at least `shapes` shapes.
+    fn uniforms(&self, device: &wgpu::Device, shapes: usize) -> Uniforms {
+        // Twice what is asked, so that a list that grows a little at a time
+        // seldom makes the buffer again.
+        let room = (shapes * 2).max(64);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bedev uniforms"),
-            size: UNIFORMS as u64,
+            size: (room * self.stride) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -650,13 +691,31 @@ impl Kept {
             layout: &self.solid_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: buffer.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(UNIFORMS as u64),
+                }),
             }],
         });
-        (buffer, group)
+        Uniforms {
+            buffer,
+            group,
+            room,
+        }
     }
 
+    /// Where the uniforms of the `index`th shape a frame draws begin.
+    fn offset(&self, index: usize) -> u32 {
+        (index * self.stride) as u32
+    }
+
+    /// Pictures the view, `width` by `height` pixels, can be drawn in.
     fn pictures(&self, device: &wgpu::Device, width: u32, height: u32) -> Pictures {
+        let (width, height) = (
+            width.next_multiple_of(SLACK),
+            height.next_multiple_of(SLACK),
+        );
         let picture = |label, format, sample_count, usage| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -682,9 +741,16 @@ impl Kept {
             1,
             drawn | wgpu::TextureUsages::TEXTURE_BINDING,
         );
+        let used_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bedev used"),
+            size: USED,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Pictures {
             width,
             height,
+            used: [0; 2],
             sampled: picture("bedev sampled", self.format, SAMPLES, drawn),
             depth: picture("bedev depth", DEPTH, SAMPLES, drawn),
             resolved: device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -697,10 +763,11 @@ impl Kept {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.nearest),
+                        resource: used_buffer.as_entire_binding(),
                     },
                 ],
             }),
+            used_buffer,
             resolved_view,
             stands: false,
         }
@@ -730,7 +797,12 @@ impl shader::Primitive for Frame {
             kept.pictures = None;
             return;
         }
-        let fits = |p: &Pictures| p.width == width && p.height == height;
+        // Pictures that would cover the view twice over are made again, so
+        // that a view made small does not keep the room it had.
+        let fits = |p: &Pictures| {
+            (width..width * 2 + SLACK).contains(&p.width)
+                && (height..height * 2 + SLACK).contains(&p.height)
+        };
         if !kept.pictures.as_ref().is_some_and(fits) {
             kept.pictures = Some(kept.pictures(device, width, height));
         }
@@ -780,6 +852,15 @@ impl shader::Primitive for Frame {
                     .all(|shape| uploaded.send(device, queue, shape, &mut most));
         }
         if let Some(pictures) = &mut kept.pictures {
+            // A view of another size is drawn anew, whether or not all it
+            // shows is on the card.
+            if pictures.used != [width, height] {
+                pictures.used = [width, height];
+                pictures.stands = false;
+                let used = [width as f32, height as f32, 0.0, 0.0];
+                let bytes: Vec<u8> = used.into_iter().flat_map(f32::to_ne_bytes).collect();
+                queue.write_buffer(&pictures.used_buffer, 0, &bytes);
+            }
             kept.drawn = ready || !pictures.stands;
             pictures.stands |= ready;
         }
@@ -792,9 +873,9 @@ impl shader::Primitive for Frame {
             width: 1.0,
             some: None,
         });
-        while kept.uniforms.len() < self.drawn.len() + 1 {
-            let more = kept.uniforms(device);
-            kept.uniforms.push(more);
+        let count = self.drawn.len() + 1;
+        if !kept.uniforms.as_ref().is_some_and(|u| u.room >= count) {
+            kept.uniforms = Some(kept.uniforms(device, count));
         }
 
         let Eye {
@@ -807,7 +888,12 @@ impl shader::Primitive for Frame {
             perspective(fov, width as f32 / height as f32, near, far),
             seen,
         );
-        for ((buffer, _), drawn) in kept.uniforms.iter().zip(self.drawn.iter().chain(&blocks)) {
+        // Every shape's uniforms are written in one go, each where its group
+        // is bound from.
+        let stride = kept.stride;
+        let mut written = std::mem::take(&mut kept.written);
+        written.clear();
+        for drawn in self.drawn.iter().chain(&blocks) {
             let lines = [drawn.width * scale, width as f32, height as f32, 0.0];
             let floats = multiply(clip, drawn.placed)
                 .into_iter()
@@ -815,9 +901,14 @@ impl shader::Primitive for Frame {
                 .flatten()
                 .chain(drawn.colour)
                 .chain(lines);
-            let bytes: Vec<u8> = floats.flat_map(f32::to_ne_bytes).collect();
-            queue.write_buffer(buffer, 0, &bytes);
+            let begins = written.len();
+            written.extend(floats.flat_map(f32::to_ne_bytes));
+            written.resize(begins + stride, 0);
         }
+        if let Some(uniforms) = &kept.uniforms {
+            queue.write_buffer(&uniforms.buffer, 0, &written);
+        }
+        kept.written = written;
     }
 
     fn render(
@@ -827,7 +918,9 @@ impl shader::Primitive for Frame {
         target: &wgpu::TextureView,
         clip: &Rectangle<u32>,
     ) {
-        let (Some(pictures), Some(uploaded)) = (&kept.pictures, &kept.held) else {
+        let (Some(pictures), Some(uploaded), Some(uniforms)) =
+            (&kept.pictures, &kept.held, &kept.uniforms)
+        else {
             return;
         };
         if kept.drawn {
@@ -853,11 +946,12 @@ impl shader::Primitive for Frame {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let (Some(blocks), Some((_, group))) =
-                (&self.blocks, kept.uniforms.get(self.drawn.len()))
-            {
+            let [width, height] = pictures.used;
+            pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+            if let Some(blocks) = &self.blocks {
                 pass.set_pipeline(&kept.solid);
-                pass.set_bind_group(0, group, &[]);
+                let offset = kept.offset(self.drawn.len());
+                pass.set_bind_group(0, &uniforms.group, &[offset]);
                 for block in blocks.shown.iter() {
                     let Some(Held {
                         vertices,
@@ -873,7 +967,7 @@ impl shader::Primitive for Frame {
                     pass.draw_indexed(0..*count, 0, 0..1);
                 }
             }
-            for (drawn, (_, group)) in self.drawn.iter().zip(&kept.uniforms) {
+            for (index, drawn) in self.drawn.iter().enumerate() {
                 let Some(shape) = uploaded.whole(drawn.shape).filter(|s| s.count > 0) else {
                     continue;
                 };
@@ -885,7 +979,7 @@ impl shader::Primitive for Frame {
                     (false, false) if drawn.colour[3] < 1.0 => &kept.faces,
                     (false, false) => &kept.solid,
                 });
-                pass.set_bind_group(0, group, &[]);
+                pass.set_bind_group(0, &uniforms.group, &[kept.offset(index)]);
                 pass.set_vertex_buffer(0, shape.vertices.slice(..));
                 match &shape.indices {
                     Some(indices) => {

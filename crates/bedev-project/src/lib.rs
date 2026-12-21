@@ -35,6 +35,7 @@ use bedev_ops::{
     drill, edge, face, pocket_entered, side_led, side_under, Cutting, Direction, Drilling, Entry,
     Feeds, Hole, OpsError, Pass, Peck, DRILL_WITHIN,
 };
+pub use bedev_path::between;
 use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{
@@ -44,15 +45,15 @@ pub use bedev_surface::{Break, Edge};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{
-    insert_after, insert_before, insert_field, insert_row, move_after, move_before, remove_field,
-    remove_row, remove_statement, set, EditError, Spot,
+    insert_after, insert_before, insert_field, insert_row, is_row, is_value, move_after,
+    move_before, remove_field, remove_row, remove_statement, set, EditError, Spot,
 };
 pub use kept::{kept_findings, kept_runs};
 pub use machine::machine;
 use nearby::Nearby;
 pub use report::{Checks, Report, RunReport};
-pub use takes::{Takes, TAKES};
-pub use through::{between, through};
+pub use takes::{Holds, Names, Takes, TAKES};
+pub use through::through;
 
 /// A tool a project declares.
 #[derive(Debug, Clone, PartialEq)]
@@ -574,7 +575,16 @@ impl Line {
     pub fn of(word: &str) -> Option<Line> {
         Line::ALL.into_iter().find(|line| line.word() == word)
     }
+
+    /// True for a kind of statement a project has no more than one of.
+    pub fn once(self) -> bool {
+        matches!(self, Line::Units | Line::Machine | Line::Stock)
+    }
 }
+
+/// The text of the smallest project there is: its units and a block of
+/// stock, which every project has. It reads, and has nothing to plan.
+pub const NEW: &str = "units mm\nstock Box(w=100, l=100, h=20, x=0, y=0, z=0)\n";
 
 /// A piece of a project's text that is one value.
 #[derive(Debug, Clone, PartialEq)]
@@ -796,6 +806,81 @@ pub enum Bounded {
     Meets(String),
     /// It bounds no area of its own.
     Loop(BoundError),
+}
+
+impl Fault {
+    /// The field of its statement the fault is about, where the fault
+    /// says which. A field that is missing is one: it is the field to
+    /// give. A fault about something the statement names says the name,
+    /// as [`Fault::named`] gives it, and a field only where one field of
+    /// its kind of statement names such things.
+    pub fn field(&self) -> Option<&str> {
+        let field: &str = match self {
+            Fault::Missing(name) | Fault::Value(name) | Fault::Direction(name) => name,
+            Fault::Field(name) | Fault::Misspelt { name, .. } => name,
+            Fault::NotWith { field, .. } | Fault::Without { field, .. } => field,
+            Fault::NotBoth { other, .. } => other,
+            Fault::NoCorner => "chord",
+            Fault::WithinInside => "within",
+            Fault::LessUnbounded | Fault::PointedLess | Fault::Island { .. } => "less",
+            Fault::Pointed => "point",
+            Fault::PointedFoot => "foot_round",
+            Fault::NotDrill { .. } => "tool",
+            Fault::NotCircle(_) => "holes",
+            Fault::NoBreak(_) => "walls",
+            Fault::WrongKind(wrong) => {
+                let run = TAKES
+                    .iter()
+                    .find(|takes| takes.line == Line::Run && takes.kind == Some(wrong.run))?;
+                run.target()?.0
+            }
+            Fault::Tool(e) => {
+                let field = tool_field(e)?;
+                let takes = TAKES.iter().filter(|takes| takes.line == Line::Tool);
+                takes
+                    .flat_map(|takes| takes.needs.iter().chain(takes.may))
+                    .copied()
+                    .find(|said| *said == field)?
+            }
+            _ => return None,
+        };
+        Some(field)
+    }
+
+    /// The name of something declared that the fault is about, which a
+    /// field of its statement holds; or the word that is given twice,
+    /// which is a field's, a name a field holds, or the first word of a
+    /// line a project has one of.
+    pub fn named(&self) -> Option<&str> {
+        let name: &str = match self {
+            Fault::NoSuch { name, .. }
+            | Fault::NotCircle(name)
+            | Fault::NoBreak(name)
+            | Fault::NotDrill { tool: name, .. }
+            | Fault::Island { name, .. }
+            | Fault::Bound { name, .. }
+            | Fault::Twice(name) => name,
+            Fault::WrongKind(wrong) => &wrong.surface,
+            _ => return None,
+        };
+        Some(name)
+    }
+}
+
+/// The field of a tool a fault of its numbers is about, as the tool names
+/// it, where it names one.
+fn tool_field(e: &ToolError) -> Option<&'static str> {
+    match *e {
+        ToolError::NotFinite { field }
+        | ToolError::NotPositive { field, .. }
+        | ToolError::Negative { field, .. }
+        | ToolError::Needs { field, .. }
+        | ToolError::Conflicts { field, .. }
+        | ToolError::ErrorSwallowsNominal { field, .. }
+        | ToolError::TrailOutOfRange { field, .. }
+        | ToolError::BodyNarrowerThanForm { field, .. } => Some(field),
+        _ => None,
+    }
 }
 
 impl fmt::Display for ProjectError {
@@ -1067,7 +1152,27 @@ pub enum ProgramError {
         line: usize,
         setup: String,
     },
+    /// The run on this line is in a setup that runs before it already
+    /// left for another. A setup's runs are one program, so they follow
+    /// one another.
+    Returns {
+        line: usize,
+        setup: String,
+    },
     Emit(EmitError),
+}
+
+/// The program of one setup: the G-code for the runs cut while the part
+/// is held that way, from the machine's first lines to its last.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Program {
+    /// Which of the project's setups.
+    pub setup: usize,
+    /// Which of the project's runs it cuts, in their order.
+    pub runs: Range<usize>,
+    pub text: String,
+    /// The lines of it each of its runs wrote, one for each in `runs`.
+    pub lines: Vec<Lines>,
 }
 
 impl fmt::Display for ProgramError {
@@ -1082,6 +1187,10 @@ impl fmt::Display for ProgramError {
             ProgramError::SetupChange { line, setup } => write!(
                 f,
                 "line {line}: the part is moved to setup `{setup}` here, and the machine has no `setup_change` line to stop for it"
+            ),
+            ProgramError::Returns { line, setup } => write!(
+                f,
+                "line {line}: the part is held in setup `{setup}` again here, after another setup; each setup is one program, so its runs must follow one another"
             ),
             ProgramError::Emit(e) => write!(f, "{e}"),
         }
@@ -1422,49 +1531,115 @@ impl Project {
         machine: &Machine,
         planned: &[Planned],
     ) -> Result<(String, Vec<Lines>), ProgramError> {
+        let seen = self.seen(planned)?;
+        let mut runs = Vec::with_capacity(planned.len());
+        let mut before = None;
+        for ((run, cut), seen) in self.runs.iter().zip(planned).zip(&seen) {
+            let moved = before.replace(run.setup).is_some_and(|b| b != run.setup);
+            if moved && machine.words.setup_change.is_empty() {
+                return Err(ProgramError::SetupChange {
+                    line: run.line,
+                    setup: self.setups[run.setup].name.clone(),
+                });
+            }
+            runs.push(self.told(machine, run, seen.as_ref().unwrap_or(&cut.path))?);
+        }
+        emit_lines_in(machine, &runs, self.units).map_err(ProgramError::Emit)
+    }
+
+    /// Writes the runs' paths, as [`Project::plan`] gives them, as one
+    /// program for each setup that has runs, in the order the setups
+    /// first appear among the runs. Each is a whole program, with the
+    /// machine's first and last lines, and holds the runs of its setup in
+    /// their order, with the lines each wrote. A project with one setup
+    /// has the one program [`Project::program_lines`] writes.
+    ///
+    /// The runs of a setup follow one another: a run in a setup that the
+    /// runs before it already left is refused, since its program would
+    /// cut it before the runs between.
+    pub fn programs(
+        &self,
+        machine: &Machine,
+        planned: &[Planned],
+    ) -> Result<Vec<Program>, ProgramError> {
+        let seen = self.seen(planned)?;
+        if self.runs.is_empty() {
+            return Err(ProgramError::Emit(EmitError::Nothing));
+        }
+        let mut programs: Vec<Program> = Vec::new();
+        let mut first = 0;
+        while first < self.runs.len() {
+            let setup = self.runs[first].setup;
+            let held = self.runs[first..].iter().take_while(|r| r.setup == setup);
+            let runs = first..first + held.count();
+            if programs.iter().any(|p| p.setup == setup) {
+                return Err(ProgramError::Returns {
+                    line: self.runs[first].line,
+                    setup: self.setups[setup].name.clone(),
+                });
+            }
+            let told = runs
+                .clone()
+                .map(|i| {
+                    let path = seen[i].as_ref().unwrap_or(&planned[i].path);
+                    self.told(machine, &self.runs[i], path)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let (text, lines) = emit_lines_in(machine, &told, self.units)
+                .map_err(|e| ProgramError::Emit(e.counted_from(first)))?;
+            first = runs.end;
+            programs.push(Program {
+                setup,
+                runs,
+                text,
+                lines,
+            });
+        }
+        Ok(programs)
+    }
+
+    /// Each run's path as the machine sees it, where its setup turns the
+    /// part: `None` where the setup does not turn it and the path is as
+    /// planned.
+    fn seen(&self, planned: &[Planned]) -> Result<Vec<Option<Path>>, ProgramError> {
         if planned.len() != self.runs.len() {
             return Err(ProgramError::Paths {
                 runs: self.runs.len(),
                 paths: planned.len(),
             });
         }
-        // Each path as the machine sees it, where its setup turns the
-        // part.
-        let seen: Vec<Option<Path>> = self
+        Ok(self
             .runs
             .iter()
             .zip(planned)
             .map(|(run, cut)| self.setups[run.setup].path_on_machine(&cut.path))
-            .collect();
-        let mut runs = Vec::with_capacity(planned.len());
-        let mut before = None;
-        for ((run, cut), seen) in self.runs.iter().zip(planned).zip(&seen) {
-            let path = seen.as_ref().unwrap_or(&cut.path);
-            let setup = &self.setups[run.setup];
-            let moved = before.replace(run.setup).is_some_and(|b| b != run.setup);
-            if moved && machine.words.setup_change.is_empty() {
-                return Err(ProgramError::SetupChange {
-                    line: run.line,
-                    setup: setup.name.clone(),
-                });
-            }
-            let offset = machine
-                .words
-                .offsets
-                .iter()
-                .position(|word| *word == setup.offset)
-                .ok_or_else(|| ProgramError::Offset {
-                    line: run.line,
-                    word: setup.offset.clone(),
-                })?;
-            runs.push(bedev_machine::Run {
-                path,
-                speed: run.spindle,
-                coolant: run.coolant,
-                offset,
-                origin: setup.sits,
-            });
-        }
-        emit_lines_in(machine, &runs, self.units).map_err(ProgramError::Emit)
+            .collect())
+    }
+
+    /// A run as the machine is told it, with its path as the machine
+    /// sees it.
+    fn told<'a>(
+        &self,
+        machine: &Machine,
+        run: &Run,
+        path: &'a Path,
+    ) -> Result<bedev_machine::Run<'a>, ProgramError> {
+        let setup = &self.setups[run.setup];
+        let offset = machine
+            .words
+            .offsets
+            .iter()
+            .position(|word| *word == setup.offset)
+            .ok_or_else(|| ProgramError::Offset {
+                line: run.line,
+                word: setup.offset.clone(),
+            })?;
+        Ok(bedev_machine::Run {
+            path,
+            speed: run.spindle,
+            coolant: run.coolant,
+            offset,
+            origin: setup.sits,
+        })
     }
 }

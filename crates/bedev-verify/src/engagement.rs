@@ -5,6 +5,8 @@
 //! material each stretch is the first to reach are measured in the tool's
 //! own frame: along its axis and across its travel.
 
+use std::fmt;
+
 use bedev_math::{P3, V3};
 use bedev_path::{Motion, Path, Pose, Step};
 use bedev_stock::{Stock, StockError};
@@ -51,6 +53,26 @@ pub struct Engagement {
     /// most `axial` can be. Material met above the flutes is not
     /// engagement; [`crate::check_body`] finds it.
     pub flute_length: Option<f64>,
+}
+
+/// Says how deep and how wide the tool was in the cut at most, each with
+/// its step counted from zero, and how long its flutes are where the tool
+/// states it; or that no cut met material.
+impl fmt::Display for Engagement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Some(axial), Some(radial)) = (self.axial, self.radial) else {
+            return write!(f, "no cut meets material");
+        };
+        write!(
+            f,
+            "the tool is at most {:.3} mm deep in the cut, at step {}, and {:.3} mm wide, at step {}",
+            axial.amount, axial.step, radial.amount, radial.step
+        )?;
+        match self.flute_length {
+            Some(length) => write!(f, ", with flutes {length:.3} mm long"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// How much of `tool` each cut of `path` puts in material, against
@@ -287,6 +309,24 @@ mod tests {
         found.is_some_and(|w| {
             w.step == step && w.amount <= amount + 0.5 && w.amount >= amount - 1.25
         })
+    }
+
+    #[test]
+    fn what_a_path_put_in_the_cut_is_said_in_one_line() {
+        let worst = |step, amount| Some(Worst { step, amount });
+        let mut found = Engagement {
+            axial: worst(3, 2.0),
+            radial: worst(1, 6.12345),
+            flute_length: None,
+        };
+        assert_eq!(
+            found.to_string(),
+            "the tool is at most 2.000 mm deep in the cut, at step 3, and 6.123 mm wide, at step 1"
+        );
+        found.flute_length = Some(22.0);
+        assert!(found.to_string().ends_with(", with flutes 22.000 mm long"));
+        found.axial = None;
+        assert_eq!(found.to_string(), "no cut meets material");
     }
 
     #[test]

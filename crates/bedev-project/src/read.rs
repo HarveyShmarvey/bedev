@@ -1,7 +1,7 @@
 //! Reading a project's statements into a [`Project`].
 
 use bedev_math::{Portable, P3, V3};
-use bedev_ops::{Direction, Entry, Pass, Peck};
+use bedev_ops::{Entry, Pass, Peck};
 use bedev_path::ToolId;
 use bedev_stock::Blank;
 use bedev_surface::{
@@ -9,6 +9,7 @@ use bedev_surface::{
 };
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
+use crate::takes::{chosen, COOLANTS, DIRECTIONS, ENTRIES, SIDES};
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::Unit;
 use crate::{
@@ -539,10 +540,9 @@ impl Reading {
         let (kind, point, less, within) = if walls {
             let low = body.need_number(line, "low")? * self.per();
             let high = body.need_number(line, "high")? * self.per();
-            let side = match body.need(line, "side")? {
-                (_, "inside") => ToolSide::Inside,
-                (_, "outside") => ToolSide::Outside,
-                (at, _) => return fail(at, Fault::Value("side")),
+            let (at, said) = body.need(line, "side")?;
+            let Some(side) = chosen(&SIDES, said) else {
+                return fail(at, Fault::Value("side"));
             };
             // The cone a drill's point leaves under a hole.
             let point = match body.take("point") {
@@ -837,19 +837,19 @@ impl Reading {
         let surface = named(&mut body, line, field, "surface", &self.surfaces, |t| {
             &t.name
         })?;
-        let direction = |body: &mut Body| match body.need(line, "direction")? {
-            (_, "climb") => Ok(Direction::Climb),
-            (_, "conventional") => Ok(Direction::Conventional),
-            (at, _) => fail(at, Fault::Value("direction")),
+        let direction = |body: &mut Body| {
+            let (at, said) = body.need(line, "direction")?;
+            match chosen(&DIRECTIONS, said) {
+                Some(direction) => Ok(direction),
+                None => fail(at, Fault::Value("direction")),
+            }
         };
         // How the tool comes down into material, with the fields that
         // way of coming down has and no others.
         let entry = |body: &mut Body| {
-            let (at, word) = match body.need(line, "entry")? {
-                (at, "plunge") => (at, "plunge"),
-                (at, "ramp") => (at, "ramp"),
-                (at, "helix") => (at, "helix"),
-                (at, _) => return fail(at, Fault::Value("entry")),
+            let (at, said) = body.need(line, "entry")?;
+            let Some(word) = ENTRIES.into_iter().find(|word| *word == said) else {
+                return fail(at, Fault::Value("entry"));
             };
             let mut stated = |field: &'static str, has: bool| {
                 if has {
@@ -918,10 +918,9 @@ impl Reading {
             },
         };
         let spindle = body.need_number(line, "spindle")?;
-        let coolant = match body.need(line, "coolant")? {
-            (_, "on") => true,
-            (_, "off") => false,
-            (at, _) => return fail(at, Fault::Value("coolant")),
+        let (at, said) = body.need(line, "coolant")?;
+        let Some(coolant) = chosen(&COOLANTS, said) else {
+            return fail(at, Fault::Value("coolant"));
         };
         body.done(false)?;
         let cuts = &self.surfaces[surface];
@@ -1054,10 +1053,9 @@ impl Reading {
         let feed = body.need_number(line, "feed")? * per;
         let lift = body.need_number(line, "lift")? * per;
         let spindle = body.need_number(line, "spindle")?;
-        let coolant = match body.need(line, "coolant")? {
-            (_, "on") => true,
-            (_, "off") => false,
-            (at, _) => return fail(at, Fault::Value("coolant")),
+        let (at, said) = body.need(line, "coolant")?;
+        let Some(coolant) = chosen(&COOLANTS, said) else {
+            return fail(at, Fault::Value("coolant"));
         };
         body.done(false)?;
         self.runs.push(Run {

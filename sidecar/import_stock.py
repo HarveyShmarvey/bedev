@@ -39,7 +39,7 @@ from import_step import (MARGIN_KEYS, UP_ROTATIONS, allowance_even,  # noqa: E40
                          origin_note, parse_allowance, parse_blank, parse_origin,
                          parse_point, place_in_given, place_origin,
                          plan_bounding_cylinder, prism_outline, round_side,
-                         select_solid, turned_words)
+                         select_solid, turned_words, write_refused)
 
 def propose_stock(step_path, solid_sel=None, up="z+", allowance=None, blank=None, given=None, origin=None,
                   given_origin=(0.0, 0.0, 0.0)):
@@ -170,6 +170,7 @@ def main():
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001 -- the sidecar's one error shape
+        write_refused(args.outdir, e)
         sys.exit(f"error: {args.step}: {e}")
     args.outdir.mkdir(parents=True, exist_ok=True)
     (args.outdir / "proposed_stock.part").write_text(text, encoding="utf-8", newline="\n")

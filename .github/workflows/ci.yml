@@ -94,7 +94,7 @@ jobs:
       - if: needs.plan.outputs.full == 'true'
         run: cargo xtask test --all --slow
 
-  # Every case's program, as each platform writes it. Only when the change
+  # Every case's programs, as each platform writes them. Only when the change
   # touches a crate that decides those bytes.
   programs:
     needs: plan
@@ -125,7 +125,7 @@ jobs:
       - uses: actions/download-artifact@v4
       - run: |
           cmp programs-Linux/programs.txt programs-Windows/programs.txt
-          echo "the platforms agree on $(grep -c '^== ' programs-Linux/programs.txt) cases, $(wc -c < programs-Linux/programs.txt) bytes"
+          echo "the platforms agree on $(grep -c '^== ' programs-Linux/programs.txt) programs, $(wc -c < programs-Linux/programs.txt) bytes"
 
   # The one required check. Skipped jobs count as passing.
   gate:
