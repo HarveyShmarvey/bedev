@@ -387,6 +387,11 @@ to one side: it may depend on any core crate and nothing depends on it.
 A project is a `.part` file. `docs/PART.md` says what one holds. It names
 its machine's `.machine` file, which `docs/MACHINE.md` describes.
 
+A library is the user's own text of machines, tools and presets, kept
+beside the window's settings. `docs/LIBRARY.md` says what one holds. A
+project never names it and nothing that plans reads it: what it holds is
+given to a project as text.
+
 ## Testing
 
 - **Invariants first**: no cut past the target beyond tolerance, emitted
@@ -431,6 +436,9 @@ owner's to give.
 | Open edge | An edge of a floor with no stock beyond it, anywhere along it, when the run starts. The tool crosses it, and comes in over it from the air. The stock says which edges are open, not the text. |
 | Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. An extrude is walls and nothing else. |
 | Finished part | The blank less everything on the tool's side of every surface. Paths are checked against it. |
+| Library | The user's own text of machines, tools and presets, kept from one project to the next. A project never names it. |
+| Preset | Values for a run's choices kept in a library, for one kind of run and a tool or a kind of tool, to be written into a run. |
+| Material | What a preset is for, as the user names it. Nothing reads it but the user. |
 
 ### Paths
 
