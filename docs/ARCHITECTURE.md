@@ -118,11 +118,24 @@ to one side: it may depend on any core crate and nothing depends on it.
   names, off the thread that draws, whenever one of them changes. A
   window opens as that text says. A text that does not read is taken to
   say nothing, and is left as it is until something changes.
-- **One statement is chosen.** `Window` holds which statement of the
-  project is chosen, and every pane shows that one: the outline its row,
-  the properties what it says, the text its lines, and for a run the
-  program the lines it wrote and the 3D view its stage. Choosing in any
-  pane chooses in all. The outline groups statements into collapsible
+- **One statement is chosen, and others beside it.** `Window` holds which
+  statement of the project is chosen, and every pane shows that one: the
+  outline its row, the properties what it says, the text its lines, and
+  for a run the program the lines it wrote and the 3D view its stage.
+  Choosing in any pane chooses in all. A press with Shift held, in the 3D
+  view or the outline, puts a statement among those chosen alongside the
+  chosen one, or takes it from them; the chosen one taken out gives its
+  place to the first beside it. A press without Shift, and Up and Down,
+  choose one again, and Escape none. Every statement chosen is lit in the
+  outline and the 3D view, and found again, as the chosen one is, when the
+  file is read again. With several chosen, the properties say how many in
+  their place: for holes their diameters and the setups that reach every
+  one, and `+ drill these`, which opens the add form for a `Drill` with
+  their names in `holes` and the setup they all stand by in the outline,
+  if they do, in `setup`; for surfaces the setups that reach every one.
+  Each is listed by its name with `inspect`, which chooses it alone. Which
+  are chosen is how the window is looked at, and none of it is
+  remembered. The outline groups statements into collapsible
   sections (`Machine & Stock`, `Tools`, `Setups`, `Surfaces`, `Runs`, and
   `Geometry`, which starts collapsed and expands when a frame or curve is
   chosen). The holes are listed with the surfaces, as what a run may be
@@ -139,7 +152,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   show it as a card over a surface's or a hole's fields: the setups that
   reach it, its height and depth below the blank's top, its corners and
   the widest tool that fits them, its walls, and for a hole its diameter,
-  depth, bottom and the holes like it. Every statement shows the comment
+  depth, bottom and the holes like it, with `choose the N like it` under
+  them, which chooses it and them together. Every statement shows the comment
   above it, and a surface or a curve with none of its own the comment
   above what it is made of, where an import writes what it noticed.
 - **What is not yet said is said quietly.** A project with no runs says
@@ -155,7 +169,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   every run that targets it with `edit ->` jumps and `+ add run`, which
   opens the add-statement form narrowed to compatible run kinds with only
   the target field filled in. Under `+` to add an optional field, the
-  fields the statement may still take appear as clickable chips. On the
+  fields the statement may still take appear as clickable chips, but for
+  those `Takes::refuses_given` says what it says leaves no place for. On the
   `machine` statement, the properties show the parsed machine's spindle
   direction, work offsets, and kinematic chain with joint limits and
   rotary pivot, and the 3D view draws any rotary axis as a dashed line in
@@ -348,13 +363,14 @@ to one side: it may depend on any core crate and nothing depends on it.
   only while the outline's `Geometry` is open, or while it is chosen or is
   what the chosen statement is made of or drawn in (`Drawing::brings`). The
   3D view draws each faintly through the stock and in full where nothing
-  hides it, the chosen statement's lit, and the view's top hides them
-  all. A press on one chooses its statement: `Drawing::pick` finds what
+  hides it, every chosen statement's lit, and the view's top hides them
+  all. A press on one chooses its statement, and with Shift held chooses
+  it alongside, where a press on nothing does nothing: `Drawing::pick` finds what
   is drawn under the cursor from the same shapes and the same eye the
   frame is drawn with, on the processor, where it is tested without a
   graphics card. The face nearest the eye is picked, unless a line stands
   clearly in front of it; with no face there, the nearest line. A press
-  that moves is a drag, which turns the eye.
+  that moves is a drag, which turns the eye, or with Shift held moves it.
 - **The finished part is shown inside the stock.** The `finished` layer
   draws the finished part as a solid, as `Project::finished_surface`
   gives it over the cells of the blank, and while it is shown the stock

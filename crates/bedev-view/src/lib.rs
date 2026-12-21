@@ -119,6 +119,12 @@ struct Window {
     stage: usize,
     /// Which statement of the part's outline is chosen, if one is.
     chosen: Option<usize>,
+    /// The statements chosen alongside the chosen one, in the order they
+    /// were put among them. Empty while none is chosen.
+    also: Vec<usize>,
+    /// True while Shift is held, so that a row pressed in the outline is
+    /// chosen alongside the chosen one.
+    shift: bool,
     /// Which sections of the grouped outline are collapsed.
     collapsed: outline::Collapsed,
     /// Active surface retarget mode for a run, if one is in progress.
@@ -253,6 +259,13 @@ enum Message {
     Glass(Glass),
     /// Choose this statement of the outline.
     Choose(usize),
+    /// A row of the outline was pressed: choose its statement, or with
+    /// Shift held put it among those chosen alongside the chosen one or
+    /// take it from them.
+    Row(usize),
+    /// Choose the first of these statements of the outline, and the rest
+    /// alongside it.
+    ChooseAll(Vec<usize>),
     /// Toggle a collapsible section in the outline.
     ToggleGroup(outline::Group),
     /// Expand or collapse every section in the outline.
@@ -297,6 +310,10 @@ enum Message {
     /// Choose the statement of the part shown that something drawn in the
     /// 3D view is of, or `None` when empty background is clicked.
     Pick(Option<usize>),
+    /// Put the statement of the part shown that something drawn in the 3D
+    /// view is of among those chosen alongside the chosen one, or take it
+    /// from them: it was pressed with Shift held.
+    Also(usize),
     /// Change the project, or take in a change that was tried.
     Edit(edit::Act),
     /// Say a statement that is to be put into the project, or put it in.
@@ -404,6 +421,8 @@ impl Window {
             unsaid: Vec::new(),
             stage,
             chosen,
+            also: Vec::new(),
+            shift: false,
             collapsed: outline::Collapsed::default(),
             retarget: None,
             toast: None,
@@ -620,6 +639,8 @@ impl Window {
     fn update(&mut self, message: Message) {
         match message {
             Message::Choose(statement) => self.choose(statement),
+            Message::Row(statement) => self.row(statement),
+            Message::ChooseAll(statements) => self.choose_all(&statements),
             Message::ToggleGroup(group) => self.collapsed.toggle(group),
             Message::SetAllGroups(collapsed) => self.collapsed.set_all(collapsed),
             Message::TogglePane(kind) => self.toggle_pane(kind),
@@ -645,7 +666,8 @@ impl Window {
                     self.choose(statement);
                 }
             }
-            Message::Pick(statement) => self.pick(statement),
+            Message::Pick(statement) => self.pick(statement, false),
+            Message::Also(statement) => self.pick(Some(statement), true),
             Message::Bare(part) => self.bare(part),
             Message::Unread(text) => {
                 self.faulty = Some(text);
@@ -815,6 +837,7 @@ impl Window {
                 self.entries(),
                 self.reports(),
                 self.chosen,
+                &self.also,
                 self.collapsed,
                 self.retarget,
                 self.palette,
@@ -953,9 +976,13 @@ impl Window {
         if let Some(adding) = &self.adding {
             return adding::view(adding, self.entries(), self.chosen, self.palette);
         }
+        if self.part().is_some() && !self.also.is_empty() {
+            return properties::several(&self.every_chosen(), self.entries(), self.palette);
+        }
         match self.part() {
             Some(part) => properties::view(properties::Context {
                 entries: self.entries(),
+                project: self.project(),
                 chosen: self.chosen.zip(self.entry()),
                 machine: part.machine.as_deref(),
                 machine_err: part.program.as_ref().err(),

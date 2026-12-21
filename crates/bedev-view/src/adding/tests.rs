@@ -416,6 +416,7 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
             target: "Deck".to_string(),
             line: Line::Surface,
             kind: "Region".to_string(),
+            given: Vec::new(),
         },
     );
     let Stage::Choosing { kinds, .. } = &bench.window.adding.as_ref().unwrap().stage else {
@@ -444,6 +445,7 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
             target: "H1".to_string(),
             line: Line::Curve,
             kind: "Circle".to_string(),
+            given: Vec::new(),
         },
     );
     let Stage::Filling(form) = &bench.window.adding.as_ref().unwrap().stage else {
@@ -717,4 +719,24 @@ fn a_peck_brings_in_how_far_back_and_a_setups_x_its_z() {
     field(&mut bench, "x", "0 1 0");
     assert_eq!(names(&bench), ["offset", "sits", "x", "z"]);
     assert!(form(&bench).needed("z"));
+}
+
+#[test]
+fn several_holes_begin_a_drill_with_their_names_and_their_setup_and_write_nothing() {
+    let mut window = crate::tests::undrilled_plate();
+    let holes = ["H1", "H2", "H3", "H4"].map(|name| crate::tests::named(&window, name));
+    window.update(Message::ChooseAll(holes.to_vec()));
+    let drill = crate::properties::drill_these(&holes, window.entries()).unwrap();
+    window.update(Message::Add(drill));
+    let Stage::Filling(form) = &window.adding.as_ref().unwrap().stage else {
+        panic!("holes go straight to the form of a drill");
+    };
+    assert_eq!(form.takes.kind, Some("Drill"));
+    assert_eq!(form.typed(Part::Field("holes")), Some("H1 H2 H3 H4"));
+    assert_eq!(form.typed(Part::Field("setup")), Some("Top"));
+    assert_eq!(form.typed(Part::Field("tool")), Some(""));
+    // The holes stay chosen while the run is filled in, and nothing is
+    // written until it is put in.
+    assert_eq!(window.every_chosen(), holes);
+    assert!(window.take_job().is_none());
 }

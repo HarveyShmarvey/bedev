@@ -18,12 +18,34 @@ impl Window {
         }
     }
 
+    /// The statements chosen alongside the chosen one, as the part shown
+    /// lists them.
+    pub(crate) fn also_drawn(&self) -> Vec<usize> {
+        match (&self.unplanned, self.part()) {
+            (Some(unplanned), Some(part)) => self
+                .also
+                .iter()
+                .filter_map(|at| outline::again(&unplanned.outline, *at, &part.outline))
+                .collect(),
+            _ => self.also.clone(),
+        }
+    }
+
+    /// Every statement chosen, the chosen one first.
+    pub(crate) fn every_chosen(&self) -> Vec<usize> {
+        self.chosen
+            .into_iter()
+            .chain(self.also.iter().copied())
+            .collect()
+    }
+
     /// Clears the chosen statement (empty-3D click or Escape) and
     /// auto-collapses Properties when `auto_properties` is enabled.
     pub(crate) fn clear_choice(&mut self) {
         self.retarget = None;
         self.edits.chose();
         self.chosen = None;
+        self.also.clear();
         if self.auto_properties
             && self.adding.is_none()
             && !self.hidden.is(Kind::Properties)
@@ -142,28 +164,95 @@ impl Window {
         self.collapsed.expand(group);
         self.edits.chose();
         self.chosen = Some(statement);
+        self.also.clear();
         if self.properties_auto_hidden {
             self.bring_front(Kind::Properties);
         }
         self.unrevealed = Kind::LIT.to_vec();
     }
 
-    /// Chooses the statement something drawn in the 3D view is of, or with
-    /// `None` clears the choice.
-    pub(crate) fn pick(&mut self, statement: Option<usize>) {
-        match statement {
-            Some(statement) => {
-                let listed = match (&self.unplanned, self.part()) {
-                    (Some(unplanned), Some(part)) => {
-                        outline::again(&part.outline, statement, &unplanned.outline)
-                    }
-                    _ => Some(statement),
-                };
-                if let Some(statement) = listed {
-                    self.choose(statement);
-                }
+    /// Puts a statement among those chosen alongside the chosen one, or
+    /// takes it from them; with none chosen it is chosen. The chosen one
+    /// taken out gives its place to the first chosen beside it. While a
+    /// run is being pointed anew, the statement is chosen as by a press.
+    pub(crate) fn also_choose(&mut self, statement: usize) {
+        let Some(entry) = self.entries().get(statement) else {
+            return;
+        };
+        if self.retarget.is_some() || self.chosen.is_none() {
+            self.choose(statement);
+            return;
+        }
+        let group = outline::Group::listing(entry);
+        self.edits.chose();
+        if let Some(at) = self.also.iter().position(|also| *also == statement) {
+            self.also.remove(at);
+        } else if self.chosen == Some(statement) {
+            if self.also.is_empty() {
+                self.clear_choice();
+            } else {
+                let rest = self.also.split_off(1);
+                self.choose(self.also[0]);
+                self.also = rest;
             }
-            None => self.clear_choice(),
+        } else {
+            self.also.push(statement);
+            self.collapsed.expand(group);
+        }
+    }
+
+    /// Chooses the first of these statements, and the rest alongside it.
+    pub(crate) fn choose_all(&mut self, statements: &[usize]) {
+        let Some((&first, rest)) = statements.split_first() else {
+            return;
+        };
+        self.retarget = None;
+        self.choose(first);
+        if self.chosen != Some(first) {
+            return;
+        }
+        for &statement in rest {
+            if self.chosen != Some(statement)
+                && !self.also.contains(&statement)
+                && statement < self.entries().len()
+            {
+                self.also_choose(statement);
+            }
+        }
+    }
+
+    /// The statement of the outline shown that a statement of the part
+    /// shown is: while the text listed could not be planned, the part is
+    /// of another.
+    fn listed(&self, statement: usize) -> Option<usize> {
+        match (&self.unplanned, self.part()) {
+            (Some(unplanned), Some(part)) => {
+                outline::again(&part.outline, statement, &unplanned.outline)
+            }
+            _ => Some(statement),
+        }
+    }
+
+    /// Chooses the statement something drawn in the 3D view is of, or with
+    /// `None` clears the choice. With `also`, a press with Shift held, it
+    /// is put among those chosen alongside the chosen one or taken from
+    /// them, and a press on nothing changes nothing.
+    pub(crate) fn pick(&mut self, statement: Option<usize>, also: bool) {
+        match (statement.map(|statement| self.listed(statement)), also) {
+            (Some(Some(statement)), false) => self.choose(statement),
+            (Some(Some(statement)), true) => self.also_choose(statement),
+            (Some(None), _) | (None, true) => {}
+            (None, false) => self.clear_choice(),
+        }
+    }
+
+    /// Chooses a statement pressed in the outline: alongside the chosen
+    /// one while Shift is held, and in its place otherwise.
+    pub(crate) fn row(&mut self, statement: usize) {
+        if self.shift {
+            self.also_choose(statement);
+        } else {
+            self.choose(statement);
         }
     }
 }

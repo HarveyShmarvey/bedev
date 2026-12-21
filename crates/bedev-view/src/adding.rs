@@ -167,9 +167,9 @@ enum Stage {
 #[derive(Debug, Clone)]
 pub struct Adding {
     stage: Stage,
-    /// Target surface or circle pre-chosen from properties (`+ add run`),
-    /// filled into the matching field once a run kind is picked.
-    seed: Option<(Line, String, String)>,
+    /// What a run is begun with from the properties (`+ add run`,
+    /// `+ drill these`), filled in once a kind of run is picked.
+    seed: Option<Seed>,
     /// What last had the keyboard, for which what there is is offered.
     at: Part,
     /// What must be filled in and is not, once that has been asked.
@@ -183,16 +183,29 @@ pub struct Adding {
     has: Arc<Mutex<Option<Id>>>,
 }
 
+/// What a run is begun with: the surfaces or circles it cuts in, all of
+/// a kind of line and a kind, and fields filled in besides.
+#[derive(Debug, Clone)]
+struct Seed {
+    line: Line,
+    kind: String,
+    target: String,
+    given: Vec<(&'static str, String)>,
+}
+
 /// What is done to a statement being put in.
 #[derive(Debug, Clone)]
 pub enum Act {
     /// Begin one.
     Open,
-    /// Begin a run targeting a specific surface or circle.
+    /// Begin a run that cuts in these surfaces or circles, named one
+    /// after another, all of `(line, kind)`, with `given` fields filled
+    /// in besides.
     RunFor {
         target: String,
         line: Line,
         kind: String,
+        given: Vec<(&'static str, String)>,
     },
     /// It is of this kind.
     Kind(&'static Takes),
@@ -670,11 +683,11 @@ impl Adding {
         }
     }
 
-    /// Begins adding a run that cuts `target` (a surface or circle of
-    /// `(line, kind)`). Jumps straight to the form when only one run kind
-    /// fits, or narrows the kind picker to the compatible run kinds.
-    fn begin_run_for(target: String, line: Line, kind: String, entries: &[Entry]) -> Option<Self> {
-        let matching = runs_for(line, &kind);
+    /// Begins adding a run that cuts `seed`'s target. Jumps straight to
+    /// the form when only one run kind fits, or narrows the kind picker to
+    /// the compatible run kinds.
+    fn begin_run_for(seed: Seed, entries: &[Entry]) -> Option<Self> {
+        let matching = runs_for(seed.line, &seed.kind);
         match matching.as_slice() {
             [] => None,
             [takes] => {
@@ -684,7 +697,7 @@ impl Adding {
                         at: None,
                         typed: String::new(),
                     },
-                    seed: Some((line, kind, target)),
+                    seed: Some(seed),
                     at: Part::Whole,
                     lacking: Vec::new(),
                     refused: None,
@@ -708,7 +721,7 @@ impl Adding {
                     at: Some(0),
                     typed: String::new(),
                 },
-                seed: Some((line, kind, target)),
+                seed: Some(seed),
                 at: Part::Whole,
                 lacking: Vec::new(),
                 refused: None,
@@ -872,11 +885,15 @@ impl Adding {
             self.give(Part::Whole, false);
             return;
         }
-        if let Some((line, kind, target)) = &self.seed {
-            let cut_in = cuts_in(takes, *line, kind);
-            let field = form.fields.iter_mut().find(|f| Some(f.name) == cut_in);
-            if let Some(field) = field {
-                field.typed = target.clone();
+        if let Some(seed) = &self.seed {
+            let cut_in = cuts_in(takes, seed.line, &seed.kind);
+            let given = cut_in.map(|field| (field, &seed.target));
+            let besides = seed.given.iter().map(|(field, value)| (*field, value));
+            for (name, value) in given.into_iter().chain(besides) {
+                let field = form.bring(name).and_then(|part| form.typed_mut(part));
+                if let Some(field) = field {
+                    *field = value.clone();
+                }
             }
         }
         let first = if self.seed.is_some() {
@@ -1072,10 +1089,21 @@ impl Window {
             }
             return;
         }
-        if let Act::RunFor { target, line, kind } = act {
+        if let Act::RunFor {
+            target,
+            line,
+            kind,
+            given,
+        } = act
+        {
+            let seed = Seed {
+                line,
+                kind,
+                target,
+                given,
+            };
             if self.part().is_some() && self.adding.is_none() {
-                if let Some(mut adding) = Adding::begin_run_for(target, line, kind, self.entries())
-                {
+                if let Some(mut adding) = Adding::begin_run_for(seed, self.entries()) {
                     adding.ask(self.project(), None);
                     self.edits.editing = None;
                     self.retarget = None;
