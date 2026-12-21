@@ -649,6 +649,43 @@ impl Picture {
     }
 }
 
+/// Which triangle of a shape drawn `placed` stands nearest the eye under
+/// the cursor, by its place among the shape's triangles, in a picture
+/// `size` pixels wide and high seen from `eye`, the cursor `at` pixels
+/// from its top left.
+pub fn triangle_at(
+    shape: &Shape,
+    placed: Matrix,
+    eye: &Eye,
+    size: [f32; 2],
+    at: [f32; 2],
+) -> Option<usize> {
+    if !(size[0] > 0.0 && size[1] > 0.0) {
+        return None;
+    }
+    let picture = Picture {
+        middle: [size[0] / 2.0, size[1] / 2.0],
+        scale: size[1] / 2.0 / (eye.fov / 2.0).tan(),
+        near: eye.near,
+        at,
+    };
+    let seen_by = crate::viewport::multiply(eye.seen, placed);
+    let corner = |index: &u32| {
+        let vertex = shape.vertices.get(*index as usize)?;
+        Some(seen(&seen_by, vertex))
+    };
+    let mut found = None;
+    for (index, [a, b, c]) in shape.indices.as_chunks::<3>().0.iter().enumerate() {
+        let (Some(a), Some(b), Some(c)) = (corner(a), corner(b), corner(c)) else {
+            continue;
+        };
+        if let Some((deep, _)) = picture.triangle(a, b, c) {
+            nearer(&mut found, deep, index);
+        }
+    }
+    found.map(|(_, index)| index)
+}
+
 /// True when something found at `deep` is nearer than what was found so
 /// far. Of two as near as each other the first found is kept.
 fn closer(best: &Option<(f32, usize)>, deep: f32) -> bool {

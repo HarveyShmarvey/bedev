@@ -24,6 +24,7 @@ mod palette;
 mod panes;
 mod part;
 mod play;
+mod preview;
 mod program;
 mod properties;
 mod reload;
@@ -338,6 +339,9 @@ enum Message {
     /// Say how the STEP file that was picked is to be imported, or import
     /// it.
     Import(import::Act),
+    /// A look at the STEP file being imported came, the last asked for
+    /// if its serial is that one's, or why it did not.
+    Looked(u64, Result<Arc<preview::Looked>, Arc<file::FileError>>),
     /// A pane was pressed.
     Pressed(pane_grid::Pane),
     /// More of what checking says of a part is known.
@@ -726,8 +730,13 @@ impl Window {
             Message::Picked(step) => {
                 self.filing = None;
                 self.importing = Some(import::Importing::of(step));
+                // The file is looked at in the 3D view.
+                if self.bring_front(Kind::View) {
+                    self.changed = true;
+                }
             }
             Message::Import(act) => self.import(act),
+            Message::Looked(serial, looked) => self.looked(serial, looked),
             Message::Wrote(files) => {
                 for file in &files {
                     println!("wrote: {}", file.display());

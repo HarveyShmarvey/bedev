@@ -279,6 +279,22 @@ to one side: it may depend on any core crate and nothing depends on it.
   defaults (`import.rs`). What does not read is refused there before
   anything runs, and so is what the sidecar refuses, with what was typed
   kept to be typed over. It goes when the project is opened.
+- **A STEP file is seen before it is imported.** Once it is picked, the
+  3D view comes to the front and shows it in the project's place: one
+  solid of it as `Sidecar::preview` gives it, asked for on a thread of its
+  own (`preview.rs`), shaded inside its blank drawn as glass, as the
+  finished part is. Each change to what is asked changes the picture at
+  once: the model and its blank are turned as `Preview::turned` turns
+  them, the blank is the one `Bounds::with` grows by the allowance last
+  typed that reads, and another solid said is asked for afresh, the last
+  asked for being the one shown. A file of several solids with none said
+  is refused as an import is, and its first is shown. A press on the
+  model lights the face under it (`Preview::face_of`) and offers `make
+  this face up`, which sets the axis that is up to the one
+  `PreviewFace::up` gives; a face that is not flat or leans says why in
+  that one's words. What is shown is how the window looks at a file being
+  chosen, never the project's: Escape or `cancel` drops it, and the view
+  shows the project as it was, from where the window's eye was.
 - **Keys are the window's after the widgets.** `host.rs` gives each key
   pressed to the widgets and then to `Window::key`, which answers the keys
   no widget took. While a widget that is typed in has the keyboard no key
