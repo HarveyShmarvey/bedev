@@ -24,14 +24,21 @@ pub const LIBRARY_PLACE: &str = "BEDEV_LIBRARY";
 /// The text of a library that holds nothing yet.
 pub const EMPTY_LIBRARY: &str = "units mm\n";
 
-/// The library's file: the one the environment names, or
-/// `bedev/library.txt` where this system keeps a user's settings, beside
-/// the window's `window.txt`. Nothing when the environment says neither.
+/// The library's file: the one the environment names, or `library.txt`
+/// in the user's settings, beside the window's `window.txt`. Nothing when
+/// the environment says neither.
 pub fn library_place() -> Option<PathBuf> {
-    let said = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    if let Some(file) = said(LIBRARY_PLACE) {
-        return Some(PathBuf::from(file));
+    match std::env::var_os(LIBRARY_PLACE).filter(|value| !value.is_empty()) {
+        Some(file) => Some(PathBuf::from(file)),
+        None => Some(settings_place()?.join("library.txt")),
     }
+}
+
+/// The folder the user's settings are kept in: `bedev` where this system
+/// keeps a user's settings. Nothing when the environment does not say
+/// where that is.
+pub fn settings_place() -> Option<PathBuf> {
+    let said = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     let settings = if cfg!(windows) {
         PathBuf::from(said("APPDATA")?)
     } else if cfg!(target_os = "macos") {
@@ -42,7 +49,7 @@ pub fn library_place() -> Option<PathBuf> {
             None => PathBuf::from(said("HOME")?).join(".config"),
         }
     };
-    Some(settings.join("bedev").join("library.txt"))
+    Some(settings.join("bedev"))
 }
 
 /// A library, as its text says it.

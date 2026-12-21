@@ -1,6 +1,6 @@
 //! What can be done to what is chosen, in a strip along the foot of the
-//! 3D view: a run of each kind that may cut in it, and looking down its
-//! axis.
+//! 3D view: a run of each kind that may cut in it, runs proposed for it,
+//! and looking down its axis.
 
 use bedev_project::Line;
 use iced::widget::text::Wrapping;
@@ -8,7 +8,7 @@ use iced::widget::{button, container, row, text};
 use iced::{Bottom, Center, Element, Fill, Left};
 
 use crate::outline::Entry;
-use crate::{adding, facts, properties, views, Message, Window, STATUS};
+use crate::{adding, facts, properties, proposing, views, Message, Window, STATUS};
 
 /// What is pressed to begin a run of a kind: `+` and the kind's word.
 pub fn begin(kind: &str) -> String {
@@ -53,13 +53,41 @@ pub fn offered(
 
 impl Window {
     /// The strip along the foot of the 3D view, while what is chosen is
-    /// something a run may cut in and nothing is being put in or pointed
-    /// anew.
+    /// something a run may cut in and nothing is being put in, pointed
+    /// anew or proposed.
     pub(crate) fn actions(&self) -> Option<Element<'_, Message>> {
-        if self.adding.is_some() || self.retarget.is_some() || self.part().is_none() {
+        let busy = self.adding.is_some() || self.retarget.is_some() || self.proposing.is_some();
+        if busy || self.part().is_none() {
             return None;
         }
-        let (said, runs) = offered(&self.every_chosen(), self.entries())?;
+        let chosen = self.every_chosen();
+        let scope = proposing::named_scope(&chosen, self.entries());
+        let (said, mut runs) = match offered(&chosen, self.entries()) {
+            Some((said, runs)) => (
+                said,
+                runs.into_iter()
+                    .map(|(s, a)| (s, Message::Add(a)))
+                    .collect(),
+            ),
+            None => {
+                let entries = self.entries();
+                let surface =
+                    |at: &usize| entries.get(*at).map(|e| e.placed.line) == Some(Line::Surface);
+                let said = match chosen.iter().all(surface) {
+                    true => facts::counted(chosen.len(), "surface", "surfaces"),
+                    false => facts::counted(chosen.len(), "surface or hole", "surfaces and holes"),
+                };
+                (said, Vec::new())
+            }
+        };
+        match scope {
+            Some(scope) => runs.push((
+                proposing::PROPOSE.to_string(),
+                Message::Propose(proposing::Act::Ask(scope)),
+            )),
+            None if runs.is_empty() => return None,
+            None => {}
+        }
         let palette = self.palette;
         let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
         let mut strip = row![small(said).color(palette.quiet)]
@@ -68,7 +96,7 @@ impl Window {
         for (said, act) in runs {
             strip = strip.push(
                 button(small(said))
-                    .on_press(Message::Add(act))
+                    .on_press(act)
                     .padding([1, 7])
                     .style(move |_, status| palette.small(true, status)),
             );

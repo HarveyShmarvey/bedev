@@ -1744,7 +1744,7 @@ pub(crate) fn undrilled_plate() -> Window {
 /// The drilled plate's part with its corner holes not yet drilled, its
 /// text as `changed` makes it, and what its machine tells of each
 /// statement.
-fn plate(changed: impl Fn(String) -> String) -> Arc<Part> {
+pub(crate) fn plate(changed: impl Fn(String) -> String) -> Arc<Part> {
     let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
     let file = cases.join("drilled_plate.part");
     let text = std::fs::read_to_string(&file)

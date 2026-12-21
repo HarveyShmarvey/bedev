@@ -57,8 +57,8 @@ pub use edit::{
 pub use facts::{Bottom, FactsError, Heights, HoleFacts, InsideCorners, SurfaceFacts, WallFacts};
 pub use kept::{kept_findings, kept_runs};
 pub use library::{
-    library_place, Library, LibraryError, LibraryFault, LibraryMachine, LibraryTool, Preset,
-    PresetTool, UnitsDiffer, EMPTY_LIBRARY, LIBRARY_PLACE,
+    library_place, settings_place, Library, LibraryError, LibraryFault, LibraryMachine,
+    LibraryTool, Preset, PresetTool, UnitsDiffer, EMPTY_LIBRARY, LIBRARY_PLACE,
 };
 pub use machine::machine;
 use nearby::Nearby;

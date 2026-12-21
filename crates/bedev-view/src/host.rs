@@ -471,6 +471,17 @@ fn look_work(
     });
 }
 
+/// Proposes runs on a thread of its own, and wakes the event loop with
+/// what came.
+fn propose_work(job: crate::proposing::Job, proxy: EventLoopProxy<Update>) {
+    std::thread::spawn(move || {
+        let came = crate::proposing::draft(&job);
+        // A window that has closed, or dropped the proposal, has no use
+        // for it.
+        let _ = proxy.send_event(Update::Proposed(job.serial, came));
+    });
+}
+
 /// Writes the library's file on a thread of its own, and wakes the event
 /// loop with what came of it.
 fn shelf_work(job: library::Shelving, proxy: EventLoopProxy<Update>) {
@@ -623,6 +634,9 @@ impl ApplicationHandler<Update> for Host {
                 let act = library::Act::Shelved(shelved);
                 standing.window.update(Message::Shelf(act));
             }
+            Update::Proposed(serial, came) => {
+                standing.window.update(Message::Proposed(serial, came));
+            }
         }
         standing.shown.request_redraw();
     }
@@ -686,6 +700,9 @@ impl ApplicationHandler<Update> for Host {
                 }
                 if let Some(job) = standing.window.take_shelving() {
                     shelf_work(job, self.proxy.clone());
+                }
+                if let Some(job) = standing.window.take_proposal() {
+                    propose_work(job, self.proxy.clone());
                 }
                 if let (Some(text), Some(saver)) = (standing.window.take_remembered(), &self.saver)
                 {

@@ -750,6 +750,8 @@ pub fn several<'a>(
     palette: Palette,
 ) -> Element<'a, Message> {
     let drill = drill_these(chosen, entries);
+    let propose = crate::proposing::named_scope(chosen, entries)
+        .map(|scope| Message::Propose(crate::proposing::Act::Ask(scope)));
     let chosen: Vec<(usize, &Entry)> = chosen
         .iter()
         .filter_map(|at| Some((*at, entries.get(*at)?)))
@@ -803,14 +805,18 @@ pub fn several<'a>(
             );
         rows = rows.push(line);
     }
-    if let Some(drill) = drill {
-        rows = rows.push(
-            button(text(DRILL_THESE).size(STATUS).wrapping(Wrapping::None))
-                .on_press(Message::Add(drill))
-                .padding([2, 8])
-                .style(move |_, status| palette.small(true, status)),
-        );
-    }
+    let does = |word: &'static str, act: Message| {
+        button(text(word).size(STATUS).wrapping(Wrapping::None))
+            .on_press(act)
+            .padding([2, 8])
+            .style(move |_, status| palette.small(true, status))
+    };
+    rows = rows.push(
+        row![]
+            .push(drill.map(|drill| does(DRILL_THESE, Message::Add(drill))))
+            .push(propose.map(|propose| does(crate::proposing::PROPOSE, propose)))
+            .spacing(4),
+    );
     scrollable(rows)
         .id(crate::scrolled(crate::Kind::Properties))
         .direction(scrollable::Direction::Vertical(outline::bar()))
@@ -878,11 +884,26 @@ fn surface_runs_section<'a>(
             section = section.push(line);
         }
     }
+    let propose = crate::proposing::named_scope(&[statement], entries)
+        .map(|scope| Message::Propose(crate::proposing::Act::Ask(scope)));
     section = section.push(
-        button(text("+ add run").size(STATUS).wrapping(Wrapping::None))
-            .on_press(Message::Add(add))
+        row![
+            button(text("+ add run").size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::Add(add))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(true, status)),
+        ]
+        .push(propose.map(|propose| {
+            button(
+                text(crate::proposing::PROPOSE)
+                    .size(STATUS)
+                    .wrapping(Wrapping::None),
+            )
+            .on_press(propose)
             .padding([2, 8])
-            .style(move |_, status| palette.small(true, status)),
+            .style(move |_, status| palette.small(true, status))
+        }))
+        .spacing(4),
     );
     Some(section.into())
 }

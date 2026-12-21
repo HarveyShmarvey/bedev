@@ -206,6 +206,8 @@ pub enum Change {
     Undo(Step),
     /// The text an undo wrote over, put back.
     Redo(Step),
+    /// Runs proposed, and the tools they use, put in as one change.
+    Propose(crate::proposing::Applied),
 }
 
 /// A change, and the text it is made to: what the file must still hold for
@@ -364,6 +366,7 @@ impl Job {
                 }
             }
             Change::Undo(step) | Change::Redo(step) => Ok(step.text.clone()),
+            Change::Propose(applied) => applied.text(base),
         };
         changed.map_err(Refused::Edit)
     }
@@ -708,6 +711,9 @@ impl Window {
                 Key::Named(Named::Tab) => return Some(Message::Add(adding::Act::Back)),
                 _ => {}
             }
+        }
+        if matches!(key, Key::Named(Named::Escape)) && self.proposing.is_some() {
+            return Some(Message::Propose(crate::proposing::Act::Cancel));
         }
         if matches!(key, Key::Named(Named::Escape)) && self.chosen.is_some() {
             return Some(Message::ClearChoice);
@@ -1102,6 +1108,10 @@ impl Window {
                 // was typed, on the value it would take out, or else at
                 // the outline's foot.
                 self.edits.refused = true;
+                if matches!(change, Change::Propose(_)) && self.proposing.is_some() {
+                    self.applied(Some(refused.to_string()));
+                    return;
+                }
                 let saying = matches!(change, Change::Insert { .. } | Change::InsertAll { .. });
                 if let Some(adding) = self.adding.as_mut().filter(|_| saying) {
                     adding.refuse(refused);
@@ -1139,6 +1149,9 @@ impl Window {
         }
         if matches!(change, Change::Insert { .. } | Change::InsertAll { .. }) {
             self.adding = None;
+        }
+        if matches!(change, Change::Propose(_)) {
+            self.applied(None);
         }
         if text == base {
             return;
