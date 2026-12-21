@@ -9,6 +9,7 @@
 //! then turned and grown here, so that changing either needs no sidecar.
 
 use crate::blank::Bounds;
+use crate::propose::{axis_of, length, number, DECIMALS};
 use crate::report::{Surface, Up};
 use bedev_geom::mesh::Tri;
 use bedev_math::{P3, V3};
@@ -75,7 +76,9 @@ impl fmt::Display for UpError {
             UpError::Leaning { face, normal } => write!(
                 f,
                 "{face} faces ({}, {}, {}), along none of the model's axes, so it cannot face up",
-                normal.x, normal.y, normal.z
+                written(normal.x),
+                written(normal.y),
+                written(normal.z)
             ),
         }
     }
@@ -83,16 +86,25 @@ impl fmt::Display for UpError {
 
 impl std::error::Error for UpError {}
 
+/// A part of a direction as a message says it: to as many decimals as a
+/// length is written with. A face that leans by as little as the import
+/// tells from an axis is off it in the third decimal, so it never reads as
+/// an axis.
+fn written(part: f64) -> String {
+    number(length(part), DECIMALS)
+}
+
 impl PreviewFace {
     /// The axis of the model that points up when this face is on top: the
     /// one its outward normal points along. Only a flat face whose normal
-    /// lies exactly along an axis has one.
+    /// lies along an axis, as near as an import takes a face to lie along
+    /// one, has one.
     pub fn up(&self) -> Result<Up, UpError> {
         let normal = self.normal.ok_or_else(|| UpError::NotFlat {
             face: self.id.clone(),
             surface: self.surface.clone(),
         })?;
-        Up::pointing(normal).ok_or_else(|| UpError::Leaning {
+        axis_of(normal).ok_or_else(|| UpError::Leaning {
             face: self.id.clone(),
             normal,
         })
@@ -413,6 +425,35 @@ mod tests {
             ..preview.faces[0].clone()
         };
         assert!(matches!(leaning.up(), Err(UpError::Leaning { ref face, .. }) if face == "F1"));
+        assert_eq!(
+            leaning.up().unwrap_err().to_string(),
+            "F1 faces (0, 0.7071, 0.7071), along none of the model's axes, so it cannot face up"
+        );
+        // The normal of a face of the ribbed disc as the sidecar gives it.
+        let leaning = PreviewFace {
+            normal: Some(V3::new(
+                -0.3841106397986879,
+                -0.5121475197315839,
+                0.7682212795973759,
+            )),
+            ..preview.faces[0].clone()
+        };
+        assert_eq!(
+            leaning.up().unwrap_err().to_string(),
+            "F1 faces (-0.3841, -0.5121, 0.7682), along none of the model's axes, so it cannot face up"
+        );
+        // A face that leans by as little as an import tells from an axis
+        // still says so; one that leans by less is taken as the axis, as
+        // the import takes it.
+        let barely = |by: f64| PreviewFace {
+            normal: V3::new(by, 0.0, -1.0).unit(),
+            ..preview.faces[0].clone()
+        };
+        assert_eq!(
+            barely(2e-3).up().unwrap_err().to_string(),
+            "F1 faces (0.002, 0, -1), along none of the model's axes, so it cannot face up"
+        );
+        assert_eq!(barely(1e-4).up(), Ok(Up::ZMinus));
         assert_eq!(
             UpError::NotFlat {
                 face: "F7".to_string(),
