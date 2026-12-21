@@ -28,9 +28,8 @@ have its own after it, with commas between: `top=`, `bottom=`, `x-=`,
 `x+=`, `y-=` and `y+=`, named in the part's frame, as in
 `2,bottom=5,x+=10`. Without the first number a side that is not named has
 none. The words are those of the sidecar's own `--allowance`
-(`sidecar/CONTRACT.md`), where the one number leaves the bottom out; here
-it is every side. The two are not joined: the sidecar is not told of this
-one, and reads the model alike whatever the blank is.
+(`sidecar/CONTRACT.md`), read alike. The sidecar is not told of this one,
+and reads the model alike whatever the blank is.
 
 The `stock` is then that much larger, and for each side the blank stands
 past there is a region that says what stands past it is gone:
