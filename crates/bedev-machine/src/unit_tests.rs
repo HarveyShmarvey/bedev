@@ -56,6 +56,7 @@ fn run(path: &Path, origin: P3) -> Run<'_> {
         coolant: false,
         offset: 0,
         origin,
+        cutting: Some(0.0),
     }
 }
 

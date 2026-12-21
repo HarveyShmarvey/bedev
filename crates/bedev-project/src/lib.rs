@@ -1657,12 +1657,21 @@ impl Project {
                 line: run.line,
                 word: setup.offset.clone(),
             })?;
+        // How far up the tool cuts: to the top of its flutes, or of
+        // what it cuts with; and a rod with no flute length cuts as far
+        // up as it reaches out of its holder.
+        let tool = &self.tools[run.tool].tool;
+        let cutting = Silhouette::of(tool)
+            .cutting_top()
+            .or(tool.stickout)
+            .or(tool.gauge_len);
         Ok(bedev_machine::Run {
             path,
             speed: run.spindle,
             coolant: run.coolant,
             offset,
             origin: setup.sits,
+            cutting,
         })
     }
 }

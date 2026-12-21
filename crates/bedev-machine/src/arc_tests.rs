@@ -71,6 +71,7 @@ fn run(path: &Path) -> Run<'_> {
         coolant: false,
         offset: 0,
         origin: P3::ORIGIN,
+        cutting: Some(0.0),
     }
 }
 
@@ -430,6 +431,7 @@ fn on_a_turned_table_an_arc_is_written_where_the_slides_make_one() {
     machine.check().expect("sound");
     let sits = |path| Run {
         origin: SITS,
+        cutting: Some(0.0),
         ..run(path)
     };
     // About the tool's axis the tool goes round in the plane square to

@@ -2131,3 +2131,25 @@ fn a_fault_says_the_field_it_is_about() {
     let (_, twice) = fault("feed=800", "feed=800, feed=900").expect("refused");
     assert_eq!((twice.field(), twice.named()), (None, Some("feed")));
 }
+
+#[test]
+fn the_machine_is_told_how_far_up_each_runs_tool_cuts() {
+    let told = |text: &str| {
+        let project = Project::read(text).expect("read");
+        let path = Path {
+            setup: bedev_path::SetupId(0),
+            tool: ToolId(5),
+            steps: Vec::new(),
+        };
+        project
+            .told(&mill(), &project.runs[0], &path)
+            .expect("told")
+            .cutting
+    };
+    // To the top of its flutes; with none, as far as it sticks out of its
+    // holder; and with neither, it is not known.
+    assert_eq!(told(POCKET), Some(22.0));
+    let no_flutes = POCKET.replace("flute_len=22", "stickout=40");
+    assert_eq!(told(&no_flutes), Some(40.0));
+    assert_eq!(told(&POCKET.replace("flute_len=22, ", "")), None);
+}

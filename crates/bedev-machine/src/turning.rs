@@ -1,17 +1,20 @@
 //! Moves during which the joints that turn move.
 //!
 //! A control moves every joint evenly from one line's values to the
-//! next, so where a joint that turns moves the tip leaves the straight
-//! line a path means between two poses: by about `ρ·θ²/8` for a turn of
-//! `θ` radians about a line `ρ` from the tip. Such a move is written as
-//! as many lines as keep the tip within the machine's `within` of that
-//! line, each ended at a pose along the way and solved near the line
+//! next, so where a joint that turns moves the tool leaves the move a
+//! path means between two poses, its tip along the straight line and its
+//! axis along the shortest arc: by about `ρ·θ²/8` for a turn of `θ`
+//! radians about a line `ρ` from a point of the tool, and by about `θ·d/4`
+//! more where the slides move `d` as it turns. Such a move is written as
+//! as many lines as keep every point of the tool that cuts, from its tip
+//! up its axis, within the machine's `within` of where the path means it
+//! to be, each ended at a pose along the way and solved near the line
 //! before, so the joints follow the axis and never leap from one way of
 //! reaching it to the other.
 //!
-//! Each line of a cut that turns is fed in inverse time: the inverse of
-//! the minutes it takes, which is the time its tip takes at the cut's
-//! feed, or longer where a joint would turn faster than its most rate.
+//! Each such line is fed in inverse time: the inverse of the minutes it
+//! takes, which is the time its tip takes at the move's feed, or longer
+//! where a joint would turn faster than its most rate.
 
 use bedev_math::{Portable, P3, V3};
 use bedev_path::{between, Pose};
@@ -21,6 +24,15 @@ use crate::{Machine, DIR_EPS};
 /// How many places along a line it is looked at, past its start: the
 /// evenly spaced shares `1/LOOKS` to `1`, and its start.
 const LOOKS: usize = 16;
+
+/// How many steps a share of a move is brought nearer the pose it is
+/// held against, from where the straight lines between the move's ends
+/// put it: each about squares how far it is from the nearest.
+const NEARER: usize = 4;
+
+/// How far apart, in shares of a move, the two poses are that say which
+/// way the move goes at a share.
+const NUDGE: f64 = 1.0 / 1_048_576.0;
 
 /// The least share of a step one line is written for. A line that would
 /// need to be shorter to follow the axis is one across which the joints
@@ -32,8 +44,9 @@ const FINEST: f64 = 1.0 / 1_073_741_824.0;
 /// moving evenly from one set of values to another.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Sweep {
-    /// The farthest the tip goes from the straight line it is held
-    /// against, in the unit of the machine's lengths.
+    /// The farthest a point of the tool from its tip to the top of what
+    /// cuts goes from where the move between the two poses it is held
+    /// against puts it, in the unit of the machine's lengths.
     pub tip: f64,
     /// The farthest the axis goes from the shortest arc between its two
     /// ends' axes, in radians.
@@ -59,17 +72,49 @@ fn angle(u: V3, v: V3) -> f64 {
     u.cross(v).length().patan2(u.dot(v))
 }
 
-/// How far a point is from the straight line between two points, and
-/// from the nearer of them past either end.
-fn off_line(p: P3, line: (P3, P3)) -> f64 {
-    let (a, b) = line;
-    let along = b - a;
-    let long = along.dot(along);
+/// How far the line of the tool that cuts, from its tip to `cutting` up
+/// its axis, is from where the move from pose `a` to pose `b` puts it.
+///
+/// It is held against the pose a share of the way from `a` to `b` at
+/// which the two ends of that line are nearest its own two ends: first
+/// as the straight lines between the two poses' ends would have it, then
+/// a few steps nearer along the move itself. As the line moves from where
+/// it is to where it is meant to be, the farthest of its points is at an
+/// end.
+fn off_move(pose: &Pose, (a, b): (&Pose, &Pose), cutting: f64) -> f64 {
+    let top = |p: &Pose| p.tip + p.axis * cutting;
+    let (tip, up) = (b.tip - a.tip, top(b) - top(a));
+    let long = tip.dot(tip) + up.dot(up);
     if long <= 0.0 {
-        return (p - a).length();
+        return (pose.tip - a.tip)
+            .length()
+            .max((top(pose) - top(a)).length());
     }
-    let share = ((p - a).dot(along) / long).clamp(0.0, 1.0);
-    (p - (a + along * share)).length()
+    let mut share =
+        (((pose.tip - a.tip).dot(tip) + (top(pose) - top(a)).dot(up)) / long).clamp(0.0, 1.0);
+    for _ in 0..NEARER {
+        let meant = between(a, b, share);
+        let (before, after) = if share + NUDGE <= 1.0 {
+            (share, share + NUDGE)
+        } else {
+            (share - NUDGE, share)
+        };
+        let (from, to) = (between(a, b, before), between(a, b, after));
+        let (tip, up) = (
+            (to.tip - from.tip) * (1.0 / NUDGE),
+            (top(&to) - top(&from)) * (1.0 / NUDGE),
+        );
+        let long = tip.dot(tip) + up.dot(up);
+        if long <= 0.0 {
+            break;
+        }
+        let toward = (pose.tip - meant.tip).dot(tip) + (top(pose) - top(&meant)).dot(up);
+        share = (share + toward / long).clamp(0.0, 1.0);
+    }
+    let meant = between(a, b, share);
+    (pose.tip - meant.tip)
+        .length()
+        .max((top(pose) - top(&meant)).length())
 }
 
 /// The angle from a direction to the shortest arc between two others,
@@ -93,13 +138,15 @@ fn off_arc(x: V3, a: V3, b: V3) -> f64 {
 
 /// How the tool goes from one set of joint values to another, every
 /// joint moving evenly, in the frame of a setup whose origin is at
-/// `origin`: its tip held against the straight line `line`.
+/// `origin`: what of it cuts, from its tip to `cutting` up its axis, held
+/// against the move between the two poses `meant`.
 pub(crate) fn sweep(
     machine: &Machine,
     origin: P3,
     from: &[f64],
     to: &[f64],
-    line: (P3, P3),
+    meant: (&Pose, &Pose),
+    cutting: f64,
 ) -> Sweep {
     let ends = (
         machine.pose(from, origin).axis,
@@ -113,7 +160,7 @@ pub(crate) fn sweep(
             *v = a + (b - a) * share;
         }
         let pose = machine.pose(&values, origin);
-        tip = tip.max(off_line(pose.tip, line));
+        tip = tip.max(off_move(&pose, meant, cutting));
         off = off.max(off_arc(pose.axis, ends.0, ends.1));
     }
     Sweep {
@@ -130,19 +177,18 @@ pub(crate) fn sweep(
 /// A line ends at a pose a share of the way from `a` to `b`, as
 /// [`between`] gives it, with the joints the nearest they can be to
 /// where the line before left them. It is as long as it may be while its
-/// axis follows the arc between its ends and, for a cut, which `within`
-/// is given for, while its tip keeps within `within` of the straight
-/// line between the two tips. `None` where there are no such lines: a
-/// pose along the way is out of reach, or the joints would leap.
+/// axis follows the arc between its ends and every point of the tool
+/// from its tip to `cutting` up its axis keeps within `within` of where
+/// the move from `a` to `b` puts it. `None` where there are no such
+/// lines: a pose along the way is out of reach, or the joints would leap.
 pub(crate) fn follow(
     machine: &Machine,
     origin: P3,
-    a: &Pose,
-    b: &Pose,
+    (a, b): (&Pose, &Pose),
     from: &[f64],
-    within: Option<f64>,
+    within: f64,
+    cutting: f64,
 ) -> Option<Vec<Vec<f64>>> {
-    let line = (a.tip, b.tip);
     let mut lines = Vec::new();
     let mut at = from.to_vec();
     let (mut done, mut share) = (0.0_f64, 1.0_f64);
@@ -150,8 +196,8 @@ pub(crate) fn follow(
         let to = (done + share).min(1.0);
         let pose = if to >= 1.0 { *b } else { between(a, b, to) };
         let next = machine.values_near(&pose, origin, &at)?;
-        let swept = sweep(machine, origin, &at, &next, line);
-        if swept.follows(0.0) && within.is_none_or(|within| swept.tip <= within) {
+        let swept = sweep(machine, origin, &at, &next, (a, b), cutting);
+        if swept.follows(0.0) && swept.tip <= within {
             share = (to - done) * 2.0;
             done = to;
             lines.push(next.clone());
@@ -182,7 +228,7 @@ pub(crate) fn rates(machine: &Machine) -> Vec<(usize, f64)> {
         .collect()
 }
 
-/// The minutes a cut from one set of joint values to another takes at
+/// The minutes a move from one set of joint values to another takes at
 /// `feed`, a length a minute: the tip's distance in the part's frame at
 /// that feed, or longer where a joint would turn faster than its most
 /// rate. `distance` is how much longer or shorter the tip's distance
