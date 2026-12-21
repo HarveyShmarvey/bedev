@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use bedev_math::P3;
 use bedev_project::{Frame, Line, Project, Run, SurfaceKind};
+use bedev_surface::ToolSide;
 
 use crate::scene::{Eye, Matrix, Shape, FLOATS};
 
@@ -19,6 +20,12 @@ pub struct Item {
     /// inside a region's loop less its islands, or the walls of an
     /// extrude.
     pub faces: Option<usize>,
+    /// True for what a run may be pointed at, a surface or a hole, which
+    /// is drawn whatever is chosen. A frame, or a curve that is no hole, is
+    /// drawn only while the geometry is open or while it is brought.
+    pub always: bool,
+    /// True when a run is pointed at it.
+    pub cut: bool,
 }
 
 /// Every frame, curve and surface of a project, as the 3D view draws them.
@@ -30,6 +37,10 @@ pub struct Drawing {
     /// For each statement of the outline, the items that are lit when the
     /// statement is chosen: its own, or for a run what it cuts.
     pub lit: Vec<Vec<usize>>,
+    /// For each statement of the outline, the frames and curves that are
+    /// drawn while it is chosen though the geometry is closed: its own,
+    /// and those it is drawn in or made of.
+    pub brings: Vec<Vec<usize>>,
     /// How far from the part's centre the farthest point of any item is.
     pub reach: f32,
 }
@@ -43,6 +54,9 @@ pub struct Made {
     pub index: usize,
     pub lines: Shape,
     pub faces: Option<Shape>,
+    /// As [`Item::always`] and [`Item::cut`] say.
+    pub always: bool,
+    pub cut: bool,
 }
 
 /// The length of a frame's arrow, as a share of the stock's reach.
@@ -320,6 +334,18 @@ fn band(low: &[P3], high: &[P3]) -> Shape {
 /// from its middle, which a frame's arrow is sized by.
 pub fn made(project: &Project, reach: f32) -> Vec<Made> {
     let size = f64::from(reach) * ARROW;
+    // What the runs are pointed at: surfaces, and the curves of holes.
+    let runs = || project.runs.iter().map(|run| &run.cut);
+    let drilled = |curve: usize| runs().any(|cut| cut.holes().contains(&curve));
+    // A hole is a circle a run drills, or one whose walls have the tool
+    // inside them.
+    let bored = |curve: usize| {
+        project.surfaces.iter().any(|surface| {
+            surface.curve == curve
+                && matches!(&surface.kind, SurfaceKind::Extrude(walls)
+                    if walls.tool_side() == ToolSide::Inside)
+        })
+    };
     let mut all = Vec::new();
     for (index, shown) in project.frames.iter().enumerate() {
         all.push(Made {
@@ -327,6 +353,8 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
             index,
             lines: frame(shown, size),
             faces: None,
+            always: false,
+            cut: false,
         });
     }
     // A curve is drawn as its corners with each arc as lines that lie
@@ -340,6 +368,8 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
             index,
             lines,
             faces: None,
+            always: curve.circle().is_some() && (drilled(index) || bored(index)),
+            cut: drilled(index),
         });
     }
     for (index, surface) in project.surfaces.iter().enumerate() {
@@ -390,6 +420,8 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
             index,
             lines,
             faces: Some(faces),
+            always: true,
+            cut: runs().any(|cut| cut.surface() == Some(index)) || drilled(surface.curve),
         });
     }
     all
@@ -424,6 +456,50 @@ pub fn lit(project: &Project, items: &[Item]) -> Vec<Vec<usize>> {
             Line::Frame | Line::Curve | Line::Surface => of(Some(at)).into_iter().collect(),
             Line::Run => project.runs.get(placed.index).map_or_else(Vec::new, cut),
             _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// For each statement of a project, which of `items` are brought into
+/// sight when it is chosen: a frame's own; a curve's own and its frame's;
+/// and for a surface the curves it is made of, those `Surface::less`,
+/// `Surface::within` and `Surface::high` name too, and their frames.
+pub fn brings(project: &Project, items: &[Item]) -> Vec<Vec<usize>> {
+    let of = |line: Line, index: usize| {
+        let statement = project.statement(line, index);
+        items
+            .iter()
+            .position(|item| Some(item.statement) == statement)
+    };
+    let curve = |index: usize| {
+        let frame = project.curves.get(index).map(|curve| curve.frame);
+        [
+            of(Line::Curve, index),
+            frame.and_then(|frame| of(Line::Frame, frame)),
+        ]
+    };
+    project
+        .statements
+        .iter()
+        .map(|placed| {
+            let mut brought: Vec<usize> = match placed.line {
+                Line::Frame => of(Line::Frame, placed.index).into_iter().collect(),
+                Line::Curve => curve(placed.index).into_iter().flatten().collect(),
+                Line::Surface => project
+                    .surfaces
+                    .get(placed.index)
+                    .map_or_else(Vec::new, |s| {
+                        let made = [Some(s.curve), s.within, s.high].into_iter().flatten();
+                        made.chain(s.less.iter().copied())
+                            .flat_map(curve)
+                            .flatten()
+                            .collect()
+                    }),
+                _ => Vec::new(),
+            };
+            brought.sort_unstable();
+            brought.dedup();
+            brought
         })
         .collect()
 }
@@ -553,22 +629,43 @@ fn nearer(best: &mut Option<(f32, usize)>, deep: f32, item: usize) {
     }
 }
 
+/// How much nearer the eye than the face under the cursor a line must be
+/// to be picked before it, as a share of the face's depth.
+const CLEAR: f32 = 0.01;
+
 impl Drawing {
+    /// True when the item is drawn: what a run may be pointed at always,
+    /// and a frame or a loop that is no hole while the geometry is open or
+    /// while `chosen`, a statement of the outline, brings it.
+    pub fn shown(&self, item: usize, chosen: Option<usize>, geometry: bool) -> bool {
+        let Some(it) = self.items.get(item) else {
+            return false;
+        };
+        let brought = || {
+            chosen
+                .and_then(|chosen| self.brings.get(chosen))
+                .is_some_and(|brought| brought.contains(&item))
+        };
+        it.always || geometry || brought()
+    }
+
     /// Which item stands under the cursor, in a picture `size` pixels
     /// wide and high seen from `eye`, the cursor `at` pixels from its top
-    /// left. `shapes` are the part's.
+    /// left. `shapes` are the part's, and only the items `shown` says are
+    /// drawn are picked.
     ///
-    /// Every line shows through every face, so a line the cursor is within
-    /// [`NEAR`] of is chosen before any face, the line nearest the eye
-    /// first. With no line there, the face nearest the eye under the cursor
-    /// is. Of two lines that lie along each other the item made first is
-    /// chosen: a curve before the surface made of it.
+    /// The face nearest the eye under the cursor is picked, unless a line
+    /// the cursor is within [`NEAR`] of stands clearly in front of it. With
+    /// no face there, the line nearest the eye is. Of two lines that lie
+    /// along each other the item made first is picked: a curve before the
+    /// surface made of it.
     pub fn pick(
         &self,
         shapes: &[Arc<Shape>],
         eye: &Eye,
         size: [f32; 2],
         at: [f32; 2],
+        shown: impl Fn(usize) -> bool,
     ) -> Option<usize> {
         if !(size[0] > 0.0 && size[1] > 0.0) {
             return None;
@@ -587,6 +684,9 @@ impl Drawing {
         };
         let (mut line, mut face) = (None, None);
         for (index, item) in self.items.iter().enumerate() {
+            if !shown(index) {
+                continue;
+            }
             if let Some(shape) = shapes.get(item.lines) {
                 for [a, b] in shape.indices.as_chunks::<2>().0 {
                     let (Some(a), Some(b)) = (corner(shape, *a), corner(shape, *b)) else {
@@ -610,7 +710,11 @@ impl Drawing {
                 }
             }
         }
-        line.or(face).map(|(_, item)| item)
+        match (line, face) {
+            (Some((near, line)), Some((far, _))) if near < far * (1.0 - CLEAR) => Some(line),
+            (_, Some((_, item))) | (Some((_, item)), None) => Some(item),
+            (None, None) => None,
+        }
     }
 }
 
@@ -836,30 +940,38 @@ surface Floor Region(loop=Rim, less=Post Pin)
         assert!(drawn(0) && drawn(1) && drawn(2));
     }
 
-    #[test]
-    fn an_island_is_picked_as_its_curve_and_nothing_of_the_region_inside_it() {
-        let project = Project::read(POSTS).unwrap();
-        let made = made(&project, 50.0);
+    /// The drawing of a project, and its shapes, as a part holds them.
+    fn drawing(project: &Project) -> (Drawing, Vec<Arc<Shape>>) {
         let mut shapes = Vec::new();
         let mut items = Vec::new();
-        for (statement, made) in made.iter().enumerate() {
-            shapes.push(Arc::new(made.lines.clone()));
+        for made in made(project, 50.0) {
+            shapes.push(Arc::new(made.lines));
             let lines = shapes.len() - 1;
-            let faces = made.faces.as_ref().map(|faces| {
-                shapes.push(Arc::new(faces.clone()));
+            let faces = made.faces.map(|faces| {
+                shapes.push(Arc::new(faces));
                 shapes.len() - 1
             });
             items.push(Item {
-                statement,
+                statement: project.statement(made.line, made.index).unwrap(),
                 lines,
                 faces,
+                always: made.always,
+                cut: made.cut,
             });
         }
         let drawing = Drawing {
+            lit: lit(project, &items),
+            brings: brings(project, &items),
             items,
-            lit: Vec::new(),
             reach: 50.0,
         };
+        (drawing, shapes)
+    }
+
+    #[test]
+    fn an_islands_side_is_picked_as_what_is_drawn_there_and_its_inside_is_not() {
+        let project = Project::read(POSTS).unwrap();
+        let (drawing, shapes) = drawing(&project);
         // The eye is 100 over the middle of the floor and looks straight
         // down, so one unit of the floor is three pixels of the picture.
         let eye = Eye {
@@ -873,16 +985,102 @@ surface Floor Region(loop=Rim, less=Post Pin)
             near: 1.0,
             far: 1000.0,
         };
-        let press = |x: f32, y: f32| {
+        let press = |x: f32, y: f32, chosen: Option<usize>, geometry: bool| {
             let at = [300.0 + (x - 30.0) * 3.0, 300.0 - (y - 30.0) * 3.0];
-            drawing.pick(&shapes, &eye, [600.0, 600.0], at)
+            let shown = |item| drawing.shown(item, chosen, geometry);
+            drawing.pick(&shapes, &eye, [600.0, 600.0], at, shown)
         };
         // made: the frame, the three curves, the surface.
-        assert_eq!(press(25.0, 25.0), Some(4));
-        assert_eq!(press(15.0, 15.0), None);
-        assert_eq!(press(37.0, 35.0), None);
-        assert_eq!(press(20.0, 15.0), Some(2));
-        assert_eq!(press(37.0, 40.0), Some(3));
+        let floor = project.statement(Line::Surface, 0);
+        assert_eq!(drawing.brings[floor.unwrap()], [0, 1, 2, 3]);
+        for (chosen, geometry) in [(None, false), (None, true), (floor, false)] {
+            let press = |x, y| press(x, y, chosen, geometry);
+            assert_eq!(press(25.0, 25.0), Some(4));
+            assert_eq!(press(15.0, 15.0), None);
+            assert_eq!(press(37.0, 35.0), None);
+            // Beside an island's side, on the region, the region is
+            // picked; inside the island its curve, when it is drawn, and
+            // the region's own lines when it is not.
+            assert_eq!(press(20.5, 15.0), Some(4));
+            let curve = |at: usize| Some(if geometry || chosen.is_some() { at } else { 4 });
+            assert_eq!(press(19.5, 15.0), curve(2));
+            assert_eq!(press(37.0, 39.5), curve(3));
+        }
+    }
+
+    #[test]
+    fn surfaces_and_holes_are_drawn_always_and_other_frames_and_curves_when_brought() {
+        let text = "units mm
+stock Box(w=60, l=60, h=12, x=0, y=0, z=0)
+tool T1 Drill(dia=4.0, point=118, flute_len=30)
+setup Top(offset=G54, sits=0 0 0)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Low(origin=0 0 -3, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Low
+    5 5
+    55 5
+    55 55
+    5 55
+)
+curve Post Circle(frame=Low, centre=30 30, dia=6)
+curve One Circle(frame=Deck, centre=10 10, dia=4)
+curve Other Circle(frame=Deck, centre=50 10, dia=4)
+surface Floor Region(loop=Rim, less=Post)
+surface Round Extrude(loop=One, low=-12, high=0, side=inside)
+surface Apart Extrude(loop=Other, low=-12, high=0, side=inside)
+run Drill(setup=Top, tool=T1, holes=One, depth=13, peck=4, back=0.5,
+          feed=150, lift=5, spindle=3000, coolant=on)
+";
+        let project = Project::read(text).unwrap();
+        let (drawing, _) = drawing(&project);
+        let named = |item: usize| {
+            let statement = &project.statements[drawing.items[item].statement];
+            statement.name.as_deref().unwrap()
+        };
+        let all: Vec<_> = (0..drawing.items.len())
+            .map(|item| {
+                let it = &drawing.items[item];
+                (named(item), it.always, it.cut)
+            })
+            .collect();
+        assert_eq!(
+            all,
+            [
+                ("Deck", false, false),
+                ("Low", false, false),
+                ("Rim", false, false),
+                ("Post", false, false),
+                ("One", true, true),
+                ("Other", true, false),
+                ("Floor", true, false),
+                ("Round", true, true),
+                ("Apart", true, false),
+            ]
+        );
+        let shown = |chosen: Option<usize>, geometry: bool| -> Vec<&str> {
+            let shown =
+                (0..drawing.items.len()).filter(|item| drawing.shown(*item, chosen, geometry));
+            shown.map(named).collect()
+        };
+        let targets = ["One", "Other", "Floor", "Round", "Apart"];
+        assert_eq!(shown(None, false), targets);
+        assert_eq!(shown(None, true).len(), drawing.items.len());
+        // A surface brings the loops it is made of and their frames, a
+        // curve its frame, and a frame itself. A run brings nothing. A
+        // circle that is an island and no hole is not always drawn.
+        let statement = |line, index| project.statement(line, index);
+        let floor = shown(statement(Line::Surface, 0), false);
+        assert_eq!(
+            floor,
+            ["Low", "Rim", "Post", "One", "Other", "Floor", "Round", "Apart"]
+        );
+        let one = shown(statement(Line::Curve, 2), false);
+        assert_eq!(one, ["Deck", "One", "Other", "Floor", "Round", "Apart"]);
+        let deck = shown(statement(Line::Frame, 0), false);
+        assert_eq!(deck, ["Deck", "One", "Other", "Floor", "Round", "Apart"]);
+        assert_eq!(shown(statement(Line::Run, 0), false), targets);
+        // Nothing past the items is drawn.
+        assert!(!drawing.shown(drawing.items.len(), None, true));
     }
 
     #[test]
@@ -951,6 +1149,8 @@ surface Floor Region(loop=Rim, less=Post Pin)
                 statement: project.statement(made.line, made.index).unwrap(),
                 lines: at,
                 faces: None,
+                always: true,
+                cut: false,
             })
             .collect();
         let lit = lit(&project, &items);
@@ -999,6 +1199,8 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
                 statement: project.statement(made.line, made.index).unwrap(),
                 lines: at,
                 faces: None,
+                always: true,
+                cut: false,
             })
             .collect();
         let lit = lit(&project, &items);
@@ -1024,6 +1226,11 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
         far: 100.0,
     };
     const SIZE: [f32; 2] = [200.0, 100.0];
+
+    /// Every item is drawn.
+    fn all(_: usize) -> bool {
+        true
+    }
 
     /// A square of `half` about the eye's line of sight, `deep` in front
     /// of the eye: its sides as lines, and its inside as faces if asked.
@@ -1056,6 +1263,8 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
                 statement: at,
                 lines: at * 2,
                 faces: Some(at * 2 + 1),
+                always: true,
+                cut: false,
             });
         }
         (drawing, shapes)
@@ -1067,7 +1276,7 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
         // pixels is one unit across at one unit away: its sides are 50
         // pixels from the middle.
         let (drawing, shapes) = squares(&[(10.0, 10.0)]);
-        let pick = |x: f32, y: f32| drawing.pick(&shapes, &EYE, SIZE, [x, y]);
+        let pick = |x: f32, y: f32| drawing.pick(&shapes, &EYE, SIZE, [x, y], all);
         assert_eq!(pick(100.0, 50.0), Some(0));
         assert_eq!(pick(60.0, 20.0), Some(0));
         // Outside the square but within reach of its side, and then not.
@@ -1077,7 +1286,7 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
         assert_eq!(pick(190.0, 50.0), None);
         // A picture of no size shows nothing to press.
         assert_eq!(
-            drawing.pick(&shapes, &EYE, [200.0, 0.0], [100.0, 0.0]),
+            drawing.pick(&shapes, &EYE, [200.0, 0.0], [100.0, 0.0], all),
             None
         );
     }
@@ -1086,29 +1295,72 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
     fn the_face_nearest_the_eye_is_picked_whichever_was_made_first() {
         // A small square in front of a large one, and the other way about.
         let (drawing, shapes) = squares(&[(10.0, 20.0), (2.0, 10.0)]);
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0]), Some(1));
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all),
+            Some(1)
+        );
         // Beside the small square only the large one is under the cursor.
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 30.0]), Some(0));
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 30.0], all),
+            Some(0)
+        );
 
         let (drawing, shapes) = squares(&[(2.0, 10.0), (10.0, 20.0)]);
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0]), Some(0));
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all),
+            Some(0)
+        );
     }
 
     #[test]
-    fn a_line_is_picked_through_a_face_in_front_of_it() {
-        // The far square's side is seen through the near square's face.
+    fn a_face_hides_the_lines_behind_it_and_a_line_clearly_in_front_is_picked() {
+        // The far square's side lies behind the near square's face.
         let (drawing, shapes) = squares(&[(10.0, 10.0), (10.0, 20.0)]);
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [125.0, 50.0]), Some(1));
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [112.0, 50.0]), Some(0));
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [125.0, 50.0], all),
+            Some(0)
+        );
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [112.0, 50.0], all),
+            Some(0)
+        );
+
+        // A square of lines only stands half way to a large square's face:
+        // its side is picked, and the face beside it.
+        let (mut drawing, shapes) = squares(&[(10.0, 20.0), (2.0, 10.0)]);
+        drawing.items[1].faces = None;
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [110.0, 50.0], all),
+            Some(1)
+        );
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all),
+            Some(0)
+        );
+
+        // A line hardly nearer the eye than the face is not clearly in front
+        // of it: its side is 10.05 pixels from the middle.
+        let (mut drawing, shapes) = squares(&[(10.0, 20.0), (4.0, 19.9)]);
+        drawing.items[1].faces = None;
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [110.0, 50.0], all),
+            Some(0)
+        );
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [160.0, 50.0], all), None);
     }
 
     #[test]
     fn of_two_lines_the_nearer_is_picked_and_of_two_that_coincide_the_first() {
         // Two squares that look the same size from the eye.
         let (drawing, shapes) = squares(&[(20.0, 20.0), (10.0, 10.0)]);
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0]), Some(1));
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], all),
+            Some(1)
+        );
 
-        // A curve and the region made of it share every line.
+        // A curve and the region made of it share every line. Just outside
+        // the region the curve is picked, being made first; on the region,
+        // the region.
         let (mut drawing, shapes) = squares(&[(10.0, 10.0)]);
         drawing.items.insert(
             0,
@@ -1116,19 +1368,50 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
                 statement: 7,
                 lines: 0,
                 faces: None,
+                always: false,
+                cut: false,
             },
         );
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0]), Some(0));
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0]), Some(1));
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [152.0, 50.0], all),
+            Some(0)
+        );
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [148.0, 50.0], all),
+            Some(1)
+        );
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all),
+            Some(1)
+        );
+        // While the curve is not drawn, its lines are the region's.
+        let region = |item: usize| item == 1;
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [152.0, 50.0], region),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn only_what_is_drawn_is_picked() {
+        let (drawing, shapes) = squares(&[(10.0, 10.0), (10.0, 20.0)]);
+        let far = |item: usize| item == 1;
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], far),
+            Some(1)
+        );
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], far), None);
+        let none = |_: usize| false;
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], none), None);
     }
 
     #[test]
     fn nothing_behind_the_eye_or_nearer_than_is_drawn_is_picked() {
         let (drawing, shapes) = squares(&[(10.0, -10.0)]);
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0]), None);
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0]), None);
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all), None);
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], all), None);
         let (drawing, shapes) = squares(&[(0.5, 0.5)]);
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0]), None);
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all), None);
 
         // A line that comes from behind the eye is picked where it is in
         // front of it.
@@ -1145,13 +1428,18 @@ run Drill(setup=Top, tool=T1, holes=One Two, depth=13, peck=4, back=0.5,
                 statement: 0,
                 lines: 0,
                 faces: None,
+                always: true,
+                cut: false,
             }],
             ..Drawing::default()
         };
         let shapes = [Arc::new(through)];
         // Four away the line is half a unit under the line of sight, which
         // is 25 pixels.
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 75.0]), Some(0));
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [130.0, 75.0]), None);
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 75.0], all),
+            Some(0)
+        );
+        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [130.0, 75.0], all), None);
     }
 }

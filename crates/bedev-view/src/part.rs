@@ -55,6 +55,9 @@ pub enum Regard {
     /// The cursor is on it.
     Hovered,
     Quiet,
+    /// A surface or a hole that no run is pointed at, and is neither
+    /// chosen nor under the cursor.
+    Idle,
 }
 
 impl Paint {
@@ -71,7 +74,7 @@ impl Paint {
             | Paint::Drawn(Regard::Quiet)
             | Paint::Rotary(false)
             | Paint::Envelope => 1.25,
-            Paint::Stock | Paint::Faces(_) | Paint::Tool(_) => 1.0,
+            Paint::Stock | Paint::Faces(_) | Paint::Tool(_) | Paint::Drawn(Regard::Idle) => 1.0,
         }
     }
 
@@ -80,6 +83,10 @@ impl Paint {
             Regard::Chosen => (palette.drawn_chosen, palette.face_chosen),
             Regard::Hovered => (palette.drawn_hovered, palette.face_hovered),
             Regard::Quiet => (palette.drawn, palette.face),
+            Regard::Idle => (
+                palette.drawn.scale_alpha(palette.idle),
+                palette.face * palette.idle,
+            ),
         };
         floats(match self {
             Paint::Stock => palette.stock,
@@ -610,11 +617,14 @@ impl Part {
                     statement,
                     lines,
                     faces,
+                    always: made.always,
+                    cut: made.cut,
                 });
             }
         }
         let drawing = Drawing {
             lit: drawing::lit(project, &items),
+            brings: drawing::brings(project, &items),
             reach: shapes[stocks..]
                 .iter()
                 .flat_map(|s| &s.vertices)
@@ -952,6 +962,9 @@ pub struct Showing<'a, Message> {
     pub aim_epoch: u64,
     /// Which layers of the 3D scene are shown.
     pub layers: Layers,
+    /// True while the outline's geometry is open, when every frame and
+    /// curve is drawn.
+    pub geometry: bool,
     /// The place that is marked, if one is.
     pub marked: Option<P3>,
     pub palette: Palette,
@@ -1002,11 +1015,13 @@ impl<Message> Showing<'_, Message> {
         if !self.layers.drawing {
             return None;
         }
-        self.part.drawing.pick(
+        let drawing = &self.part.drawing;
+        drawing.pick(
             &self.part.shapes.0,
             &self.eye(camera, bounds),
             [bounds.width, bounds.height],
             [point.x - bounds.x, point.y - bounds.y],
+            |item| drawing.shown(item, self.chosen, self.geometry),
         )
     }
 
@@ -1166,6 +1181,9 @@ impl<Message> Showing<'_, Message> {
         let regard = |item: usize| match (lit(item), hovered == Some(item)) {
             (true, _) => Regard::Chosen,
             (false, true) => Regard::Hovered,
+            (false, false) if drawing.items[item].always && !drawing.items[item].cut => {
+                Regard::Idle
+            }
             (false, false) => Regard::Quiet,
         };
         let one = |shape: usize, paint: Paint, through: bool| {
@@ -1193,12 +1211,16 @@ impl<Message> Showing<'_, Message> {
             let shape = drawing.items[item].faces?;
             Some(one(shape, Paint::Faces(regard(item)), through))
         };
-        // The quiet items, then the hovered one, then the chosen one.
-        let mut order: Vec<usize> = (0..drawing.items.len()).collect();
+        // Only what is shown: the idle items, the quiet ones, then the
+        // hovered one, then the chosen one.
+        let mut order: Vec<usize> = (0..drawing.items.len())
+            .filter(|item| drawing.shown(*item, self.chosen, self.geometry))
+            .collect();
         order.sort_by_key(|item| match regard(*item) {
-            Regard::Quiet => 0,
-            Regard::Hovered => 1,
-            Regard::Chosen => 2,
+            Regard::Idle => 0,
+            Regard::Quiet => 1,
+            Regard::Hovered => 2,
+            Regard::Chosen => 3,
         });
         // Of lines that lie along each other the last drawn shows where
         // the stock hides them, and the first drawn where it does not.
