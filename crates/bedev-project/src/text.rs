@@ -311,6 +311,37 @@ impl Body {
         }
     }
 
+    /// Whether the bracket holds these fields, which a statement has all
+    /// of or none of. Refused as missing, the first of them that is not
+    /// there where another is: those that are there count as read, so
+    /// none of them is taken for it misspelt. `line` is the statement's.
+    pub fn all_or_none(
+        &mut self,
+        line: usize,
+        names: &[&'static str],
+    ) -> Result<bool, ProjectError> {
+        let mut there = 0;
+        for field in self
+            .fields
+            .iter_mut()
+            .filter(|f| names.contains(&f.name.as_str()))
+        {
+            field.read = true;
+            there += 1;
+        }
+        if there == 0 {
+            return Ok(false);
+        }
+        let absent = names
+            .iter()
+            .copied()
+            .find(|name| self.fields.iter().all(|f| f.name != *name));
+        match absent {
+            Some(name) => self.missing(line, name),
+            None => Ok(true),
+        }
+    }
+
     /// A field that is one number, if the bracket holds it.
     pub fn number(&mut self, name: &'static str) -> Result<Option<f64>, ProjectError> {
         match self.take(name) {

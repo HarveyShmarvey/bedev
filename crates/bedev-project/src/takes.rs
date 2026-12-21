@@ -15,8 +15,14 @@ pub(crate) const DIRECTIONS: [(&str, Direction); 2] = [
     ("conventional", Direction::Conventional),
 ];
 
-/// The words a pocket's `entry` holds, one for each way of coming down.
-pub(crate) const ENTRIES: [&str; 3] = ["plunge", "ramp", "helix"];
+/// The words a pocket's `entry` holds, one for each way of coming down,
+/// and the fields a pocket that comes down that way has: the steepest it
+/// goes, and the diameter of a helix.
+pub(crate) const ENTRIES: [(&str, &[&str]); 3] = [
+    ("plunge", &[]),
+    ("ramp", &["ramp"]),
+    ("helix", &["ramp", "helix"]),
+];
 
 /// The words walls' `side` holds, and the side of them each puts the tool
 /// on.
@@ -40,6 +46,7 @@ const fn words<T, const N: usize>(table: &[(&'static str, T); N]) -> [&'static s
 const DIRECTION_WORDS: [&str; 2] = words(&DIRECTIONS);
 const SIDE_WORDS: [&str; 2] = words(&SIDES);
 const COOLANT_WORDS: [&str; 2] = words(&COOLANTS);
+const ENTRY_WORDS: [&str; 3] = words(&ENTRIES);
 
 /// What a word of a table stands for, if it is one of its words.
 pub(crate) fn chosen<T: Copy>(table: &[(&str, T)], word: &str) -> Option<T> {
@@ -347,7 +354,7 @@ impl Takes {
             (Line::Run, "walls") => names(Line::Surface, &["Extrude"], false),
             (Line::Run, "holes") => names(Line::Curve, &["Circle"], true),
             (Line::Run, "direction") => Holds::Words(&DIRECTION_WORDS),
-            (Line::Run, "entry") => Holds::Words(&ENTRIES),
+            (Line::Run, "entry") => Holds::Words(&ENTRY_WORDS),
             (Line::Run, "coolant") => Holds::Words(&COOLANT_WORDS),
             _ => Holds::Number,
         })
@@ -594,23 +601,25 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
     }
 
     /// The fields a statement goes only with beside this one, as it needs
-    /// them to be read at all, with their values.
-    fn beside(takes: &Takes, field: &str) -> &'static [(&'static str, &'static str)] {
-        match (takes.line, field) {
-            (Line::Run, "ramp") => &[("entry", "ramp")],
-            (Line::Run, "helix") => &[("entry", "helix"), ("ramp", "5")],
-            (Line::Run, "back") => &[("peck", "2")],
-            (Line::Surface, "within") => &[("side", "outside")],
-            (Line::Setup, "z") => &[("x", "1 0 0")],
-            _ => &[],
-        }
+    /// them to be read at all, with their values: what it goes together
+    /// with, and what it goes only with what others say.
+    fn beside(takes: &Takes, field: &str) -> Vec<(&'static str, &'static str)> {
+        let mut beside: Vec<(&str, &str)> = match (takes.line, field) {
+            (Line::Run, "ramp") => vec![("entry", "ramp")],
+            (Line::Run, "helix") => vec![("entry", "helix"), ("ramp", "5")],
+            (Line::Surface, "within") => vec![("side", "outside")],
+            _ => vec![],
+        };
+        let together = takes.together(field).iter().filter(|f| **f != field);
+        beside.extend(together.map(|f| (*f, value(takes, f))));
+        beside
     }
 
     /// What reading says of a statement made of what it needs, with this
     /// field holding this value.
     fn reading_field(takes: &Takes, field: &'static str, said: &str) -> Result<Project, Fault> {
         let mut fields = takes.needs.to_vec();
-        let mut given: Vec<(&str, &str)> = beside(takes, field).to_vec();
+        let mut given: Vec<(&str, &str)> = beside(takes, field);
         given.push((field, said));
         let mut read = reading_as(takes, &fields, &given);
         // What a tool's field goes only beside is put beside it.
