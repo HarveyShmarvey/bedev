@@ -109,6 +109,10 @@ It is written whether or not the joint is there already, with the
 places `decimals` gives, and is read back with the rest of the program. Its
 value must lie within the joint's limits.
 
+A machine with two joints that turn may name both, each on a line of its
+own and once, and both are written on the one line, in the joints'
+order: `end_at A 0` and `end_at C 0` write `G00 A0.000 C0.000`.
+
 Only a joint that turns is named. Its value is its own, the same in every
 setup. A slide's value in a program is measured from the setup's work
 offset, so one value would put it in a different place for each setup:

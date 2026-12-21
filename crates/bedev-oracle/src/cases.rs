@@ -585,6 +585,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_compound_face_ends_with_both_joints_that_turn_where_the_machine_says() {
+        let mut case = case("compound_face").expect("a case").expect("plans");
+        let text = format!(
+            "{}\nend_at C 0\nend_at A 0\n",
+            include_str!("../cases/trunnion_mill.machine")
+        );
+        case.machine = bedev_project::machine(&text).expect("reads");
+        let program = case.program().expect("written");
+        assert!(
+            program.ends_with("G53 G00 Z0\nG00 A0.000 C0.000\nM30\n%\n"),
+            "{program}"
+        );
+        assert_eq!(
+            bedev_machine::read(&case.machine, &program).map(|s| s.len()),
+            Ok(2)
+        );
+    }
+
     /// How far a point is from the axis of a hole, and how high above
     /// its mouth.
     fn in_hole(case: &Case, curve: usize, p: P3) -> (f64, f64) {
