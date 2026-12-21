@@ -130,7 +130,7 @@ impl Window {
                 });
                 let banner = self.retarget.map(|retarget| {
                     let palette = self.palette;
-                    let kinds = retarget.kinds.join(" / ");
+                    let kinds = retarget.names.kinds().join(" / ");
                     let bar = row![
                         text(format!(
                             "click a {kinds} surface to retarget `{}`",

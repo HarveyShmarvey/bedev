@@ -110,6 +110,10 @@ pub(crate) enum Update {
     Picked(PathBuf),
     /// The program the window asked to be written was written to this file.
     Wrote(PathBuf),
+    /// The machines' files beside the project, by their names.
+    Machines(Vec<String>),
+    /// A machine's file stands beside the project under this name.
+    Copied(String),
     /// What the window asked for of a file could not be done.
     Unopened(Arc<FileError>),
 }

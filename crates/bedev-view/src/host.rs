@@ -434,6 +434,8 @@ fn file_work(
             Ok(Some(Came::Opened(opened))) => Update::Opened(opened),
             Ok(Some(Came::Picked(step))) => Update::Picked(step),
             Ok(Some(Came::Wrote(path))) => Update::Wrote(path),
+            Ok(Some(Came::Machines(files))) => Update::Machines(files),
+            Ok(Some(Came::Machine(name))) => Update::Copied(name),
             Ok(None) => Update::Filing(None),
             Err(why) => Update::Unopened(Arc::new(why)),
         };
@@ -558,6 +560,8 @@ impl ApplicationHandler<Update> for Host {
             Update::Filing(doing) => standing.window.update(Message::Filing(doing)),
             Update::Picked(step) => standing.window.update(Message::Picked(step)),
             Update::Wrote(path) => standing.window.update(Message::Wrote(path)),
+            Update::Machines(files) => standing.window.update(Message::Machines(files)),
+            Update::Copied(name) => standing.window.update(Message::Copied(name)),
             Update::Planning(planning) => standing.window.update(Message::Planning(planning)),
             Update::Unopened(why) => standing.window.update(Message::Unopened(why)),
             Update::Part(part) => standing.window.update(Message::Reloaded(part)),

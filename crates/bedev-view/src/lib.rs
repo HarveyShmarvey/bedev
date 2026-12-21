@@ -12,7 +12,6 @@ mod glass;
 mod grid;
 mod host;
 mod import;
-mod kinds;
 mod ladder;
 mod lines;
 mod listing;
@@ -309,6 +308,10 @@ enum Message {
     Planning(watch::Planning),
     /// The program was written to this file.
     Wrote(PathBuf),
+    /// The machines' files beside the project, by their names.
+    Machines(Vec<String>),
+    /// A machine's file stands beside the project under this name.
+    Copied(String),
     /// This STEP file was picked to be imported.
     Picked(PathBuf),
     /// Say how the STEP file that was picked is to be imported, or import
@@ -465,20 +468,21 @@ impl Window {
         ))
     }
 
+    /// The folder the project's file is in.
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
+        let part = self.part()?;
+        let whole = file::whole(Path::new(&part.name));
+        whole.parent().map(Path::to_path_buf)
+    }
+
     /// Default folder for file dialogs: the active project's folder, falling
     /// back to the most recent project's folder.
     pub(crate) fn default_folder(&self) -> Option<PathBuf> {
-        self.part()
-            .and_then(|part| {
-                file::whole(Path::new(&part.name))
-                    .parent()
-                    .map(Path::to_path_buf)
-            })
-            .or_else(|| {
-                self.recent
-                    .first()
-                    .and_then(|path| path.parent().map(Path::to_path_buf))
-            })
+        self.folder().or_else(|| {
+            self.recent
+                .first()
+                .and_then(|path| path.parent().map(Path::to_path_buf))
+        })
     }
 
     /// What the window asked for of a file since this was last asked.
@@ -696,6 +700,18 @@ impl Window {
                 self.filing = None;
                 self.wrote = Some(path);
             }
+            Message::Machines(files) => {
+                self.filing = None;
+                if let Some(adding) = &mut self.adding {
+                    adding.files(files);
+                }
+            }
+            Message::Copied(name) => {
+                self.filing = None;
+                if let Some(adding) = &mut self.adding {
+                    adding.copied(name);
+                }
+            }
             Message::Planning(planning) => self.planning_runs(planning),
             Message::Unopened(why) => {
                 println!("not opened: {why}");
@@ -788,7 +804,7 @@ impl Window {
                 self.reports(),
                 self.chosen,
                 self.collapsed,
-                self.retarget.as_ref().map(|r| r.kinds),
+                self.retarget,
                 self.palette,
             )),
             Show::Solids(_) => lines.push(no_project(self.palette)),

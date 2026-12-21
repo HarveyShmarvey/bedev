@@ -1182,10 +1182,11 @@ fn retargeting_a_run_rewrites_its_target_field_and_escape_cancels() {
     let mut window = opened(Show::Part(part));
     window.update(Message::Choose(face));
 
+    let target = properties::run_target(&window.entries()[face]).expect("a run");
     let retarget = properties::Retarget {
         run: face,
-        field: "on",
-        kinds: &["Region"],
+        field: target.field,
+        names: target.may,
     };
     // Starting retarget auto-expands Surfaces and Escape cancels it.
     window.update(Message::ToggleGroup(outline::Group::Surfaces));

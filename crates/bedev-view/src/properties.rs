@@ -6,7 +6,7 @@
 
 use bedev_machine::{Carried, Joint, Machine};
 use bedev_math::P3;
-use bedev_project::{Line, Placed, RunReport, TAKES};
+use bedev_project::{Line, Names, Placed, RunReport, Takes, TAKES};
 use bedev_verify::{Finding, Worst};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
@@ -30,19 +30,27 @@ use crate::{Message, STATUS};
 pub struct Retarget {
     pub run: usize,
     pub field: &'static str,
-    pub kinds: &'static [&'static str],
+    /// What the field may name.
+    pub names: Names,
 }
 
 impl Retarget {
-    /// True when `entry` is a surface compatible with this retarget.
+    /// True when `entry` is a statement the field may name.
     pub fn accepts(self, entry: &Entry) -> bool {
-        entry.placed.line == Line::Surface
-            && entry
-                .placed
-                .kind
-                .as_ref()
-                .is_some_and(|k| self.kinds.contains(&k.text.as_str()))
+        may_name(self.names, &entry.placed)
     }
+}
+
+/// True when a field that names these may name this statement.
+fn may_name(names: Names, placed: &Placed) -> bool {
+    let kind = placed.kind.as_ref().map(|k| k.text.as_str());
+    placed.line == names.line && names.allows(kind)
+}
+
+/// True when a run may name this statement as what it cuts in.
+pub fn cut_by_runs(placed: &Placed) -> bool {
+    let mut targets = TAKES.iter().filter_map(Takes::target);
+    targets.any(|(_, names)| may_name(names, placed))
 }
 
 /// Inputs to [`view`].
@@ -62,54 +70,32 @@ pub struct Context<'a> {
 /// Target surface(s) or hole circle(s) referenced by a run statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunTarget {
+    /// The field the run names what it cuts in.
     pub field: &'static str,
-    pub target_line: Line,
-    pub kinds: &'static [&'static str],
+    /// What that field may name.
+    pub may: Names,
+    /// True when it names one thing, which may be named anew by picking.
     pub retargetable: bool,
+    /// What it names.
     pub names: Vec<String>,
 }
 
 /// Extracts the target field and referenced names of a run statement.
 pub fn run_target(entry: &Entry) -> Option<RunTarget> {
-    if entry.placed.line != Line::Run {
-        return None;
-    }
-    let kind = entry.placed.kind.as_ref()?.text.as_str();
-    let (field, target_line, kinds, retargetable): (
-        &'static str,
-        Line,
-        &'static [&'static str],
-        bool,
-    ) = match kind {
-        "Face" => ("on", Line::Surface, &["Region"], true),
-        "Pocket" => ("floor", Line::Surface, &["Region"], true),
-        "Side" | "Edge" => ("walls", Line::Surface, &["Extrude"], true),
-        "Drill" => ("holes", Line::Curve, &["Circle"], false),
-        _ => return None,
-    };
-    let raw = entry
-        .placed
-        .fields
-        .iter()
-        .find(|f| f.name == field)
-        .map(|f| f.value.text.as_str())
-        .unwrap_or("");
-    let names: Vec<String> = if retargetable {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            Vec::new()
-        } else {
-            vec![trimmed.to_string()]
-        }
-    } else {
-        raw.split_whitespace().map(str::to_string).collect()
-    };
+    let placed = &entry.placed;
+    let kind = placed.kind.as_ref().map(|k| k.text.as_str());
+    let mut kinds = TAKES.iter();
+    let takes = kinds.find(|t| t.line == placed.line && t.kind == kind)?;
+    let (field, may) = takes.target()?;
+    let held = placed.fields.iter().find(|f| f.name == field);
+    let names = held
+        .map_or("", |f| f.value.text.as_str())
+        .split_whitespace();
     Some(RunTarget {
         field,
-        target_line,
-        kinds,
-        retargetable,
-        names,
+        may,
+        retargetable: !may.several,
+        names: names.map(str::to_string).collect(),
     })
 }
 
@@ -119,22 +105,12 @@ pub fn runs_targeting(entries: &[Entry], target: &Entry) -> Vec<usize> {
     let Some(name) = target.placed.name.as_deref() else {
         return Vec::new();
     };
-    let is_surface = target.placed.line == Line::Surface;
-    let is_circle = target.placed.line == Line::Curve
-        && target
-            .placed
-            .kind
-            .as_ref()
-            .is_some_and(|k| k.text == "Circle");
-    if !is_surface && !is_circle {
-        return Vec::new();
-    }
     entries
         .iter()
         .enumerate()
         .filter_map(|(at, entry)| {
             let rt = run_target(entry)?;
-            if rt.target_line == target.placed.line && rt.names.iter().any(|n| n == name) {
+            if may_name(rt.may, &target.placed) && rt.names.iter().any(|n| n == name) {
                 Some(at)
             } else {
                 None
@@ -177,14 +153,9 @@ pub fn has_retarget_alternative(entries: &[Entry], target: &RunTarget) -> bool {
         return false;
     }
     let current = target.names.first().map(String::as_str);
-    entries.iter().any(|e| {
-        e.placed.line == target.target_line
-            && e.placed
-                .kind
-                .as_ref()
-                .is_some_and(|k| target.kinds.contains(&k.text.as_str()))
-            && e.placed.name.as_deref() != current
-    })
+    entries
+        .iter()
+        .any(|e| may_name(target.may, &e.placed) && e.placed.name.as_deref() != current)
 }
 
 /// Horizontal stroke bar showing `[min, max]` with a crisp tick mark at
@@ -465,7 +436,7 @@ fn run_target_card<'a>(
                 can_retarget.then_some(Message::Retarget(Some(Retarget {
                     run: statement,
                     field: target.field,
-                    kinds: target.kinds,
+                    names: target.may,
                 }))),
             )
         };
@@ -485,7 +456,7 @@ fn run_target_card<'a>(
     let mut body = column![top].spacing(4);
     for name in target.names {
         let found = entries.iter().enumerate().find(|(_, e)| {
-            e.placed.line == target.target_line && e.placed.name.as_deref() == Some(name.as_str())
+            e.placed.line == target.may.line && e.placed.name.as_deref() == Some(name.as_str())
         });
         let kind_tag = found.and_then(|(_, e)| e.kind_tag());
         let mut line = row![text(name).font(crate::STRONG).wrapping(Wrapping::None)]
@@ -534,16 +505,10 @@ fn surface_runs_section<'a>(
     entries: &'a [Entry],
     palette: Palette,
 ) -> Option<Element<'a, Message>> {
-    let is_surface = entry.placed.line == Line::Surface;
-    let is_circle = entry.placed.line == Line::Curve
-        && entry
-            .placed
-            .kind
-            .as_ref()
-            .is_some_and(|k| k.text == "Circle");
-    if !is_surface && !is_circle {
+    if !cut_by_runs(&entry.placed) {
         return None;
     }
+    let is_circle = entry.placed.line == Line::Curve;
     let name = entry.placed.name.as_deref()?;
     let kind = entry.placed.kind.as_ref()?.text.as_str();
     let targeting = runs_targeting(entries, entry);
@@ -999,7 +964,7 @@ run Drill(setup=Top, tool=T2, holes=H1 H2, depth=8, feed=100, lift=5, spindle=20
         let retarget = Retarget {
             run: face_stmt,
             field: "on",
-            kinds: &["Region"],
+            names: rt.may,
         };
         assert!(retarget.accepts(&entries[deck_stmt]));
         assert!(!retarget.accepts(&entries[walls_stmt]));

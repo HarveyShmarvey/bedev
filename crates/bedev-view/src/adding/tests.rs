@@ -1,4 +1,4 @@
-use bedev_project::{Project, TAKES};
+use bedev_project::{Holds, Project, TAKES};
 
 use super::*;
 use crate::edit::tests::Bench;
@@ -117,7 +117,7 @@ fn a_tool_and_a_run_filled_in_are_put_in_as_they_would_be_written() {
 fn every_kind_begun_is_the_statement_it_begins() {
     let bench = Bench::open("add-kinds", BARE);
     let entries = bench.window.entries();
-    for takes in kinds::offered(|line| line != Line::Machine) {
+    for takes in addable(|line| line != Line::Machine) {
         let mut form = Form::of(takes, entries);
         for field in &mut form.fields {
             field.typed = "1".to_string();
@@ -454,4 +454,171 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
     assert_eq!(form.takes.kind, Some("Drill"));
     assert_eq!(form.typed(Part::Field("holes")), Some("H1"));
     assert_eq!(form.typed(Part::Field("setup")), Some(""));
+}
+
+/// Every field a statement of this kind may have, those it needs first.
+fn every_field(takes: &Takes) -> impl Iterator<Item = &'static str> {
+    takes.needs.iter().chain(takes.may).copied()
+}
+
+#[test]
+fn the_form_of_each_kind_has_the_fields_the_project_says_and_what_they_hold() {
+    let bench = Bench::open("add-takes", BARE);
+    let entries = bench.window.entries();
+    let all = addable(|_| false);
+    assert_eq!(all.len(), TAKES.len());
+    for takes in all {
+        let mut form = Form::of(takes, entries);
+        let begun: Vec<&str> = form.fields.iter().map(|field| field.name).collect();
+        assert_eq!(begun, takes.needs, "{takes:?}");
+        for name in takes.may {
+            assert_eq!(form.bring(name), Some(Part::Field(name)), "{takes:?}");
+        }
+        assert_eq!(form.may().next(), None, "{takes:?}");
+        for field in every_field(takes) {
+            let given = form.field(field).expect("brought in");
+            assert_eq!(Some(given.holds), takes.holds(field), "{takes:?} {field}");
+            assert_eq!(given.hint, hint(given.holds), "{takes:?} {field}");
+        }
+    }
+}
+
+#[test]
+fn a_field_that_names_things_offers_those_the_project_says_it_may() {
+    let bench = Bench::open("add-may-name", &format!("{BARE}{TOOL}"));
+    let entries = bench.window.entries();
+    for takes in &TAKES {
+        let form = Form::of(takes, entries);
+        for field in takes.needs {
+            let Some(Holds::Names(names)) = takes.holds(field) else {
+                continue;
+            };
+            let offers = form.offers(Part::Field(field), entries);
+            let may: Vec<&str> = entries
+                .iter()
+                .filter(|e| e.placed.line == names.line)
+                .filter(|e| names.allows(e.placed.kind.as_ref().map(|k| k.text.as_str())))
+                .filter_map(|e| e.placed.name.as_deref())
+                .collect();
+            let offered: Vec<&str> = offers.iter().map(|offer| offer.text.as_str()).collect();
+            assert_eq!(offered, may, "{takes:?} {field}");
+        }
+    }
+}
+
+#[test]
+fn a_field_of_words_offers_its_words_and_not_what_was_used() {
+    let text = format!("{BARE}{TOOL}{RUN}");
+    let mut bench = Bench::open("add-words", &text);
+    begin(&mut bench, Line::Run, "Pocket");
+    assert_eq!(
+        offered(&bench, Part::Field("direction")),
+        ["climb", "conventional"]
+    );
+    assert_eq!(
+        offered(&bench, Part::Field("entry")),
+        ["plunge", "ramp", "helix"]
+    );
+    assert_eq!(offered(&bench, Part::Field("coolant")), ["on", "off"]);
+    assert_eq!(
+        form(&bench).field("direction").unwrap().hint,
+        "climb / conventional"
+    );
+    let entry = Part::Field("entry");
+    act(&mut bench, Act::Take(entry, "ramp".to_string()));
+    assert_eq!(form(&bench).typed(entry), Some("ramp"));
+    act(&mut bench, Act::Abandon);
+    begin(&mut bench, Line::Surface, "Extrude");
+    assert_eq!(offered(&bench, Part::Field("side")), ["inside", "outside"]);
+
+    // Every field of words, of every kind, offers just its words.
+    let entries = bench.window.entries();
+    let mut seen = 0;
+    for takes in &TAKES {
+        let mut form = Form::of(takes, entries);
+        for field in every_field(takes) {
+            let Some(Holds::Words(words)) = takes.holds(field) else {
+                continue;
+            };
+            seen += 1;
+            form.bring(field);
+            let offers = form.offers(Part::Field(field), entries);
+            let offered: Vec<&str> = offers.iter().map(|offer| offer.text.as_str()).collect();
+            assert_eq!(offered, words, "{takes:?} {field}");
+        }
+    }
+    assert!(seen >= 4);
+}
+
+#[test]
+fn what_a_project_has_once_is_offered_only_while_it_lacks_it() {
+    let lines = |has: &[Line]| {
+        let mut lines: Vec<Line> = addable(|line| has.contains(&line))
+            .iter()
+            .map(|takes| takes.line)
+            .collect();
+        lines.dedup();
+        lines
+    };
+    assert_eq!(lines(&Line::ALL), Line::ALL[3..]);
+    assert_eq!(lines(&[Line::Units, Line::Stock])[0], Line::Machine);
+}
+
+#[test]
+fn what_would_not_stand_as_one_value_is_crooked() {
+    let mut bench = Bench::open("add-crooked", BARE);
+    begin(&mut bench, Line::Tool, "Endmill");
+    for value in ["5", "climb", "0 0 1", "H1 H2", "\"ER20\""] {
+        field(&mut bench, "dia", value);
+        assert_eq!(form(&bench).crooked(), None, "{value}");
+    }
+    for value in ["5, lift=2", "5)", "5 # fast", "(5"] {
+        field(&mut bench, "dia", value);
+        assert_eq!(form(&bench).crooked(), Some(Part::Field("dia")), "{value}");
+    }
+    field(&mut bench, "dia", "5");
+    act(&mut bench, Act::Abandon);
+    begin(&mut bench, Line::Curve, "Loop");
+    for row in ["20 20", "arc 1 2 ccw", "twenty"] {
+        act(&mut bench, Act::Typed(Part::Row(0), row.to_string()));
+        assert_eq!(form(&bench).crooked(), None, "{row}");
+    }
+    for row in ["20 20, 30 30", "20 20)", "frame=Deck", "20 # 20"] {
+        act(&mut bench, Act::Typed(Part::Row(0), row.to_string()));
+        assert_eq!(form(&bench).crooked(), Some(Part::Row(0)), "{row}");
+    }
+}
+
+#[test]
+fn a_machine_is_offered_the_files_beside_the_project_and_one_picked() {
+    let mut bench = Bench::open("add-machine", BARE);
+    let folder = bench.window.folder().expect("a project is open");
+    begin(&mut bench, Line::Machine, "");
+    // The files are listed off the thread that draws, and once.
+    assert_eq!(
+        bench.window.take_want(),
+        Some(Want::Machines(folder.clone()))
+    );
+    let value = Part::Value;
+    assert!(offered(&bench, value).is_empty());
+    let files = ["arc.machine", "mill.machine"].map(String::from).to_vec();
+    bench.window.update(Message::Machines(files));
+    assert_eq!(offered(&bench, value), ["arc.machine", "mill.machine"]);
+    act(&mut bench, Act::Take(value, "mill.machine".to_string()));
+    assert_eq!(form(&bench).typed(value), Some("mill.machine"));
+    assert_eq!(bench.window.take_want(), None);
+
+    // One picked is copied beside the project, and is the machine.
+    act(&mut bench, Act::Choose);
+    assert_eq!(bench.window.take_want(), Some(Want::Machine(folder)));
+    bench
+        .window
+        .update(Message::Copied("bench.machine".to_string()));
+    assert_eq!(form(&bench).typed(value), Some("bench.machine"));
+    assert_eq!(
+        offered(&bench, value),
+        ["arc.machine", "bench.machine", "mill.machine"]
+    );
+    assert!(put(&mut bench));
+    assert!(bench.disk().contains("machine \"bench.machine\"\n"));
 }

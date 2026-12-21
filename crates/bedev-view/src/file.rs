@@ -1,5 +1,6 @@
 //! Opening a project from the window, making a new one, and importing one
-//! from a STEP file. Each asks the person for a file with the system's own
+//! from a STEP file; and the machines' files beside a project, listed or
+//! one copied there. Each asks the person for a file with the system's own
 //! dialog and does its work on a thread of its own, so the window draws
 //! while a dialog is open and while the sidecar runs.
 
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use bedev_import::{Allowance, ImportError, Setup, Sidecar};
+use bedev_project::NEW;
 use iced::window::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WindowHandle,
@@ -44,6 +46,11 @@ pub enum Want {
         project: PathBuf,
         program: String,
     },
+    /// List the machines' files in this folder, the project's.
+    Machines(PathBuf),
+    /// Have the person pick a machine's file, and copy it into this
+    /// folder, the project's, unless it is there already.
+    Machine(PathBuf),
 }
 
 /// Why what was asked for was not done.
@@ -55,6 +62,11 @@ pub enum FileError {
     Write(PathBuf, std::io::Error),
     /// The STEP file could not be imported.
     Import(PathBuf, ImportError),
+    /// A folder or a file could not be read.
+    Read(PathBuf, std::io::Error),
+    /// A machine's file was not copied beside the project: another file of
+    /// this name is there.
+    Taken(String),
 }
 
 impl fmt::Display for FileError {
@@ -63,6 +75,11 @@ impl fmt::Display for FileError {
             FileError::Open(e) => write!(f, "{e}"),
             FileError::Write(path, e) => write!(f, "{}: {e}", path.display()),
             FileError::Import(path, e) => write!(f, "{}: {e}", path.display()),
+            FileError::Read(path, e) => write!(f, "{}: {e}", path.display()),
+            FileError::Taken(name) => write!(
+                f,
+                "another {name} is beside the project already, and it is not written over"
+            ),
         }
     }
 }
@@ -84,12 +101,11 @@ pub struct Opened {
     pub unsaid: Vec<String>,
 }
 
-/// The text of a new project: its units and a block of stock, which is
-/// the least a project's text can hold and be shown.
-pub const NEW: &str = "units mm\nstock Box(w=100, l=100, h=20, x=0, y=0, z=0)\n";
-
 /// What the name of a program's file first ends in.
 const PROGRAM: &str = "nc";
+
+/// What the name of a machine's file ends in.
+const MACHINE: &str = "machine";
 
 /// The name a new project's file is first offered under.
 const NEW_NAME: &str = "new.part";
@@ -254,6 +270,47 @@ pub enum Came {
     Opened(Box<Opened>),
     /// A program was written to this file.
     Wrote(PathBuf),
+    /// The machines' files in the folder asked of, by their names.
+    Machines(Vec<String>),
+    /// A machine's file stands beside the project under this name.
+    Machine(String),
+}
+
+/// The names of the machines' files in a folder, in order.
+fn machines(folder: &Path) -> Result<Vec<String>, FileError> {
+    let unread = |e| FileError::Read(folder.to_path_buf(), e);
+    let mut names = Vec::new();
+    for found in std::fs::read_dir(folder).map_err(unread)? {
+        let path = found.map_err(unread)?.path();
+        let machine = path.extension().is_some_and(|ending| ending == MACHINE);
+        if machine && path.is_file() {
+            if let Some(name) = path.file_name() {
+                names.push(name.to_string_lossy().into_owned());
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Copies a file into a folder under its own name. One that is there
+/// already with the same bytes is left as it is, and one with others is
+/// not written over.
+fn beside(file: &Path, folder: &Path) -> Result<String, FileError> {
+    let name = file.file_name().unwrap_or(file.as_os_str());
+    let name = name.to_string_lossy().into_owned();
+    let there = folder.join(&name);
+    let read = |path: &Path| std::fs::read(path).map_err(|e| FileError::Read(path.into(), e));
+    match std::fs::read(&there) {
+        Ok(held) if held == read(file)? => Ok(name),
+        Ok(_) => Err(FileError::Taken(name)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let copied = std::fs::copy(file, &there);
+            copied.map_err(|e| FileError::Write(there, e))?;
+            Ok(name)
+        }
+        Err(e) => Err(FileError::Read(there, e)),
+    }
 }
 
 /// Does what the window asked for. `ask` asks the person for the files,
@@ -297,6 +354,13 @@ pub fn carry_out(
             };
             write(&path, &program)?;
             Ok(Some(Came::Wrote(path)))
+        }
+        Want::Machines(folder) => Ok(Some(Came::Machines(machines(&folder)?))),
+        Want::Machine(folder) => {
+            let Some(file) = ask.pick("machine", &[MACHINE]) else {
+                return Ok(None);
+            };
+            Ok(Some(Came::Machine(beside(&file, &folder)?)))
         }
         Want::Model => {
             let Some(step) = ask.pick("STEP", &["step", "stp"]) else {
@@ -473,8 +537,60 @@ mod tests {
     }
 
     #[test]
+    fn the_machines_files_beside_a_project_are_listed_and_one_picked_is_copied_there() {
+        let dir = scratch("machines");
+        let (project, away) = (dir.join("plate"), dir.join("away"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(away.join("deep.machine")).unwrap();
+        std::fs::write(project.join("plate.part"), NEW).unwrap();
+        std::fs::write(project.join("mill.machine"), "mill\n").unwrap();
+        std::fs::write(away.join("lathe.machine"), "lathe\n").unwrap();
+        std::fs::write(away.join("mill.machine"), "another mill\n").unwrap();
+        let listed = |folder: &Path| {
+            let want = Want::Machines(folder.to_path_buf());
+            match carry_out(want, &mut Told::of(&[]), &dir, &mut |_| {}) {
+                Ok(Some(Came::Machines(files))) => files,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(listed(&project), ["mill.machine"]);
+        // A folder that ends as a machine's file does is not one.
+        assert_eq!(listed(&away), ["lathe.machine", "mill.machine"]);
+
+        let picked = |file: &Path| {
+            let want = Want::Machine(project.clone());
+            let mut told = Told::of(&[file]);
+            let came = carry_out(want, &mut told, &dir, &mut |_| {});
+            assert_eq!(told.asked, ["pick machine"]);
+            came
+        };
+        let came = picked(&away.join("lathe.machine")).unwrap();
+        assert!(matches!(came, Some(Came::Machine(name)) if name == "lathe.machine"));
+        let copied = std::fs::read_to_string(project.join("lathe.machine")).unwrap();
+        assert_eq!(copied, "lathe\n");
+        // The same file again, or one that is beside the project already,
+        // is the machine as it is.
+        for file in [away.join("lathe.machine"), project.join("mill.machine")] {
+            let came = picked(&file).unwrap();
+            assert!(matches!(came, Some(Came::Machine(_))), "{came:?}");
+        }
+        // Another of the same name is not written over.
+        let why = picked(&away.join("mill.machine")).unwrap_err();
+        assert!(matches!(&why, FileError::Taken(name) if name == "mill.machine"));
+        assert_eq!(
+            why.to_string(),
+            "another mill.machine is beside the project already, and it is not written over"
+        );
+        let kept = std::fs::read_to_string(project.join("mill.machine")).unwrap();
+        assert_eq!(kept, "mill\n");
+        assert_eq!(listed(&project), ["lathe.machine", "mill.machine"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn nothing_comes_of_a_dialog_closed_without_a_file() {
-        for want in [Want::Open, Want::New, Want::Model] {
+        let folder = std::env::temp_dir();
+        for want in [Want::Open, Want::New, Want::Model, Want::Machine(folder)] {
             let mut told = Told::of(&[]);
             let mut said = Vec::new();
             assert!(done(want, &mut told, &mut said).unwrap().is_none());
