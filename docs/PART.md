@@ -351,7 +351,8 @@ A `Side` run cuts ruled walls with the tool's side laid along their
 rulings, in a pass round them at each level. Wherever it stands the tool
 leans along the ruling there, its axis the ruling's way from the `low`
 loop to the `high` one, and its axis a radius from the ruling, square to
-the walls at their low end, so that its side lies along the ruling. A
+the walls halfway between the way they face at the ruling's two ends, so
+that its side lies along the ruling. A
 level is a height above the low loop's plane, and the tool's end is where
 each ruling is at that height. What stands where the tool goes, up the
 rulings, is cut in levels from the top down as on other walls: none
@@ -371,7 +372,12 @@ the walls, or either loop turns inward or has an arc, and only then.
 The tool's radius and `leave` must fit every inside corner: an arc the
 tool is inside of may at no height between the loops have a smaller
 radius than they come to, and a sharp corner that points away from the
-tool is refused whatever the tool. Only an end mill cuts ruled walls.
+tool is refused whatever the tool. A corner that points away and hardly
+turns, as where a loop's arcs are fitted to a model and meet the pieces
+beside them a little out of line, is no sharp corner where the tool,
+square to neither side but halfway between, stays off both by standing
+no more than `chord` farther off: there it stands, once, between the
+two sides. Only an end mill cuts ruled walls.
 
 With `lead` the tool comes down its own axis that far off the start of
 the pass, square to the walls, and feeds in and out again as on other
@@ -382,9 +388,12 @@ lean out over their low loop. Then the tool's end, square to the ruling,
 goes below the low loop's plane beside it, by no more than the tool's
 diameter times the sine of how far the ruling leans. Walls
 that twist, whose rulings do not all lie in one plane with their
-neighbours, are cut as nearly as a straight tool can: one square to them
-at a ruling's low end may be nearer them at its high end, by its radius
-times one less the cosine of the angle they turn through along it.
+neighbours, are cut as nearly as a straight tool can: square to them
+halfway between the way they face at a ruling's two ends, it may be
+nearer them at either end by its radius times one less the cosine of
+half the angle they turn through along it, and inside an arc of the
+walls by that times the arc's radius over the arc's radius less the
+tool's.
 
 ## Walls the part stands over
 

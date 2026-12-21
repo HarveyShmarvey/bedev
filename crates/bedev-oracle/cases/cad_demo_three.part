@@ -1,0 +1,208 @@
+# cad_demo_three: the owner's tube, from cad-demo-three.step through
+# `cargo bedev import --allowance 2,bottom=5`. A tube 30 long, its walls
+# 2.5 thick leaning 2 degrees, open at both ends, its upright corners
+# rounded to 4 at both ends. Its outer walls lean in toward z 30 and so
+# does its cavity, which is widest at z 0.
+#
+# How it is held: on a trunnion that tilts the part about the machine's
+# X (A) and turns it on the tilt (C), the blank lies along the machine's
+# Y, and the tube is cut through each open end with the tool along its
+# length: from z+ for the end at z 30 and the outer walls, from z- for
+# the cavity and the inner walls. The tube stands in the blank on the 5
+# the blank has past its end at z 0, which is what is held: nothing else
+# may come within the tool's reach of its walls, which a tool going round
+# them comes 10.3 past. A cut-off parts it there (not said here), and
+# `Back` holds the tube by its walls and faces that end, the one face
+# left for a second setup.
+#
+# A tilts from -90 to 120: at A -90 the tool, leaning 2 degrees along the
+# walls, would tilt past the limit, so both ends are cut at A about 90,
+# the end at z 0 with C a half turn on.
+units mm
+machine "trunnion_mill.machine"
+
+# Import's blank: the model's box, 2 past it all round and 5 past its end
+# at z 0, which holds the tube until it is cut off.
+stock Box(w=29, l=32.349, h=37, x=-14.5, y=-14.5, z=32)
+
+# Tools, each in a CAT40 holder with an ER collet whose nose is 44 long
+# below a 63.5 flange, a gauge length of 2.5 in. Holder sizes, flute
+# lengths, stickouts, speeds and feeds are stand-ins.
+# T1 faces both ends, roughs the outside and cuts the outer walls with
+# its side: its flutes are as long as the walls and 5 more.
+tool T1 Endmill(dia=10, flute_len=35, shank_dia=10, stickout=45,
+                holder="CAT40 ER16", holder_nose_dia=32, holder_nose_len=44,
+                holder_body_dia=63.5)
+# T2 clears the cavity and cuts the inner walls with its side. Its radius
+# fits the cavity's corners, rounded to 4 at both ends, with 0.2 to leave,
+# and its flutes reach through the tube and the 5 held under it.
+tool T2 Endmill(dia=6, flute_len=36, shank_dia=6, stickout=45,
+                holder="CAT40 ER16", holder_nose_dia=32, holder_nose_len=44,
+                holder_body_dia=63.5)
+
+# `Ends`: the part's z along the machine's Y and its x along the
+# machine's -X, its flat y- side down, so that A turns its end at z 30 up
+# at A 90. With every joint at nothing it is centred over the table's
+# centre, its y- side 25 above the table's top, which is 350 under the
+# machine's zero, where the table's two lines meet.
+setup Ends(offset=G54, sits=0 -13.5 -310.5, x=-1 0 0, z=0 1 0)
+# `Back`: parted from what held it, the tube stands on its end at z 30 on
+# the table, its end at z 0 up, held by its walls.
+setup Back(offset=G55, sits=0 0 -320, x=1 0 0, z=0 0 -1)
+
+# The model's z+ side with F5 in it, out past the blank
+frame Outer1Frame(origin=0 0 30, normal=0 0 1, u=1 0 0)
+curve Outer1Loop Loop(frame=Outer1Frame
+    -15.5 -15.5
+    15.5 -15.5
+    15.5 18.849
+    -15.5 18.849
+)
+surface Outer1 Region(loop=Outer1Loop)
+
+# The model's z- side with F2 in it, out past the blank
+frame Outer6Frame(origin=0 0 0, normal=0 0 -1, u=1 0 0)
+curve Outer6Loop Loop(frame=Outer6Frame
+    -15.5 -18.849
+    15.5 -18.849
+    15.5 15.5
+    -15.5 15.5
+)
+surface Outer6 Region(loop=Outer6Loop)
+
+# Import's x-, x+, y- and y+ sides of the model's box are left out: the
+# outer walls take all that is beyond them between z 0 and z 30, and the
+# two ends all that is past those.
+
+# F4 F7 F9 F10 F8 F6 F3 F1, ruled from F2 to F5, to within 0.0031: the
+# outer walls, cut from z+.
+frame Walls1LowFrame(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Walls1HighFrame(origin=0 0 30, normal=0 0 1, u=1 0 0)
+curve Walls1Low Loop(frame=Walls1LowFrame
+    -12.5 -8.5024
+    arc -8.5033 -8.5033 ccw
+    -8.5024 -12.5
+    8.5024 -12.5
+    arc 8.5033 -8.5033 ccw
+    12.5 -8.5024
+    12.5 10.0538
+    arc 8.5029 10.0541 ccw
+    10.1208 13.7091
+    arc 0 -9.1506 ccw
+    -10.1208 13.7091
+    arc -8.5029 10.0541 ccw
+    -12.5 10.0538
+)
+curve Walls1High Loop(frame=Walls1HighFrame
+    -11.4524 -7.4548
+    arc -7.4556 -7.4556 ccw
+    -7.4548 -11.4524
+    7.4548 -11.4524
+    arc 7.4556 -7.4556 ccw
+    11.4524 -7.4548
+    11.4524 9.3594
+    arc 7.4552 9.3597 ccw
+    8.9482 13.0675
+    arc 0 -9.1506 ccw
+    -8.9482 13.0675
+    arc -7.4552 9.3597 ccw
+    -11.4524 9.3594
+)
+surface Walls1 Ruled(low=Walls1Low, high=Walls1High, side=outside)
+
+# What stands round the outer walls, roughed with the tool upright: the
+# walls' loop at z 0 carried straight up to z 30, outside which the part
+# keeps nothing.
+surface OuterRough Extrude(loop=Walls1Low, low=0, high=30, side=outside)
+
+# F12 F14 F16 F18 F17 F15 F13 F11, ruled from F2 to F5, to within 0.0048:
+# the inner walls. They are cut from z-, so their frames face z- and the
+# loop at z 30 is their low loop: the tool's end is there and its shank
+# comes out of the end at z 0, where the cavity is widest. Rows are u v
+# with u along x and v along -y, so arcs that run ccw seen from z+ run cw
+# seen from z-.
+frame Walls2LowFrame(origin=0 0 0, normal=0 0 -1, u=1 0 0)
+frame Walls2HighFrame(origin=0 0 30, normal=0 0 -1, u=1 0 0)
+curve Walls2Low Loop(frame=Walls2LowFrame
+    -9.9985 6.0009
+    arc -6.0017 6.0017 cw
+    -6.0009 9.9985
+    6.0009 9.9985
+    arc 6.0017 6.0017 cw
+    9.9985 6.0009
+    9.9985 -8.35
+    arc 6.0014 -8.3504 cw
+    7.2976 -12.1314
+    arc 0 9.1505 cw
+    -7.2976 -12.1314
+    arc -6.0014 -8.3504 cw
+    -9.9985 -8.35
+)
+curve Walls2High Loop(frame=Walls2HighFrame
+    -8.9509 4.9533
+    arc -4.9541 4.9541 cw
+    -4.9533 8.9509
+    4.9533 8.9509
+    arc 4.9541 4.9541 cw
+    8.9509 4.9533
+    8.9509 -7.5851
+    arc 4.9538 -7.5854 cw
+    6.0878 -11.4182
+    arc 0 9.1508 cw
+    -6.0878 -11.4182
+    arc -4.9538 -7.5854 cw
+    -8.9509 -7.5851
+)
+surface Walls2 Ruled(low=Walls2High, high=Walls2Low, side=inside)
+
+# The cavity, cleared from z- with the tool upright: the inner walls'
+# loop at z 30, its narrowest, as the floor of a pocket 1 past the end at
+# z 30, so that the stock it leaves on its floor is in the air beyond the
+# tube.
+frame CavityFrame(origin=0 0 31, normal=0 0 -1, u=1 0 0)
+curve CavityLoop Loop(frame=CavityFrame
+    -8.9509 4.9533
+    arc -4.9541 4.9541 cw
+    -4.9533 8.9509
+    4.9533 8.9509
+    arc 4.9541 4.9541 cw
+    8.9509 4.9533
+    8.9509 -7.5851
+    arc 4.9538 -7.5854 cw
+    6.0878 -11.4182
+    arc 0 9.1508 cw
+    -6.0878 -11.4182
+    arc -4.9538 -7.5854 cw
+    -8.9509 -7.5851
+)
+surface Cavity Region(loop=CavityLoop)
+
+# Stepovers, stepdowns, what is left to finish, leads and the chord
+# tolerance are stand-ins.
+#
+# Ends, from z+: the end at z 30 faced, what stands round the outer walls
+# roughed to 0.3 off them in two levels, coming down in the air 6 off the
+# blank, and the walls cut with the tool's side along them in one.
+run Face(setup=Ends, tool=T1, on=Outer1, stepover=6, stepdown=2, feed=1200,
+         plunge=400, lift=5, spindle=8000, coolant=on)
+run Side(setup=Ends, tool=T1, walls=OuterRough, stepdown=15, direction=climb,
+         chord=0.01, leave=0.3, lead=6, feed=1200, plunge=400, lift=5,
+         spindle=8000, coolant=on)
+run Side(setup=Ends, tool=T1, walls=Walls1, stepdown=35, direction=climb,
+         chord=0.01, lead=2, feed=800, plunge=300, lift=5, spindle=8000,
+         coolant=on)
+
+# Ends, from z-: the cavity cleared right through, ramping down 3 degrees
+# a level, to 0.2 off the walls at z 30, and the inner walls cut with the
+# tool's side along them in one level.
+run Pocket(setup=Ends, tool=T2, floor=Cavity, stepover=2.5, stepdown=9,
+           direction=climb, entry=ramp, ramp=3, chord=0.01, leave=0.2,
+           feed=1000, plunge=300, lift=5, spindle=9000, coolant=on)
+run Side(setup=Ends, tool=T2, walls=Walls2, stepdown=36, direction=climb,
+         chord=0.01, lead=1, feed=700, plunge=250, lift=5, spindle=9000,
+         coolant=on)
+
+# Back: the end at z 0 faced, taking the 5 that held the tube in two
+# levels. A cut-off would leave far less.
+run Face(setup=Back, tool=T1, on=Outer6, stepover=6, stepdown=2.5,
+         feed=1200, plunge=400, lift=5, spindle=8000, coolant=on)

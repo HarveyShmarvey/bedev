@@ -220,6 +220,42 @@ fn corner(walls: &Ruled, piece: usize) -> Option<bool> {
     points
 }
 
+/// The way the tool stands off the ruling `along` the way along `piece`:
+/// square to it, halfway between the way the walls face at its low end
+/// and at its high end. Where the walls twist about the ruling the tool,
+/// whose side lies along all of it, cannot be square to them at every
+/// height; halfway, it turns from them by no more than half the twist at
+/// either end.
+fn facing(walls: &Ruled, piece: usize, along: f64) -> Option<V3> {
+    let low = walls.normal(piece, along, 0.0)?;
+    let high = walls.normal(piece, along, walls.height())?;
+    (low + high).unit()
+}
+
+/// How much farther than `off` from the walls the tool stands at a corner
+/// that points away from it, where `piece` ends and the next begins,
+/// square to neither piece but halfway between, so that it is `off` from
+/// both: `off` over the cosine of half the angle their normals turn
+/// through there, less `off`, at whichever loop they turn through more.
+/// Without end where they turn through half a turn.
+fn away(walls: &Ruled, piece: usize, off: f64) -> f64 {
+    let next = (piece + 1) % walls.pieces();
+    [0.0, walls.height()]
+        .into_iter()
+        .map(|height| {
+            match (
+                walls.normal(piece, 1.0, height),
+                walls.normal(next, 0.0, height),
+            ) {
+                (Some(from), Some(to)) if from.dot(to) > -1.0 => {
+                    off * (1.0 / ((1.0 + from.dot(to)) / 2.0).sqrt() - 1.0)
+                }
+                _ => f64::INFINITY,
+            }
+        })
+        .fold(0.0, f64::max)
+}
+
 /// The stations of one pass round the walls, `off` from them,
 /// counter-clockwise seen along the walls' axis from the start of their
 /// first piece. It does not come back to the first: the pass closes on
@@ -241,7 +277,7 @@ fn stations(walls: &Ruled, off: f64, chord: Option<f64>) -> Result<Vec<Station>,
     let inside = walls.tool_side() == ToolSide::Inside;
     let normal = |piece: usize, along: f64| {
         // Walls that read have no piece without length.
-        walls.normal(piece, along, 0.0).ok_or(OpsError::NoRoom)
+        facing(walls, piece, along).ok_or(OpsError::NoRoom)
     };
     let station = |piece: usize, along: f64, push: f64| {
         Ok::<_, OpsError>(Station::on(
@@ -253,17 +289,21 @@ fn stations(walls: &Ruled, off: f64, chord: Option<f64>) -> Result<Vec<Station>,
         ))
     };
     let mut out: Vec<Station> = Vec::new();
-    let mut keep = |s: Station| {
+    let keep = |out: &mut Vec<Station>, s: Station| {
         if !out.last().is_some_and(|last| last.same(&s)) {
             out.push(s);
         }
     };
+    // Whether the piece about to be gone along starts at a corner that
+    // points away from the tool, where the tool already stands.
+    let mut met = false;
     for i in 0..n {
+        let start = out.len();
         let (low, high) = (walls.low().piece(i), walls.high().piece(i));
         match low.edge {
             Edge::Line => {
-                keep(station(i, 0.0, 0.0)?);
-                keep(station(i, 1.0, 0.0)?);
+                keep(&mut out, station(i, 0.0, 0.0)?);
+                keep(&mut out, station(i, 1.0, 0.0)?);
             }
             Edge::Arc { ccw, .. } => {
                 // Seen along a ruling that leans, an arc is tighter and
@@ -291,30 +331,57 @@ fn stations(walls: &Ruled, off: f64, chord: Option<f64>) -> Result<Vec<Station>,
                     let (al, ah) = ((rl - off).max(0.0), (rh - off).max(0.0));
                     let parts = chords(al, sl, chord, false).max(chords(ah, sh, chord, false));
                     for k in 0..=parts {
-                        keep(station(i, f64::from(k) / f64::from(parts), 0.0)?);
+                        keep(&mut out, station(i, f64::from(k) / f64::from(parts), 0.0)?);
                     }
                 } else {
                     let (al, ah) = (rl + off, rh + off);
                     let parts = chords(al, sl, chord, true).max(chords(ah, sh, chord, true));
                     let push = beyond(al, sl, parts).max(beyond(ah, sh, parts)) / seen;
-                    keep(station(i, 0.0, 0.0)?);
+                    keep(&mut out, station(i, 0.0, 0.0)?);
                     for k in 0..parts {
                         let along = (f64::from(k) + 0.5) / f64::from(parts);
-                        keep(station(i, along, push)?);
+                        keep(&mut out, station(i, along, push)?);
                     }
-                    keep(station(i, 1.0, 0.0)?);
+                    keep(&mut out, station(i, 1.0, 0.0)?);
                 }
             }
         }
+        if met && out.len() > start {
+            out.remove(start);
+        }
+        met = false;
         let next = (i + 1) % n;
         match corner(walls, i) {
             None => {}
             Some(false) => {
-                return Err(OpsError::InsideCorner {
-                    radius: 0.0,
-                    needs: off,
-                    at: walls.ruling(next, 0.0).0,
-                })
+                // A corner that hardly turns, as where an arc fitted to a
+                // model meets the piece beside it a little out of line,
+                // is gone past standing off both pieces.
+                let push = away(walls, i, off);
+                if !chord.is_some_and(|chord| push <= chord) {
+                    return Err(OpsError::InsideCorner {
+                        radius: 0.0,
+                        needs: off,
+                        at: walls.ruling(next, 0.0).0,
+                    });
+                }
+                let (from, to) = (normal(i, 1.0)?, normal(next, 0.0)?);
+                let corner = Station::on(
+                    walls,
+                    i,
+                    1.0,
+                    (from + to).unit().unwrap_or(from),
+                    off + push,
+                );
+                if next == 0 {
+                    out.pop();
+                    out[0] = corner;
+                } else {
+                    if let Some(end) = out.last_mut() {
+                        *end = corner;
+                    }
+                    met = true;
+                }
             }
             Some(true) => {
                 let chord = chord.ok_or(OpsError::Chord)?;
@@ -326,10 +393,13 @@ fn stations(walls: &Ruled, off: f64, chord: Option<f64>) -> Result<Vec<Station>,
                     let at = Station::on(walls, i, 1.0, from, off + push);
                     for k in 0..parts {
                         let share = (f64::from(k) + 0.5) / f64::from(parts);
-                        keep(Station {
-                            normal: turned(from, to, angle, share),
-                            ..at
-                        });
+                        keep(
+                            &mut out,
+                            Station {
+                                normal: turned(from, to, angle, share),
+                                ..at
+                            },
+                        );
                     }
                 }
             }
@@ -386,9 +456,9 @@ fn clear_way(walls: &Ruled, from: &Pose, to: &Pose) -> bool {
 ///
 /// The tool goes round the walls in one pass at each level. At each
 /// place it stands along the ruling there, its axis the ruling's way from
-/// the low loop to the high one, and its axis a radius from the ruling
-/// square to the walls at their low end, on the tool's side: so its side
-/// lies along the ruling. With stock to leave it stands that much
+/// the low loop to the high one, and its axis a radius from the ruling on
+/// the tool's side, square to the walls halfway between the way they
+/// face at the ruling's two ends: so its side lies along the ruling. With stock to leave it stands that much
 /// farther off. A level is a height above the low loop's plane, and the
 /// tool's end is where each ruling is at that height. The levels are
 /// those of `side`: what stands where the tool goes, along the rulings
@@ -411,7 +481,11 @@ fn clear_way(walls: &Ruled, from: &Pose, to: &Pose) -> bool {
 /// The tool's radius and the stock to leave must fit every inside corner
 /// of the walls: an arc the tool is inside of may at no height between
 /// the loops have a radius less than they come to, and a sharp corner
-/// that points away from the tool is refused whatever the tool.
+/// that points away from the tool is refused whatever the tool. A corner
+/// that points away and turns so little that the tool, standing halfway
+/// between square to the one side and to the other, is off both where it
+/// stands no more than `chord` farther off is no sharp corner: the tool
+/// stands there, once, between the two sides.
 ///
 /// The tool comes down its own axis onto the start of the pass at the
 /// plunge feed, and lifts from it to its travel height once the pass has
@@ -422,9 +496,9 @@ fn clear_way(walls: &Ruled, from: &Pose, to: &Pose) -> bool {
 ///
 /// Where a ruling leans along the walls as well as across them, the
 /// tool's end, square to it, goes below the low loop's plane beside it.
-/// Where the walls twist about a ruling between its ends, a tool square
-/// to them at the low end is nearer them at the high end. Both are for
-/// checking to find.
+/// Where the walls twist about a ruling between its ends, the tool, square
+/// to them at neither end, is nearer them at both. Both are for checking
+/// to find.
 ///
 /// Only a flat-ended tool is planned for, and not a cutter on a neck.
 #[allow(clippy::too_many_arguments)]
@@ -535,7 +609,7 @@ fn standing(
         let count = (low.length().max(high.length()) / cell).ceil().max(1.0) as usize;
         for k in 0..=count {
             let along = k as f64 / count as f64;
-            let Some(normal) = walls.normal(i, along, 0.0) else {
+            let Some(normal) = facing(walls, i, along) else {
                 continue;
             };
             let s = Station::on(walls, i, along, normal, 0.0);
