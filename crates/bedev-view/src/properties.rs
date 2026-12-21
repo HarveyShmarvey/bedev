@@ -11,7 +11,7 @@ use bedev_verify::{Finding, Worst};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, hover, row, scrollable, space, stack, text, text_input,
+    button, column, container, hover, row, scrollable, space, stack, text, text_input, Column,
 };
 use iced::{Center, Element, Fill, Font, Length};
 
@@ -382,6 +382,37 @@ fn new_field<'a>(editing: &'a Editing, placed: &Placed, palette: Palette) -> Ele
         lines = lines.push(chips.wrap().vertical_spacing(4));
     }
     lines.into()
+}
+
+/// One of fields typed together: its name, and what is typed there, with
+/// why the change was refused under the field it names, or under the
+/// first when it names none of them.
+fn together<'a>(editing: &'a Editing, at: usize, palette: Palette) -> Element<'a, Message> {
+    let names = editing.names();
+    let name = names[at];
+    let typed = text_input("", &editing.values[at])
+        .id(edit::field_input(name))
+        .on_input(move |typed| Message::Edit(Act::TypedAt(at, typed)))
+        .on_submit(Message::Edit(Act::Commit))
+        .padding([0.0, INSET])
+        .width(Fill)
+        .style(move |_, status| palette.input(editing.refused.is_some(), status));
+    let said = editing
+        .refused_at
+        .map_or(at == 0, |refused| refused == name);
+    let why = editing.refused.as_deref().filter(|_| said);
+    let typed = column![typed]
+        .push(why.map(|why| kept(why, palette)))
+        .spacing(4);
+    row![
+        text(name)
+            .color(palette.quiet)
+            .width(NAMES)
+            .wrapping(Wrapping::None),
+        typed,
+    ]
+    .spacing(BESIDE)
+    .into()
 }
 
 /// One row: a name, and the value that goes by it.
@@ -795,7 +826,24 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         let (_, why) = ctx.refused.filter(|(kept, _)| kept == spot)?;
         Some(kept(why, palette))
     };
+    // Fields typed together stand where the statement has them, and those
+    // it has not yet under the first of them, or at the foot of its fields
+    // when it has not that one either.
+    let group = ctx.editing.filter(|editing| !editing.names().is_empty());
+    let names = group.map_or(&[][..], Editing::names);
+    let has = |name: &str| placed.fields.iter().any(|field| field.name == name);
+    let new_ones = |rows: Column<'a, Message>, editing: &'a Editing| {
+        let new = (0..names.len()).filter(|at| !has(names[*at]));
+        new.fold(rows, |rows, at| rows.push(together(editing, at, palette)))
+    };
     for field in &placed.fields {
+        if let (Some(editing), Some(at)) = (group, names.iter().position(|n| *n == field.name)) {
+            rows = rows.push(together(editing, at, palette));
+            if at == 0 {
+                rows = new_ones(rows, editing);
+            }
+            continue;
+        }
         let spot = Spot::Field(field.name.clone());
         let line = value(
             &field.name,
@@ -815,11 +863,19 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     }
     // A statement with a bracket has a field put into it at the foot of
     // its fields.
-    if placed.value.is_none() {
-        rows = rows.push(match typed_at(&Spot::NewField) {
-            Some(editing) => new_field(editing, placed, palette),
-            None => row![aside(PUT, Act::Open(Spot::NewField), palette)].into(),
-        });
+    let first_new = names.first().is_some_and(|first| !has(first));
+    match group {
+        Some(editing) if first_new => {
+            rows = new_ones(rows, editing);
+            rows = rows.push(row![aside(TAKE, Act::Abandon, palette)]);
+        }
+        _ if placed.value.is_none() => {
+            rows = rows.push(match typed_at(&Spot::NewField) {
+                Some(editing) => new_field(editing, placed, palette),
+                None => row![aside(PUT, Act::Open(Spot::NewField), palette)].into(),
+            });
+        }
+        _ => {}
     }
     // A row is typed in the column the rows stand in.
     let put_in = |editing: &'a Editing, hint: &'a str| {

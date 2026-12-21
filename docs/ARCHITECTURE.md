@@ -173,10 +173,27 @@ to one side: it may depend on any core crate and nothing depends on it.
   shows the change when the watcher reads the file again, as it shows a
   save from anywhere else. A change that is refused says why, where it
   was asked for, and writes nothing.
+- **Fields that go together are typed together.** Fields a statement has
+  all of or none of, as `Takes::together` says, such as a setup's `x` and
+  `z`, are put in from `+`, typed over and taken out together, as one
+  small form, and written as one change. A value typed over or a field put
+  in that would need fields the statement lacks, or leave no place for
+  fields it has, as `Takes::needs_given` and `Takes::refuses_given` say,
+  first brings those up with it: the ones it needs empty under it to be
+  filled in, and the ones with no place emptied, to be taken out unless
+  they are typed again. A field left empty there is taken out, and what
+  the form says is written whole or not at all.
 - **A statement is put in by filling it in.** `add` in the outline, or the
   key `+`, shows the kinds of statement there are in the properties' pane,
   from `bedev_project::TAKES` (`adding.rs`). The one chosen shows the
-  fields it needs, and brings in those it may have as they are named. A
+  fields it needs, and brings in those it may have as they are named. As
+  a field changes the reader is asked again, by `Takes::needs_given` and
+  `Takes::refuses_given`, what the fields filled in now need and leave
+  no place for. A field needed comes in at once, under the one that
+  changed, and says it is `needed` where the mark that takes it away
+  would stand. A field that is empty goes when it is no longer needed or
+  has no place, and one that is filled in and has no place stays, quiet,
+  to be refused if it is put in. What has no place is not offered. A
   statement can be typed whole there instead, and then stands under the
   chosen one. One that is filled in stands under the chosen one if that is
   of its kind of line, and otherwise under the last of them. Either way
@@ -396,6 +413,10 @@ to one side: it may depend on any core crate and nothing depends on it.
   `Cut::holes` says which curves it drills, and `Project::cut_names` the
   names of what any run is pointed at. `TAKES` lists what every kind of
   statement is written with, and `Takes::begun` begins one.
+  `Takes::needs_given` and `Takes::refuses_given` say which fields a
+  statement needs and has no place for given what its others say, of the
+  project read from the text shown, which is kept with that text, and
+  `Takes::together` which go together.
   `Project::comments` holds the comment written right above each
   statement. `Project::surface_facts` and `Project::hole_facts` tell what
   the text says of a surface or of a `Circle` curve, worked out: where it
@@ -416,7 +437,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   first paths alone goes no further than they do, which is how one run
   is reported at a time.
 - **What flows out.** The project's text, to its file. `bedev_project::set`
-  writes one value of one statement anew. `insert_field` and
+  writes one value of one statement anew, and `set_fields` several
+  fields of one statement in one change. `insert_field` and
   `remove_field` put a field into a statement's bracket and take one out,
   `insert_row` and `remove_row` a row. `insert_before`, `insert_after`
   and `remove_statement` put a whole statement in and take one out, and

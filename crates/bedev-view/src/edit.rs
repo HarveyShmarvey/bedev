@@ -6,10 +6,10 @@
 //! go back to.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use bedev_project::{EditError, Line, Project};
+use bedev_project::{EditError, Line, Placed, Project, Takes, TAKES};
 use iced::advanced::widget::operation::Focusable;
 use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::{key::Named, Key, Modifiers};
@@ -40,6 +40,11 @@ pub enum Spot {
     /// A row to be put into the chosen statement's bracket, to be the row
     /// at this place among its rows.
     NewRow(usize),
+    /// Fields of the chosen statement written together in one change, each
+    /// put in, written anew or, left empty, taken out: those that go
+    /// together, or one and those what it now says needs or has no place
+    /// for.
+    Fields(Vec<&'static str>),
 }
 
 impl Spot {
@@ -51,14 +56,14 @@ impl Spot {
             Spot::Value => Some(bedev_project::Spot::Value),
             Spot::Field(name) => Some(bedev_project::Spot::Field(name)),
             Spot::Row(at) => Some(bedev_project::Spot::Row(*at)),
-            Spot::NewField | Spot::NewRow(_) => None,
+            Spot::NewField | Spot::NewRow(_) | Spot::Fields(_) => None,
         }
     }
 
     /// True when what is typed at the spot is new, and stands over
     /// nothing.
     pub fn puts_in(&self) -> bool {
-        self.of().is_none()
+        matches!(self, Spot::NewField | Spot::NewRow(_))
     }
 
     /// What the statement says at the spot, as it is written.
@@ -73,10 +78,62 @@ impl Spot {
                 .find(|f| f.name == *name)
                 .map(|f| &f.value),
             Spot::Row(at) => placed.rows.get(*at),
-            Spot::NewField | Spot::NewRow(_) => None,
+            Spot::NewField | Spot::NewRow(_) | Spot::Fields(_) => None,
         };
         value.map(|v| v.text.as_str())
     }
+}
+
+/// What a statement is written with, by its kind of line and its kind word.
+pub fn takes(placed: &Placed) -> Option<&'static Takes> {
+    let kind = placed.kind.as_ref().map(|kind| kind.text.as_str());
+    TAKES
+        .iter()
+        .find(|takes| takes.line == placed.line && takes.kind == kind)
+}
+
+/// What a statement says in a field, as it is written, if it has it.
+fn has<'a>(placed: &'a Placed, name: &str) -> Option<&'a str> {
+    let field = placed.fields.iter().find(|field| field.name == name);
+    field.map(|field| field.value.text.as_str())
+}
+
+/// The fields of a statement that go together with this one, this one
+/// among them, as the project's reader says. Empty for one that goes alone.
+fn together(placed: &Placed, name: &str) -> &'static [&'static str] {
+    takes(placed).map_or(&[], |takes| takes.together(name))
+}
+
+/// The fields to write together when a statement's field is to say
+/// `value`: that one, then those it would need and does not have, then
+/// those it has and would have no place for, as the project's reader says.
+/// Just that one when it needs nothing more and leaves no place for
+/// nothing it has.
+fn turned(
+    project: &Project,
+    placed: &Placed,
+    name: &'static str,
+    value: &str,
+) -> Vec<&'static str> {
+    let Some(takes) = takes(placed) else {
+        return vec![name];
+    };
+    let mut given: Vec<(&str, &str)> = placed
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), field.value.text.as_str()))
+        .filter(|(field, _)| *field != name)
+        .collect();
+    given.push((name, value));
+    let needs = takes.needs_given(project, &given);
+    let refuses = takes.refuses_given(project, &given);
+    let mut fields = vec![name];
+    let may = takes.may.iter().copied().filter(|field| *field != name);
+    let lacks = |field: &&'static str| has(placed, field).is_none() && needs.contains(field);
+    fields.extend(may.clone().filter(lacks));
+    let goes = |field: &&'static str| has(placed, field).is_some() && refuses.contains(field);
+    fields.extend(may.filter(goes));
+    fields
 }
 
 /// What is chosen once a text the window wrote is read again.
@@ -113,6 +170,13 @@ pub enum Change {
     },
     /// A field taken out of it.
     RemoveField { statement: usize, name: String },
+    /// Several fields of the statement at this place written in one
+    /// change: each put in or written anew with its value, or taken out
+    /// where it has none.
+    SetFields {
+        statement: usize,
+        fields: Vec<(&'static str, Option<String>)>,
+    },
     /// A row put into the bracket of the statement at this place, to be
     /// the row at `index` among its rows.
     InsertRow {
@@ -187,6 +251,9 @@ impl Change {
             Change::Set { spot, .. } => Some(spot.clone()),
             Change::InsertField { .. } => Some(Spot::NewField),
             Change::InsertRow { index, .. } => Some(Spot::NewRow(*index)),
+            Change::SetFields { fields, .. } => {
+                Some(Spot::Fields(fields.iter().map(|(name, _)| *name).collect()))
+            }
             _ => None,
         }
     }
@@ -197,6 +264,10 @@ impl Change {
         match self {
             Change::RemoveField { name, .. } => Some(Spot::Field(name.clone())),
             Change::RemoveRow { index, .. } => Some(Spot::Row(*index)),
+            Change::SetFields { fields, .. } => {
+                let first = fields.first().filter(|(_, value)| value.is_none());
+                first.map(|(name, _)| Spot::Field(name.to_string()))
+            }
             _ => None,
         }
     }
@@ -223,6 +294,13 @@ impl Job {
             } => bedev_project::insert_field(base, *statement, name, value),
             Change::RemoveField { statement, name } => {
                 bedev_project::remove_field(base, *statement, name)
+            }
+            Change::SetFields { statement, fields } => {
+                let fields: Vec<(&str, Option<&str>)> = fields
+                    .iter()
+                    .map(|(name, value)| (*name, value.as_deref()))
+                    .collect();
+                bedev_project::set_fields(base, *statement, &fields)
             }
             Change::InsertRow {
                 statement,
@@ -279,12 +357,59 @@ impl Job {
 pub struct Editing {
     pub spot: Spot,
     pub typed: String,
+    /// What is typed at each of [`Spot::Fields`], in their order. Empty at
+    /// any other spot.
+    pub values: Vec<String>,
     /// Why what was typed was not written, if it was tried and refused.
     pub refused: Option<String>,
+    /// Which of [`Spot::Fields`] the refusal is about, when it names one.
+    pub refused_at: Option<&'static str>,
     /// True once the keyboard has been given to the value.
     given: bool,
+    /// Which of [`Spot::Fields`] is to have the keyboard, or has it.
+    at: Arc<AtomicUsize>,
     /// Whether the value had the keyboard when the widgets were last asked.
     focused: Arc<AtomicBool>,
+}
+
+impl Editing {
+    /// Typing over a value, or something new, from what is written there.
+    fn at(spot: Spot, typed: String) -> Self {
+        Self {
+            spot,
+            typed,
+            values: Vec::new(),
+            refused: None,
+            refused_at: None,
+            given: false,
+            at: Arc::new(AtomicUsize::new(0)),
+            focused: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    /// Typing fields together, each from what is written there now, with
+    /// the keyboard given to the one at `at`.
+    fn fields(names: Vec<&'static str>, values: Vec<String>, at: usize) -> Self {
+        let editing = Self::at(Spot::Fields(names), String::new());
+        editing.at.store(at, Ordering::Relaxed);
+        Self { values, ..editing }
+    }
+
+    /// The fields typed together, when they are.
+    pub fn names(&self) -> &[&'static str] {
+        match &self.spot {
+            Spot::Fields(names) => names,
+            _ => &[],
+        }
+    }
+
+    /// The names each thing typed at the spot goes by among the widgets.
+    fn ids(&self) -> Vec<Id> {
+        match &self.spot {
+            Spot::Fields(names) => names.iter().map(|name| field_input(name)).collect(),
+            _ => vec![input()],
+        }
+    }
 }
 
 /// What the window keeps while the project is changed from it.
@@ -350,8 +475,17 @@ pub enum Act {
     Open(Spot),
     /// What is typed is now this.
     Typed(String),
-    /// Fill `name=` into the new-field input and keep focus on it.
+    /// Fill `name=` into the new-field input and keep focus on it, or
+    /// for a field that goes together with others, type them together.
     PickField(&'static str),
+    /// What is typed at the one of [`Spot::Fields`] at this place is now
+    /// this.
+    TypedAt(usize, String),
+    /// Give the keyboard to the next of [`Spot::Fields`], or the one
+    /// before.
+    Go {
+        on: bool,
+    },
     /// Write what is typed.
     Commit,
     /// Drop what is typed.
@@ -383,12 +517,27 @@ pub fn input() -> Id {
     Id::new("value")
 }
 
-/// Gives the keyboard to the value being typed when `give`, and says in
-/// `focused` whether it has it.
-fn focus(give: bool, focused: Arc<AtomicBool>) -> impl Operation {
+/// The name what is typed at one of [`Spot::Fields`] goes by among the
+/// widgets.
+pub fn field_input(name: &str) -> Id {
+    Id::from(format!("value {name}"))
+}
+
+/// Gives the keyboard, when `give`, to the one of `ids` at `at`, and says
+/// in `focused` whether any of them has it and in `at` which.
+fn focus(
+    ids: Vec<Id>,
+    give: bool,
+    at: Arc<AtomicUsize>,
+    focused: Arc<AtomicBool>,
+) -> impl Operation {
     struct Focus {
-        give: bool,
+        ids: Vec<Id>,
+        give: Option<usize>,
+        at: Arc<AtomicUsize>,
         focused: Arc<AtomicBool>,
+        /// True once one of `ids` that has the keyboard has been met.
+        met: bool,
     }
 
     impl Operation for Focus {
@@ -397,18 +546,34 @@ fn focus(give: bool, focused: Arc<AtomicBool>) -> impl Operation {
         }
 
         fn focusable(&mut self, id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
-            if id == Some(&input()) {
-                if self.give {
-                    state.focus();
-                }
+            let nth = id.and_then(|id| self.ids.iter().position(|ours| ours == id));
+            match (nth, self.give) {
+                (Some(nth), Some(give)) if nth == give => state.focus(),
+                (_, Some(_)) => state.unfocus(),
+                _ => {}
+            }
+            // What is not among the widgets says nothing.
+            let Some(nth) = nth else {
+                return;
+            };
+            if state.is_focused() {
+                self.met = true;
+                self.at.store(nth, Ordering::Relaxed);
+            }
+            if state.is_focused() || !self.met {
                 self.focused.store(state.is_focused(), Ordering::Relaxed);
-            } else if self.give {
-                state.unfocus();
             }
         }
     }
 
-    Focus { give, focused }
+    let give = give.then(|| at.load(Ordering::Relaxed));
+    Focus {
+        ids,
+        give,
+        at,
+        focused,
+        met: false,
+    }
 }
 
 /// Asks the widgets whether one that is typed in has the keyboard.
@@ -439,6 +604,15 @@ impl Window {
         }
     }
 
+    /// What the project's reader made of the text the file held when it
+    /// last read.
+    pub(crate) fn project(&self) -> Option<&Project> {
+        match &self.unplanned {
+            Some(unplanned) => Some(&*unplanned.project),
+            None => self.part().map(|part| &*part.project),
+        }
+    }
+
     /// The project's text as the file held it when it last read.
     pub(crate) fn held(&self) -> Option<&str> {
         match &self.unplanned {
@@ -466,7 +640,8 @@ impl Window {
             return None;
         }
         let give = !std::mem::replace(&mut editing.given, true);
-        Some(Box::new(focus(give, editing.focused.clone())))
+        let (at, focused) = (editing.at.clone(), editing.focused.clone());
+        Some(Box::new(focus(editing.ids(), give, at, focused)))
     }
 
     /// What a key pressed says to the window. `captured` is true when a
@@ -474,9 +649,13 @@ impl Window {
     /// keyboard: no key is the window's while something is typed.
     pub(crate) fn key(&self, key: &Key, modifiers: Modifiers, captured: bool) -> Option<Message> {
         let act = |act| Some(Message::Edit(act));
-        if self.edits.editing.is_some() {
+        if let Some(editing) = &self.edits.editing {
             return match key {
                 Key::Named(Named::Escape) => act(Act::Abandon),
+                // Tab goes through fields typed together.
+                Key::Named(Named::Tab) if !editing.names().is_empty() => act(Act::Go {
+                    on: !modifiers.shift(),
+                }),
                 _ => None,
             };
         }
@@ -596,9 +775,120 @@ impl Window {
         Some((placed.line, nth))
     }
 
+    /// Fields typed together, each beginning as the chosen statement has
+    /// it, with the keyboard at the one at `at`.
+    fn together(&mut self, names: Vec<&'static str>, at: usize) {
+        let Some(placed) = self.entry().map(|entry| &entry.placed) else {
+            return;
+        };
+        let values = names
+            .iter()
+            .map(|name| has(placed, name).unwrap_or_default().to_string())
+            .collect();
+        self.edits.kept = None;
+        self.edits.editing = Some(Editing::fields(names, values, at));
+    }
+
+    /// Where the field `name` is to say `value` and that alone is not
+    /// enough, has it typed together with the fields it goes with, needs,
+    /// or leaves no place for, and says so. Those it needs are empty to be
+    /// filled in, and those it leaves no place for empty to be taken out.
+    fn widened(&mut self, name: &str, value: &str) -> bool {
+        let Some(placed) = self.entry().map(|entry| &entry.placed) else {
+            return false;
+        };
+        let Some(takes) = takes(placed) else {
+            return false;
+        };
+        let mut fields = takes.needs.iter().chain(takes.may);
+        let Some(name) = fields.find(|field| **field == name).copied() else {
+            return false;
+        };
+        let group = takes.together(name);
+        let names = match (group.len() > 1, self.project()) {
+            (true, _) => group.to_vec(),
+            (false, Some(project)) => turned(project, placed, name, value),
+            (false, None) => return false,
+        };
+        if names.len() < 2 {
+            return false;
+        }
+        let at = names.iter().position(|field| *field == name).unwrap_or(0);
+        // What is empty and needed is where the keyboard goes.
+        let lacks = |field: &&str| *field != name && has(placed, field).is_none();
+        let next = names.iter().position(lacks).unwrap_or(at);
+        // What has no place is taken out unless it is typed again: those
+        // of the others the statement has, where they do not go together.
+        let cleared: Vec<bool> = names
+            .iter()
+            .map(|field| *field != name && group.len() < 2 && has(placed, field).is_some())
+            .collect();
+        self.together(names, next);
+        if let Some(editing) = &mut self.edits.editing {
+            editing.values[at] = value.to_string();
+            for (typed, cleared) in editing.values.iter_mut().zip(cleared) {
+                if cleared {
+                    typed.clear();
+                }
+            }
+        }
+        true
+    }
+
+    /// Asks for the fields typed together to be written in one change:
+    /// each that is typed and differs from what the statement says, and
+    /// each that the statement has and is left empty, taken out.
+    fn commit_fields(&mut self, statement: usize, names: &[&'static str], values: &[String]) {
+        let Some(placed) = self.entry().map(|entry| &entry.placed) else {
+            return;
+        };
+        let fields: Vec<(&'static str, Option<String>)> = names
+            .iter()
+            .zip(values)
+            .filter_map(|(name, typed)| {
+                let typed = typed.trim();
+                match (typed.is_empty(), has(placed, name)) {
+                    (true, None) => None,
+                    (true, Some(_)) => Some((*name, None)),
+                    (false, Some(written)) if written == typed => None,
+                    (false, _) => Some((*name, Some(typed.to_string()))),
+                }
+            })
+            .collect();
+        if fields.is_empty() {
+            self.edits.editing = None;
+            return;
+        }
+        let change = Change::SetFields { statement, fields };
+        self.ask(self.held().map(str::to_string), change);
+    }
+
     /// Asks for what is typed to be written, as the spot it is typed at
     /// says: over a value, or as something new.
     fn commit(&mut self) {
+        let Some(editing) = self.edits.editing.clone() else {
+            return;
+        };
+        if let (Spot::Fields(names), Some(statement)) = (&editing.spot, self.chosen) {
+            self.commit_fields(statement, names, &editing.values);
+            return;
+        }
+        // A field whose value needs others, or leaves no place for others,
+        // is typed together with them before anything is written.
+        let changed = match &editing.spot {
+            Spot::NewField => editing.typed.split_once('='),
+            Spot::Field(name) => Some((name.as_str(), editing.typed.as_str())),
+            _ => None,
+        };
+        let widened = changed.is_some_and(|(name, value)| {
+            let unchanged = self
+                .entry()
+                .and_then(|entry| has(&entry.placed, name.trim()));
+            unchanged != Some(value.trim()) && self.widened(name.trim(), value.trim())
+        });
+        if widened {
+            return;
+        }
         let Some(editing) = &mut self.edits.editing else {
             return;
         };
@@ -659,14 +949,18 @@ impl Window {
                 let Some(typed) = typed.map(str::to_string) else {
                     return;
                 };
+                // A field that goes together with others is typed with
+                // them.
+                if let (Spot::Field(name), Some(entry)) = (&spot, self.entry()) {
+                    let group = together(&entry.placed, name);
+                    if group.len() > 1 {
+                        let at = group.iter().position(|field| field == name);
+                        self.together(group.to_vec(), at.unwrap_or(0));
+                        return;
+                    }
+                }
                 self.edits.kept = None;
-                self.edits.editing = Some(Editing {
-                    typed,
-                    spot,
-                    refused: None,
-                    given: false,
-                    focused: Arc::new(AtomicBool::new(true)),
-                });
+                self.edits.editing = Some(Editing::at(spot, typed));
             }
             Act::Typed(typed) => {
                 if let Some(editing) = &mut self.edits.editing {
@@ -675,6 +969,12 @@ impl Window {
                 }
             }
             Act::PickField(name) => {
+                let group = self.entry().map_or(&[][..], |e| together(&e.placed, name));
+                if group.len() > 1 {
+                    let at = group.iter().position(|field| *field == name);
+                    self.together(group.to_vec(), at.unwrap_or(0));
+                    return;
+                }
                 if let Some(editing) = &mut self.edits.editing {
                     editing.typed = format!("{name}=");
                     editing.refused = None;
@@ -682,13 +982,41 @@ impl Window {
                     editing.focused.store(true, Ordering::Relaxed);
                 }
             }
+            Act::TypedAt(at, typed) => {
+                if let Some(editing) = &mut self.edits.editing {
+                    if let Some(value) = editing.values.get_mut(at) {
+                        *value = typed;
+                    }
+                    editing.refused = None;
+                    editing.refused_at = None;
+                }
+            }
+            Act::Go { on } => {
+                if let Some(editing) = &mut self.edits.editing {
+                    let count = editing.values.len().max(1);
+                    let at = editing.at.load(Ordering::Relaxed);
+                    let next = if on { at + 1 } else { at + count - 1 } % count;
+                    editing.at.store(next, Ordering::Relaxed);
+                    editing.given = false;
+                }
+            }
             Act::Commit => self.commit(),
             Act::Abandon => self.edits.editing = None,
             Act::RemoveField(name) => {
-                if let Some(statement) = self.chosen {
-                    let change = Change::RemoveField { statement, name };
-                    self.ask(self.held().map(str::to_string), change);
-                }
+                let Some(statement) = self.chosen else {
+                    return;
+                };
+                // Fields that go together are taken out together.
+                let placed = self.entry().map(|entry| &entry.placed);
+                let group = placed.map_or(&[][..], |placed| together(placed, &name));
+                let change = match group.len() > 1 {
+                    true => Change::SetFields {
+                        statement,
+                        fields: group.iter().map(|field| (*field, None)).collect(),
+                    },
+                    false => Change::RemoveField { statement, name },
+                };
+                self.ask(self.held().map(str::to_string), change);
             }
             Act::RemoveRow(index) => {
                 if let Some(statement) = self.chosen {
@@ -764,8 +1092,20 @@ impl Window {
                 let why = refused.to_string();
                 let typed_at = change.typed_at();
                 let typing = self.edits.editing.as_mut();
-                match typing.filter(|editing| Some(&editing.spot) == typed_at.as_ref()) {
-                    Some(editing) => editing.refused = Some(why),
+                let same = |editing: &&mut Editing| match (&editing.spot, &typed_at) {
+                    (Spot::Fields(_), Some(Spot::Fields(_))) => true,
+                    (spot, at) => Some(spot) == at.as_ref(),
+                };
+                match typing.filter(same) {
+                    Some(editing) => {
+                        let fault = match refused {
+                            Refused::Edit(EditError::Read(e)) => e.fault.field(),
+                            _ => None,
+                        };
+                        let names = editing.names().iter();
+                        editing.refused_at = names.copied().find(|name| Some(*name) == fault);
+                        editing.refused = Some(why);
+                    }
                     None => match change.taken_at() {
                         Some(spot) => self.edits.kept = Some((spot, why)),
                         None => self.edits.said = Some(why),

@@ -14,7 +14,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use bedev_project::{EditError, Fault, Holds, Line, Names, Takes, TAKES};
+use bedev_project::{EditError, Fault, Holds, Line, Names, Project, Takes, TAKES};
 use iced::advanced::widget::operation::{focusable::focus, text_input::select_all, Focusable};
 use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::{key::Named, Key, Modifiers};
@@ -142,6 +142,12 @@ struct Form {
     /// The machines' files beside the project, for a machine: nothing
     /// until they are asked for.
     files: Option<Vec<String>>,
+    /// The fields it needs past those its kind always needs, given what is
+    /// filled in, as the project's reader last said.
+    needs: Vec<&'static str>,
+    /// The fields it may have that what is filled in leaves no place for,
+    /// as the project's reader last said.
+    refuses: Vec<&'static str>,
 }
 
 /// How far the statement is said.
@@ -299,7 +305,63 @@ impl Form {
             rows: rows.unwrap_or_default(),
             more: String::new(),
             files: None,
+            needs: Vec::new(),
+            refuses: Vec::new(),
         }
+    }
+
+    /// Each field filled in so far, with what is typed in it.
+    fn given(&self) -> Vec<(&'static str, &str)> {
+        let fields = self.fields.iter();
+        fields
+            .map(|field| (field.name, field.typed.as_str()))
+            .collect()
+    }
+
+    /// Asks the project's reader which fields what is filled in now needs
+    /// and leaves no place for. A field it needs comes in at once, under
+    /// `after` when that is one of the fields, and otherwise at the foot.
+    /// A field that is empty goes when it was needed and is not now, or
+    /// when there is no place for it.
+    fn ask(&mut self, project: &Project, after: Option<&str>) {
+        let given = self.given();
+        let needs = self.takes.needs_given(project, &given);
+        let refuses = self.takes.refuses_given(project, &given);
+        let was = std::mem::take(&mut self.needs);
+        let may = self.takes.may;
+        self.fields.retain(|field| {
+            let empty = field.typed.trim().is_empty();
+            let unneeded = was.contains(&field.name) && !needs.contains(&field.name);
+            let goes = unneeded || refuses.contains(&field.name);
+            !(empty && goes && may.contains(&field.name))
+        });
+        let under = after.and_then(|name| self.fields.iter().position(|f| f.name == name));
+        let mut at = under.map_or(self.fields.len(), |at| at + 1);
+        for name in may.iter().filter(|name| needs.contains(name)) {
+            if self.field(name).is_none() {
+                self.fields.insert(at, Given::of(self.takes, name));
+                at += 1;
+            }
+        }
+        self.needs = needs;
+        self.refuses = refuses;
+    }
+
+    /// True for a field it needs because of what another says.
+    fn needed(&self, name: &str) -> bool {
+        self.needs.contains(&name)
+    }
+
+    /// True for a field that is filled in and that what else is filled in
+    /// leaves no place for.
+    fn unplaced(&self, name: &str) -> bool {
+        self.refuses.contains(&name)
+    }
+
+    /// True for a field that was brought in and may be taken away again:
+    /// one it may have, and does not need because of what another says.
+    fn droppable(&self, name: &str) -> bool {
+        self.takes.may.contains(&name) && !self.needed(name)
     }
 
     /// True for a machine, whose value names a file beside the project.
@@ -311,10 +373,11 @@ impl Form {
         self.fields.iter().find(|field| field.name == name)
     }
 
-    /// The fields it may have that are not brought in.
+    /// The fields it may have that are not brought in, and that what is
+    /// filled in leaves a place for.
     fn may(&self) -> impl Iterator<Item = &'static str> + '_ {
         let may = self.takes.may.iter().copied();
-        may.filter(|name| self.field(name).is_none())
+        may.filter(|name| self.field(name).is_none() && !self.refuses.contains(name))
     }
 
     /// True for a part that is a field which may name several things.
@@ -694,6 +757,18 @@ impl Adding {
         self.give(Part::Value, false);
     }
 
+    /// Asks the project's reader which fields what is filled in needs and
+    /// leaves no place for, once something filled in has changed. A field
+    /// needed now comes in under `after`, the field that changed.
+    fn ask(&mut self, project: Option<&Project>, after: Option<&'static str>) {
+        if let (Stage::Filling(form), Some(project)) = (&mut self.stage, project) {
+            form.ask(project, after);
+            // What went is not lacking.
+            let parts = form.parts();
+            self.lacking.retain(|part| parts.contains(part));
+        }
+    }
+
     /// Gives a part the keyboard, with all it holds selected if `all`.
     fn give(&mut self, part: Part, all: bool) {
         self.at = part;
@@ -778,7 +853,7 @@ impl Adding {
             Key::Named(Named::Backspace) => match (&self.stage, at) {
                 (Stage::Filling(form), Part::Field(name)) => {
                     let empty = form.typed(at).is_some_and(str::is_empty);
-                    (empty && form.takes.may.contains(&name)).then_some(Act::Drop(name))
+                    (empty && form.droppable(name)).then_some(Act::Drop(name))
                 }
                 _ => None,
             },
@@ -999,7 +1074,9 @@ impl Window {
         }
         if let Act::RunFor { target, line, kind } = act {
             if self.part().is_some() && self.adding.is_none() {
-                if let Some(adding) = Adding::begin_run_for(target, line, kind, self.entries()) {
+                if let Some(mut adding) = Adding::begin_run_for(target, line, kind, self.entries())
+                {
+                    adding.ask(self.project(), None);
                     self.edits.editing = None;
                     self.retarget = None;
                     self.adding = Some(adding);
@@ -1010,6 +1087,18 @@ impl Window {
         }
         let Some(mut adding) = self.adding.take() else {
             return;
+        };
+        // What is filled in changes by these, and the project's reader is
+        // asked again what it needs: once for each change, never for each
+        // frame.
+        let changes = match &act {
+            Act::Typed(Part::Field(name), _) | Act::Take(Part::Field(name), _) => Some(Some(*name)),
+            Act::Offer { .. } => match adding.at {
+                Part::Field(name) => Some(Some(name)),
+                _ => None,
+            },
+            Act::Kind(_) | Act::Enter(_) | Act::Drop(_) => Some(None),
+            _ => None,
         };
         match act {
             Act::Open | Act::RunFor { .. } => {}
@@ -1038,6 +1127,9 @@ impl Window {
             Act::Offer { on } => adding.offer(on, self.entries()),
             Act::Enter(part) => self.enter(part, &mut adding),
             Act::Put => self.put(&mut adding),
+        }
+        if let Some(after) = changes {
+            adding.ask(self.project(), after);
         }
         // The files a machine may name are listed off the thread that
         // draws.
@@ -1092,6 +1184,10 @@ const NAME: &str = "name";
 
 /// What stands where a field is named until something is typed.
 const MAY: &str = "a field it may have";
+
+/// What stands beside a field that is needed because of what another
+/// field says.
+const NEEDED: &str = "needed";
 
 /// What is said of where a statement is put in: what it is to stand under.
 fn place(entry: &Entry) -> String {
@@ -1183,12 +1279,14 @@ fn within<'a>(
     column![contents].push(refused).push(foot).spacing(8).into()
 }
 
-/// What is typed at a part, and why that was refused, if it was.
+/// What is typed at a part, and why that was refused, if it was. What
+/// is typed is quiet when `quiet`.
 fn typed<'a>(
     adding: &'a Adding,
     part: Part,
     held: &'a str,
     hint: &'a str,
+    quiet: bool,
     palette: Palette,
 ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
     let refused = adding.refused.as_ref();
@@ -1200,7 +1298,16 @@ fn typed<'a>(
         .on_submit(Message::Add(Act::Enter(part)))
         .padding([1.0, INSET])
         .width(Fill)
-        .style(move |_, status| palette.input(wrong, status));
+        .style(move |_, status| {
+            let style = palette.input(wrong, status);
+            match quiet {
+                true => text_input::Style {
+                    value: palette.quiet,
+                    ..style
+                },
+                false => style,
+            }
+        });
     let why = refused.map(|(_, why)| properties::kept(why, palette));
     (input.into(), why)
 }
@@ -1232,7 +1339,7 @@ fn choosing<'a>(
         let offered = offered.wrap().vertical_spacing(4);
         rows = rows.push(named(word, offered.into(), narrow, palette));
     }
-    let (input, why) = typed(adding, Part::Whole, held, "a statement", palette);
+    let (input, why) = typed(adding, Part::Whole, held, "a statement", false, palette);
     let whole = column![input].push(why).spacing(4);
     rows.push(container(whole).id(Part::Whole.around())).into()
 }
@@ -1270,15 +1377,27 @@ fn filling<'a>(
             _ => "",
         };
         let held = form.typed(part).unwrap_or_default();
-        let (input, why) = typed(adding, part, held, hint, palette);
+        // What is filled in where nothing else leaves it a place is quiet,
+        // and is refused if it is put in.
+        let quiet = field.is_some_and(|field| form.unplaced(field.name));
+        let (input, why) = typed(adding, part, held, hint, quiet, palette);
         let mut line = row![input].spacing(BESIDE).align_y(Center);
-        if let Some(field) = field.filter(|field| takes.may.contains(&field.name)) {
-            line = line.push(
-                button(text(TAKE).wrapping(Wrapping::None))
-                    .on_press(Message::Add(Act::Drop(field.name)))
-                    .padding([0, 6])
-                    .style(move |_, status| palette.aside(status)),
-            );
+        match field {
+            // A field needed because of what another says stays while it
+            // is, and says so where what takes it away would stand.
+            Some(field) if form.needed(field.name) => {
+                let needed = text(NEEDED).color(palette.quiet).wrapping(Wrapping::None);
+                line = line.push(container(needed).padding([0, 6]));
+            }
+            Some(field) if form.droppable(field.name) => {
+                line = line.push(
+                    button(text(TAKE).wrapping(Wrapping::None))
+                        .on_press(Message::Add(Act::Drop(field.name)))
+                        .padding([0, 6])
+                        .style(move |_, status| palette.aside(status)),
+                );
+            }
+            _ => {}
         }
         let offered = (adding.at == part)
             .then(|| offered(form, part, entries, palette))

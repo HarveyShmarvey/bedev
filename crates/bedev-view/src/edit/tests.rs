@@ -62,6 +62,7 @@ fn part_of(text: &str) -> Arc<Part> {
     Arc::new(Part {
         name: "a.part".to_string(),
         text: Numbered::of(text.to_string()),
+        project: Arc::new(project.clone()),
         program: Err(NoProgram::Machine),
         machine: None,
         shapes: Arc::new(Shapes(Vec::new())),
@@ -1165,4 +1166,156 @@ fn a_part_planned_at_last_is_looked_at_by_the_run_chosen() {
     assert_eq!(window.stage, 0);
     window.update(Message::Reloaded(part_of(&three())));
     assert_eq!((window.stage, window.chosen), (2, Some(FIRST_RUN + 1)));
+}
+
+/// The setup of [`HEAD`].
+const SETUP: usize = 3;
+
+/// The fields typed together, and what is typed at each.
+fn together(bench: &Bench) -> Vec<(&'static str, &str)> {
+    let editing = bench
+        .window
+        .edits
+        .editing
+        .as_ref()
+        .expect("something is typed");
+    let names = editing.names().iter().copied();
+    names
+        .zip(editing.values.iter().map(String::as_str))
+        .collect()
+}
+
+#[test]
+fn fields_that_go_together_are_put_in_turned_and_taken_out_as_one() {
+    let mut bench = Bench::open("together", &two());
+    bench.window.update(Message::Choose(SETUP));
+
+    // `+` on a setup's x brings in its z with it, empty to be typed.
+    bench.act(Act::Open(Spot::NewField));
+    bench.act(Act::PickField("x"));
+    assert_eq!(together(&bench), [("x", ""), ("z", "")]);
+    bench.act(Act::TypedAt(0, "0 1 0".to_string()));
+    bench.act(Act::TypedAt(1, "0 0 1".to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    let put =
+        bedev_project::set_fields(&two(), SETUP, &[("x", Some("0 1 0")), ("z", Some("0 0 1"))])
+            .unwrap();
+    assert_eq!(bench.disk(), put);
+    assert_eq!(
+        bench.window.edits.editing.as_ref().map(|e| e.names().len()),
+        None
+    );
+    bench.reload();
+    assert_eq!(fields(&bench), ["offset", "sits", "x", "z"]);
+
+    // Either typed over brings up both as they are, and they turn as one,
+    // where one at a time would not read.
+    bench.act(Act::Open(Spot::Field("z".to_string())));
+    assert_eq!(together(&bench), [("x", "0 1 0"), ("z", "0 0 1")]);
+    let alone = bedev_project::set(&put, SETUP, bedev_project::Spot::Field("x"), "0 0 1");
+    assert!(alone.is_err(), "x alone does not turn");
+    bench.act(Act::TypedAt(0, "0 0 1".to_string()));
+    bench.act(Act::TypedAt(1, "0 1 0".to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    let turned =
+        bedev_project::set_fields(&put, SETUP, &[("x", Some("0 0 1")), ("z", Some("0 1 0"))])
+            .unwrap();
+    assert_eq!(bench.disk(), turned);
+    bench.reload();
+
+    // Tab goes from one to the other.
+    bench.act(Act::Open(Spot::Field("x".to_string())));
+    let tab = Key::Named(Named::Tab);
+    let key = bench.window.key(&tab, Modifiers::empty(), true);
+    assert!(matches!(key, Some(Message::Edit(Act::Go { on: true }))));
+    bench.act(Act::Abandon);
+
+    // What goes together goes out together.
+    bench.act(Act::RemoveField("x".to_string()));
+    assert!(bench.work());
+    assert_eq!(bench.disk(), two());
+}
+
+#[test]
+fn a_field_typed_alone_that_needs_another_brings_it_up_and_writes_nothing() {
+    let mut bench = Bench::open("together-typed", &two());
+    bench.window.update(Message::Choose(SETUP));
+    bench.act(Act::Open(Spot::NewField));
+    bench.act(Act::Typed("x=0 1 0".to_string()));
+    bench.act(Act::Commit);
+    assert!(!bench.work());
+    assert_eq!(together(&bench), [("x", "0 1 0"), ("z", "")]);
+
+    // A group refused says why under the field the fault names.
+    bench.act(Act::TypedAt(1, "0 1 0".to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    let editing = bench.window.edits.editing.as_ref().unwrap();
+    assert!(editing.refused.is_some());
+    assert_eq!(bench.disk(), two());
+}
+
+#[test]
+fn an_entry_turned_brings_up_what_it_needs_and_what_it_has_no_place_for() {
+    let mut bench = Bench::open("entry", &two());
+    let run = FIRST_RUN + 1;
+    assert_eq!(bench.window.chosen, Some(run));
+
+    // A helix needs a ramp, a diameter and, coming down as chords, a
+    // chord: they come up empty under the entry, and nothing is written.
+    bench.set("entry", "helix");
+    assert!(!bench.work());
+    assert_eq!(
+        together(&bench),
+        [
+            ("entry", "helix"),
+            ("ramp", ""),
+            ("helix", ""),
+            ("chord", "")
+        ]
+    );
+    // Left empty, they are refused under the first the reader names.
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    let editing = bench.window.edits.editing.as_ref().unwrap();
+    assert!(editing.refused.is_some());
+    assert!(editing.refused_at.is_some());
+    assert_eq!(bench.disk(), two());
+
+    for (at, typed) in [(1, "3"), (2, "6"), (3, "0.01")] {
+        bench.act(Act::TypedAt(at, typed.to_string()));
+    }
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    let helix = bedev_project::set_fields(
+        &two(),
+        run,
+        &[
+            ("entry", Some("helix")),
+            ("ramp", Some("3")),
+            ("helix", Some("6")),
+            ("chord", Some("0.01")),
+        ],
+    )
+    .unwrap();
+    assert_eq!(bench.disk(), helix);
+    bench.reload();
+
+    // A plunge has no place for them: they come up empty, to go.
+    bench.set("entry", "plunge");
+    assert!(!bench.work());
+    assert_eq!(
+        together(&bench),
+        [
+            ("entry", "plunge"),
+            ("ramp", ""),
+            ("helix", ""),
+            ("chord", "")
+        ]
+    );
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), two());
 }
