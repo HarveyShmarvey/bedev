@@ -13,6 +13,11 @@
 //! Where the machine's words have an arc, the chords of a path that lie
 //! on one are written as that arc. The paths are not changed: an arc is
 //! read back as where it goes and held against the poses it stands for.
+//!
+//! Where a path's axis turns while the tool cuts, the joints that turn
+//! follow it from pose to pose, and each such cut is written in as many
+//! lines as keep the tip near the straight line between its poses, each
+//! fed in inverse time.
 
 mod arcs;
 #[cfg(test)]
@@ -22,6 +27,9 @@ mod program;
 mod setup_tests;
 #[cfg(test)]
 mod turn_tests;
+mod turning;
+#[cfg(test)]
+mod turning_tests;
 #[cfg(test)]
 mod unit_tests;
 mod words;
@@ -36,7 +44,7 @@ pub use program::{
     emit, emit_lines, emit_lines_in, read, Differs, EmitError, Fault, Lines, Move, ReadError, Run,
     Section,
 };
-pub use words::{ArcPlane, Arcs, Brake, Centre, Held, Unit, Words, Writes};
+pub use words::{ArcPlane, Arcs, Brake, Centre, Held, Turning, Unit, Words, Writes};
 
 /// How far a direction may be from unit length, and two directions from
 /// the same.
@@ -214,6 +222,12 @@ pub enum MachineError {
     /// another of the table's kinds, or of the brake's other kind, so a
     /// program could be read two ways.
     BrakeLine(String),
+    /// How far the tip may stray while the joints that turn move is not
+    /// a length above nothing.
+    TurnWithin,
+    /// A most rate is stated for the joint of this word, and it is no
+    /// joint that turns, is stated twice, or is not above nothing.
+    TurnRate(String),
 }
 
 impl fmt::Display for MachineError {
@@ -294,6 +308,14 @@ impl fmt::Display for MachineError {
             MachineError::BrakeLine(line) => write!(
                 f,
                 "the line `{line}` that clamps or releases a brake is also the first of other lines, so a program could be read two ways"
+            ),
+            MachineError::TurnWithin => write!(
+                f,
+                "how far the tip may stray while the part turns must be a length above nothing"
+            ),
+            MachineError::TurnRate(word) => write!(
+                f,
+                "a most rate is stated once for a joint that turns, in degrees a minute above nothing, and {word} is not so"
             ),
         }
     }
@@ -427,6 +449,14 @@ impl Machine {
                 return Err(MachineError::Brake(brake.joint.clone()));
             }
         }
+        let rates = self.words.turning.iter().flat_map(|t| &t.rates);
+        for (i, (word, rate)) in rates.clone().enumerate() {
+            let turns = self.joints.iter().any(|j| j.turns() && j.word() == word);
+            let twice = rates.clone().take(i).any(|(w, _)| w == word);
+            if !turns || twice || !(rate.is_finite() && *rate > 0.0) {
+                return Err(MachineError::TurnRate(word.clone()));
+            }
+        }
         let words: Vec<&str> = self.joints.iter().map(Joint::word).collect();
         let slides: Vec<&str> = self
             .joints
@@ -482,6 +512,9 @@ impl Machine {
         words.writes = Vec::new();
         if let Some(arcs) = &mut words.arcs {
             arcs.within /= per;
+        }
+        if let Some(turning) = &mut words.turning {
+            turning.within /= per;
         }
         Machine {
             joints: joints.collect(),
@@ -624,32 +657,50 @@ impl Machine {
     /// joint does not change it and is kept at its value in `near`, or at
     /// the limit nearest it.
     pub fn values_near(&self, pose: &Pose, origin: P3, near: &[f64]) -> Option<Vec<f64>> {
-        let tip = pose.tip - P3::ORIGIN;
+        self.ways(pose, origin, near).into_iter().next()
+    }
+
+    /// Every set of joint values that puts the tool at a pose, one for
+    /// each way the joints that turn can bring its axis to the spindle,
+    /// each joint a whole number of turns from what it needs nearest its
+    /// value in `near`. The one [`Machine::values_near`] gives is first.
+    /// Empty where the machine cannot hold the tool along the axis.
+    pub(crate) fn ways(&self, pose: &Pose, origin: P3, near: &[f64]) -> Vec<Vec<f64>> {
         let turns: Vec<Turn> = self.turns().collect();
         let near = |turn: &Turn| near.get(turn.joint).copied().unwrap_or(0.0);
-        let angles = match turns.as_slice() {
+        let ways: Vec<Vec<f64>> = match turns.as_slice() {
             [] => {
                 if (pose.axis - self.spindle).length() > DIR_EPS {
-                    return None;
+                    return Vec::new();
                 }
-                Vec::new()
+                vec![Vec::new()]
             }
             [turn] => {
                 let n = turn.axis;
                 let whole = about(n, pose.axis, self.spindle);
                 if (turned(pose.axis, n, whole) - self.spindle).length() > DIR_EPS {
-                    return None;
+                    return Vec::new();
                 }
-                vec![within(whole, turn.min, turn.max, near(turn))?]
+                within(whole, turn.min, turn.max, near(turn))
+                    .into_iter()
+                    .map(|one| vec![one])
+                    .collect()
             }
-            [first, second] => {
-                self.two_angles(first, second, pose.axis, near(first), near(second))?
-            }
-            _ => return None,
+            [first, second] => self.two_angles(first, second, pose.axis, near(first), near(second)),
+            _ => return Vec::new(),
         };
+        ways.into_iter()
+            .map(|angles| self.with_slides(pose, origin, &turns, &angles))
+            .collect()
+    }
+
+    /// Every joint's value, where the joints that turn are at `angles`
+    /// and the slides put the tip at the pose's.
+    fn with_slides(&self, pose: &Pose, origin: P3, turns: &[Turn], angles: &[f64]) -> Vec<f64> {
+        let tip = pose.tip - P3::ORIGIN;
         // The tip is turned back by the turn farthest from the base first.
         let mut slid = tip;
-        for (turn, value) in turns.iter().zip(&angles).rev() {
+        for (turn, value) in turns.iter().zip(angles).rev() {
             let centre = turn.through - origin;
             slid = centre + turned(slid - centre, turn.axis, *value);
         }
@@ -661,19 +712,18 @@ impl Machine {
             slid.dot(c[0].cross(c[1])) / spread,
         ]
         .into_iter();
-        Some(
-            (0..self.joints.len())
-                .map(|j| match turns.iter().position(|t| t.joint == j) {
-                    Some(at) => angles[at],
-                    None => slides.next().unwrap_or(0.0),
-                })
-                .collect(),
-        )
+        (0..self.joints.len())
+            .map(|j| match turns.iter().position(|t| t.joint == j) {
+                Some(at) => angles[at],
+                None => slides.next().unwrap_or(0.0),
+            })
+            .collect()
     }
 
     /// The values of two joints that turn, the second carried by the
-    /// first, that bring `axis` in the part's frame to the spindle, chosen
-    /// as [`Machine::values_near`] says from those within their limits.
+    /// first, that bring `axis` in the part's frame to the spindle, one
+    /// pair for each way within their limits, the one
+    /// [`Machine::values_near`] chooses first.
     fn two_angles(
         &self,
         first: &Turn,
@@ -681,7 +731,7 @@ impl Machine {
         axis: V3,
         near_first: f64,
         near_second: f64,
-    ) -> Option<Vec<f64>> {
+    ) -> Vec<Vec<f64>> {
         let (n1, n2, spindle) = (first.axis, second.axis, self.spindle);
         // The spindle turned back by the first joint is the axis turned
         // by the second: one direction, at the spindle's height along the
@@ -697,7 +747,7 @@ impl Machine {
             let (p, q) = (n1.dot(flat), n1.dot(n2.cross(flat)));
             let ratio = (n1.dot(spindle) - level) / p.phypot(q);
             if ratio.abs() > 1.0 + DIR_EPS {
-                return None;
+                return Vec::new();
             }
             let toward = q.patan2(p).to_degrees();
             let off = ratio.clamp(-1.0, 1.0).pacos().to_degrees();
@@ -710,6 +760,7 @@ impl Machine {
                 .collect()
         };
         let mut best: Option<(f64, f64, f64)> = None;
+        let mut found = Vec::new();
         for (one, two) in ways {
             let Some(one) = within(one, first.min, first.max, near_first) else {
                 continue;
@@ -725,6 +776,7 @@ impl Machine {
             if (reached - axis).length() > DIR_EPS {
                 continue;
             }
+            found.push(vec![one, two]);
             let moves = (one - near_first).abs() + (two - near_second).abs();
             // Two ways within a sliver of a degree of each other move as
             // far, whatever the last digits of their values say.
@@ -736,7 +788,12 @@ impl Machine {
                 best = Some((moves, one, two));
             }
         }
-        best.map(|(_, one, two)| vec![one, two])
+        let Some((_, one, two)) = best else {
+            return Vec::new();
+        };
+        let best = vec![one, two];
+        let others = found.into_iter().filter(|way| *way != best);
+        std::iter::once(best.clone()).chain(others).collect()
     }
 
     /// Which joints move the tip along the spindle's direction and no
@@ -800,6 +857,7 @@ pub(crate) mod tests {
             end_at: Vec::new(),
             brakes: Vec::new(),
             arcs: None,
+            turning: None,
         }
     }
 

@@ -1,8 +1,8 @@
 # A five-axis mill: three slides carry the tool; a trunnion
 # tilts the part about a line along X (A) and turns it on a table about a
 # line along Z (C) that A carries. A's limits are the machine's own; where
-# the lines are, how far C turns, the slides' travels and every word are
-# stand-ins. C's line is given where it is with
+# the lines are, how far C turns, the slides' travels, the most rates and
+# every word are stand-ins. C's line is given where it is with
 # every joint at zero; the two lines meet at the table's top centre.
 units mm
 
@@ -19,6 +19,12 @@ rapid G00
 feed G01
 feed_rate F
 offsets G54 G55 G56 G57 G58 G59
+
+inverse_time G93
+per_minute G94
+turn_within 0.005
+turn_rate A 5400
+turn_rate C 10800
 
 start "%"
 start "G21"

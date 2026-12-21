@@ -428,7 +428,7 @@ fn each_setup_starts_its_turns_from_nothing() {
 }
 
 #[test]
-fn a_path_that_turns_the_tool_within_itself_is_still_refused() {
+fn a_cut_that_turns_the_tool_is_refused_where_the_words_have_no_inverse_time() {
     let machine = free();
     let mut path = leaning(&machine, -30.0, 10.0, 0);
     path.steps[2].pose.axis = axis(&machine, -30.0, 11.0);
