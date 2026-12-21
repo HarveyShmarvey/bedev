@@ -163,15 +163,18 @@ to one side: it may depend on any core crate and nothing depends on it.
   beside the field when the fault names one. Up and Down go through what is offered, Tab
   through the fields, Enter puts the statement in and Escape drops it.
 - **A value is offered and never filled in.** A field that names something
-  offers the names the project has, and any other the values the project's
-  last statements of that kind have there, said to be `used`. One goes into
+  offers the names the project has, a field that holds one of a list of
+  words offers its words, and any other the values the project's last
+  statements of that kind have there, said to be `used`. A machine is
+  offered the machines' files beside the project, and one the person picks
+  elsewhere is copied there, never over another of its name. One goes into
   its field only when it is taken, and a field left empty is asked for, so
   no run goes in with a value that was not seen. Only the name of a new
   statement stands filled in, as one that is free.
-- **What a field names is asked of the reader.** `kinds.rs` holds a small
-  project with a statement of every kind, puts a wrong name in each field
-  in turn, and takes from the fault what the field names. The window has no
-  list of its own of what a field means.
+- **What a field holds is the reader's to say.** The fields of each kind,
+  what each holds and what a run cuts in come from `bedev_project::TAKES`,
+  and where a fault stands from the fault. The window has no list of its
+  own of what a field means, and never reads a machine's file.
 - **What the window keeps is its own.** What is half typed, and the
   texts it wrote over, which undo puts back and redo after it. A text that
   came from outside the window empties both.

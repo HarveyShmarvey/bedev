@@ -7,12 +7,14 @@
 //!
 //! A value is offered beside a field and never filled in: the names the
 //! project has for a field that names something, and for any other field
-//! the values its last statements of that kind have. Nothing goes into the
-//! project that is not in the field that says it.
+//! the values its last statements of that kind have, and for a field that
+//! holds one of a list of words, its words. What each field holds is what
+//! the project's reader says of it. Nothing goes into the project that is
+//! not in the field that says it.
 
 use std::sync::{Arc, Mutex};
 
-use bedev_project::{EditError, Fault, Line, Takes};
+use bedev_project::{EditError, Fault, Holds, Line, Names, Takes, TAKES};
 use iced::advanced::widget::operation::{focusable::focus, text_input::select_all, Focusable};
 use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::{key::Named, Key, Modifiers};
@@ -21,7 +23,7 @@ use iced::widget::{button, column, container, responsive, row, scrollable, text,
 use iced::{Center, Element, Fill, Rectangle};
 
 use crate::edit::{Change, Refused};
-use crate::kinds::{self, Names};
+use crate::file::Want;
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
 use crate::panes::Kind;
@@ -62,28 +64,65 @@ impl Part {
 struct Given {
     name: &'static str,
     typed: String,
-    /// What it names, when it names something the project declares.
-    names: Option<Names>,
+    /// What it holds, as the project's reader says.
+    holds: Holds,
     /// What stands there until something is typed.
     hint: String,
 }
 
 impl Given {
     fn of(takes: &Takes, name: &'static str) -> Self {
-        let names = kinds::names(takes, name);
-        let written = kinds::written(takes, name).filter(|_| names.is_none());
+        // A field is only ever one of those the kind has.
+        let holds = takes.holds(name).unwrap_or(Holds::Number);
         Self {
             name,
             typed: String::new(),
-            names,
-            hint: written.map_or(String::new(), |written| format!("as {written}")),
+            holds,
+            hint: hint(holds),
+        }
+    }
+
+    /// What it names, when it names something the project declares.
+    fn names(&self) -> Option<&Names> {
+        match &self.holds {
+            Holds::Names(names) => Some(names),
+            _ => None,
         }
     }
 
     /// True when it may name several things.
     fn several(&self) -> bool {
-        self.names.as_ref().is_some_and(|names| names.several)
+        self.names().is_some_and(|names| names.several)
     }
+}
+
+/// What stands in a field until something is typed: how a value of what
+/// it holds is written, where it is more than a number or a name.
+fn hint(holds: Holds) -> String {
+    match holds {
+        Holds::Words(words) => words.join(" / "),
+        Holds::Pair => properties::ROW.to_string(),
+        Holds::Triple => TRIPLE.to_string(),
+        Holds::Quoted => QUOTED.to_string(),
+        Holds::Number | Holds::Count | Holds::Offset | Holds::Names(_) => String::new(),
+    }
+}
+
+/// What stands where three numbers are typed until something is.
+const TRIPLE: &str = "x y z";
+
+/// What stands where text between quotes is typed until something is.
+const QUOTED: &str = "\"\u{2026}\"";
+
+/// What is pressed to have the person pick a machine's file, which is
+/// copied beside the project.
+const CHOOSE: &str = "choose a machine file\u{2026}";
+
+/// The kinds of statement a project that has these may be given: all but
+/// what a project has one of and has.
+fn addable(has: impl Fn(Line) -> bool) -> Vec<&'static Takes> {
+    let taken = |line: Line| line.once() && has(line);
+    TAKES.iter().filter(|takes| !taken(takes.line)).collect()
 }
 
 /// A statement of one kind being filled in.
@@ -100,6 +139,9 @@ struct Form {
     rows: Vec<String>,
     /// The name of a field to bring in, as far as it is typed.
     more: String,
+    /// The machines' files beside the project, for a machine: nothing
+    /// until they are asked for.
+    files: Option<Vec<String>>,
 }
 
 /// How far the statement is said.
@@ -158,6 +200,9 @@ pub enum Act {
     Bring(&'static str),
     /// Take this field, which was brought in, away again.
     Drop(&'static str),
+    /// Have the person pick a machine's file, to be copied beside the
+    /// project.
+    Choose,
     /// Give the keyboard back to what last had it.
     Back,
     /// Give the keyboard to what stands next, or before.
@@ -253,7 +298,13 @@ impl Form {
             fields: takes.needs.iter().map(|f| Given::of(takes, f)).collect(),
             rows: rows.unwrap_or_default(),
             more: String::new(),
+            files: None,
         }
+    }
+
+    /// True for a machine, whose value names a file beside the project.
+    fn names_file(&self) -> bool {
+        self.takes.line == Line::Machine
     }
 
     fn field(&self, name: &str) -> Option<&Given> {
@@ -345,9 +396,10 @@ impl Form {
     /// is for.
     fn crooked(&self) -> Option<Part> {
         let mut fields = self.fields.iter();
-        let field = fields.find(|field| !kinds::is_value(field.typed.trim()));
+        let field = fields.find(|field| !bedev_project::is_value(field.typed.trim()));
         let row = || {
-            let crooked = |row: &String| !row.trim().is_empty() && !kinds::is_row(row.trim());
+            let crooked =
+                |row: &String| !row.trim().is_empty() && !bedev_project::is_row(row.trim());
             self.rows.iter().position(crooked).map(Part::Row)
         };
         field.map(|field| Part::Field(field.name)).or_else(row)
@@ -414,45 +466,38 @@ impl Form {
     fn naming(&self, name: &str, what: Option<&str>) -> Option<Part> {
         let fits = |names: &Names| what.is_none_or(|what| names.line.word() == what);
         let named = self.fields.iter().rev().find(|field| {
-            field.names.as_ref().is_some_and(fits)
+            field.names().is_some_and(fits)
                 && field.typed.split_whitespace().any(|word| word == name)
         });
         named.map(|field| Part::Field(field.name))
     }
 
-    /// Where what a fault is about was filled in, when the fault names it.
-    /// A field that is missing and may be given is brought in, to be.
+    /// Where what a fault is about was filled in, when the fault names it:
+    /// the field the reader says it is about, or else the field that holds
+    /// the name it is about. A field that is missing and may be given is
+    /// brought in, to be.
     fn place(&mut self, fault: &Fault) -> Option<Part> {
-        let field = |name: &str| self.field(name).map(|field| Part::Field(field.name));
-        let row = |said: &str| {
-            let at = self.rows.iter().position(|row| row.trim() == said);
-            at.map(Part::Row)
-        };
         match fault {
-            Fault::Missing(name) => self.bring(name),
-            Fault::Value(name) | Fault::Direction(name) => field(name),
-            Fault::Field(name) | Fault::Misspelt { name, .. } => field(name),
-            Fault::NotWith { field: name, .. }
-            | Fault::Without { field: name, .. }
-            | Fault::NotBoth { other: name, .. } => field(name),
-            Fault::NoCorner => field("chord"),
-            Fault::WithinInside => field("within"),
-            Fault::LessUnbounded | Fault::PointedLess => field("less"),
-            Fault::Pointed => field("point"),
-            Fault::NoSuch { what, name } => self.naming(name, Some(what)),
-            Fault::NotCircle(name)
-            | Fault::NoBreak(name)
-            | Fault::NotDrill { tool: name, .. }
-            | Fault::Island { name, .. }
-            | Fault::Bound { name, .. } => self.naming(name, None),
-            Fault::WrongKind(wrong) => self.naming(&wrong.surface, Some(Line::Surface.word())),
-            Fault::Twice(name) => field(name).or_else(|| self.naming(name, None)),
-            Fault::Row(said) | Fault::ArcFrom(said) => row(said),
-            Fault::Named(_) | Fault::ToolName(_) | Fault::Written(_) => {
-                self.takes.named.then_some(Part::Name)
+            Fault::Missing(name) => return self.bring(name),
+            Fault::Row(said) | Fault::ArcFrom(said) => {
+                let at = self.rows.iter().position(|row| row.trim() == said);
+                return at.map(Part::Row);
             }
-            _ => None,
+            Fault::Named(_) | Fault::ToolName(_) | Fault::Written(_) => {
+                return self.takes.named.then_some(Part::Name);
+            }
+            _ => {}
         }
+        let field = |name: &str| self.field(name).map(|field| Part::Field(field.name));
+        let what = match fault {
+            Fault::NoSuch { what, .. } => Some(*what),
+            _ => None,
+        };
+        let named = || {
+            let name = fault.named()?;
+            field(name).or_else(|| self.naming(name, what))
+        };
+        fault.field().and_then(field).or_else(named)
     }
 
     /// What is offered for a part: the things a field may name, or the
@@ -468,21 +513,28 @@ impl Form {
             Part::Field(name) => self.field(name),
             _ => None,
         };
+        if part == Part::Value && self.names_file() {
+            let files = self.files.iter().flatten();
+            return files.map(|file| plain(file)).collect();
+        }
         let Some(field) = field else {
             return Vec::new();
         };
-        if let Some(names) = &field.names {
-            let named = entries.iter().filter(|e| e.placed.line == names.line);
-            let offer = |e: &Entry| {
-                let kind = e.placed.kind.as_ref().map(|kind| kind.text.clone());
-                let fits = |kind: &String| names.kinds.contains(&kind.as_str());
-                let offer = Offer {
-                    text: e.placed.name.clone()?,
-                    beside: e.tool().or(kind.clone()),
+        match field.holds {
+            Holds::Names(names) => {
+                let named = entries.iter().filter(|e| e.placed.line == names.line);
+                let offer = |e: &Entry| {
+                    let kind = e.placed.kind.as_ref().map(|kind| kind.text.clone());
+                    let offer = Offer {
+                        text: e.placed.name.clone()?,
+                        beside: e.tool().or(kind.clone()),
+                    };
+                    names.allows(kind.as_deref()).then_some(offer)
                 };
-                kind.as_ref().is_none_or(fits).then_some(offer)
-            };
-            return named.filter_map(offer).collect();
+                return named.filter_map(offer).collect();
+            }
+            Holds::Words(words) => return words.iter().map(|word| plain(word)).collect(),
+            _ => {}
         }
         let mut used: Vec<Offer> = Vec::new();
         for entry in entries.iter().rev() {
@@ -523,26 +575,23 @@ fn said(refused: &Refused) -> String {
     said.strip_prefix(&line).unwrap_or(&said).to_string()
 }
 
-/// Runs that take a statement of `(line, kind)` as one of their required fields,
-/// paired with the name of that target field.
-fn runs_for(line: Line, kind: &str) -> Vec<(&'static Takes, &'static str)> {
-    bedev_project::TAKES
-        .iter()
-        .filter(|takes| takes.line == Line::Run)
-        .filter_map(|takes| {
-            let field = takes.needs.iter().copied().find(|field| {
-                kinds::names(takes, field)
-                    .is_some_and(|n| n.line == line && n.kinds.contains(&kind))
-            })?;
-            Some((takes, field))
-        })
-        .collect()
+/// The field a run of this kind names what it cuts in, when it may name a
+/// statement of `(line, kind)` there.
+fn cuts_in(takes: &Takes, line: Line, kind: &str) -> Option<&'static str> {
+    let (field, names) = takes.target()?;
+    (names.line == line && names.allows(Some(kind))).then_some(field)
+}
+
+/// The kinds of run that may cut in a statement of `(line, kind)`.
+fn runs_for(line: Line, kind: &str) -> Vec<&'static Takes> {
+    let fits = |takes: &&Takes| cuts_in(takes, line, kind).is_some();
+    TAKES.iter().filter(fits).collect()
 }
 
 impl Adding {
     /// A statement nothing is said of yet, for a project with these.
     fn begin(entries: &[Entry]) -> Self {
-        let kinds = kinds::offered(|line| entries.iter().any(|e| e.placed.line == line));
+        let kinds = addable(|line| entries.iter().any(|e| e.placed.line == line));
         Self {
             stage: Stage::Choosing {
                 kinds,
@@ -565,7 +614,7 @@ impl Adding {
         let matching = runs_for(line, &kind);
         match matching.as_slice() {
             [] => None,
-            [(takes, field)] => {
+            [takes] => {
                 let mut adding = Self {
                     stage: Stage::Choosing {
                         kinds: vec![*takes],
@@ -580,9 +629,7 @@ impl Adding {
                     has: Arc::new(Mutex::new(None)),
                 };
                 adding.fill(takes, entries);
-                // Ensure the matched target field holds the pre-chosen target.
                 if let Stage::Filling(form) = &mut adding.stage {
-                    let _ = field;
                     let first_empty = form
                         .parts()
                         .into_iter()
@@ -594,7 +641,7 @@ impl Adding {
             }
             several => Some(Self {
                 stage: Stage::Choosing {
-                    kinds: several.iter().map(|(takes, _)| *takes).collect(),
+                    kinds: several.to_vec(),
                     at: Some(0),
                     typed: String::new(),
                 },
@@ -606,6 +653,45 @@ impl Adding {
                 has: Arc::new(Mutex::new(None)),
             }),
         }
+    }
+
+    /// True once, when a machine is being filled in and the machines'
+    /// files beside the project are to be asked for.
+    fn wants_files(&mut self) -> bool {
+        match &mut self.stage {
+            Stage::Filling(form) if form.names_file() && form.files.is_none() => {
+                form.files = Some(Vec::new());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes in the machines' files beside the project, by their names.
+    pub fn files(&mut self, files: Vec<String>) {
+        if let Stage::Filling(form) = &mut self.stage {
+            if form.names_file() {
+                form.files = Some(files);
+            }
+        }
+    }
+
+    /// Takes in the name of a machine's file that now stands beside the
+    /// project, as the machine's value.
+    pub fn copied(&mut self, name: String) {
+        let Stage::Filling(form) = &mut self.stage else {
+            return;
+        };
+        if !form.names_file() {
+            return;
+        }
+        let files = form.files.get_or_insert_with(Vec::new);
+        if !files.contains(&name) {
+            files.push(name.clone());
+            files.sort();
+        }
+        self.typed(Part::Value, name);
+        self.give(Part::Value, false);
     }
 
     /// Gives a part the keyboard, with all it holds selected if `all`.
@@ -712,11 +798,9 @@ impl Adding {
             return;
         }
         if let Some((line, kind, target)) = &self.seed {
-            if let Some(field) = form.fields.iter_mut().find(|f| {
-                f.names
-                    .as_ref()
-                    .is_some_and(|n| n.line == *line && n.kinds.contains(&kind.as_str()))
-            }) {
+            let cut_in = cuts_in(takes, *line, kind);
+            let field = form.fields.iter_mut().find(|f| Some(f.name) == cut_in);
+            if let Some(field) = field {
                 field.typed = target.clone();
             }
         }
@@ -935,6 +1019,11 @@ impl Window {
             Act::Take(part, offer) => adding.take(part, offer, self.entries()),
             Act::Bring(name) => adding.bring(name, self.entries()),
             Act::Drop(name) => adding.take_away(name),
+            Act::Choose => {
+                if let Some(folder) = self.folder() {
+                    self.update(Message::File(Want::Machine(folder)));
+                }
+            }
             Act::Back => adding.give(adding.at, true),
             Act::Go { on } => {
                 let parts = adding.parts();
@@ -949,6 +1038,13 @@ impl Window {
             Act::Offer { on } => adding.offer(on, self.entries()),
             Act::Enter(part) => self.enter(part, &mut adding),
             Act::Put => self.put(&mut adding),
+        }
+        // The files a machine may name are listed off the thread that
+        // draws.
+        if adding.wants_files() {
+            if let Some(folder) = self.folder() {
+                self.update(Message::File(Want::Machines(folder)));
+            }
         }
         self.adding = Some(adding);
     }
@@ -1196,7 +1292,8 @@ fn filling<'a>(
 
 /// What is offered for a part, to press: nothing when there is nothing to
 /// offer. A field that names something of which the project has none says
-/// so.
+/// so. A machine is offered the files beside the project, and what picks
+/// another.
 fn offered<'a>(
     form: &'a Form,
     part: Part,
@@ -1205,14 +1302,16 @@ fn offered<'a>(
 ) -> Option<Element<'a, Message>> {
     let quiet = |word: String| small(word).color(palette.quiet);
     let offers = form.offers(part, entries);
-    let names = match part {
-        Part::Field(name) => form.field(name)?.names.as_ref(),
+    let field = match part {
+        Part::Field(name) => form.field(name),
         _ => None,
     };
-    if offers.is_empty() {
+    let names = field.and_then(Given::names);
+    let chooses = part == Part::Value && form.names_file();
+    if offers.is_empty() && !chooses {
         let names = names?;
         // One kind is worth naming, and all there are is not.
-        let kind = match names.kinds[..] {
+        let kind = match names.kinds()[..] {
             [kind] => format!(" {kind}"),
             _ => String::new(),
         };
@@ -1227,16 +1326,22 @@ fn offered<'a>(
         (several && named.any(|named| named == offer.text)) || typed.trim() == offer.text
     };
     let shown = narrowed(&offers, word);
-    if shown.is_empty() {
+    if shown.is_empty() && !chooses {
         return None;
     }
     let mut line = row![].spacing(4).align_y(Center);
     // The values other statements have are said to be theirs.
-    if matches!(part, Part::Field(_)) && names.is_none() {
+    let used = field.is_some_and(|field| !matches!(field.holds, Holds::Names(_) | Holds::Words(_)));
+    if used {
         line = line.push(quiet("used".to_string()));
     }
+    let choice = |said: Element<'a, Message>, act: Act, on: bool| {
+        button(said)
+            .on_press(Message::Add(act))
+            .padding([1, 6])
+            .style(move |_, status| palette.switch(on, status))
+    };
     for offer in shown.iter().take(MOST) {
-        let on = on(offer);
         let mut said = row![small(offer.text.clone())].spacing(5);
         if let Some(beside) = &offer.beside {
             said = said.push(quiet(beside.clone()));
@@ -1248,15 +1353,13 @@ fn offered<'a>(
             Some(name) => Act::Bring(name),
             None => Act::Take(part, offer.text.clone()),
         };
-        line = line.push(
-            button(said)
-                .on_press(Message::Add(act))
-                .padding([1, 6])
-                .style(move |_, status| palette.switch(on, status)),
-        );
+        line = line.push(choice(said.into(), act, on(offer)));
     }
     if shown.len() > MOST {
         line = line.push(quiet(format!("{} more", shown.len() - MOST)));
+    }
+    if chooses {
+        line = line.push(choice(small(CHOOSE.to_string()).into(), Act::Choose, false));
     }
     Some(line.wrap().vertical_spacing(4).into())
 }

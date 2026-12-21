@@ -9,6 +9,7 @@ use iced::{Center, Element, Fill};
 use crate::edit::Act;
 use crate::palette::Palette;
 use crate::part::Stage;
+use crate::properties::Retarget;
 use crate::Message;
 
 /// Sections of the project outline, in CAM order.
@@ -396,15 +397,15 @@ const OPEN: &str = "\u{25be}";
 const SHUT: &str = "\u{25b8}";
 
 /// The grouped, collapsible list of a project's statements, each a row that
-/// chooses it. `retarget_kinds`, when present, highlights compatible target
-/// surfaces for an active run retarget.
+/// chooses it. `retarget`, when present, highlights what an active run
+/// retarget may pick.
 pub fn view<'a>(
     id: Id,
     entries: &'a [Entry],
     reports: &[RunReport],
     chosen: Option<usize>,
     collapsed: Collapsed,
-    retarget_kinds: Option<&'a [&'static str]>,
+    retarget: Option<Retarget>,
     palette: Palette,
 ) -> Element<'a, Message> {
     let count = |line: Line| entries.iter().filter(|e| e.placed.line == line).count();
@@ -472,14 +473,7 @@ pub fn view<'a>(
         }
         for (at, entry) in members {
             let is_chosen = chosen == Some(at);
-            let is_candidate = retarget_kinds.is_some_and(|kinds| {
-                entry.placed.line == Line::Surface
-                    && entry
-                        .placed
-                        .kind
-                        .as_ref()
-                        .is_some_and(|k| kinds.contains(&k.text.as_str()))
-            });
+            let is_candidate = retarget.is_some_and(|retarget| retarget.accepts(entry));
             // What stands beside a statement's name is quiet, but on the
             // chosen row, where everything is read.
             let beside = if is_chosen {

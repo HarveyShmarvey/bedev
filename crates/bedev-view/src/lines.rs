@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use bedev_project::{Line, TAKES};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::text::{self, Paragraph as _};
@@ -65,47 +66,11 @@ fn is_number(word: &str) -> bool {
 }
 
 fn is_part_keyword(word: &str) -> bool {
-    matches!(
-        word,
-        "units"
-            | "machine"
-            | "stock"
-            | "tool"
-            | "setup"
-            | "frame"
-            | "curve"
-            | "surface"
-            | "run"
-            | "arc"
-            | "cw"
-            | "ccw"
-            | "on"
-            | "off"
-            | "mm"
-            | "inch"
-    )
+    Line::of(word).is_some() || matches!(word, "arc" | "cw" | "ccw" | "on" | "off" | "mm" | "inch")
 }
 
 fn is_part_kind(word: &str) -> bool {
-    matches!(
-        word,
-        "Box"
-            | "Cylinder"
-            | "Endmill"
-            | "Ballmill"
-            | "Drill"
-            | "TSlotCutter"
-            | "CornerRounder"
-            | "ChamferMill"
-            | "Loop"
-            | "Circle"
-            | "Region"
-            | "Extrude"
-            | "Face"
-            | "Pocket"
-            | "Side"
-            | "Edge"
-    )
+    TAKES.iter().any(|takes| takes.kind == Some(word))
 }
 
 /// Tokenizes one `.part` line into colored spans without regexes.
