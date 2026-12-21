@@ -391,6 +391,10 @@ A library is the user's own text of machines, tools and presets, kept
 beside the window's settings. `docs/LIBRARY.md` says what one holds. A
 project never names it and nothing that plans reads it: what it holds is
 given to a project as text.
+`bedev_project::propose` proposes the tools and runs that cut what no run
+of a project cuts yet, from a library, as text to be read before it is put
+in, with every surface and hole it leaves out and why; `Proposal::applied`
+puts it into the project's text as one change.
 
 ## Testing
 

@@ -1,0 +1,145 @@
+//! Runs proposed from a library for the surfaces every carried model is
+//! imported as: what is proposed reads, plans and gouges nothing, every
+//! surface is cut by a run or left out with why, and the same model gives
+//! the same text.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use bedev_import::{propose_from, Allowance, Model};
+use bedev_project::{machine, propose, Asked, Library, Project, Proposal, Scope};
+
+/// How deep a gouge must be to be found, in millimetres.
+const TOLERANCE: f64 = 0.01;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sidecar/fixtures")
+}
+
+fn here() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/propose")
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Every carried model's name and the project text it is imported as,
+/// with the blank 2 past it all round.
+fn carried() -> Vec<(String, String)> {
+    let mut names: Vec<String> = std::fs::read_dir(fixtures())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter_map(|n| n.strip_suffix(".faces.golden.json").map(str::to_string))
+        .collect();
+    names.sort();
+    let allowance = Allowance::parse("2").unwrap();
+    names
+        .into_iter()
+        .map(|name| {
+            let faces = read(&fixtures().join(format!("{name}.faces.golden.json")));
+            let model = Model::parse(&faces).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let text = propose_from(&model, &allowance).text();
+            (name, text)
+        })
+        .collect()
+}
+
+/// What the test library proposes for a project's text, on the machine
+/// it keeps.
+fn proposed(name: &str, text: &str, scope: Scope) -> Proposal {
+    let path = here().join("library.txt");
+    let library = Library::read(&read(&path)).unwrap();
+    let mill = machine(&read(&library.machines[0].path(&path))).unwrap();
+    let asked = Asked {
+        scope,
+        material: None,
+    };
+    propose(text, &mill, &library, &asked).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// The proposal for one carried model, put into its text, and checked:
+/// it reads, plans and gouges nothing, and every surface is cut by a run
+/// or left out.
+fn holds(name: &str, text: &str) {
+    let proposal = proposed(name, text, Scope::Project);
+    let written = proposal
+        .applied(text)
+        .unwrap_or_else(|e| panic!("{name}: {e}\n{}", proposal.text()));
+    let project = Project::read(&written).unwrap_or_else(|e| panic!("{name}: {e}"));
+    for s in &project.surfaces {
+        let cut = proposal.runs.iter().any(|r| r.surfaces.contains(&s.name));
+        let left = proposal
+            .skipped
+            .iter()
+            .any(|k| k.surfaces.contains(&s.name));
+        assert!(
+            cut || left,
+            "{name}: `{}` is neither cut nor left out",
+            s.name
+        );
+    }
+    let planned = project
+        .plan()
+        .unwrap_or_else(|e| panic!("{name}: {e}\n{}", proposal.text()));
+    let found = project.check(&planned, TOLERANCE).unwrap();
+    for (run, found) in proposal.runs.iter().zip(&found) {
+        assert!(found.is_empty(), "{name}: {}: {found:?}", run.text);
+    }
+}
+
+/// Does something with each of these models, on threads of their own, as
+/// many at once as there are processors.
+fn each(models: &[(String, String)], what: impl Fn(&str, &str) + Sync) {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(models.len()) {
+            scope.spawn(|| {
+                while let Some((name, text)) = models.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    what(name, text);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+#[ignore = "slow"]
+fn what_is_proposed_for_every_carried_model_plans_and_gouges_nothing() {
+    each(&carried(), holds);
+}
+
+#[test]
+#[ignore = "slow"]
+fn the_same_model_and_library_propose_the_same_text() {
+    // Models with holes, islands, more than one setup and slopes.
+    let some = ["drilled_plate", "mushroom", "pocket_post", "sloped_block"];
+    let models: Vec<(String, String)> = carried()
+        .into_iter()
+        .filter(|(name, _)| some.contains(&name.as_str()))
+        .collect();
+    assert_eq!(models.len(), some.len());
+    each(&models, |name, text| {
+        let one = proposed(name, text, Scope::Project);
+        let two = proposed(name, text, Scope::Project);
+        assert_eq!(one, two, "{name}");
+        assert_eq!(one.applied(text), two.applied(text), "{name}");
+        assert_eq!(one.text(), two.text(), "{name}");
+    });
+}
+
+#[test]
+#[ignore = "slow"]
+fn a_setup_is_proposed_for_alone() {
+    let (name, text) = carried()
+        .into_iter()
+        .find(|(name, _)| name == "mushroom")
+        .unwrap();
+    let whole = proposed(&name, &text, Scope::Project);
+    let back = proposed(&name, &text, Scope::Setup("Back".to_string()));
+    assert!(!back.runs.is_empty());
+    assert!(back.runs.iter().all(|r| r.setup == "Back"));
+    let theirs: Vec<_> = whole.runs.iter().filter(|r| r.setup == "Back").collect();
+    assert_eq!(back.runs.iter().collect::<Vec<_>>(), theirs);
+}
