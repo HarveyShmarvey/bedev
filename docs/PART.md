@@ -70,6 +70,7 @@ that, in one level.
 | `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
 | `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. Walls with no `point` may have `chamfer=` or `round=`, which break the edge at their high end, and `foot_round=`, the radius of the round between them and the floor at their low end. Walls may have `less=` as well, the loops that stand in the space on the tool's side and are kept, and walls with the tool outside them `within=`, the loop they stand inside. |
+| `surface Name Ruled(low=, high=, side=)` | Walls ruled between two loops: a straight line joins each point of the `low` loop to the point of the `high` loop in the same place. `side` is the side of the walls the tool is on, as on `Extrude`. No run cuts them yet. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
 | `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
 | `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and may have `stepover=`. |
@@ -81,7 +82,7 @@ along its own axis. `direction` is `climb` or `conventional`. `coolant` is
 `on` or `off`.
 
 A `Face` or a `Pocket` run is pointed at a `Region`, and a `Side` or an
-`Edge` run at an `Extrude`. A run pointed at the other kind is refused. A
+`Edge` run at an `Extrude`. A run pointed at another kind is refused. A
 `Drill` run is pointed at curves, each a `Circle`, and has no `plunge`,
 `stepdown` or `leave`.
 
@@ -277,6 +278,68 @@ every level. The lead leaves the pass square to it, or at a corner midway
 between square to the two moves that meet there. A lead the tool cannot
 come in from without cutting the walls is refused. With no `lead` the tool
 comes down onto the pass's start.
+
+## Ruled walls
+
+```
+frame Base(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Rim(origin=0 0 10, normal=0 0 1, u=1 0 0)
+curve Foot Loop(frame=Base
+    -7 -10
+    7 -10
+    arc 7 -7 ccw
+    10 -7
+    10 7
+    arc 7 7 ccw
+    7 10
+    -7 10
+    arc -7 7 ccw
+    -10 7
+    -10 -7
+    arc -7 -7 ccw
+)
+curve Top Loop(frame=Rim
+    -5 -8
+    5 -8
+    arc 5 -5 ccw
+    8 -5
+    8 5
+    arc 5 5 ccw
+    5 8
+    -5 8
+    arc -5 5 ccw
+    -8 5
+    -8 -5
+    arc -5 -5 ccw
+)
+surface Boss Ruled(low=Foot, high=Top, side=outside)
+```
+
+The walls of a boss 20 across at its foot and 16 across 10 above it, its
+upright corners rounded to 3 at both ends. An `Extrude` cannot say them,
+and neither could walls that leaned the same all round: their corners
+would be rounder at one end than at the other.
+
+The two loops are drawn in frames whose normals are parallel, and the
+`high` loop's plane is above the `low` loop's, along the low loop's
+normal. Each loop has as many pieces as the other, and the pieces are of
+the same kinds in the same order: where one loop has a line the other has
+a line, and where one has an arc the other has an arc that turns the same
+way. A piece is the side that leaves a corner, so the corners are paired
+in the order they are written, from the first. The two loops run the same
+way round. Walls whose loops are not so are refused, with the line that
+names them.
+
+Each piece of the low loop is joined to its piece of the high loop by
+straight lines, the rulings: the point a share of the way along the one,
+to the point the same share of the way along the other. Along an arc the
+share is of the angle it turns through. A ruling may lean any way, and
+the walls are as straight as their rulings: a tool laid along one cuts
+them with its side.
+
+The tool's side of ruled walls is all that is inside their loop at each
+height between the two loops, or all that is outside it, as `side` says.
+They have no `less`, `within`, `chamfer`, `round` or `foot_round`.
 
 ## Walls the part stands over
 
@@ -744,7 +807,18 @@ walls is all that is inside their loop, or all that is outside it, between
 their two heights, less what is inside a loop their `less` names and what
 is beyond the loop their `within` names; under walls that state a `point`
 the cone below their low end, and with walls that state a `chamfer` or a
-`round` what it takes off the edge at their high end.
+`round` what it takes off the edge at their high end. The tool's side of
+ruled walls is all inside, or all outside, the loop between their two
+loops at each height from the low loop's plane to the high loop's.
+
+How far a point is from ruled walls is measured across, in the plane of
+the loop at the point's height, and made shorter by the cosine of the most
+a ruling leans: never more than the true distance, and short of it by no
+more than that share. A gouge into them is found that much shallower at
+most. Where two paired arcs turn through different
+angles, the loop between them is no arc, and it is measured as the arc
+through the two ends of its piece and its middle, as far off as that arc
+may be.
 
 ## Not read yet
 

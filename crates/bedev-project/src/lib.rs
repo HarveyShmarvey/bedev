@@ -4,8 +4,9 @@
 //! A project says what the stock is, which tools there are, what surfaces
 //! the part has and which paths cut which surfaces. A surface is drawn in
 //! the file: a frame to draw in, a curve drawn in the frame, and the
-//! surface the curve makes, which is the flat inside it or the walls it
-//! makes when it is carried along the frame's normal. Every choice a path
+//! surface the curve makes, which is the flat inside it, the walls it
+//! makes when it is carried along the frame's normal, or the walls ruled
+//! between it and a second curve. Every choice a path
 //! is cut with is written on its own `run` line, and nothing has a
 //! default.
 //!
@@ -40,6 +41,7 @@ use bedev_path::{Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{
     BoundError, Extrude, ExtrudeError, FootError, Outline, OutlineError, Region, RegionError,
+    Ruled, RuledError,
 };
 pub use bedev_surface::{Break, Edge};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
@@ -226,6 +228,9 @@ pub struct Surface {
     /// Which of the project's curves walls with the tool outside them
     /// stand inside, where the surface says one. None for a region.
     pub within: Option<usize>,
+    /// Which of the project's curves ruled walls run up to: their high
+    /// loop. Their low loop is `curve`. None for any other surface.
+    pub high: Option<usize>,
     /// The cone a drill's point leaves under round walls with the tool
     /// inside them, where the surface says one. None for a region.
     pub point: Option<Pointed>,
@@ -260,6 +265,8 @@ pub enum SurfaceKind {
     /// The walls the loop makes when it is carried along its frame's
     /// normal.
     Extrude(Extrude),
+    /// The walls ruled between the loop and a high loop.
+    Ruled(Ruled),
 }
 
 impl SurfaceKind {
@@ -268,6 +275,7 @@ impl SurfaceKind {
         match self {
             SurfaceKind::Region(_) => "Region",
             SurfaceKind::Extrude(_) => "Extrude",
+            SurfaceKind::Ruled(_) => "Ruled",
         }
     }
 }
@@ -277,7 +285,7 @@ impl Surface {
     pub fn region(&self) -> Option<&Region> {
         match &self.kind {
             SurfaceKind::Region(region) => Some(region),
-            SurfaceKind::Extrude(_) => None,
+            SurfaceKind::Extrude(_) | SurfaceKind::Ruled(_) => None,
         }
     }
 
@@ -285,15 +293,26 @@ impl Surface {
     pub fn extrude(&self) -> Option<&Extrude> {
         match &self.kind {
             SurfaceKind::Extrude(walls) => Some(walls),
-            SurfaceKind::Region(_) => None,
+            SurfaceKind::Region(_) | SurfaceKind::Ruled(_) => None,
         }
     }
 
-    /// The direction a tool cutting the surface stands along.
+    /// The walls ruled between two loops, if the surface is those.
+    pub fn ruled(&self) -> Option<&Ruled> {
+        match &self.kind {
+            SurfaceKind::Ruled(walls) => Some(walls),
+            SurfaceKind::Region(_) | SurfaceKind::Extrude(_) => None,
+        }
+    }
+
+    /// The direction a tool cutting the surface stands along: for ruled
+    /// walls, the one from their low loop's plane to their high loop's,
+    /// which a tool laid along a ruling leans from.
     pub fn axis(&self) -> V3 {
         match &self.kind {
             SurfaceKind::Region(region) => region.axis(),
             SurfaceKind::Extrude(walls) => walls.axis(),
+            SurfaceKind::Ruled(walls) => walls.axis(),
         }
     }
 
@@ -303,6 +322,7 @@ impl Surface {
     pub fn distance_tool_side(&self, p: P3) -> f64 {
         match &self.kind {
             SurfaceKind::Region(region) => region.distance_above(p),
+            SurfaceKind::Ruled(walls) => walls.distance_tool_side(p),
             SurfaceKind::Extrude(walls) => match &self.point {
                 None => walls.distance_tool_side(p),
                 Some(point) => {
@@ -707,6 +727,8 @@ pub enum Fault {
     Island { name: String, why: Islanded },
     /// A loop and two heights do not make walls.
     Extrude(ExtrudeError),
+    /// Two loops do not make ruled walls.
+    Ruled(RuledError),
     /// A curve cannot bound the space on the tool's side of walls.
     Bound { name: String, why: Bounded },
     /// `within` is given on walls whose `side` is `inside`.
@@ -957,6 +979,7 @@ impl fmt::Display for ProjectError {
                 Islanded::Loop(e) => write!(f, "`{name}` is left out of a region: {e}"),
             },
             Fault::Extrude(e) => write!(f, "{e}"),
+            Fault::Ruled(e) => write!(f, "{e}"),
             Fault::Bound { name, why } => match why {
                 Bounded::OtherFrame => write!(
                     f,

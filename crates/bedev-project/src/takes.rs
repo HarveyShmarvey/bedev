@@ -166,7 +166,7 @@ const fn takes(
 
 /// What every statement a project may hold is written with, the kinds in
 /// the order they are read.
-pub const TAKES: [Takes; 21] = [
+pub const TAKES: [Takes; 22] = [
     takes(Line::Units, None, &[], &[]),
     takes(Line::Machine, None, &[], &[]),
     takes(
@@ -218,6 +218,7 @@ pub const TAKES: [Takes; 21] = [
         &["loop", "low", "high", "side"],
         &["less", "within", "point", "chamfer", "round", "foot_round"],
     ),
+    takes(Line::Surface, Some("Ruled"), &["low", "high", "side"], &[]),
     takes(
         Line::Run,
         Some("Face"),
@@ -329,6 +330,9 @@ impl Takes {
             (Line::Curve, "frame") => names(Line::Frame, &[], false),
             (Line::Curve, "centre") => Holds::Pair,
             (Line::Surface, "loop" | "within") => names(Line::Curve, &[], false),
+            (Line::Surface, "low" | "high") if self.kind == Some("Ruled") => {
+                names(Line::Curve, &[], false)
+            }
             (Line::Surface, "less") => names(Line::Curve, &[], true),
             (Line::Surface, "side") => Holds::Words(&SIDE_WORDS),
             (Line::Run, "setup") => names(Line::Setup, &[], false),
@@ -381,6 +385,8 @@ frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
 curve Outer Loop(frame=Deck, 5 5, 35 5, 35 35, 5 35)
 curve Inner Circle(frame=Deck, centre=20 20, dia=5)
 curve Round Circle(frame=Deck, centre=20 20, dia=10)
+frame Lid(origin=0 0 5, normal=0 0 1, u=1 0 0)
+curve Upper Loop(frame=Lid, 6 6, 34 6, 34 34, 6 34)
 surface Floor Region(loop=Outer)
 surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
 ";
@@ -416,6 +422,8 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
             (_, _, "direction") => "climb",
             (_, _, "entry") => "plunge",
             (_, _, "coolant") => "on",
+            (Line::Surface, "Ruled", "low") => "Outer",
+            (Line::Surface, "Ruled", "high") => "Upper",
             (_, _, "low") => "-5",
             (_, _, "high") => "0",
             (_, _, "angle") => "90",

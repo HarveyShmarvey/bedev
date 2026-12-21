@@ -2,6 +2,7 @@
 //! of it.
 
 use super::*;
+use bedev_surface::RuledError;
 
 /// A statement's kind, its name, its fields and its rows.
 type Says<'a> = (Line, Option<&'a str>, Vec<(&'a str, &'a str)>, Vec<&'a str>);
@@ -301,7 +302,16 @@ fn a_row_put_in_is_the_row_at_its_place_and_taken_out_gives_the_text_back() {
                     continue;
                 }
                 let row = between(a, b);
-                let out = insert_row(&text, at, index, &row).expect("put in");
+                let out = match insert_row(&text, at, index, &row) {
+                    // Ruled walls join each piece of one loop to a piece
+                    // of the other: a corner put in one alone parts them.
+                    Err(EditError::Read(e))
+                        if matches!(e.fault, Fault::Ruled(RuledError::Pieces { .. })) =>
+                    {
+                        continue
+                    }
+                    out => out.expect("put in"),
+                };
                 let read = Project::read(&out).expect("read");
                 assert!(same_but(&project, &read, at));
                 let (_, _, fields, mut rows) = says(placed);

@@ -5,7 +5,8 @@ use bedev_ops::{Entry, Pass, Peck};
 use bedev_path::ToolId;
 use bedev_stock::Blank;
 use bedev_surface::{
-    BoundError, Break, Edge, Extrude, ExtrudeError, IslandError, Region, RegionError, ToolSide,
+    BoundError, Break, Drawing, Edge, Extrude, ExtrudeError, IslandError, Region, RegionError,
+    Ruled, RuledError, ToolSide,
 };
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
@@ -513,21 +514,24 @@ impl Reading {
 
     fn surface(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
         const WAY: &str =
-            "surface Name Region(loop=, less=) or surface Name Extrude(loop=, low=, high=, side=), which may have less=, within=, point=, chamfer= or round=";
+            "surface Name Region(loop=, less=), surface Name Extrude(loop=, low=, high=, side=), which may have less=, within=, point=, chamfer= or round=, or surface Name Ruled(low=, high=, side=)";
         let [name, kind] = words(s, WAY)?;
         fresh(s.line, name, &self.surfaces, |t| &t.name)?;
         if matches!(kind, "Revolve" | "Patch" | "Face") {
             return fail(s.line, Fault::NotRead(kind.to_string()));
         }
-        if !matches!(kind, "Region" | "Extrude") {
+        if !matches!(kind, "Region" | "Extrude" | "Ruled") {
             return fail(
                 s.line,
                 Fault::Kind {
                     what: "surface",
                     name: kind.to_string(),
-                    kinds: "`Region` and `Extrude`",
+                    kinds: "`Region`, `Extrude` and `Ruled`",
                 },
             );
+        }
+        if kind == "Ruled" {
+            return self.ruled(name.to_string(), s, WAY);
         }
         let walls = kind == "Extrude";
         let name = name.to_string();
@@ -784,6 +788,7 @@ impl Reading {
                 curve,
                 less,
                 within: None,
+                high: None,
                 point: None,
                 kind: SurfaceKind::Region(region),
             });
@@ -794,8 +799,56 @@ impl Reading {
             curve,
             less,
             within,
+            high: None,
             point,
             kind,
+        });
+        Ok(())
+    }
+
+    /// Walls ruled between a low loop and a high loop.
+    fn ruled(
+        &mut self,
+        name: String,
+        s: &mut Statement,
+        way: &'static str,
+    ) -> Result<(), ProjectError> {
+        let line = s.line;
+        let mut body = bracket(s, way)?;
+        let low = named(&mut body, line, "low", "curve", &self.curves, |l| &l.name)?;
+        let high = named(&mut body, line, "high", "curve", &self.curves, |l| &l.name)?;
+        let (at, said) = body.need(line, "side")?;
+        let Some(side) = chosen(&SIDES, said) else {
+            return fail(at, Fault::Value("side"));
+        };
+        body.done(false)?;
+        let drawing = |c: usize| {
+            let curve = &self.curves[c];
+            let frame = &self.frames[curve.frame];
+            curve.outline().map(|outline| Drawing {
+                origin: frame.origin,
+                u: frame.u,
+                v: frame.v(),
+                outline,
+            })
+        };
+        let made = match (drawing(low), drawing(high)) {
+            (Ok(low), Ok(high)) => Ruled::of(low, high, side),
+            (Err(e), _) => Err(RuledError::Low(e.into())),
+            (_, Err(e)) => Err(RuledError::High(e.into())),
+        };
+        let walls = match made {
+            Ok(walls) => walls,
+            Err(e) => return fail(line, Fault::Ruled(e)),
+        };
+        self.surfaces.push(Surface {
+            name,
+            curve: low,
+            less: Vec::new(),
+            within: None,
+            high: Some(high),
+            point: None,
+            kind: SurfaceKind::Ruled(walls),
         });
         Ok(())
     }
@@ -985,6 +1038,9 @@ impl Reading {
                 let told = match &mut self.surfaces[other].kind {
                     SurfaceKind::Region(region) => region.keep_foot(&walls),
                     SurfaceKind::Extrude(beside) => beside.keep_foot(&walls),
+                    // Ruled walls stand on no plane a round at the foot
+                    // of other walls is on.
+                    SurfaceKind::Ruled(_) => Ok(()),
                 };
                 if let Err(why) = told {
                     let mut lines = placed.iter().filter(|p| p.line == Line::Surface);
