@@ -298,6 +298,23 @@ fn walls(frame: &Frame, corners: &[[f64; 2]], low: f64, high: f64) -> Shape {
     shape
 }
 
+/// The faces between two rings of points, each point of one joined to the
+/// point of the other with the same place.
+fn band(low: &[P3], high: &[P3]) -> Shape {
+    let mut shape = empty(false);
+    shape
+        .vertices
+        .extend(low.iter().chain(high).map(|p| spot(*p)));
+    let count = low.len() as u32;
+    for a in 0..count {
+        let b = (a + 1) % count;
+        shape
+            .indices
+            .extend([a, b, b + count, a, b + count, a + count]);
+    }
+    shape
+}
+
 /// The shapes of every frame, curve and surface of a project: the frames,
 /// then the curves, then the surfaces. `reach` is how far the stock reaches
 /// from its middle, which a frame's arrow is sized by.
@@ -356,6 +373,16 @@ pub fn made(project: &Project, reach: f32) -> Vec<Made> {
                     );
                 }
                 walls(plane, corners, low, high)
+            }
+            SurfaceKind::Ruled(ruled) => {
+                let (low, high) = ruled.rings(ROUND);
+                for (i, (a, b)) in low.iter().zip(&high).enumerate() {
+                    let next = (i + 1) % low.len();
+                    stroke(&mut lines, *a, low[next]);
+                    stroke(&mut lines, *b, high[next]);
+                    stroke(&mut lines, *a, *b);
+                }
+                band(&low, &high)
             }
         };
         all.push(Made {

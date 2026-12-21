@@ -6,6 +6,7 @@ mod edits;
 mod foot;
 mod islands;
 mod round;
+mod ruled;
 mod setups;
 mod under;
 mod units;
@@ -492,6 +493,7 @@ pub(crate) fn texts() -> Vec<String> {
         bounded::BOSSED.to_string(),
         under::GROOVED.to_string(),
         foot::FOOTED.to_string(),
+        ruled::CUP.to_string(),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
@@ -903,6 +905,7 @@ fn frames_and_curves_are_what_the_surfaces_were_made_from() {
                 let at = match &surface.kind {
                     SurfaceKind::Region(region) => region.at(*corner, 0.0),
                     SurfaceKind::Extrude(walls) => walls.at(*corner, 0.0),
+                    SurfaceKind::Ruled(walls) => walls.at(*corner, 0.0),
                 };
                 assert_eq!(frame.at(*corner), at);
             }
@@ -1661,6 +1664,7 @@ fn rough_and_finish(frame: &str) {
                         let (uv, h) = match &surface.kind {
                             SurfaceKind::Region(region) => region.locate(s.pose.tip),
                             SurfaceKind::Extrude(walls) => walls.locate(s.pose.tip),
+                            SurfaceKind::Ruled(walls) => walls.locate(s.pose.tip),
                         };
                         let (du, dv) = (
                             (15.0 - uv[0]).max(uv[0] - 45.0),

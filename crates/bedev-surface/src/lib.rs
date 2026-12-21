@@ -6,6 +6,7 @@
 mod extrude;
 mod foot;
 mod outline;
+mod ruled;
 
 use std::fmt;
 
@@ -14,6 +15,7 @@ use bedev_math::{P3, V3};
 pub use extrude::{BoundError, Break, Extrude, ExtrudeError, ToolSide};
 pub use foot::FootError;
 pub use outline::{carriers_meet, Edge, Outline, OutlineError, Piece};
+pub use ruled::{Drawing, LoopError, Ruled, RuledError};
 
 /// How far a frame's directions may be from unit length and from square
 /// to each other.

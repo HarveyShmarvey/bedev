@@ -565,6 +565,14 @@ impl Outline {
         Ok(outline)
     }
 
+    /// The outline through these corners, the edge with each corner's
+    /// number leaving it for the next, as they are: one edge for each
+    /// corner and at least one corner, and nothing else asked of them.
+    pub(crate) fn unchecked(corners: Vec<[f64; 2]>, edges: Vec<Edge>) -> Outline {
+        debug_assert!(!corners.is_empty() && corners.len() == edges.len());
+        Outline { corners, edges }
+    }
+
     /// The corners, in the order the outline runs.
     pub fn corners(&self) -> &[[f64; 2]] {
         &self.corners
