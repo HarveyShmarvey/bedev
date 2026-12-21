@@ -19,6 +19,9 @@ const CORNER: (f64, f64) = (20.0, 10.0);
 const RADIUS: f64 = 4.0;
 const TOOL: f64 = 5.0;
 
+/// How far up the tool's flutes go, along the whole wall.
+const FLUTES: f64 = 30.0;
+
 /// The pose that puts the tool's side on the wall where its outline's
 /// outward normal is `angle` degrees from the part's X toward its Z,
 /// with the outline's centre `at` along it from the corner's.
@@ -84,6 +87,7 @@ fn a_wall_cut_with_the_tools_side_turns_the_trunnion_as_it_cuts() {
         coolant: true,
         offset: 0,
         origin: P3::new(0.0, 0.0, -330.0),
+        cutting: Some(FLUTES),
     };
     let text = emit(&machine, &[run]).expect("written");
     println!("{text}");

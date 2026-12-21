@@ -44,6 +44,7 @@ fn run(path: &Path) -> Run<'_> {
         coolant: false,
         offset: 0,
         origin: SITS,
+        cutting: Some(0.0),
     }
 }
 

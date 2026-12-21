@@ -128,29 +128,29 @@ pub struct Words {
     /// How the machine takes arcs. `None` on a machine that is given
     /// every move as a straight one.
     pub arcs: Option<Arcs>,
-    /// How the machine is given a cut that turns a joint that turns.
-    /// `None` on a machine that is given none, whose paths each hold one
-    /// axis while they cut.
+    /// How the machine is given a move along a path that turns a joint
+    /// that turns. `None` on a machine that is given none, whose paths
+    /// each hold one axis.
     pub turning: Option<Turning>,
 }
 
-/// How a machine is given a cut during which a joint that turns moves:
-/// with a feed in inverse time, in as many lines as keep the tip near the
-/// straight line between the two poses.
+/// How a machine is given a move along a path during which a joint that
+/// turns moves: with a feed in inverse time, in as many lines as keep the
+/// tool near where the path means it between the two poses.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turning {
     /// The word, on a line of its own, after which the feed of every
-    /// move that cuts is the inverse of the minutes the move takes.
+    /// move is the inverse of the minutes the move takes.
     pub inverse_time: String,
     /// The word, on a line of its own, after which a feed is a length a
     /// minute again.
     pub per_minute: String,
-    /// How far the tool's tip may stray from the straight line between
-    /// two poses while the joints move evenly from one to the other, in
-    /// millimetres.
+    /// How far any point of the tool, from its tip up to where it stops
+    /// cutting, may stray from where the path means it between two poses
+    /// while the joints move evenly from one to the other, in millimetres.
     pub within: f64,
-    /// The most degrees a minute a joint that turns is turned at while
-    /// cutting, each with the joint's word. A joint not listed is turned
+    /// The most degrees a minute a joint that turns is turned at along a
+    /// path, each with the joint's word. A joint not listed is turned
     /// as fast as the feed asks.
     pub rates: Vec<(String, f64)>,
 }

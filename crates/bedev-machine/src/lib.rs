@@ -14,10 +14,11 @@
 //! on one are written as that arc. The paths are not changed: an arc is
 //! read back as where it goes and held against the poses it stands for.
 //!
-//! Where a path's axis turns while the tool cuts, the joints that turn
-//! follow it from pose to pose, and each such cut is written in as many
-//! lines as keep the tip near the straight line between its poses, each
-//! fed in inverse time.
+//! Where a path's axis turns as the tool moves, the joints that turn
+//! follow it from pose to pose, and each such move is written in as many
+//! lines as keep the tool, from its tip up to where it stops cutting,
+//! near where the path means it between its poses, each fed in inverse
+//! time.
 
 mod arcs;
 #[cfg(test)]
