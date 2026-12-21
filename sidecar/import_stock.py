@@ -10,7 +10,7 @@ as such in the comment above the line: a `stock Cylinder` when one
 vertical cylindrical face bounds the plan on all four sides (a disc, a
 ring, a round-ribbed casting), a `stock Box` otherwise. The bounding
 blank is the model's exact extent unless `--allowance` says how far the
-blank stands outside it, on the sides and the top (the default is none).
+blank stands outside it, on every side (the default is none).
 
 A third answer when the part has a program already (`--given <project>
 --blank <words>`): the blank is that program's turned over, as the engine
@@ -98,7 +98,7 @@ def propose_stock(step_path, solid_sel=None, up="z+", allowance=None, blank=None
         lines = [f"# Proposed stock from {step_path.name} by sidecar/import_stock.py:"]
         m = allowance
         tail = ("Add the allowance you will cut off." if not any_margin
-                else f"Plus an allowance of {says} on the sides and the top (--allowance): "
+                else f"Plus an allowance of {says} on every side (--allowance): "
                      "the top face and the rim are this blank's to cut." if even is not None
                 else f"Plus an allowance per side of {says} (--allowance).")
         lines += textwrap.wrap(
@@ -135,7 +135,7 @@ def main():
     ap.add_argument("-o", "--outdir", type=Path, required=True, help="where proposed_stock.part is written")
     ap.add_argument("--solid", type=int, default=None, metavar="N", help="which solid, 1-based, when the file holds several")
     ap.add_argument("--up", choices=sorted(UP_ROTATIONS), default="z+", help="which MODEL axis points up on the machine (default z+)")
-    ap.add_argument("--allowance", default="0", metavar="MM[,SIDE=MM...]", help="how far the blank stands outside the model, on the sides and the top (default 0: the model's exact extent); then any of top=, bottom=, x-=, x+=, y-=, y+= for a side of its own")
+    ap.add_argument("--allowance", default="0", metavar="MM[,SIDE=MM...]", help="how far the blank stands outside the model, on every side (default 0: the model's exact extent); then any of top=, bottom=, x-=, x+=, y-=, y+= for a side of its own")
     ap.add_argument("--blank", metavar="WORDS", default=None, help="the blank as given, the earlier program's turned over: Cylinder(dia=, h=, x=, y=, z=) or Box(w=, l=, h=, x=, y=, z=); with --given")
     ap.add_argument("--given", metavar="PROJECT", default=None, help="the earlier program's project as `given from` will name it; with --blank")
     ap.add_argument("--origin", metavar="X,Y,Z", default=None, help="the point that becomes 0,0,0, as import_step.py takes it")

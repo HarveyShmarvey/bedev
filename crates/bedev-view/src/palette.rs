@@ -258,6 +258,9 @@ pub struct Palette {
     /// How much of its cover a frame, a curve or a surface keeps where the
     /// stock hides it.
     pub hidden: f32,
+    /// How much of its cover a surface or a hole that no run is pointed
+    /// at keeps, lines and faces alike, while it is not attended to.
+    pub idle: f32,
     /// What marks a place in the 3D view: where a check found something,
     /// or where material is left standing.
     pub marked: Color,
@@ -347,6 +350,7 @@ impl Palette {
             face_hovered: 0.22,
             face: 0.10,
             hidden: 0.30,
+            idle: 0.45,
             marked: readable(theme.red, theme.text, stock, MARK_APART),
             solids: [theme.orange, theme.blue],
             clouds: [theme.accent, theme.purple, theme.green],
@@ -981,6 +985,23 @@ mod tests {
                 if apart < 1.4 {
                     short.push(format!("{} {what}: {apart:.2}", theme.name));
                 }
+            }
+        }
+        assert!(short.is_empty(), "{short:#?}");
+    }
+
+    #[test]
+    fn what_no_run_is_pointed_at_is_quieter_on_the_stock_and_still_shows() {
+        let mut short = Vec::new();
+        for theme in &THEMES {
+            let palette = Palette::of(theme, &Own::default());
+            let full = contrast(palette.drawn, palette.stock);
+            let idle = contrast(
+                over(palette.drawn.scale_alpha(palette.idle), palette.stock),
+                palette.stock,
+            );
+            if !(idle < full && idle >= 1.15) {
+                short.push(format!("{}: {idle:.2} of {full:.2}", theme.name));
             }
         }
         assert!(short.is_empty(), "{short:#?}");

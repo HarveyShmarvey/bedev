@@ -12,6 +12,8 @@ phone-home. This file is the spec.
 sidecar/.venv/bin/python sidecar/import_step.py <model.step> -o <outdir>/
     [--solid N] [--up {x+,x-,y+,y-,z+,z-}] [--allowance MM]
     [--origin X,Y,Z] [--given PROJECT --blank WORDS]
+sidecar/.venv/bin/python sidecar/import_step.py <model.step> -o <outdir>/
+    --preview [--solid N]
 ```
 
 argv + files, nothing else. No stdin protocol, no long-running process, no
@@ -33,8 +35,8 @@ guessed:
   coordinate and proposed feature is post-rotation (machine orientation).
   The six values cover axis-aligned setups; an arbitrary-angle tilt still
   lands in the residue face by face, with reasons (honest error).
-- `--allowance MM` — how far the blank stands above the model's top and
-  outside its plan (default `0`: a blank cut to size). The recognizer reads the model unchanged and places what the blank changes:
+- `--allowance MM` — how far the blank stands past every side of the
+  model, the bottom with the rest (default `0`: a blank cut to size). The recognizer reads the model unchanged and places what the blank changes:
   a bore whose rim is the model's top is below the blank's top, so a plain
   drilled `_Hole` proposes from the blank top with `extent` grown by the
   allowance, and a bore with a mouth chamfer or round, or a milled `_Bore`,
@@ -48,11 +50,13 @@ guessed:
   the import was made with it; without it neither file carries either.
   After the number a side of the blank can have a margin
   of its own: `top=`, `bottom=`, `x-=`, `x+=`, `y-=`, `y+=`, as in
-  `1,bottom=3,x+=10`. The number is the sides and the top; the bottom is
-  0 unless said. The recognizer reads the top's margin where it read the
+  `1,bottom=3,x+=10`. The number is every side a word does not name;
+  without it a side not named has none. This is the reading of
+  bedev-import's `Allowance`, which says its allowance here with all six
+  sides named, so the two never read a number apart. The recognizer reads the top's margin where it read the
   allowance; a round blank has one margin on its sides, and sides that
   differ are an error. The header and the report's `margins` field say
-  them when they are not the one number.
+  them when the six are not one number.
 - `--origin X,Y,Z` — the point that becomes 0,0,0. The sidecar moves the
   model there after the `--up` turn and before recognition, so every
   reported coordinate and proposed feature is measured from it. Each
@@ -96,14 +100,25 @@ guessed:
   differs. The report carries `given` and `blank`; the header of
   `proposed.part` says both.
 
+- `--preview` — a first look, before anything else is declared: the
+  solid `--solid` names in the STEP file's own frame, its faces read for
+  nothing but what they are. It writes `preview.json` (below) and
+  `model.stl`, and nothing else: no recognition runs, so no report, no
+  `faces.json` and no `proposed.part`. Beside any flag but `--solid` it is
+  an error, since a preview is the unturned, unmoved model. A file of
+  several solids is refused without `--solid`, with `refused.json`, as an
+  import is; a model the mesher refuses is refused too, since the picture
+  is what a preview is for. stdout: `N faces: T triangles`.
+
 Outputs, written into `<outdir>/`:
 
 | File            | When                | What                                        |
 |-----------------|---------------------|---------------------------------------------|
-| `report.json`   | always on success   | the total-accounting recognition report     |
-| `faces.json`    | always on success   | every face's boundary and the directions it lies open from, and the walls the flat ones' loops make |
+| `report.json`   | on success, but not with `--preview` | the total-accounting recognition report     |
+| `faces.json`    | on success, but not with `--preview` | every face's boundary and the directions it lies open from, and the walls the flat ones' loops make |
 | `proposed.part` | when ≥ 1 proposal   | `feature` lines ready for human review      |
 | `model.stl`     | when the mesher succeeds | the whole solid as triangles, a picture of the model |
+| `preview.json`  | with `--preview`, alone with `model.stl` | the faces of the unturned solid and which triangles are each one's |
 
 `model.stl` is a picture, not a contract: ASCII STL in the frame `--up` and
 `--origin` leave the model in, facets within 0.1 mm of the surface. Nothing
@@ -113,6 +128,12 @@ model the mesher refuses still imports (one warning line on stderr).
 stdout: a one-line summary (`N faces: P proposed, U unsupported`).
 Errors: one-line stderr, nonzero exit, **no partial output files**. A
 refusal the caller can act on also writes `refused.json`, and nothing else.
+A refusal of the file, the setup or a flag's words exits 1 and its line
+begins `error:`. `import_step.py` tells a fault apart: an exception no
+check of it raised, the sidecar's own bug and never the input's, exits 3
+and its line begins `fault:` and names the exception and where it was
+raised. Every `--up` and every model the kernel reads either imports or
+refuses; a fault is a bug to fix.
 
 ## `report.json` — schema v1
 
@@ -527,6 +548,7 @@ them:
 | `other_setup` | no row | a face with the part's own material straight above it: from up to five points on the face, nudged off it into the void, a ray straight up meets the part every time. Nothing on this setup's tool axis reaches it, whatever a classifier made of it; the entry names the nearest face over it and the `--up` that turns the model over to look from the other side (a hidden cavity is covered from both). A proposal whose primary face is covered (a counterbore seen from the back, a void under a ceiling) is withdrawn whole, every member carrying this code. A downward plane, a face under a head and a trim wire's bottom anchor keep their own codes, which already say as much; `refs` the covering face |
 | `chamfer_at_foot` | 1.2 | a bevel at a wall's FOOT — a chamfer is a top-edge break and the `.part` text has no key for it; `refs` the strip |
 | `chamfer_uneven` | no row | the strips round one cap carry more than one angle (one tool cuts one angle), or the strips round one mouth do not carry one leg and one angle; `refs` the strips. Round a boss's cap the profile still proposes without a chamfer and each strip carries this entry (`refs` the other strips and the profile's primary wall); round a pocket's mouth the pocket refuses |
+| `chamfer_on_no_wall` | no row | a strip on a cap's wire, at the one angle the others carry, whose foot is no wall's top edge: it cuts a corner off, its foot a point where walls meet, so no edge of the loop carries its leg and the outer-profile candidate refuses; `refs` the strips |
 | `chamfer_wall_loop_open` | no row | the walls under a beveled cap do not chain into one closed loop at their tops; `refs` the strips |
 | `surface_not_graduated` | no row | a surface type no classifier reads yet |
 
@@ -750,12 +772,13 @@ plan on all four sides (a disc, a ring, a round casting; `x`, `y` the
 axis), a `stock Box` otherwise (`x`, `y` the low corner); `h` and `z` as
 the Profile's. The size is the model's exact extent unless `--allowance`
 says how far the blank stands outside it: a bounding blank then grows by
-it on the sides and the top (`dia + 2a`, `h + a`, `z + a`; a Box's low
+it on every side (`dia + 2a`, `h + 2a`, `z + a`; a Box's low
 corner moves out by `a` too), the comment says so, and a prism — its own
 blank, cut to size — is left alone with a comment saying the allowance was
 not added. With a margin per side (`--allowance 1,bottom=3,x+=10`) a Box
 grows by each side's own, and a Cylinder by its top, its bottom and the
-one margin its sides share. The stdout line names the
+one margin its sides share. A Box is the box `cargo bedev import` writes
+for the same words. The stdout line names the
 kind and the size. Nothing is written only when the solid cannot be
 chosen (an assembly with no `--solid`), which is an error, not a
 proposal.
@@ -968,6 +991,51 @@ number through the shared `fmt()`. The committed goldens
 `sidecar/fixtures/patch_cap.surface.golden.patch`, from
 `sidecar/fixtures/make_patch_cap_step.py`) are the normative examples.
 
+## `preview.json` — schema v1
+
+What `--preview` writes beside `model.stl`: the faces of the solid in the
+STEP file's own frame, each with the triangles of `model.stl` that are
+its own, so a caller that turns the picture and finds a triangle under a
+pointer knows the face. Which axis is up and the blank's allowance are
+the caller's to apply: `--up`'s turn is `turn_point` in closed form, and
+the blank is `box` grown by the allowance, each side by its own margin.
+
+```json
+{
+ "schema": "bedev-preview",
+ "version": 1,
+ "source": "tilted_plate.step",
+ "units": "mm",
+ "solid": 1,
+ "solids": 1,
+ "box": {"max": [100.0, 15.0, 0.0], "min": [0.0, 0.0, -80.0]},
+ "faces": [
+  {"id": "F1", "normal": [-1.0, 0.0, 0.0], "surface": "plane", "triangles": [0, 2]},
+  {"id": "F7", "surface": "cylinder", "triangles": [144, 228]}
+ ]
+}
+```
+
+(The example leaves out faces.)
+
+- `solid` — which solid this is, `S<solid>`; `solids` — how many the
+  file has.
+- `box` — as `faces.json`'s, taken before the solid is meshed: the box an
+  import with `--up z+` and no `--origin` writes.
+- `faces` — every face, in the order and under the ids an import gives
+  the same faces. `surface` is the report's word. `triangles` is
+  `[start, end)` into `model.stl`'s facets in file order: each face's
+  start is the end of the one before, the first starts at 0 and the last
+  ends at the facet count. A face the mesher leaves without triangles has
+  an empty range. A flat face has `normal`: its outward normal, a part of
+  it under `SQUARE_TOL` taken as none, at unit length, to nine decimals,
+  as `faces.json` writes it. A face that is not flat has none.
+
+`model.stl` is the same bytes an import with no `--up` and no `--origin`
+writes, since it is the same solid meshed the same way. Turned, the
+kernel meshes it afresh: a preview turned in the caller and an import
+turned in the sidecar are the same surface, not the same triangles.
+
 ## `refused.json` — schema v1
 
 Written into `<outdir>/` on a refusal the caller can act on, before the
@@ -1009,7 +1077,7 @@ can be goldens:
 ## Versioning
 
 A version grows **additively only**: new optional fields and new `surface`
-values may appear under it. The report is at `"version": 1`. `faces.json`
+values may appear under it. The report and `preview.json` are at `"version": 1`. `faces.json`
 is at `"version": 2`: its `walls` came to mean walls of lines and arcs,
 flat and round, where version 1's were flat rectangles only, and every
 face came to carry `loops` and `open`. `walls_beyond`, `loop_beyond`,
@@ -1040,8 +1108,9 @@ the setup-declaration fields) are the normative examples of this schema.
 
 ## What the Rust side reads
 
-`crates/bedev-import` runs `import_step.py` and reads `report.json` and
-`faces.json`, and on a refusal `refused.json`.
+`crates/bedev-import` runs `import_step.py` and reads `report.json`,
+`faces.json` and `model.stl`, with `--preview` `preview.json` and
+`model.stl`, and on a refusal `refused.json`.
 `bedev_geom::mesh::parse_stl` reads the STL form, and
 `bedev_geom::nurbs::parse_spline` / `parse_patch` read the `.spline` and
 `.patch` forms. Nothing in this repo reads `.part` text yet.

@@ -46,7 +46,9 @@ that, in one level.
   bracket closes.
 - Inside a bracket, fields are `name=value`, with commas or line ends
   between them. A row is a line of numbers with no `=`.
-- `#` begins a comment that runs to the end of the line.
+- `#` begins a comment that runs to the end of the line. Lines that hold
+  nothing but a comment, right above a statement, are that statement's
+  comment; they change nothing it says.
 - Lengths are in the unit the `units` line says, and feeds are that unit
   a minute: millimetres, or inches. The spindle's speed is turns a
   minute, and an angle is degrees.
@@ -812,6 +814,9 @@ meets it.
 `cargo bedev import model.step` prints the `units`, `stock`, `setup`,
 `frame`, `curve` and `surface` statements for a STEP file's surfaces.
 `docs/IMPORT.md` says what it writes and what it cannot yet say.
+`cargo bedev propose main.part` then proposes the `tool` and `run`
+statements that cut them, from the user's library, and `docs/LIBRARY.md`
+says how.
 
 ## Writing the program
 

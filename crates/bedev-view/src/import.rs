@@ -345,7 +345,7 @@ mod tests {
             setup: Setup {
                 solid: Some(2),
                 up: Up::ZMinus,
-                allowance: None,
+                allowance: Allowance::default(),
             },
             allowance: Allowance::parse("2,bottom=5").unwrap(),
         };

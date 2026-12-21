@@ -10,6 +10,7 @@ use bedev_surface::{
 };
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
+use crate::given::{has_arc, steps_over, within, PECKED, TURNED};
 use crate::takes::{chosen, COOLANTS, DIRECTIONS, ENTRIES, SIDES};
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::Unit;
@@ -65,7 +66,7 @@ const TOOL_KINDS: &str =
 
 /// Everything read so far.
 #[derive(Default)]
-struct Reading {
+pub(crate) struct Reading {
     units: Option<Unit>,
     machine: Option<String>,
     stock: Option<Blank>,
@@ -103,7 +104,7 @@ fn bracket(s: &mut Statement, way: &'static str) -> Result<Body, ProjectError> {
 }
 
 /// What stands between quotes, if the text is quoted and nothing else.
-fn quoted(text: &str) -> Option<&str> {
+pub(crate) fn quoted(text: &str) -> Option<&str> {
     let inner = text.strip_prefix('"')?.strip_suffix('"')?;
     (!inner.contains('"')).then_some(inner)
 }
@@ -231,6 +232,18 @@ impl Reading {
     }
 
     fn tool(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
+        if let Some(name) = s.rest.split_whitespace().next() {
+            fresh(s.line, name, &self.tools, |t| &t.name)?;
+        }
+        let tool = Self::named_tool(s, self.per())?;
+        self.tools.push(tool);
+        Ok(())
+    }
+
+    /// Reads a tool statement, its lengths written in a unit `per`
+    /// millimetres long. A project's tools and a library's are read by
+    /// it alike.
+    pub(crate) fn named_tool(s: &mut Statement, per: f64) -> Result<NamedTool, ProjectError> {
         const WAY: &str = "tool T1 Kind(dia=, ...)";
         let [name, kind] = words(s, WAY)?;
         let number = name
@@ -240,7 +253,6 @@ impl Reading {
         let Some(number) = number else {
             return fail(s.line, Fault::ToolName(name.to_string()));
         };
-        fresh(s.line, name, &self.tools, |t| &t.name)?;
         let kind = match kind {
             "Endmill" => Kind::Endmill,
             "Ballmill" => Kind::Ballmill,
@@ -262,7 +274,6 @@ impl Reading {
         };
         let name = name.to_string();
         let mut body = bracket(s, WAY)?;
-        let per = self.per();
         if body.field_at("dia").is_none() {
             return body.missing(s.line, "dia");
         }
@@ -326,12 +337,11 @@ impl Reading {
         if let Err(e) = tool.check() {
             return fail(s.line, Fault::Tool(e));
         }
-        self.tools.push(NamedTool {
+        Ok(NamedTool {
             name,
             id: ToolId(number),
             tool,
-        });
-        Ok(())
+        })
     }
 
     fn setup(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
@@ -347,9 +357,8 @@ impl Reading {
         }
         let offset = offset.to_string();
         let [x, y, z] = body.need_triple(s.line, "sits")?.map(|v| v * self.per());
-        // Where the part's x and z point on the machine: both, or
-        // neither.
-        let turned = if body.field_at("x").is_some() || body.field_at("z").is_some() {
+        // Where the part's x and z point on the machine.
+        let turned = if body.all_or_none(s.line, &TURNED)? {
             let direction = |[x, y, z]: [f64; 3]| V3::new(x, y, z).unit();
             let along_x = direction(body.need_triple(s.line, "x")?);
             let along_z = direction(body.need_triple(s.line, "z")?);
@@ -640,15 +649,16 @@ impl Reading {
                 }
             }
             let mut within_at = line;
+            let has_within = within(side, !less.is_empty());
             let within = match body.take("within") {
                 None => None,
-                Some((at, _)) if side == ToolSide::Inside => return fail(at, Fault::WithinInside),
+                Some((at, _)) if has_within == Some(false) => return fail(at, Fault::WithinInside),
                 Some((at, wanted)) => {
                     within_at = at;
                     Some(bounds(at, wanted)?)
                 }
             };
-            if within.is_none() && !less.is_empty() && side == ToolSide::Outside {
+            if within.is_none() && has_within == Some(true) {
                 return fail(less_at, Fault::LessUnbounded);
             }
             body.done(false)?;
@@ -901,7 +911,7 @@ impl Reading {
         // way of coming down has and no others.
         let entry = |body: &mut Body| {
             let (at, said) = body.need(line, "entry")?;
-            let Some(word) = ENTRIES.into_iter().find(|word| *word == said) else {
+            let Some((word, has)) = ENTRIES.into_iter().find(|(word, _)| *word == said) else {
                 return fail(at, Fault::Value("entry"));
             };
             let mut stated = |field: &'static str, has: bool| {
@@ -913,8 +923,8 @@ impl Reading {
                     None => Ok(None),
                 }
             };
-            let angle = stated("ramp", word != "plunge")?;
-            let diameter = scaled(stated("helix", word == "helix")?);
+            let angle = stated("ramp", has.contains(&"ramp"))?;
+            let diameter = scaled(stated("helix", has.contains(&"helix"))?);
             Ok(match (angle, diameter) {
                 (Some(angle), Some(diameter)) => Entry::Helix { angle, diameter },
                 (Some(angle), None) => Entry::Ramp { angle },
@@ -944,8 +954,7 @@ impl Reading {
                 direction: direction(&mut body)?,
                 chord: scaled(body.number("chord")?),
                 lead: scaled(body.number("lead")?),
-                // Only a cutter on a neck goes round more than once.
-                stepover: if self.tools[tool].tool.kind == Kind::TSlotCutter {
+                stepover: if steps_over(self.tools[tool].tool.kind) {
                     scaled(body.number("stepover")?)
                 } else {
                     None
@@ -985,32 +994,16 @@ impl Reading {
                 return fail(named_at, Fault::NoBreak(cuts.name.clone()));
             }
         }
-        // A tool goes round a corner that points at it on an arc written
-        // as chords: every corner for a tool outside walls, and for a
-        // tool inside an outline the corners where it turns inward. It
-        // goes beside an arc of the outline on an arc, and a helix is
-        // written as chords too.
-        let stated = match (&cut, &cuts.kind) {
-            (Cut::Pocket { chord, entry, .. }, SurfaceKind::Region(floor)) => Some((
-                chord,
-                !floor.is_convex() || floor.has_arc() || matches!(entry, Entry::Helix { .. }),
-            )),
-            (Cut::Side { chord, .. } | Cut::Edge { chord, .. }, SurfaceKind::Extrude(walls)) => {
-                Some((
-                    chord,
-                    walls.tool_side() == ToolSide::Outside || !walls.is_convex() || walls.has_arc(),
-                ))
+        // A run whose path holds an arc states its chord, and one whose
+        // path holds none states no chord.
+        let (chord, helix) = match &cut {
+            Cut::Pocket { chord, entry, .. } => {
+                (Some(*chord), matches!(entry, Entry::Helix { .. }))
             }
-            (Cut::Side { chord, .. }, SurfaceKind::Ruled(walls)) => Some((
-                chord,
-                walls.tool_side() == ToolSide::Outside
-                    || [walls.low(), walls.high()]
-                        .iter()
-                        .any(|outline| !outline.is_convex() || outline.has_arc()),
-            )),
-            _ => None,
+            Cut::Side { chord, .. } | Cut::Edge { chord, .. } => (Some(*chord), false),
+            _ => (None, false),
         };
-        match stated {
+        match chord.zip(has_arc(kind, &cuts.kind, helix)) {
             Some((None, true)) => return fail(line, Fault::Missing("chord")),
             Some((Some(_), false)) => {
                 let at = body.take("chord").map_or(line, |(at, _)| at);
@@ -1100,18 +1093,13 @@ impl Reading {
             holes.push(found);
         }
         let depth = body.need_number(line, "depth")? * per;
-        let peck = match body.number("peck")? {
-            Some(takes) => Some(Peck {
-                takes: takes * per,
+        let peck = if body.all_or_none(line, &PECKED)? {
+            Some(Peck {
+                takes: body.need_number(line, "peck")? * per,
                 back: body.need_number(line, "back")? * per,
-            }),
-            None => match body.take("back") {
-                Some((at, _)) => {
-                    let (field, beside) = ("back", "peck");
-                    return fail(at, Fault::Without { field, beside });
-                }
-                None => None,
-            },
+            })
+        } else {
+            None
         };
         let feed = body.need_number(line, "feed")? * per;
         let lift = body.need_number(line, "lift")? * per;
@@ -1244,6 +1232,31 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
         curves: reading.curves,
         surfaces: reading.surfaces,
         runs: reading.runs,
+        comments: {
+            let lines: Vec<&str> = text.lines().collect();
+            placed.iter().map(|p| comment(&lines, p.first)).collect()
+        },
         statements: placed,
     })
+}
+
+/// The comment written just above the statement that begins on this
+/// line, from one, of a text cut into these lines: the lines right above
+/// it that hold a comment and nothing else, from the highest, each
+/// without its `#` and the spaces round what it says.
+fn comment(lines: &[&str], first: usize) -> Vec<String> {
+    let above = &lines[..first.saturating_sub(1).min(lines.len())];
+    let mut said: Vec<String> = above
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(n, line)| match n {
+            0 => line.strip_prefix('\u{feff}').unwrap_or(line),
+            _ => line,
+        })
+        .map_while(|line| line.trim_start().strip_prefix('#'))
+        .map(|line| line.trim().to_string())
+        .collect();
+    said.reverse();
+    said
 }

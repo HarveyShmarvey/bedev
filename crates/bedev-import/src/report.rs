@@ -5,7 +5,7 @@
 //! proposed as part of a feature or unsupported with a reason. Reading it
 //! checks that accounting, so a report in hand is known to be total.
 
-use bedev_math::V3;
+use bedev_math::{P3, V3};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -93,6 +93,38 @@ impl Up {
             1 => V3::new(0.0, one, 0.0),
             _ => V3::new(0.0, 0.0, one),
         }
+    }
+
+    /// Where a point of the model stands once the model is turned so that
+    /// this axis points along the setup's +z: the sidecar's turn, the
+    /// quarter or half turn about x or y that `UP_ROTATIONS` in
+    /// `sidecar/import_step.py` names, in closed form.
+    pub fn turn(self, p: P3) -> P3 {
+        let [x, y, z] = self.turned([p.x, p.y, p.z]);
+        P3::new(x, y, z)
+    }
+
+    /// A direction of the model turned as `turn` turns its points.
+    pub(crate) fn turn_direction(self, v: V3) -> V3 {
+        let [x, y, z] = self.turned([v.x, v.y, v.z]);
+        V3::new(x, y, z)
+    }
+
+    fn turned(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+        match self {
+            Up::ZPlus => [x, y, z],
+            Up::ZMinus => [x, -y, -z],
+            Up::YPlus => [x, -z, y],
+            Up::YMinus => [x, z, -y],
+            Up::XPlus => [-z, y, x],
+            Up::XMinus => [z, y, -x],
+        }
+    }
+
+    /// The axis a direction points along, when it points along one of
+    /// the six exactly.
+    pub(crate) fn pointing(v: V3) -> Option<Up> {
+        Up::ALL.into_iter().find(|up| up.direction() == v)
     }
 }
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bedev_import::{Allowance, AllowanceError, Asking, OptionError, Options};
-use bedev_project::{Checks, Line, Project};
+use bedev_project::{Checks, Library, Line, Project, Scope};
 use bedev_verify::BodyPart;
 
 const COMMANDS: &[(&str, &str)] = &[
@@ -19,6 +19,10 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "emit",
         "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, and `--report` says how much of the tool each run puts in the cut",
+    ),
+    (
+        "propose",
+        "a project and a library -> the tools and runs that cut what no run cuts yet, and what is left out and why. `--library PATH` names the library, `--setup Top` proposes for that setup alone, `--material NAME` uses presets for that material, `--machine NAME` the library's machine where the project names none, and `--write` puts it in the file",
     ),
     (
         "ui",
@@ -199,6 +203,131 @@ fn emit(path: &Path, engagement: bool) -> Result<Emitted, String> {
     })
 }
 
+const PROPOSE_USAGE: &str = "usage: cargo bedev propose <file.part> [--library PATH] [--setup NAME] [--material NAME] [--machine NAME] [--write]";
+
+/// What follows `propose` on the command line.
+#[derive(Debug, Default, PartialEq)]
+struct ProposeAsked {
+    file: PathBuf,
+    /// The library's file, where it is not the one among the user's
+    /// settings.
+    library: Option<PathBuf>,
+    /// The one setup runs are proposed for.
+    setup: Option<String>,
+    /// The material the presets are for.
+    material: Option<String>,
+    /// The library's machine, by its name, for a project that names
+    /// none.
+    machine: Option<String>,
+    /// Whether what is proposed is put into the file.
+    write: bool,
+}
+
+/// Reads what follows `propose` on the command line. `None` for what is
+/// not written as `PROPOSE_USAGE` says.
+fn propose_words(words: &[String]) -> Option<ProposeAsked> {
+    let mut asked = ProposeAsked::default();
+    let mut file = None;
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let slot = match word.as_str() {
+            "--write" => {
+                asked.write = true;
+                continue;
+            }
+            "--library" if asked.library.is_none() => {
+                asked.library = Some(PathBuf::from(words.next()?));
+                continue;
+            }
+            "--setup" => &mut asked.setup,
+            "--material" => &mut asked.material,
+            "--machine" => &mut asked.machine,
+            path if !path.starts_with('-') && file.is_none() => {
+                file = Some(PathBuf::from(path));
+                continue;
+            }
+            _ => return None,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(words.next()?.clone());
+    }
+    asked.file = file?;
+    Some(asked)
+}
+
+/// Proposes runs for a project from a library, and gives the text the
+/// proposal puts in, with what it leaves out, and the project's text with
+/// it put in. A project that names no machine is given the library's.
+fn propose(asked: &ProposeAsked) -> Result<(String, String), String> {
+    let at = asked.file.display();
+    let read =
+        |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    let place = match &asked.library {
+        Some(place) => place.clone(),
+        None => bedev_project::library_place()
+            .ok_or("no library: the system names no place for the user's settings; give one with `--library PATH`")?,
+    };
+    let library = Library::read(&read(&place)?).map_err(|e| format!("{}: {e}", place.display()))?;
+    let mut text = read(&asked.file)?;
+    let project = Project::read(&text).map_err(|e| format!("{at}: {e}"))?;
+    let mut given = String::new();
+    let machine_file = match &project.machine {
+        Some(name) => asked.file.with_file_name(name),
+        None => {
+            let names: Vec<String> = library
+                .machines
+                .iter()
+                .map(|m| format!("`{}`", m.name))
+                .collect();
+            let kept = match &asked.machine {
+                Some(name) => library.machines.iter().find(|m| &m.name == name).ok_or_else(|| {
+                    format!("{}: no machine `{name}`; it keeps {}", place.display(), listed(&names))
+                })?,
+                None => match library.machines.as_slice() {
+                    [one] => one,
+                    [] => return Err(format!("{at}: the project names no machine, and the library keeps none")),
+                    _ => {
+                        return Err(format!(
+                            "{at}: the project names no machine: name one of the library's with `--machine`, of {}",
+                            listed(&names)
+                        ))
+                    }
+                },
+            };
+            let line = Library::machine_text(kept, &place, &asked.file);
+            let units = project
+                .statements
+                .iter()
+                .position(|s| s.line == Line::Units)
+                .unwrap_or(0);
+            text = bedev_project::insert_after(&text, units, &line)
+                .map_err(|e| format!("{at}: {e}"))?;
+            given = format!("{line}\n");
+            kept.path(&place)
+        }
+    };
+    let machine = bedev_project::machine(&read(&machine_file)?)
+        .map_err(|e| format!("{}: {e}", machine_file.display()))?;
+    let scope = match &asked.setup {
+        Some(setup) => Scope::Setup(setup.clone()),
+        None => Scope::Project,
+    };
+    let proposed = bedev_project::propose(
+        &text,
+        &machine,
+        &library,
+        &bedev_project::Asked {
+            scope,
+            material: asked.material.clone(),
+        },
+    )
+    .map_err(|e| format!("{at}: {e}"))?;
+    let written = proposed.applied(&text).map_err(|e| format!("{at}: {e}"))?;
+    Ok((format!("{given}{}", proposed.text()), written))
+}
+
 /// Where the sidecar is: in the workspace this binary was built from.
 const SIDECAR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sidecar");
 
@@ -363,6 +492,28 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("propose") => {
+            let words: Vec<String> = std::env::args().skip(2).collect();
+            let Some(asked) = propose_words(&words) else {
+                eprintln!("{PROPOSE_USAGE}");
+                return ExitCode::from(2);
+            };
+            let (shown, written) = match propose(&asked) {
+                Ok(proposed) => proposed,
+                Err(why) => {
+                    eprintln!("bedev propose: {why}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            print!("{shown}");
+            if asked.write {
+                if let Err(e) = std::fs::write(&asked.file, written) {
+                    eprintln!("bedev propose: {}: {e}", asked.file.display());
+                    return ExitCode::FAILURE;
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Some("ui") => {
             let mut pace = bedev_view::Pace::Display;
             let mut project = None;
@@ -433,6 +584,38 @@ mod tests {
     }
 
     #[test]
+    fn a_proposal_is_asked_for_with_its_library_setup_material_and_machine() {
+        let read = |line: &str| {
+            let words: Vec<String> = line.split(' ').map(str::to_string).collect();
+            propose_words(&words)
+        };
+        assert_eq!(
+            read("a.part"),
+            Some(ProposeAsked {
+                file: PathBuf::from("a.part"),
+                ..ProposeAsked::default()
+            })
+        );
+        let asked =
+            read("--library l.txt a.part --setup Top --material 6061 --machine Mill --write")
+                .unwrap();
+        assert_eq!(asked.library, Some(PathBuf::from("l.txt")));
+        assert_eq!(asked.setup.as_deref(), Some("Top"));
+        assert_eq!(asked.material.as_deref(), Some("6061"));
+        assert_eq!(asked.machine.as_deref(), Some("Mill"));
+        assert!(asked.write);
+        for line in [
+            "--setup Top",
+            "a.part --library",
+            "a.part --setup A --setup B",
+            "a.part b.part",
+            "a.part --on",
+        ] {
+            assert_eq!(read(line), None, "{line}");
+        }
+    }
+
+    #[test]
     fn the_programs_asked_for_are_one_named_or_all_to_a_folder() {
         let one = vec![("Top".to_string(), "%\n".to_string())];
         let two = vec![
@@ -474,7 +657,7 @@ mod tests {
         assert_eq!(asked.file, PathBuf::from("a.step"));
         assert_eq!(asked.setup.up, bedev_import::Up::ZMinus);
         assert_eq!(asked.setup.solid, Some(2));
-        assert_eq!(asked.setup.allowance, None);
+        assert_eq!(asked.setup.allowance, Allowance::default());
         assert_eq!(asked.allowance, Allowance::parse("2,bottom=5").unwrap());
         assert_eq!(
             read("a.step --allowance -2"),

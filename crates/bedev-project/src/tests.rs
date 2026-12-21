@@ -3,6 +3,7 @@ mod bounded;
 mod drilled;
 mod edges;
 mod edits;
+mod facts;
 mod foot;
 mod islands;
 mod round;
