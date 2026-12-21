@@ -82,17 +82,18 @@ impl Spot {
 /// What is chosen once a text the window wrote is read again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Follow {
-    /// The run at this place among the runs.
-    Run(usize),
+    /// The statement at this place among those of its kind of line.
+    Nth(Line, usize),
     /// The statement at this place, or the last when there are fewer.
     Statement(usize),
 }
 
-/// A text the window wrote over, and the run to choose once it is back.
+/// A text the window wrote over, and the statement to choose once it is
+/// back: its kind of line and its place among those of the kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub text: String,
-    pub run: Option<usize>,
+    pub chosen: Option<(Line, usize)>,
 }
 
 /// One change to the project's text.
@@ -128,8 +129,9 @@ pub enum Change {
     Remove { statement: usize },
     /// The statement at this place written again under itself.
     Duplicate { statement: usize },
-    /// The run at one place among the runs moved to stand at another.
-    Move { run: usize, to: usize },
+    /// The statement at one place among those of its kind of line moved
+    /// to stand at another.
+    Move { line: Line, nth: usize, to: usize },
     /// The text the window last wrote over, put back.
     Undo(Step),
     /// The text an undo wrote over, put back.
@@ -149,8 +151,8 @@ pub struct Job {
 pub enum Refused {
     /// The project's text refused it.
     Edit(EditError),
-    /// The text has no run at a place the change names.
-    NoRun,
+    /// The text has no statement at a place the change names.
+    NoStatement,
     /// The file no longer holds the text the change was made to.
     Changed,
     /// The file could not be read or written.
@@ -161,7 +163,7 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refused::Edit(e) => write!(f, "{e}"),
-            Refused::NoRun => write!(f, "the project has no such run"),
+            Refused::NoStatement => write!(f, "the project has no such statement"),
             Refused::Changed => write!(f, "the file has changed since it was read"),
             Refused::File(e) => write!(f, "the file was not written: {e}"),
         }
@@ -253,13 +255,13 @@ impl Job {
                     .collect();
                 bedev_project::insert_after(base, *statement, &lines.join("\n"))
             }
-            Change::Move { run, to } => {
+            Change::Move { line, nth, to } => {
                 let project = read()?;
-                let at = |run| project.statement(Line::Run, run).ok_or(Refused::NoRun);
-                let (moved, other) = (at(*run)?, at(*to)?);
-                // A run moved down stands just under the run it passes,
-                // and one moved up just over it.
-                if to > run {
+                let at = |nth| project.statement(*line, nth).ok_or(Refused::NoStatement);
+                let (moved, other) = (at(*nth)?, at(*to)?);
+                // A statement moved down stands just under the one of its
+                // kind it passes, and one moved up just over it.
+                if to > nth {
                     bedev_project::move_after(base, moved, other)
                 } else {
                     bedev_project::move_before(base, moved, Some(other))
@@ -362,7 +364,8 @@ pub enum Act {
     Remove,
     /// Write the chosen statement again under itself.
     Duplicate,
-    /// Move the chosen run one place among the runs.
+    /// Move the chosen run, setup or tool one place among those of its
+    /// kind.
     Move {
         down: bool,
     },
@@ -582,14 +585,15 @@ impl Window {
         }
     }
 
-    /// The place among the runs of the chosen run, as the file has it.
-    fn chosen_run(&self) -> Option<usize> {
+    /// The chosen statement's kind of line and its place among those of
+    /// the kind, as the file has it.
+    fn chosen_nth(&self) -> Option<(Line, usize)> {
         let placed = &self.entry()?.placed;
-        let run = match self.edits.follow {
-            Some(Follow::Run(run)) => run,
+        let nth = match self.edits.follow {
+            Some(Follow::Nth(line, nth)) if line == placed.line => nth,
             _ => placed.index,
         };
-        (placed.line == Line::Run).then_some(run)
+        Some((placed.line, nth))
     }
 
     /// Asks for what is typed to be written, as the spot it is typed at
@@ -705,17 +709,18 @@ impl Window {
                 }
             }
             Act::Move { down } => {
-                let Some(run) = self.chosen_run() else {
+                let chosen = self.chosen_nth().filter(|(line, _)| outline::moves(*line));
+                let Some((line, nth)) = chosen else {
                     return;
                 };
-                let runs = self.entries().iter().filter(|e| e.placed.line == Line::Run);
+                let alike = self.entries().iter().filter(|e| e.placed.line == line);
                 let to = if down {
-                    Some(run + 1).filter(|to| *to < runs.count())
+                    Some(nth + 1).filter(|to| *to < alike.count())
                 } else {
-                    run.checked_sub(1)
+                    nth.checked_sub(1)
                 };
                 if let Some(to) = to {
-                    self.ask(self.ahead(), Change::Move { run, to });
+                    self.ask(self.ahead(), Change::Move { line, nth, to });
                 }
             }
             Act::Undo => match self.edits.undo.last().cloned() {
@@ -780,27 +785,29 @@ impl Window {
         if text == base {
             return;
         }
-        let chosen = self.chosen_run();
-        let back = |run: Option<usize>| Step {
+        let chosen = self.chosen_nth();
+        let back = |chosen: Option<(Line, usize)>| Step {
             text: base.clone(),
-            run,
+            chosen,
         };
+        let follow =
+            |chosen: Option<(Line, usize)>| chosen.map(|(line, nth)| Follow::Nth(line, nth));
         let edits = &mut self.edits;
         match change {
-            Change::Move { run, to } => {
-                edits.undo.push(back(Some(*run)));
+            Change::Move { line, nth, to } => {
+                edits.undo.push(back(Some((*line, *nth))));
                 edits.redo.clear();
-                edits.follow = Some(Follow::Run(*to));
+                edits.follow = Some(Follow::Nth(*line, *to));
             }
             Change::Undo(step) => {
                 edits.undo.pop();
-                edits.redo.push(back(step.run.and(chosen)));
-                edits.follow = step.run.map(Follow::Run);
+                edits.redo.push(back(step.chosen.and(chosen)));
+                edits.follow = follow(step.chosen);
             }
             Change::Redo(step) => {
                 edits.redo.pop();
-                edits.undo.push(back(step.run.and(chosen)));
-                edits.follow = step.run.map(Follow::Run);
+                edits.undo.push(back(step.chosen.and(chosen)));
+                edits.follow = follow(step.chosen);
             }
             other => {
                 edits.undo.push(back(None));
@@ -834,7 +841,7 @@ impl Window {
             }
         }
         let followed = self.edits.follow.take().and_then(|follow| match follow {
-            Follow::Run(run) => outline::run(outline, run),
+            Follow::Nth(line, nth) => outline::nth(outline, line, nth),
             Follow::Statement(at) => outline.len().checked_sub(1).map(|last| at.min(last)),
         });
         self.chosen = followed.or_else(|| {

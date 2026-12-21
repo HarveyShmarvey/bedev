@@ -270,11 +270,19 @@ pub fn at_line(entries: &[Entry], line: usize) -> Option<usize> {
         .map(|_| at)
 }
 
-/// Which statement is the run at this place among the runs.
-pub fn run(entries: &[Entry], run: usize) -> Option<usize> {
+/// Which statement is the one at this place among those of its kind of
+/// line.
+pub fn nth(entries: &[Entry], line: Line, nth: usize) -> Option<usize> {
     entries
         .iter()
-        .position(|e| e.placed.line == Line::Run && e.placed.index == run)
+        .position(|e| e.placed.line == line && e.placed.index == nth)
+}
+
+/// True for a kind of line whose statements a person puts in order, one
+/// place up or down among the others of the kind: the runs, the order
+/// they cut in, and the setups and tools, the order they are listed in.
+pub fn moves(line: Line) -> bool {
+    matches!(line, Line::Run | Line::Setup | Line::Tool)
 }
 
 /// Statement indices visible in the grouped outline, in display order.
@@ -409,7 +417,7 @@ pub fn view<'a>(
     palette: Palette,
 ) -> Element<'a, Message> {
     let count = |line: Line| entries.iter().filter(|e| e.placed.line == line).count();
-    let (runs, several) = (count(Line::Run), count(Line::Setup) > 1);
+    let several = count(Line::Setup) > 1;
     let can_expand = collapsed.any_collapsed(entries);
     let can_collapse = collapsed.any_expanded(entries);
     let controls = row![
@@ -531,10 +539,11 @@ pub fn view<'a>(
                 });
             if is_chosen {
                 let mut line = row![chooses].spacing(4);
-                if entry.placed.line == Line::Run {
+                if moves(entry.placed.line) {
                     let nth = entry.placed.index;
                     let up = (nth > 0).then_some(Act::Move { down: false });
-                    let down = (nth + 1 < runs).then_some(Act::Move { down: true });
+                    let alike = count(entry.placed.line);
+                    let down = (nth + 1 < alike).then_some(Act::Move { down: true });
                     line = line
                         .push(doing(UP, up, palette))
                         .push(doing(DOWN, down, palette));
@@ -672,16 +681,18 @@ setup Top(offset=G54, sits=0 0 0)
     }
 
     #[test]
-    fn a_run_is_the_statement_at_its_place_among_the_runs() {
+    fn a_statement_is_the_one_at_its_place_among_those_of_its_line() {
         let entries = [
             standing(Line::Run, 1, 1, 0),
             standing(Line::Tool, 2, 2, 0),
             standing(Line::Tool, 3, 3, 1),
             standing(Line::Run, 4, 4, 1),
         ];
-        assert_eq!(run(&entries, 0), Some(0));
-        assert_eq!(run(&entries, 1), Some(3));
-        assert_eq!(run(&entries, 2), None);
+        assert_eq!(nth(&entries, Line::Run, 0), Some(0));
+        assert_eq!(nth(&entries, Line::Run, 1), Some(3));
+        assert_eq!(nth(&entries, Line::Run, 2), None);
+        assert_eq!(nth(&entries, Line::Tool, 1), Some(2));
+        assert_eq!(nth(&entries, Line::Setup, 0), None);
     }
 
     #[test]
