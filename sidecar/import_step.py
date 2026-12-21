@@ -64,6 +64,7 @@ import math
 import re
 import sys
 import textwrap
+import traceback
 from pathlib import Path
 
 import cadquery as cq
@@ -322,7 +323,7 @@ def parse_blank(words):
     Returns (kind, {key: float}); anything else is an error."""
     m = re.fullmatch(r"\s*(Cylinder|Box)\s*\((.*)\)\s*", words)
     if m is None:
-        raise ValueError(f"--blank {words!r}: not Cylinder(dia=, h=, x=, y=, z=) or "
+        raise InputRefused(f"--blank {words!r}: not Cylinder(dia=, h=, x=, y=, z=) or "
                          f"Box(w=, l=, h=, x=, y=, z=)")
     kind = m.group(1)
     vals = {}
@@ -331,10 +332,10 @@ def parse_blank(words):
         try:
             vals[k.strip()] = float(v)
         except ValueError:
-            raise ValueError(f"--blank {words!r}: {pair.strip()!r} is not key=number") from None
+            raise InputRefused(f"--blank {words!r}: {pair.strip()!r} is not key=number") from None
     missing = [k for k in BLANK_KEYS[kind] if k not in vals]
     if missing:
-        raise ValueError(f"--blank {words!r}: {kind} wants {', '.join(missing)}")
+        raise InputRefused(f"--blank {words!r}: {kind} wants {', '.join(missing)}")
     return kind, vals
 
 
@@ -365,7 +366,7 @@ def blank_margins(blank, faces, bb):
     bottom = bb.zmin - (v["z"] - v["h"])
     for what, d in (("the sides", side), ("the top", top), ("the bottom", bottom)):
         if d < -LIN_TOL:
-            raise ValueError(f"the model stands {fmt(-d)} outside the given blank "
+            raise InputRefused(f"the model stands {fmt(-d)} outside the given blank "
                              f"{blank_words(kind, v)} on {what}: the earlier program's "
                              f"blank turned over does not hold this model, so the turn "
                              f"(--up) or the origin differs between the two setups")
@@ -2422,7 +2423,8 @@ def outer_profile_group(cap, cap_idx, wall_idxs, faces, solid, emap,
     # cap whose edge is beveled reads its loop at the
     # WALLS -- their top edges, chained -- never at the cap's wire, because
     # the loop IS the wall the Side traces and the Form rides.
-    # `chamfer` is (leg, angle, strips, strip_over, strip_leg): one leg under
+    # `chamfer` is (leg, angle, strips, strip_over, strip_leg[, cornered]):
+    # `cornered` the strips whose foot is no wall's top edge. One leg under
     # every wall is the feature's chamfer_depth; (None, angle, ...) is one
     # angle with legs that differ edge to edge, or a wall left unbeveled,
     # and the loop's points restate the leg; (None, None, ...) is
@@ -2496,6 +2498,17 @@ def outer_profile_group(cap, cap_idx, wall_idxs, faces, solid, emap,
                                  "closed loop at their tops -- the bevel breaks an edge "
                                  "this reader cannot follow round",
                           refs=[f"F{w}" for w in list(strips_seen) + list(round_faces)])
+        # A strip whose foot is no wall's top edge -- a corner cut off, its
+        # foot a point where walls meet -- breaks no edge of the loop, so no
+        # point of it can carry its leg, and the profile would stand where
+        # the strip took material away.
+        cornered = chamfer[5] if (even or marked) else []
+        if cornered:
+            raise Refusal(code="chamfer_on_no_wall",
+                          reason="a bevel on this cap's edge stands on no wall's top "
+                                 "edge -- it cuts a corner off, its foot a point -- so "
+                                 "the loop has no edge to carry its leg",
+                          refs=[f"F{j}" for j in cornered])
 
     # Normalize for determinism, mirrored from pocket_group with the sign
     # flipped: CW winding by signed area (material inside the loop -> tool
@@ -2787,6 +2800,7 @@ def recognize_outer_profiles(solid, faces, z_top, emap, face_index, claimed):
         # loop in its place; the strips must agree on one leg and one angle.
         strips, walls, chamfer, refusal, uneven = [], [], None, None, None
         strip_over, strip_leg = {}, {}  # wall -> (leg, angle) of the strip over it; strip -> leg
+        footed = set()  # strips whose foot edge lies on a wall's top
         rounds, round_over, ends, edge_round = {}, set(), [], None  # round -> radius; walls under one
         candidate = list(wall_idxs)  # every face on the cap's wire, for a refusal to land on
         try:
@@ -2841,6 +2855,7 @@ def recognize_outer_profiles(solid, faces, z_top, emap, face_index, claimed):
                     for anc in emap.FindFromKey(edge.wrapped):
                         if not anc.IsSame(wf.wrapped) and face_index(anc) in under:
                             strip_over[face_index(anc)] = leg
+                            footed.add(w)
             angles = {a for _, a in legs}
             if len(angles) > 1:
                 # Strips at two angles are two tools' work: the profile
@@ -2857,7 +2872,8 @@ def recognize_outer_profiles(solid, faces, z_top, emap, face_index, claimed):
                 # edge is unbroken.
                 one_leg = len(legs) == 1 and all(w in strip_over for w in walls)
                 chamfer = (next(iter(legs))[0] if one_leg else None,
-                           next(iter(angles)), strips, strip_over, strip_leg)
+                           next(iter(angles)), strips, strip_over, strip_leg,
+                           [j for j in strips if j not in footed])
             if rounds:
                 bare = [w for w in walls if w not in round_over and w not in strip_over]
                 if len(set(rounds.values())) > 1 or bare:
@@ -3738,7 +3754,27 @@ def bbox_str(shape):
             f"({fmt(bb.xmax)},{fmt(bb.ymax)},{fmt(bb.zmax)})")
 
 
-class SolidRefused(ValueError):
+class InputRefused(ValueError):
+    """The sidecar's refusal of what it was given -- the file, the setup or
+    a flag's words -- worded for the person who gave them. Any other
+    exception out of recognition is a fault in the sidecar itself."""
+
+
+# The exit status of a fault: an exception no check raised, the sidecar's
+# own bug and never the input's. A refusal exits 1.
+FAULT_EXIT = 3
+
+
+def exit_fault(step, e):
+    """Say a fault on one line, the exception and where it was raised, and
+    exit with FAULT_EXIT."""
+    at = traceback.extract_tb(e.__traceback__)[-1]
+    print(f"fault: {step}: {type(e).__name__} at {Path(at.filename).name}:"
+          f"{at.lineno}: {e}", file=sys.stderr)
+    sys.exit(FAULT_EXIT)
+
+
+class SolidRefused(InputRefused):
     """The setup names no one solid of the file: none, where the file has
     several, or one that is not among them. Carries the number asked for
     (None when none was) and how many solids the file has, which
@@ -3767,7 +3803,10 @@ def select_solid(step_path, solid_sel):
     the kernel's deterministic import order. A multi-solid file (an assembly)
     with no --solid refuses with a per-solid inventory -- which solid is the
     part on the machine is the human's setup decision, never a guess."""
-    solids = cq.importers.importStep(str(step_path)).solids().vals()
+    try:
+        solids = cq.importers.importStep(str(step_path)).solids().vals()
+    except Exception as e:  # noqa: BLE001 -- the kernel's every way of not reading a file
+        raise InputRefused(f"the kernel cannot read it as a STEP file: {e}") from e
     n = len(solids)
     if solid_sel is None:
         if n != 1:
@@ -3829,9 +3868,10 @@ MARGIN_KEYS = ("top", "bottom", "x-", "x+", "y-", "y+")
 
 def parse_allowance(text):
     """--allowance's words as a margin per side of the blank. A bare number
-    is the sides and the top (never the bottom: a blank cut to thickness
-    sits on its parallels); `top=`, `bottom=`, `x-=`, `x+=`, `y-=`, `y+=`
-    after it give a side its own, e.g. `1,bottom=3,x+=10`."""
+    is every side, the bottom with them, as bedev-import's `Allowance`
+    reads it; `top=`, `bottom=`, `x-=`, `x+=`, `y-=`, `y+=` after it give a
+    side its own, e.g. `1,bottom=0,x+=10`. Without the bare number a side
+    not named has none."""
     base, own = 0.0, {}
     for i, word in enumerate(w.strip() for w in str(text).split(",")):
         key, _, val = word.rpartition("=")
@@ -3842,22 +3882,21 @@ def parse_allowance(text):
             v = -1.0
         bare_first = key == "" and i == 0
         if not (bare_first or key in MARGIN_KEYS) or key in own or not 0.0 <= v < float("inf"):
-            raise ValueError(f"--allowance `{text}`: `{word}` is not a size in mm, "
+            raise InputRefused(f"--allowance `{text}`: `{word}` is not a size in mm, "
                              "or one of top=, bottom=, x-=, x+=, y-=, y+= with a size, "
                              "e.g. 1 or 1,bottom=3,x+=10")
         if key == "":
             base = v
         else:
             own[key] = v
-    return {k: own.get(k, 0.0 if k == "bottom" else base) for k in MARGIN_KEYS}
+    return {k: own.get(k, base) for k in MARGIN_KEYS}
 
 
 def allowance_even(m):
-    """The one number the margins come to when they are the sides and the
-    top alike with nothing under the model, else None."""
+    """The one number the margins come to when every side has it, else
+    None."""
     a = m["top"]
-    even = m["bottom"] == 0.0 and all(m[k] == a for k in MARGIN_KEYS[2:])
-    return a if even else None
+    return a if all(m[k] == a for k in MARGIN_KEYS) else None
 
 
 def allowance_says(m):
@@ -3869,7 +3908,7 @@ def round_side(m):
     the four sides must agree."""
     sides = {m[k] for k in MARGIN_KEYS[2:]}
     if len(sides) != 1:
-        raise ValueError("a round blank has one margin on its sides, and --allowance "
+        raise InputRefused("a round blank has one margin on its sides, and --allowance "
                          f"gives {allowance_says(m)}: say x-, x+, y- and y+ alike")
     return sides.pop()
 
@@ -3883,7 +3922,7 @@ def parse_origin(text):
     or max of the blank, or part-min, part-mid or part-max of the model."""
     parts = [p.strip() for p in text.split(",")]
     if len(parts) != 3:
-        raise ValueError(f"--origin `{text}` is not three components x,y,z, "
+        raise InputRefused(f"--origin `{text}` is not three components x,y,z, "
                          "e.g. mid,mid,max")
     for p in parts:
         word = p[5:] if p.startswith("part-") else p
@@ -3892,7 +3931,7 @@ def parse_origin(text):
         try:
             float(p)
         except ValueError:
-            raise ValueError(f"--origin component `{p}` is not model, a number, min, "
+            raise InputRefused(f"--origin component `{p}` is not model, a number, min, "
                              "mid, max, part-min, part-mid or part-max") from None
     return parts
 
@@ -3948,7 +3987,7 @@ def parse_point(text, flag):
     try:
         x, y, z = (float(p) for p in text.split(","))
     except ValueError:
-        raise ValueError(f"{flag} `{text}` is not three numbers x,y,z") from None
+        raise InputRefused(f"{flag} `{text}` is not three numbers x,y,z") from None
     return (x, y, z)
 
 
@@ -3962,7 +4001,7 @@ def place_in_given(solid, up, blank, given_origin, origin):
     `given from` line's at=) and the point that became zero."""
     gx, gy, gz = (c + 0.0 for c in turn_point(up, given_origin))
     if up not in ("z+", "z-") and blank[0] != "Box":
-        raise ValueError(f"--given with --up {up}: a {blank[0]} blank turned a quarter "
+        raise InputRefused(f"--given with --up {up}: a {blank[0]} blank turned a quarter "
                          "lies on its side, which a program has no stock for; only a Box does")
     if (gx, gy, gz) != (0.0, 0.0, 0.0):
         solid = solid.translate(cq.Vector(-gx, -gy, -gz))
@@ -4311,8 +4350,8 @@ def build_outputs(step_path, entries, proposals, n_faces, meta):
                          f"{meta['margins']} (--allowance)")
         elif "allowance" in meta:
             lines.append(f"# imported with --allowance {fmt(meta['allowance'])}: the blank "
-                         f"stands {fmt(meta['allowance'])} above the model's top and outside "
-                         "its plan; bores at the model's top are drilled from the blank top")
+                         f"stands {fmt(meta['allowance'])} past every side of the model; bores at the "
+                         "model's top are drilled from the blank top")
             lines.append("# or placed by z=, and the plan-bounding rim is proposed as a boss "
                          "to bring to size")
         for fid, why, row, part, extras in proposals:
@@ -4445,7 +4484,7 @@ def part_stands_in(space, solid):
 
     common = BRepAlgoAPI_Common(space, solid.wrapped)
     if not common.IsDone():
-        raise ValueError("the kernel could not say whether the part stands in a space")
+        raise InputRefused("the kernel could not say whether the part stands in a space")
     props = GProp_GProps()
     BRepGProp.VolumeProperties_s(common.Shape(), props)
     return props.Mass() > COVER_VOLUME
@@ -6156,7 +6195,7 @@ def preview(step_path, solid_sel=None):
     box = box_of(solid)
     per_face = model_triangles(solid)
     if not any(per_face):
-        raise ValueError("the mesher made no triangles of the solid")
+        raise InputRefused("the mesher made no triangles of the solid")
 
     def line(value):
         return json.dumps(value, sort_keys=True)
@@ -6190,10 +6229,10 @@ def main():
                     help="which MODEL axis points up on the machine "
                          "(default z+)")
     ap.add_argument("--allowance", default="0", metavar="MM[,SIDE=MM...]",
-                    help="how far the blank stands above the model's top and "
-                         "outside its plan (default 0: a blank cut to size); "
-                         "then any of top=, bottom=, x-=, x+=, y-=, y+= for a "
-                         "side of its own, e.g. 1,bottom=3,x+=10")
+                    help="how far the blank stands past every side of the "
+                         "model (default 0: a blank cut to size); then any of "
+                         "top=, bottom=, x-=, x+=, y-=, y+= for a side of its "
+                         "own, e.g. 1,bottom=0,x+=10")
     ap.add_argument("--blank", metavar="WORDS", default=None,
                     help="the blank as given, the earlier program's turned over: "
                          "Cylinder(dia=, h=, x=, y=, z=) or Box(w=, l=, h=, x=, y=, z=); "
@@ -6227,9 +6266,11 @@ def main():
                      f"model in the STEP file's own frame, and takes --solid alone")
         try:
             preview_text, stl_text, n_faces, n_tris = preview(args.step, args.solid)
-        except Exception as e:
+        except InputRefused as e:
             write_refused(args.outdir, e)
             sys.exit(f"error: {args.step}: {e}")
+        except Exception as e:  # noqa: BLE001 -- a fault, said on one line all the same
+            exit_fault(args.step, e)
         args.outdir.mkdir(parents=True, exist_ok=True)
         (args.outdir / "model.stl").write_text(stl_text, encoding="utf-8", newline="\n")
         (args.outdir / "preview.json").write_text(preview_text, encoding="utf-8", newline="\n")
@@ -6271,9 +6312,11 @@ def main():
         report_text, part_text = build_outputs(args.step, entries, proposals,
                                                n_faces, meta)
         geometry_text = faces_text(args.step, solid, entries)
-    except Exception as e:
+    except InputRefused as e:
         write_refused(args.outdir, e)
         sys.exit(f"error: {args.step}: {e}")
+    except Exception as e:  # noqa: BLE001 -- a fault, said on one line all the same
+        exit_fault(args.step, e)
 
     args.outdir.mkdir(parents=True, exist_ok=True)
     (args.outdir / "report.json").write_text(report_text, encoding="utf-8", newline="\n")

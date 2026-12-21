@@ -35,8 +35,8 @@ guessed:
   coordinate and proposed feature is post-rotation (machine orientation).
   The six values cover axis-aligned setups; an arbitrary-angle tilt still
   lands in the residue face by face, with reasons (honest error).
-- `--allowance MM` — how far the blank stands above the model's top and
-  outside its plan (default `0`: a blank cut to size). The recognizer reads the model unchanged and places what the blank changes:
+- `--allowance MM` — how far the blank stands past every side of the
+  model, the bottom with the rest (default `0`: a blank cut to size). The recognizer reads the model unchanged and places what the blank changes:
   a bore whose rim is the model's top is below the blank's top, so a plain
   drilled `_Hole` proposes from the blank top with `extent` grown by the
   allowance, and a bore with a mouth chamfer or round, or a milled `_Bore`,
@@ -50,11 +50,13 @@ guessed:
   the import was made with it; without it neither file carries either.
   After the number a side of the blank can have a margin
   of its own: `top=`, `bottom=`, `x-=`, `x+=`, `y-=`, `y+=`, as in
-  `1,bottom=3,x+=10`. The number is the sides and the top; the bottom is
-  0 unless said. The recognizer reads the top's margin where it read the
+  `1,bottom=3,x+=10`. The number is every side a word does not name;
+  without it a side not named has none. This is the reading of
+  bedev-import's `Allowance`, which says its allowance here with all six
+  sides named, so the two never read a number apart. The recognizer reads the top's margin where it read the
   allowance; a round blank has one margin on its sides, and sides that
   differ are an error. The header and the report's `margins` field say
-  them when they are not the one number.
+  them when the six are not one number.
 - `--origin X,Y,Z` — the point that becomes 0,0,0. The sidecar moves the
   model there after the `--up` turn and before recognition, so every
   reported coordinate and proposed feature is measured from it. Each
@@ -126,6 +128,12 @@ model the mesher refuses still imports (one warning line on stderr).
 stdout: a one-line summary (`N faces: P proposed, U unsupported`).
 Errors: one-line stderr, nonzero exit, **no partial output files**. A
 refusal the caller can act on also writes `refused.json`, and nothing else.
+A refusal of the file, the setup or a flag's words exits 1 and its line
+begins `error:`. `import_step.py` tells a fault apart: an exception no
+check of it raised, the sidecar's own bug and never the input's, exits 3
+and its line begins `fault:` and names the exception and where it was
+raised. Every `--up` and every model the kernel reads either imports or
+refuses; a fault is a bug to fix.
 
 ## `report.json` — schema v1
 
@@ -540,6 +548,7 @@ them:
 | `other_setup` | no row | a face with the part's own material straight above it: from up to five points on the face, nudged off it into the void, a ray straight up meets the part every time. Nothing on this setup's tool axis reaches it, whatever a classifier made of it; the entry names the nearest face over it and the `--up` that turns the model over to look from the other side (a hidden cavity is covered from both). A proposal whose primary face is covered (a counterbore seen from the back, a void under a ceiling) is withdrawn whole, every member carrying this code. A downward plane, a face under a head and a trim wire's bottom anchor keep their own codes, which already say as much; `refs` the covering face |
 | `chamfer_at_foot` | 1.2 | a bevel at a wall's FOOT — a chamfer is a top-edge break and the `.part` text has no key for it; `refs` the strip |
 | `chamfer_uneven` | no row | the strips round one cap carry more than one angle (one tool cuts one angle), or the strips round one mouth do not carry one leg and one angle; `refs` the strips. Round a boss's cap the profile still proposes without a chamfer and each strip carries this entry (`refs` the other strips and the profile's primary wall); round a pocket's mouth the pocket refuses |
+| `chamfer_on_no_wall` | no row | a strip on a cap's wire, at the one angle the others carry, whose foot is no wall's top edge: it cuts a corner off, its foot a point where walls meet, so no edge of the loop carries its leg and the outer-profile candidate refuses; `refs` the strips |
 | `chamfer_wall_loop_open` | no row | the walls under a beveled cap do not chain into one closed loop at their tops; `refs` the strips |
 | `surface_not_graduated` | no row | a surface type no classifier reads yet |
 
@@ -763,12 +772,13 @@ plan on all four sides (a disc, a ring, a round casting; `x`, `y` the
 axis), a `stock Box` otherwise (`x`, `y` the low corner); `h` and `z` as
 the Profile's. The size is the model's exact extent unless `--allowance`
 says how far the blank stands outside it: a bounding blank then grows by
-it on the sides and the top (`dia + 2a`, `h + a`, `z + a`; a Box's low
+it on every side (`dia + 2a`, `h + 2a`, `z + a`; a Box's low
 corner moves out by `a` too), the comment says so, and a prism — its own
 blank, cut to size — is left alone with a comment saying the allowance was
 not added. With a margin per side (`--allowance 1,bottom=3,x+=10`) a Box
 grows by each side's own, and a Cylinder by its top, its bottom and the
-one margin its sides share. The stdout line names the
+one margin its sides share. A Box is the box `cargo bedev import` writes
+for the same words. The stdout line names the
 kind and the size. Nothing is written only when the solid cannot be
 chosen (an assembly with no `--solid`), which is an error, not a
 proposal.

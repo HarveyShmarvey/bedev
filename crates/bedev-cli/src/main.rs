@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(asked.file, PathBuf::from("a.step"));
         assert_eq!(asked.setup.up, bedev_import::Up::ZMinus);
         assert_eq!(asked.setup.solid, Some(2));
-        assert_eq!(asked.setup.allowance, None);
+        assert_eq!(asked.setup.allowance, Allowance::default());
         assert_eq!(asked.allowance, Allowance::parse("2,bottom=5").unwrap());
         assert_eq!(
             read("a.step --allowance -2"),
