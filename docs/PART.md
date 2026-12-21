@@ -814,6 +814,9 @@ meets it.
 `cargo bedev import model.step` prints the `units`, `stock`, `setup`,
 `frame`, `curve` and `surface` statements for a STEP file's surfaces.
 `docs/IMPORT.md` says what it writes and what it cannot yet say.
+`cargo bedev propose main.part` then proposes the `tool` and `run`
+statements that cut them, from the user's library, and `docs/LIBRARY.md`
+says how.
 
 ## Writing the program
 

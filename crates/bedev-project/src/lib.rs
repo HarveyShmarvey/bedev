@@ -20,6 +20,7 @@ mod kept;
 mod library;
 mod machine;
 mod nearby;
+mod propose;
 mod read;
 mod report;
 mod takes;
@@ -61,6 +62,9 @@ pub use library::{
 };
 pub use machine::machine;
 use nearby::Nearby;
+pub use propose::{
+    propose, Asked, Proposal, ProposeError, ProposedRun, Refusal, Scope, Skip, Skipped,
+};
 pub use report::{Checks, Report, RunReport};
 pub use takes::{Holds, Names, Takes, TAKES};
 pub use through::through;
