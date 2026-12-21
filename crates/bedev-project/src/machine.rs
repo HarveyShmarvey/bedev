@@ -344,7 +344,9 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
         // line.
         let planes = machine.words.arcs.iter().flat_map(|a| &a.planes);
         let line = match &e {
-            MachineError::Joint(word) | MachineError::Rotary(word) => machine
+            MachineError::Joint(word)
+            | MachineError::Rotary(word)
+            | MachineError::SameTurn(word) => machine
                 .joints
                 .iter()
                 .position(|j| j.word() == word)

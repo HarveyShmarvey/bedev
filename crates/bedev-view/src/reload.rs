@@ -87,7 +87,7 @@ impl Window {
         self.marked = None;
         self.fault = None;
         self.planning = None;
-        self.wrote = None;
+        self.wrote.clear();
         self.save_guard = None;
         self.last_program_line = None;
         self.unplanned = None;
@@ -130,7 +130,7 @@ impl Window {
         self.fault = None;
         self.faulty = None;
         self.planning = None;
-        self.wrote = None;
+        self.wrote.clear();
         self.save_guard = None;
         self.last_program_line = None;
         self.hovered = None;
@@ -190,7 +190,7 @@ impl Window {
         self.planning = Some((planning.done, planning.of));
         self.fault = None;
         self.faulty = None;
-        self.wrote = None;
+        self.wrote.clear();
         if self.held() != Some(planning.read.text.text()) {
             self.unplanned(planning.read);
         }

@@ -63,7 +63,10 @@ pub fn outline(tool: &Tool) -> Vec<Stretch> {
         }
         Silhouette::Cornered { corner, body, .. } => (Some(*corner), body.and_then(|b| b.holder)),
         Silhouette::Ball { r, body } => (Some(*r), body.and_then(|b| b.holder)),
-        _ => (None, None),
+        // A ground form's outline is its own points; only its holder is
+        // read here.
+        Silhouette::Rounder { holder, .. } | Silhouette::Chamfer { holder, .. } => (None, *holder),
+        Silhouette::Profile { .. } => (None, None),
     };
     let held_from = holder.map(|h| h.nose_face);
 
@@ -344,8 +347,87 @@ mod tests {
         }
     }
 
+    /// A chamfer mill of 90 degrees whose shank and holder are stated.
+    fn held_chamfer() -> Tool {
+        Tool {
+            chamfer: Some(bedev_tool::Chamfer {
+                angle: 90.0,
+                angle_error: 0.0,
+                gauge_dia: 8.0,
+                gauge_z: 3.75,
+                tip_dia: 0.5,
+                measured: false,
+            }),
+            ..held_ground(Kind::ChamferMill)
+        }
+    }
+
+    /// A corner rounder of radius 3 whose shank and holder are stated.
+    fn held_rounder() -> Tool {
+        Tool {
+            rounder: Some(bedev_tool::Rounder {
+                radius: 3.0,
+                effective_dia: 6.0,
+                gauge_z: 6.0,
+                pilot: 5.94,
+                radius_error: 0.0,
+                trail_wall: 0.0,
+                trail_face: 0.0,
+                measured: false,
+            }),
+            ..held_ground(Kind::CornerRounder)
+        }
+    }
+
+    fn held_ground(kind: Kind) -> Tool {
+        Tool {
+            shank_dia: Some(12.0),
+            stickout: Some(30.0),
+            holder_nose_dia: Some(35.0),
+            holder_nose_len: Some(44.0),
+            holder_body_dia: Some(63.5),
+            ..Tool::new(kind, 12.0)
+        }
+    }
+
+    #[test]
+    fn a_ground_tool_has_its_holder_drawn_as_a_holder() {
+        for tool in [held_chamfer(), held_rounder()] {
+            let cut = Silhouette::of(&tool).cutting_top().unwrap();
+            let whole = outline(&tool);
+            let spans = |of: Of| {
+                let of = whole.iter().filter(move |s| s.of == of);
+                let low = of.clone().map(|s| s.from.h).fold(f64::INFINITY, f64::min);
+                (low, of.map(|s| s.to.h).fold(0.0, f64::max))
+            };
+            // What cuts is flutes, the shank above it body, and from the
+            // stickout up the holder, as on any other tool.
+            assert_eq!(spans(Of::Flutes), (0.0, cut), "{tool:?}");
+            assert_eq!(spans(Of::Body), (cut, 30.0), "{tool:?}");
+            assert_eq!(spans(Of::Holder).0, 30.0, "{tool:?}");
+            for stretch in &whole {
+                let r = stretch.from.r.max(stretch.to.r);
+                if r > 6.0 + 1e-9 {
+                    assert_eq!(stretch.of, Of::Holder, "{stretch:?}");
+                }
+            }
+            let widths: Vec<f64> = whole.iter().map(|s| s.to.r).collect();
+            for r in [6.0, 17.5, 31.75] {
+                assert!(widths.contains(&r), "{r} {widths:?}");
+            }
+            assert!(shapes(&tool).iter().all(Option::is_some), "{tool:?}");
+        }
+    }
+
     fn tools() -> Vec<Tool> {
-        vec![rod(), held(), ball(), drill()]
+        vec![
+            rod(),
+            held(),
+            ball(),
+            drill(),
+            held_chamfer(),
+            held_rounder(),
+        ]
     }
 
     type V = [f32; 3];

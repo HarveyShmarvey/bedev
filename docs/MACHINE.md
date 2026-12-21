@@ -54,7 +54,7 @@ end "%"
 | `units mm` | The units of every length in the file. Once, and only `mm` is read. |
 | `spindle x y z` | The direction from the tool's tip toward the spindle, in the machine's frame. Any length. Once. |
 | `joint Word Linear(carries=, direction=, min=, max=)` | A slide: the word the control knows it by, whether it moves the `tool` or the `part`, the way it moves, of any length, and the least and greatest values it reaches. |
-| `joint Word Rotary(carries=, axis=, through=, min=, max=)` | A joint that turns: the line it turns about, as a direction and a point on it, and its limits in degrees. |
+| `joint Word Rotary(carries=, axis=, through=, min=, max=)` | A joint that turns: the line it turns about, as a direction and a point on it where it is with every joint at nothing, and its limits in degrees. |
 | `decimals n` | How many decimal places every number is written with. Once, on a machine with no `writes` line, and not on one with any. |
 | `writes mm(word=, decimals=)`, `writes inch(word=, decimals=)` | A unit the machine's programs may be written in: the word that tells the control so, and how many decimal places every number of such a program is written with. Once for a unit. None on a machine that is given millimetres and no word for them. |
 | `rapid Word`, `feed Word`, `feed_rate Word` | The words for a move that does not cut, a move that cuts, and the feed. Once each. |
@@ -79,7 +79,9 @@ parted by `setup_change`: what takes the tool clear after one path is
 what takes it clear before the next.
 
 Joints are listed from the machine's base outward. That is the order their
-words are written in on a line that moves.
+words are written in on a line that moves. A joint carries every joint
+listed after it that moves the same thing: the line a second joint that
+turns the part turns about is turned with the first.
 
 ## Arcs
 
@@ -157,10 +159,52 @@ about, and `arc_within`. A program is read back in the unit its first
 lines say, and compared with the paths in that unit, to half of the last
 decimal place it writes.
 
+## Two joints that turn
+
+```
+joint X Linear(carries=tool, direction=1 0 0, min=-300, max=300)
+joint Y Linear(carries=tool, direction=0 1 0, min=-250, max=250)
+joint Z Linear(carries=tool, direction=0 0 1, min=-400, max=0)
+joint A Rotary(carries=part, axis=1 0 0, through=0 0 -350, min=-90, max=120)
+joint C Rotary(carries=part, axis=0 0 1, through=0 0 -350, min=-3600, max=3600)
+```
+
+A table that tilts the part about one line and turns it about another
+that the tilt carries. The second line is said where it is with every
+joint at nothing, A at 0 here, and is tilted with the part.
+
+Each path holds one axis, and the two joints are set to bring it to the
+spindle before the tool comes to the part, on one line that says both,
+and are held there through the path. Every move says both.
+
+Most axes can be reached two ways: with the first joint at one value and
+the second at another, or with the first the other side of nothing and
+the second a half turn on. Each joint may also be a whole number of turns
+from what it needs, within its limits. Which is written is chosen so:
+
+- **Near where they were.** Each joint is at the value nearest where it
+  was before the path: where the path before left it, or nothing for the
+  first path of each setup. So a joint with limits of many turns is not
+  turned back toward nothing, but on from where it is.
+- **The way that moves least.** Of the two ways, the one whose two
+  values together are the fewest degrees from where they were. Of two as
+  near, to a millionth of a degree, the one whose first value is greater,
+  then whose second is.
+- **Along the second line.** An axis along the second joint's line is
+  reached whatever that joint is at, so it stays where it was, or at its
+  limit nearest that.
+
+A machine with one joint that turns chooses the same way: its value a
+whole number of turns from what it needs that is nearest where it was.
+
 ## What can be written for
 
-Three slides that between them reach every point, and one joint that turns
-or none. The joint that turns must carry the part, must not turn about the
-spindle's own direction, and must have no slide that carries the part
-after it. A file that says anything else reads and is then refused, on the
-joint's line where one joint is at fault.
+Three slides that between them reach every point, and two joints that
+turn, one or none. Each joint that turns must carry the part and have no
+slide that carries the part after it. The first must not turn about the
+spindle's own direction, and the second not about the first's. A file
+that says anything else reads and is then refused, on the joint's line
+where one joint is at fault.
+
+A joint's limits are two numbers, so one that turns without end is
+given limits of many turns.

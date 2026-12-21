@@ -412,9 +412,14 @@ fn moved(runs: &[Run], path: usize) -> bool {
 }
 
 /// The joint values of every step of every path, or why one has none.
+///
+/// The joints that turn are kept as near as they can be to where the step
+/// before left them: to where the path before ended for a path's first
+/// step, and to nothing for the first path of each setup.
 fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Vec<Vec<f64>>>, EmitError> {
     let positive = |v: f64| v.is_finite() && v > 0.0;
     let mut all = Vec::with_capacity(runs.len());
+    let mut before: Vec<f64> = Vec::new();
     for (path, run) in runs.iter().enumerate() {
         let steps = &run.path.steps;
         match steps.first().map(|s| s.motion) {
@@ -434,7 +439,10 @@ fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Vec<Vec<f64>>>, EmitErro
         if moved(runs, path) && machine.words.setup_change.is_empty() {
             return Err(EmitError::SetupChange { path });
         }
-        let mut values = Vec::with_capacity(steps.len());
+        if moved(runs, path) {
+            before.clear();
+        }
+        let mut values: Vec<Vec<f64>> = Vec::with_capacity(steps.len());
         for (step, s) in steps.iter().enumerate() {
             let (tip, axis) = (s.pose.tip, s.pose.axis);
             let numbers = [tip.x, tip.y, tip.z, axis.x, axis.y, axis.z];
@@ -446,15 +454,16 @@ fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Vec<Vec<f64>>>, EmitErro
                     return Err(EmitError::Feed { path, step });
                 }
             }
-            values.push(
-                machine
-                    .values(&s.pose, run.origin)
-                    .ok_or(EmitError::Axis { path, step })?,
-            );
+            let near = values.last().unwrap_or(&before);
+            let at = machine
+                .values_near(&s.pose, run.origin, near)
+                .ok_or(EmitError::Axis { path, step })?;
+            values.push(at);
             if (s.pose.axis - steps[0].pose.axis).length() > DIR_EPS {
                 return Err(EmitError::Turns { path, step });
             }
         }
+        before = values.last().cloned().unwrap_or(before);
         all.push(values);
     }
     Ok(all)
@@ -1072,7 +1081,7 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
             };
             let points: Option<Vec<Vec<f64>>> = steps[step - 1..=last]
                 .iter()
-                .map(|s| machine.values(&s.pose, run.origin))
+                .map(|s| machine.values_near(&s.pose, run.origin, &m.values))
                 .collect();
             let Some(points) = points else {
                 return Some(Differs::Order { step });

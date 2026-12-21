@@ -1,7 +1,9 @@
-//! The program of a project for the machine it names, written where the
-//! project is planned and shown with the lines each run wrote.
+//! The programs of a project for the machine it names, one for each
+//! setup that has runs, written where the project is planned and shown
+//! with the lines each run wrote.
 
 use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use bedev_machine::Machine;
@@ -9,11 +11,24 @@ use bedev_project::{Lines, Planned, ProgramError, Project, ProjectError};
 
 use crate::lines::Numbered;
 
-/// A project's program.
+/// A project's programs, one for each setup that has runs, in the order
+/// the setups first appear among the runs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
+    pub setups: Vec<SetupProgram>,
+}
+
+/// The program of one setup: the runs it holds and the lines each wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetupProgram {
+    /// Which of the project's setups.
+    pub setup: usize,
+    /// The setup's name.
+    pub name: String,
+    /// Which of the project's runs it holds, in their order.
+    pub held: Range<usize>,
     pub text: Numbered,
-    /// The lines each run wrote, one for each run in their order.
+    /// The lines each run it holds wrote, one for each in `held`.
     pub runs: Vec<Lines>,
 }
 
@@ -55,33 +70,68 @@ pub fn load_machine(file: &Path, project: &Project) -> Result<Machine, NoProgram
 }
 
 impl Program {
-    /// Writes a project's program for an already-loaded `machine`.
+    /// Writes a project's programs for an already-loaded `machine`, as
+    /// [`Project::programs`] gives them.
     pub fn emit(
         machine: &Machine,
         project: &Project,
         planned: &[Planned],
     ) -> Result<Program, NoProgram> {
-        let (text, runs) = project
-            .program_lines(machine, planned)
+        let programs = project
+            .programs(machine, planned)
             .map_err(NoProgram::Written)?;
+        let setups = programs.into_iter().map(|program| SetupProgram {
+            setup: program.setup,
+            name: project.setups[program.setup].name.clone(),
+            held: program.runs,
+            text: Numbered::of(program.text),
+            runs: program.lines,
+        });
         Ok(Program {
-            text: Numbered::of(text),
-            runs,
+            setups: setups.collect(),
         })
     }
 
-    /// Which run wrote a line of the program, from one. Nothing for a line
-    /// that is the machine's own.
-    pub fn run_at(&self, line: usize) -> Option<usize> {
-        self.runs
+    /// The program that holds a run.
+    pub fn of_run(&self, run: usize) -> Option<&SetupProgram> {
+        self.setups
             .iter()
-            .position(|run| run.first <= line && line <= run.last)
+            .find(|program| program.held.contains(&run))
     }
 
-    /// Which run and step wrote a move or arc line of the program, from one.
+    /// The program of a setup, if it has runs.
+    pub fn of_setup(&self, setup: usize) -> Option<&SetupProgram> {
+        self.setups.iter().find(|program| program.setup == setup)
+    }
+
+    /// Each setup's name and its program's text, in their order.
+    pub fn texts(&self) -> Vec<(String, String)> {
+        let text = |program: &SetupProgram| (program.name.clone(), program.text.text().to_string());
+        self.setups.iter().map(text).collect()
+    }
+}
+
+impl SetupProgram {
+    /// The lines a run wrote, if this program holds it.
+    pub fn lines_of(&self, run: usize) -> Option<&Lines> {
+        self.runs.get(run.checked_sub(self.held.start)?)
+    }
+
+    /// Which of the project's runs wrote a line of the program, from one.
+    /// Nothing for a line that is the machine's own.
+    pub fn run_at(&self, line: usize) -> Option<usize> {
+        let at = self
+            .runs
+            .iter()
+            .position(|run| run.first <= line && line <= run.last)?;
+        Some(self.held.start + at)
+    }
+
+    /// Which of the project's runs, and which step of it, wrote a move or
+    /// arc line of the program, from one.
     pub fn step_at(&self, line: usize) -> Option<(usize, usize)> {
         let run = self.run_at(line)?;
-        let step = self.runs.get(run)?.step_at(line)?;
+        let step = self.lines_of(run)?.step_at(line)?;
         Some((run, step))
     }
 }
@@ -92,7 +142,12 @@ mod tests {
 
     #[test]
     fn a_line_is_the_run_that_wrote_it_and_the_machines_own_lines_are_no_runs() {
-        let program = Program {
+        // The second setup's program, which holds the project's runs from
+        // the fourth on.
+        let program = SetupProgram {
+            setup: 1,
+            name: "Side".to_string(),
+            held: 3..6,
             text: Numbered::default(),
             runs: vec![
                 Lines {
@@ -120,20 +175,40 @@ mod tests {
             [
                 None,
                 None,
-                Some(0),
-                Some(0),
-                Some(1),
+                Some(3),
+                Some(3),
+                Some(4),
                 None,
                 None,
-                Some(2),
-                Some(2),
+                Some(5),
+                Some(5),
                 None
             ]
         );
         assert_eq!(program.step_at(4), None);
-        assert_eq!(program.step_at(6), Some((0, 0)));
-        assert_eq!(program.step_at(7), Some((0, 2)));
-        assert_eq!(program.step_at(15), Some((2, 0)));
+        assert_eq!(program.step_at(6), Some((3, 0)));
+        assert_eq!(program.step_at(7), Some((3, 2)));
+        assert_eq!(program.step_at(15), Some((5, 0)));
         assert_eq!(program.step_at(20), None);
+        assert_eq!(program.lines_of(4).map(|lines| lines.first), Some(10));
+        assert!(program.lines_of(2).is_none() && program.lines_of(6).is_none());
+
+        let programs = Program {
+            setups: vec![
+                SetupProgram {
+                    setup: 0,
+                    name: "Top".to_string(),
+                    held: 0..3,
+                    text: Numbered::default(),
+                    runs: Vec::new(),
+                },
+                program,
+            ],
+        };
+        assert_eq!(programs.of_run(2).map(|p| p.setup), Some(0));
+        assert_eq!(programs.of_run(3).map(|p| p.setup), Some(1));
+        assert!(programs.of_run(6).is_none());
+        assert_eq!(programs.of_setup(1).map(|p| p.held.clone()), Some(3..6));
+        assert!(programs.of_setup(2).is_none());
     }
 }
