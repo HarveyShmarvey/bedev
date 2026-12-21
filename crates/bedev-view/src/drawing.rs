@@ -636,15 +636,17 @@ const CLEAR: f32 = 0.01;
 impl Drawing {
     /// True when the item is drawn: what a run may be pointed at always,
     /// and a frame or a loop that is no hole while the geometry is open or
-    /// while `chosen`, a statement of the outline, brings it.
-    pub fn shown(&self, item: usize, chosen: Option<usize>, geometry: bool) -> bool {
+    /// while one of `chosen`, statements of the outline, brings it.
+    pub fn shown(&self, item: usize, chosen: &[usize], geometry: bool) -> bool {
         let Some(it) = self.items.get(item) else {
             return false;
         };
         let brought = || {
-            chosen
-                .and_then(|chosen| self.brings.get(chosen))
-                .is_some_and(|brought| brought.contains(&item))
+            chosen.iter().any(|chosen| {
+                self.brings
+                    .get(*chosen)
+                    .is_some_and(|brought| brought.contains(&item))
+            })
         };
         it.always || geometry || brought()
     }
@@ -987,7 +989,7 @@ surface Floor Region(loop=Rim, less=Post Pin)
         };
         let press = |x: f32, y: f32, chosen: Option<usize>, geometry: bool| {
             let at = [300.0 + (x - 30.0) * 3.0, 300.0 - (y - 30.0) * 3.0];
-            let shown = |item| drawing.shown(item, chosen, geometry);
+            let shown = |item| drawing.shown(item, chosen.as_slice(), geometry);
             drawing.pick(&shapes, &eye, [600.0, 600.0], at, shown)
         };
         // made: the frame, the three curves, the surface.
@@ -1058,8 +1060,8 @@ run Drill(setup=Top, tool=T1, holes=One, depth=13, peck=4, back=0.5,
             ]
         );
         let shown = |chosen: Option<usize>, geometry: bool| -> Vec<&str> {
-            let shown =
-                (0..drawing.items.len()).filter(|item| drawing.shown(*item, chosen, geometry));
+            let shown = (0..drawing.items.len())
+                .filter(|item| drawing.shown(*item, chosen.as_slice(), geometry));
             shown.map(named).collect()
         };
         let targets = ["One", "Other", "Floor", "Round", "Apart"];
@@ -1079,8 +1081,19 @@ run Drill(setup=Top, tool=T1, holes=One, depth=13, peck=4, back=0.5,
         let deck = shown(statement(Line::Frame, 0), false);
         assert_eq!(deck, ["Deck", "One", "Other", "Floor", "Round", "Apart"]);
         assert_eq!(shown(statement(Line::Run, 0), false), targets);
+        // Several chosen at once bring what each of them brings.
+        let both = [statement(Line::Frame, 0), statement(Line::Surface, 0)];
+        let both: Vec<usize> = both.into_iter().flatten().collect();
+        let shown: Vec<&str> = (0..drawing.items.len())
+            .filter(|item| drawing.shown(*item, &both, false))
+            .map(named)
+            .collect();
+        assert_eq!(
+            shown,
+            ["Deck", "Low", "Rim", "Post", "One", "Other", "Floor", "Round", "Apart"]
+        );
         // Nothing past the items is drawn.
-        assert!(!drawing.shown(drawing.items.len(), None, true));
+        assert!(!drawing.shown(drawing.items.len(), &[], true));
     }
 
     #[test]

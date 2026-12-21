@@ -546,13 +546,17 @@ fn reached<'a>(setup: Option<usize>, entries: &[Entry], palette: Palette) -> Ele
 }
 
 /// The grouped, collapsible list of a project's statements, each a row that
-/// chooses it. `retarget`, when present, highlights what an active run
-/// retarget may pick.
+/// chooses it, or with Shift held chooses it alongside the chosen one.
+/// The rows of `also`, chosen alongside the chosen one, are lit as it is.
+/// `retarget`, when present, highlights what an active run retarget may
+/// pick.
+#[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
     id: Id,
     entries: &'a [Entry],
     reports: &[RunReport],
     chosen: Option<usize>,
+    also: &[usize],
     collapsed: Collapsed,
     retarget: Option<Retarget>,
     palette: Palette,
@@ -595,14 +599,11 @@ pub fn view<'a>(
         };
         let entry = &entries[at];
         let is_chosen = chosen == Some(at);
+        let lit = is_chosen || also.contains(&at);
         let is_candidate = retarget.is_some_and(|retarget| retarget.accepts(entry));
         // What stands beside a statement's name is quiet, but on the
         // chosen row, where everything is read.
-        let beside = if is_chosen {
-            palette.text
-        } else {
-            palette.quiet
-        };
+        let beside = if lit { palette.text } else { palette.quiet };
         // A row keeps to one line, and a pane too narrow for it cuts it off.
         let mut line = row![text(word(entry.placed.line))
             .color(beside)
@@ -633,7 +634,7 @@ pub fn view<'a>(
             line = line.push(said.wrapping(Wrapping::None));
         }
         // The chosen row has its buttons there, and its properties say it.
-        if let Some(setup) = entry.setup().filter(|_| several && !is_chosen) {
+        if let Some(setup) = entry.setup().filter(|_| several && !lit) {
             let setup = text(setup).size(NUMBER).color(beside);
             line = line.push(setup.wrapping(Wrapping::None));
         }
@@ -644,7 +645,7 @@ pub fn view<'a>(
                 .wrapping(Wrapping::None),
         );
         let chooses = button(line)
-            .on_press(Message::Choose(at))
+            .on_press(Message::Row(at))
             .padding([4, 10])
             .width(Fill)
             .clip(true)
@@ -652,7 +653,7 @@ pub fn view<'a>(
                 if is_candidate && !is_chosen {
                     palette.switch(true, status)
                 } else {
-                    palette.outline_row(is_chosen, status)
+                    palette.outline_row(lit, status)
                 }
             });
         if is_chosen {

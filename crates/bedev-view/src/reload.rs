@@ -72,6 +72,7 @@ impl Window {
             self.layout = arrangement.unwrap_or_else(|| Arrangement::first(true));
         }
         (self.stage, self.chosen) = Self::last_of(&part);
+        self.also.clear();
         self.properties_auto_hidden =
             self.auto_properties && self.chosen.is_none() && !self.hidden.is(Kind::Properties);
         self.rebuild_panes();

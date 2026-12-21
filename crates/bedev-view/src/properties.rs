@@ -6,7 +6,7 @@
 
 use bedev_machine::{Carried, Joint, Machine};
 use bedev_math::P3;
-use bedev_project::{Line, Names, Placed, RunReport, Takes, TAKES};
+use bedev_project::{Line, Names, Placed, Project, RunReport, Takes, TAKES};
 use bedev_verify::{Finding, Worst};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
@@ -57,6 +57,8 @@ pub fn cut_by_runs(placed: &Placed) -> bool {
 /// Inputs to [`view`].
 pub struct Context<'a> {
     pub entries: &'a [Entry],
+    /// What the project's reader made of the text the entries are of.
+    pub project: Option<&'a Project>,
     pub chosen: Option<(usize, &'a Entry)>,
     pub machine: Option<&'a Machine>,
     pub machine_err: Option<&'a NoProgram>,
@@ -120,8 +122,9 @@ pub fn runs_targeting(entries: &[Entry], target: &Entry) -> Vec<usize> {
         .collect()
 }
 
-/// Optional fields a statement may take that are not yet written on it.
-pub fn optional_fields(placed: &Placed) -> Vec<&'static str> {
+/// Optional fields a statement may take that are not yet written on it,
+/// and that what it says leaves a place for, as `project`'s reader says.
+pub fn optional_fields(placed: &Placed, project: Option<&Project>) -> Vec<&'static str> {
     let kind = placed.kind.as_ref().map(|k| k.text.as_str());
     let Some(takes) = TAKES
         .iter()
@@ -129,11 +132,18 @@ pub fn optional_fields(placed: &Placed) -> Vec<&'static str> {
     else {
         return Vec::new();
     };
+    let given: Vec<(&str, &str)> = placed
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.value.text.as_str()))
+        .collect();
+    let refused = project.map_or_else(Vec::new, |project| takes.refuses_given(project, &given));
     takes
         .may
         .iter()
         .copied()
         .filter(|name| !placed.fields.iter().any(|f| f.name == *name))
+        .filter(|name| !refused.contains(name))
         .collect()
 }
 
@@ -355,7 +365,12 @@ fn typing<'a>(editing: &'a Editing, hint: &'a str, palette: Palette) -> Element<
 }
 
 /// New-field input with a dismiss mark and clickable optional-field chips.
-fn new_field<'a>(editing: &'a Editing, placed: &Placed, palette: Palette) -> Element<'a, Message> {
+fn new_field<'a>(
+    editing: &'a Editing,
+    placed: &Placed,
+    project: Option<&Project>,
+    palette: Palette,
+) -> Element<'a, Message> {
     let typed = text_input(FIELD, &editing.typed)
         .id(edit::input())
         .on_input(|typed| Message::Edit(Act::Typed(typed)))
@@ -368,7 +383,7 @@ fn new_field<'a>(editing: &'a Editing, placed: &Placed, palette: Palette) -> Ele
     if let Some(refused) = &editing.refused {
         lines = lines.push(kept(refused, palette));
     }
-    let may = optional_fields(placed);
+    let may = optional_fields(placed, project);
     if !may.is_empty() {
         let mut chips = row![].spacing(4);
         for name in may {
@@ -530,25 +545,24 @@ fn run_target_card<'a>(
     )
 }
 
-/// What can be told of a surface or a hole, and the comment above any
-/// statement, over its fields: one quiet name and what goes by it to a
-/// row. Nothing for a statement with nothing told.
-fn facts_card<'a>(
-    entry: &Entry,
-    entries: &[Entry],
-    palette: Palette,
-) -> Option<Element<'a, Message>> {
+/// The names of the project's setups, in their order.
+fn setup_names(entries: &[Entry]) -> Vec<&str> {
     let mut setups: Vec<(usize, &str)> = entries
         .iter()
         .filter(|e| e.placed.line == Line::Setup)
         .map(|e| (e.placed.index, e.placed.name.as_deref().unwrap_or("")))
         .collect();
     setups.sort_by_key(|(at, _)| *at);
-    let setups: Vec<&str> = setups.into_iter().map(|(_, name)| name).collect();
-    let said = facts::said(&entry.told, &setups);
-    if said.is_empty() {
-        return None;
-    }
+    setups.into_iter().map(|(_, name)| name).collect()
+}
+
+/// A card of what is told: one quiet name and what goes by it to a row,
+/// and under the row named `under` what is given to stand there.
+fn told_card<'a>(
+    said: Vec<(&'static str, String)>,
+    mut under: Option<(&'static str, Element<'a, Message>)>,
+    palette: Palette,
+) -> Element<'a, Message> {
     let mut body = column![].spacing(3);
     for (name, said) in said {
         body = body.push(
@@ -562,14 +576,181 @@ fn facts_card<'a>(
             ]
             .spacing(BESIDE),
         );
+        if let Some((_, element)) = under.take_if(|(row, _)| *row == name) {
+            body = body.push(row![space::horizontal().width(NAMES), element].spacing(BESIDE));
+        }
     }
-    Some(
-        container(body)
-            .padding([6, 8])
-            .width(Fill)
-            .style(move |_| palette.card())
-            .into(),
-    )
+    container(body)
+        .padding([6, 8])
+        .width(Fill)
+        .style(move |_| palette.card())
+        .into()
+}
+
+/// The statements of the holes like a hole, by their places in the
+/// outline.
+pub fn alike(entry: &Entry, entries: &[Entry]) -> Vec<usize> {
+    let Some(facts::Facts::Hole(hole)) = &entry.told.facts else {
+        return Vec::new();
+    };
+    let curve = |index: usize| {
+        let at = |e: &Entry| e.placed.line == Line::Curve && e.placed.index == index;
+        entries.iter().position(at)
+    };
+    hole.alike
+        .iter()
+        .filter_map(|index| curve(*index))
+        .collect()
+}
+
+/// What is pressed on a hole's card to choose it with the holes like it.
+pub fn choose_alike(n: usize) -> String {
+    format!("choose the {n} like it")
+}
+
+/// What can be told of a surface or a hole, and the comment above any
+/// statement, over its fields: one quiet name and what goes by it to a
+/// row. A hole with others like it has under its `alike` what chooses
+/// them all. Nothing for a statement with nothing told.
+fn facts_card<'a>(
+    statement: usize,
+    entry: &Entry,
+    entries: &[Entry],
+    palette: Palette,
+) -> Option<Element<'a, Message>> {
+    let said = facts::said(&entry.told, &setup_names(entries));
+    if said.is_empty() {
+        return None;
+    }
+    let alike = alike(entry, entries);
+    let choose = (!alike.is_empty()).then(|| {
+        let all: Vec<usize> = std::iter::once(statement)
+            .chain(alike.iter().copied())
+            .collect();
+        let press = button(
+            text(choose_alike(alike.len()))
+                .size(STATUS)
+                .wrapping(Wrapping::None),
+        )
+        .on_press(Message::ChooseAll(all))
+        .padding([1, 7])
+        .style(move |_, status| palette.small(true, status));
+        ("alike", press.into())
+    });
+    Some(told_card(said, choose, palette))
+}
+
+/// What is pressed with several holes chosen to begin a run that drills
+/// them.
+pub const DRILL_THESE: &str = "+ drill these";
+
+/// What begins a run that drills the statements `chosen` of `entries`,
+/// when they are all holes: their names in its `holes`, and in its
+/// `setup` the one they all stand by in the outline, if they do.
+pub fn drill_these(chosen: &[usize], entries: &[Entry]) -> Option<adding::Act> {
+    fn hole(entry: &Entry) -> Option<&str> {
+        let kind = entry.placed.kind.as_ref().map(|k| k.text.as_str());
+        let circle = entry.placed.line == Line::Curve && kind == Some("Circle");
+        entry
+            .placed
+            .name
+            .as_deref()
+            .filter(|_| circle && entry.told.is_hole())
+    }
+    let chosen: Option<Vec<&Entry>> = chosen.iter().map(|at| entries.get(*at)).collect();
+    let chosen = chosen?;
+    let names: Option<Vec<&str>> = chosen.iter().map(|entry| hole(entry)).collect();
+    let names = names.filter(|names| !names.is_empty())?;
+    let told: Vec<&facts::Told> = chosen.iter().map(|entry| &entry.told).collect();
+    let setup = facts::shared_setup(&told).and_then(|at| setup_names(entries).get(at).copied());
+    let given = setup.map(|setup| ("setup", setup.to_string()));
+    Some(adding::Act::RunFor {
+        target: names.join(" "),
+        line: Line::Curve,
+        kind: "Circle".to_string(),
+        given: given.into_iter().collect(),
+    })
+}
+
+/// What the properties say of several statements chosen at once, `chosen`
+/// of `entries`, the chosen one first: how many, what can be told of them
+/// all, and each by its name, to be chosen alone. Several holes have what
+/// begins a run that drills them, in the setup they stand by when they
+/// stand by one.
+pub fn several<'a>(
+    chosen: &[usize],
+    entries: &'a [Entry],
+    palette: Palette,
+) -> Element<'a, Message> {
+    let drill = drill_these(chosen, entries);
+    let chosen: Vec<(usize, &Entry)> = chosen
+        .iter()
+        .filter_map(|at| Some((*at, entries.get(*at)?)))
+        .collect();
+    let told: Vec<&facts::Told> = chosen.iter().map(|(_, entry)| &entry.told).collect();
+    let holes = chosen.iter().all(|(_, entry)| entry.told.is_hole());
+    let surfaces = chosen
+        .iter()
+        .all(|(_, entry)| entry.placed.line == Line::Surface);
+    let counted = match (holes, surfaces) {
+        (true, _) => facts::counted(chosen.len(), "hole", "holes"),
+        (_, true) => facts::counted(chosen.len(), "surface", "surfaces"),
+        _ => facts::counted(chosen.len(), "statement", "statements"),
+    };
+    let setups = setup_names(entries);
+    let mut rows = column![row![
+        text("chosen").color(palette.quiet).width(NAMES),
+        text(counted)
+            .font(crate::STRONG)
+            .wrapping(Wrapping::WordOrGlyph),
+    ]
+    .spacing(8)]
+    .spacing(6);
+    let said = facts::said_of_all(&told, &setups);
+    if !said.is_empty() {
+        rows = rows.push(told_card(said, None, palette));
+    }
+    for (at, entry) in &chosen {
+        let mut line = row![text(entry.label.as_deref().unwrap_or(""))
+            .font(crate::STRONG)
+            .wrapping(Wrapping::None)]
+        .spacing(6)
+        .align_y(Center);
+        let kind = entry.kind_tag().map_or_else(
+            || outline::word(entry.placed.line).to_string(),
+            str::to_string,
+        );
+        line = line
+            .push(
+                text(kind)
+                    .size(STATUS)
+                    .color(palette.quiet)
+                    .wrapping(Wrapping::None),
+            )
+            .push(space::horizontal())
+            .push(
+                button(text("inspect").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::Choose(*at))
+                    .padding([1, 7])
+                    .style(move |_, status| palette.small(true, status)),
+            );
+        rows = rows.push(line);
+    }
+    if let Some(drill) = drill {
+        rows = rows.push(
+            button(text(DRILL_THESE).size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::Add(drill))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(true, status)),
+        );
+    }
+    scrollable(rows)
+        .id(crate::scrolled(crate::Kind::Properties))
+        .direction(scrollable::Direction::Vertical(outline::bar()))
+        .style(move |_, status| palette.scroll(status))
+        .width(Fill)
+        .height(Fill)
+        .into()
 }
 
 /// Targeted-by runs section for a surface or `Circle` curve, with `edit ->`
@@ -638,6 +819,7 @@ fn surface_runs_section<'a>(
                 target: name.to_string(),
                 line: entry.placed.line,
                 kind: kind.to_string(),
+                given: Vec::new(),
             }))
             .padding([2, 8])
             .style(move |_, status| palette.small(true, status)),
@@ -809,7 +991,7 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         .spacing(8),
     }]
     .spacing(6);
-    if let Some(card) = facts_card(entry, ctx.entries, palette) {
+    if let Some(card) = facts_card(statement, entry, ctx.entries, palette) {
         rows = rows.push(card);
     }
     if let Some(card) = run_target_card(statement, entry, ctx.entries, ctx.retarget, palette) {
@@ -871,7 +1053,7 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         }
         _ if placed.value.is_none() => {
             rows = rows.push(match typed_at(&Spot::NewField) {
-                Some(editing) => new_field(editing, placed, palette),
+                Some(editing) => new_field(editing, placed, ctx.project, palette),
                 None => row![aside(PUT, Act::Open(Spot::NewField), palette)].into(),
             });
         }
@@ -1081,7 +1263,7 @@ run Drill(setup=Top, tool=T2, holes=H1 H2, depth=8, feed=100, lift=5, spindle=20
             .iter()
             .find(|e| e.placed.name.as_deref() == Some("T1"))
             .unwrap();
-        let may = optional_fields(&tool.placed);
+        let may = optional_fields(&tool.placed, Some(&project));
         assert!(may.contains(&"flute_len"));
         assert!(may.contains(&"holder"));
         assert!(!may.contains(&"dia"));
@@ -1090,9 +1272,39 @@ run Drill(setup=Top, tool=T2, holes=H1 H2, depth=8, feed=100, lift=5, spindle=20
             .iter()
             .find(|e| e.placed.name.as_deref() == Some("T2"))
             .unwrap();
-        let drill_may = optional_fields(&drill.placed);
+        let drill_may = optional_fields(&drill.placed, Some(&project));
         assert!(!drill_may.contains(&"flute_len"));
         assert!(drill_may.contains(&"holder"));
+    }
+
+    #[test]
+    fn optional_fields_leave_out_what_the_statement_has_no_place_for() {
+        let text = format!(
+            "{SAMPLE}surface Blind Extrude(loop=H1, low=-8, high=0, side=inside, point=118)\n"
+        );
+        let project = Project::read(&text).unwrap();
+        let entries = outline::unplanned(&project);
+        let blind = entries
+            .iter()
+            .find(|e| e.placed.name.as_deref() == Some("Blind"))
+            .unwrap();
+        // Walls that end in a drill's point have no break at their mouth,
+        // no round at their foot and nothing standing in them.
+        let may = optional_fields(&blind.placed, Some(&project));
+        for refused in ["chamfer", "round", "foot_round", "less"] {
+            assert!(!may.contains(&refused), "{refused} in {may:?}");
+        }
+        let walls = entries
+            .iter()
+            .find(|e| e.placed.name.as_deref() == Some("Walls"))
+            .unwrap();
+        let may = optional_fields(&walls.placed, Some(&project));
+        assert!(
+            may.contains(&"chamfer") && may.contains(&"round"),
+            "{may:?}"
+        );
+        // Without what the reader made of the text every field is offered.
+        assert!(optional_fields(&blind.placed, None).contains(&"chamfer"));
     }
 
     #[test]

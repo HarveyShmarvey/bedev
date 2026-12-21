@@ -1184,12 +1184,19 @@ impl Window {
             Follow::Nth(line, nth) => outline::nth(outline, line, nth),
             Follow::Statement(at) => outline.len().checked_sub(1).map(|last| at.min(last)),
         });
+        // A statement followed is chosen alone. Otherwise what is chosen
+        // alongside is found again too, and what is no longer there goes.
+        self.also = match followed {
+            Some(_) => Vec::new(),
+            None => again_all(self.entries(), &self.also, outline),
+        };
         self.chosen = followed.or_else(|| {
             self.chosen
                 .and_then(|chosen| outline::again(self.entries(), chosen, outline))
         });
         if self.chosen.is_none() {
             self.edits.editing = None;
+            self.also.clear();
         }
         if let Some(stage) = followed.and_then(|at| outline[at].stage) {
             self.stage = stage;
@@ -1212,13 +1219,25 @@ impl Window {
         self.edits.follow = None;
         if let Some(unplanned) = self.unplanned.take() {
             let planned = self.part().map_or(&[][..], |part| &part.outline);
-            self.chosen = self
+            let chosen = self
                 .chosen
                 .and_then(|chosen| outline::again(&unplanned.outline, chosen, planned));
+            let also = match chosen {
+                Some(_) => again_all(&unplanned.outline, &self.also, planned),
+                None => Vec::new(),
+            };
+            (self.chosen, self.also) = (chosen, also);
             self.edits.editing = None;
             self.unrevealed = Kind::LIT.to_vec();
         }
     }
+}
+
+/// Where each of the statements `chosen` in `old` stands in `new`, of
+/// those that stand there still.
+fn again_all(old: &[Entry], chosen: &[usize], new: &[Entry]) -> Vec<usize> {
+    let found = chosen.iter().filter_map(|at| outline::again(old, *at, new));
+    found.collect()
 }
 
 #[cfg(test)]

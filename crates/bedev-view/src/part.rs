@@ -926,6 +926,9 @@ pub struct Camera {
     held: Option<Point>,
     /// Where a left-button press went down, until the cursor drags the eye.
     pressed: Option<Point>,
+    /// True when Shift was held as the left button went down: a press
+    /// chooses alongside what is chosen, and a drag pans.
+    also: bool,
     /// True when the active drag pans instead of orbiting.
     panning: bool,
     /// Latest keyboard modifiers seen by the view.
@@ -941,6 +944,7 @@ impl Default for Camera {
             epoch: 0,
             held: None,
             pressed: None,
+            also: false,
             panning: false,
             modifiers: keyboard::Modifiers::empty(),
             hover: None,
@@ -975,13 +979,23 @@ impl Camera {
         self.held = at;
         self.pressed = at;
         self.panning = false;
+        self.also = false;
     }
 
-    /// Pan drag started (middle, right, or Shift+left button).
+    /// Left button went down with Shift held and the cursor here: a press
+    /// chooses alongside what is chosen, and a drag pans.
+    fn press_also(&mut self, at: Option<Point>) {
+        self.press(at);
+        self.panning = at.is_some();
+        self.also = at.is_some();
+    }
+
+    /// Pan drag started (middle or right button).
     fn start_pan(&mut self, at: Option<Point>) {
         self.held = at;
         self.pressed = None;
         self.panning = at.is_some();
+        self.also = false;
     }
 
     /// The cursor moved to here. With a button down it orbits or pans once
@@ -1008,6 +1022,7 @@ impl Camera {
     fn release(&mut self) -> Option<Point> {
         self.held = None;
         self.panning = false;
+        self.also = false;
         self.pressed.take()
     }
 
@@ -1015,6 +1030,7 @@ impl Camera {
         self.held = None;
         self.pressed = None;
         self.panning = false;
+        self.also = false;
     }
 
     /// True while actively dragging (orbiting or panning).
@@ -1037,6 +1053,8 @@ pub struct Showing<'a, Message> {
     pub ladder: Option<&'a Ladder>,
     /// Which statement of the part's outline is chosen, if one is.
     pub chosen: Option<usize>,
+    /// The statements of the part's outline chosen alongside it.
+    pub also: Vec<usize>,
     /// Camera pose owned by the window, and its update counter.
     pub aim: Aim,
     pub aim_epoch: u64,
@@ -1051,6 +1069,9 @@ pub struct Showing<'a, Message> {
     /// What a press on the 3D view says: the statement of the outline it
     /// chooses, or `None` when empty background is clicked.
     pub choose: fn(Option<usize>) -> Message,
+    /// What a press on the 3D view with Shift held says: the statement of
+    /// the outline it chooses alongside what is chosen.
+    pub choose_also: fn(usize) -> Message,
     /// Camera movement and hover updates reported back to the window.
     pub view: fn(views::Act) -> Message,
 }
@@ -1062,6 +1083,12 @@ impl<Message> Showing<'_, Message> {
         } else {
             self.aim
         }
+    }
+
+    /// Every statement chosen, the chosen one first.
+    fn every_chosen(&self) -> Vec<usize> {
+        let also = self.also.iter().copied();
+        self.chosen.into_iter().chain(also).collect()
     }
 
     fn machine_chosen(&self) -> bool {
@@ -1096,12 +1123,13 @@ impl<Message> Showing<'_, Message> {
             return None;
         }
         let drawing = &self.part.drawing;
+        let chosen = self.every_chosen();
         drawing.pick(
             &self.part.shapes.0,
             &self.eye(camera, bounds),
             [bounds.width, bounds.height],
             [point.x - bounds.x, point.y - bounds.y],
-            |item| drawing.shown(item, self.chosen, self.geometry),
+            |item| drawing.shown(item, &chosen, self.geometry),
         )
     }
 
@@ -1276,8 +1304,13 @@ impl<Message> Showing<'_, Message> {
     /// nothing hides it.
     fn drawn(&self, hovered: Option<usize>) -> Vec<Drawn> {
         let drawing = &self.part.drawing;
-        let lit = self.chosen.and_then(|chosen| drawing.lit.get(chosen));
-        let lit = |item: usize| lit.is_some_and(|lit| lit.contains(&item));
+        let chosen = self.every_chosen();
+        let lit = |item: usize| {
+            chosen
+                .iter()
+                .filter_map(|chosen| drawing.lit.get(*chosen))
+                .any(|lit| lit.contains(&item))
+        };
         let regard = |item: usize| match (lit(item), hovered == Some(item)) {
             (true, _) => Regard::Chosen,
             (false, true) => Regard::Hovered,
@@ -1314,7 +1347,7 @@ impl<Message> Showing<'_, Message> {
         // Only what is shown: the idle items, the quiet ones, then the
         // hovered one, then the chosen one.
         let mut order: Vec<usize> = (0..drawing.items.len())
-            .filter(|item| drawing.shown(*item, self.chosen, self.geometry))
+            .filter(|item| drawing.shown(*item, &chosen, self.geometry))
             .collect();
         order.sort_by_key(|item| match regard(*item) {
             Regard::Idle => 0,
@@ -1353,12 +1386,7 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let over = cursor.position_over(bounds)?;
                 if camera.modifiers.shift() {
-                    camera.start_pan(Some(over));
-                    if camera.hover.take().is_some() {
-                        return Some(
-                            Action::publish((self.view)(views::Act::Hover(None))).and_capture(),
-                        );
-                    }
+                    camera.press_also(Some(over));
                 } else {
                     camera.press(Some(over));
                 }
@@ -1376,18 +1404,21 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                if camera.panning {
-                    camera.stop_pan();
-                    return None;
-                }
                 // A press on a drawing item chooses it; a press on empty
-                // background clears the choice.
+                // background clears the choice. With Shift held it is
+                // chosen alongside what is, and a press on nothing does
+                // nothing.
+                let also = camera.also;
                 let pressed = camera.release()?;
                 let statement = self
                     .at(camera, bounds, pressed)
                     .and_then(|item| self.part.drawing.items.get(item))
                     .map(|item| item.statement);
-                Some(Action::publish((self.choose)(statement)))
+                match (statement, also) {
+                    (Some(statement), true) => Some(Action::publish((self.choose_also)(statement))),
+                    (None, true) => None,
+                    (statement, false) => Some(Action::publish((self.choose)(statement))),
+                }
             }
             Event::Mouse(mouse::Event::ButtonReleased(
                 mouse::Button::Middle | mouse::Button::Right,
@@ -1704,6 +1735,34 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
     }
 
     #[test]
+    fn a_press_with_shift_chooses_alongside_and_a_drag_with_it_pans() {
+        let size = Size::new(800.0, 600.0);
+        let down = Point::new(100.0, 80.0);
+        let mut camera = Camera::default();
+        camera.press_also(Some(down));
+        assert!(!camera.moved(Point::new(100.0 + STILL, 80.0), size));
+        assert!(camera.also);
+        assert_eq!(camera.release(), Some(down));
+        assert_eq!(camera, Camera::default());
+
+        // Once it leaves the press it is a drag, which pans and turns
+        // nothing, and is no press.
+        let before = camera.aim;
+        camera.press_also(Some(down));
+        assert!(camera.moved(Point::new(100.0 + STILL + 1.0, 80.0), size));
+        assert!(camera.moved(Point::new(150.0, 120.0), size));
+        assert_eq!(camera.aim.around, before.around);
+        assert_eq!(camera.aim.above, before.above);
+        assert_ne!(camera.aim.pan, before.pan);
+        assert_eq!(camera.release(), None);
+        assert!(!camera.also);
+
+        // A plain press after it chooses in the place of what is chosen.
+        camera.press(Some(down));
+        assert!(!camera.also);
+    }
+
+    #[test]
     fn a_pan_drag_moves_the_pivot_without_turning_the_eye() {
         let size = Size::new(800.0, 600.0);
         let mut camera = Camera::default();
@@ -1728,6 +1787,7 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
             head: None,
             ladder: None,
             chosen: None,
+            also: Vec::new(),
             aim: Aim::default(),
             aim_epoch: 0,
             layers: layers.of(part.runs > 0),
@@ -1735,6 +1795,7 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
             marked: None,
             palette: Palette::default(),
             choose: |_| (),
+            choose_also: |_| (),
             view: |_| (),
         };
         let bounds = Rectangle::new(Point::ORIGIN, Size::new(400.0, 300.0));

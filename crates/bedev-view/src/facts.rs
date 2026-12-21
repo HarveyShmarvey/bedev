@@ -266,6 +266,68 @@ pub fn said(told: &Told, setups: &[&str]) -> Vec<(&'static str, String)> {
     rows
 }
 
+/// What the properties say of several statements chosen at once, by
+/// what is told of each: for holes their diameters, and for holes or
+/// surfaces the setups that reach every one of them. `setups` names the
+/// project's setups in their order. Nothing when they are not all holes
+/// or all surfaces.
+pub fn said_of_all(told: &[&Told], setups: &[&str]) -> Vec<(&'static str, String)> {
+    let facts: Option<Vec<&Facts>> = told.iter().map(|told| told.facts.as_ref()).collect();
+    let Some(facts) = facts.filter(|facts| !facts.is_empty()) else {
+        return Vec::new();
+    };
+    let holes: Option<Vec<&HoleFacts>> = facts
+        .iter()
+        .map(|facts| match facts {
+            Facts::Hole(hole) => Some(hole),
+            Facts::Surface(_) => None,
+        })
+        .collect();
+    let surfaces = facts.iter().all(|facts| matches!(facts, Facts::Surface(_)));
+    if holes.is_none() && !surfaces {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    if let Some(holes) = holes {
+        let mut dias: Vec<String> = Vec::new();
+        let mut sizes: Vec<f64> = holes.iter().map(|hole| hole.dia).collect();
+        sizes.sort_by(f64::total_cmp);
+        for dia in sizes {
+            let said = length(dia);
+            if !dias.contains(&said) {
+                dias.push(said);
+            }
+        }
+        rows.push(("dia", format!("{} mm", dias.join(", "))));
+    }
+    // The setups that reach the first and each of the rest.
+    let reach: Option<Vec<&[usize]>> = facts.iter().map(|facts| facts.setups()).collect();
+    let setups = match reach {
+        None => "not known without the project's machine".to_string(),
+        Some(reach) => {
+            let all: Vec<usize> = reach[0]
+                .iter()
+                .copied()
+                .filter(|setup| reach.iter().all(|each| each.contains(setup)))
+                .collect();
+            match &all[..] {
+                [] => "no setup reaches them all".to_string(),
+                all => named(all, setups),
+            }
+        }
+    };
+    rows.push(("setups", setups));
+    rows
+}
+
+/// The setup these stand by in the outline, by its place among the
+/// project's setups, when they all stand by the same one.
+pub fn shared_setup(told: &[&Told]) -> Option<usize> {
+    let mut setups = told.iter().map(|told| told.setup().flatten());
+    let first = setups.next()??;
+    setups.all(|setup| setup == Some(first)).then_some(first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
