@@ -1,5 +1,6 @@
 //! The window. Holds no state of its own. Nothing in the core may depend on it.
 
+mod actions;
 mod adding;
 mod camera;
 mod choosing;

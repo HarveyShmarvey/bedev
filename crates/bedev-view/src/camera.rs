@@ -172,6 +172,9 @@ impl Window {
                     .align_y(iced::Bottom)
                 });
                 let mut scene = stack![view];
+                if let Some(actions) = self.actions() {
+                    scene = scene.push(actions);
+                }
                 if let Some(banner) = banner {
                     scene = scene.push(banner);
                 }

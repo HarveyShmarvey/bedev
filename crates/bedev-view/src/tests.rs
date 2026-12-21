@@ -1292,6 +1292,7 @@ fn add_run_for_surface_or_circle_seeds_target_field() {
         line: Line::Surface,
         kind: "Region".to_string(),
         given: Vec::new(),
+        run: None,
     }));
     assert!(window.adding.is_some());
     window.update(Message::Add(adding::Act::Abandon));
@@ -1303,6 +1304,7 @@ fn add_run_for_surface_or_circle_seeds_target_field() {
         line: Line::Curve,
         kind: "Circle".to_string(),
         given: Vec::new(),
+        run: None,
     }));
     assert!(window.adding.is_some());
 
@@ -1900,6 +1902,7 @@ fn a_hole_chooses_the_holes_like_it_and_several_holes_say_what_they_share() {
         line,
         kind,
         given,
+        run: None,
     }) = properties::drill_these(&every, window.entries())
     else {
         panic!("holes are drilled together");
@@ -1934,4 +1937,134 @@ fn what_is_chosen_alongside_is_found_again_where_it_now_stands() {
     };
     window.update(Message::Reloaded(plate(fewer)));
     assert_eq!(window.every_chosen(), [named(&window, "H1")]);
+}
+
+/// The plate with a region over its whole top besides its holes.
+fn topped_plate() -> Window {
+    let top = "curve Rim Loop(frame=Deck\n    0 0\n    80 0\n    80 60\n    0 60\n)\n\
+               surface Lid Region(loop=Rim)\n\n";
+    let part = plate(|text| text.replace("run Drill", &format!("{top}run Drill")));
+    Window::new(Show::Part(part), Remembered::default())
+}
+
+/// What the strip over the 3D view says, and what each of its runs is.
+fn offered(window: &Window) -> Option<(String, Vec<String>)> {
+    let (said, runs) = actions::offered(&window.every_chosen(), window.entries())?;
+    Some((said, runs.into_iter().map(|(said, _)| said).collect()))
+}
+
+#[test]
+fn the_strip_over_the_3d_view_offers_the_runs_the_project_says_may_cut_what_is_chosen() {
+    let mut window = topped_plate();
+    assert!(offered(&window).is_none());
+    assert!(window.actions().is_none());
+
+    // A region is offered each kind of run that may cut in it, as the
+    // project says, begun on it in the one setup that reaches it.
+    let lid = named(&window, "Lid");
+    window.update(Message::Choose(lid));
+    let kinds: Vec<String> = adding::runs_for(Line::Surface, "Region")
+        .iter()
+        .filter_map(|takes| takes.kind.map(actions::begin))
+        .collect();
+    assert!(kinds.contains(&"+ Pocket".to_string()));
+    assert_eq!(offered(&window), Some(("Lid".to_string(), kinds)));
+    assert!(window.actions().is_some());
+    let (_, runs) = actions::offered(&window.every_chosen(), window.entries()).unwrap();
+    let pocket = runs.iter().find(|(said, _)| said == "+ Pocket").unwrap();
+    let adding::Act::RunFor {
+        target,
+        line,
+        kind,
+        given,
+        run: Some(run),
+    } = &pocket.1
+    else {
+        panic!("a run of one kind is begun");
+    };
+    assert_eq!(
+        (target.as_str(), *line, kind.as_str()),
+        ("Lid", Line::Surface, "Region")
+    );
+    assert_eq!(given, &[("setup", "Top".to_string())]);
+    assert_eq!(run.kind, Some("Pocket"));
+
+    // Pressed, it is put in in the properties, and the strip goes while
+    // it is.
+    window.update(Message::Add(pocket.1.clone()));
+    assert!(window.adding.is_some());
+    assert!(window.actions().is_none());
+    window.update(Message::Add(adding::Act::Abandon));
+
+    // A hole is offered a drill; walls the runs that cut walls.
+    let h1 = named(&window, "H1");
+    window.update(Message::Choose(h1));
+    assert_eq!(
+        offered(&window),
+        Some(("H1".to_string(), vec!["+ Drill".to_string()]))
+    );
+    window.update(Message::Choose(named(&window, "Through1")));
+    let (_, walls) = offered(&window).unwrap();
+    assert!(!walls.is_empty() && !walls.contains(&"+ Drill".to_string()));
+
+    // Several holes are drilled together; a hole and a surface are not.
+    let h2 = named(&window, "H2");
+    window.update(Message::ChooseAll(vec![h1, h2]));
+    assert_eq!(
+        offered(&window),
+        Some((
+            "2 holes".to_string(),
+            vec![properties::DRILL_THESE.to_string()]
+        ))
+    );
+    window.update(Message::ChooseAll(vec![h1, lid]));
+    assert!(offered(&window).is_none());
+
+    // Nothing is offered for what no run cuts in.
+    window.update(Message::Choose(named(&window, "T3")));
+    assert!(offered(&window).is_none());
+}
+
+#[test]
+fn a_hole_names_its_walls_and_a_run_pointed_anew_at_walls_takes_them_from_a_press_on_the_hole() {
+    let mut window = undrilled_plate();
+    let (h2, through2) = (named(&window, "H2"), named(&window, "Through2"));
+    let h2_entry = &window.entries()[h2];
+    assert_eq!(
+        properties::walls(h2_entry, window.entries()),
+        Some(through2)
+    );
+
+    // A press on the hole while a run is pointed at walls anew is one on
+    // its walls.
+    let run = window
+        .entries()
+        .iter()
+        .position(|e| e.placed.line == Line::Run)
+        .unwrap();
+    window.update(Message::Choose(run));
+    let walls = bedev_project::Names {
+        line: Line::Surface,
+        only: &["Extrude"],
+        several: false,
+    };
+    window.update(Message::Retarget(Some(properties::Retarget {
+        run,
+        field: "walls",
+        names: walls,
+    })));
+    window.update(Message::Pick(Some(h2)));
+    let job = window.take_job().expect("the walls are written");
+    assert_eq!(
+        job.change,
+        edit::Change::Set {
+            statement: run,
+            spot: edit::Spot::Field("walls".to_string()),
+            value: "Through2".to_string(),
+        }
+    );
+
+    // Otherwise a press on the hole chooses the hole.
+    window.update(Message::Pick(Some(h2)));
+    assert_eq!(window.chosen, Some(h2));
 }
