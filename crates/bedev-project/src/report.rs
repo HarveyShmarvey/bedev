@@ -3,9 +3,8 @@
 //! the tool above its flutes went into material, and what the last stock
 //! holds that the finished part does not keep.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use bedev_math::P3;
+use bedev_stock::side_by_side;
 use bedev_tool::Silhouette;
 use bedev_verify::{
     check_body, check_cut, engagement, leftover, BodyChecked, Engagement, Finding, Leftover,
@@ -92,41 +91,6 @@ enum Did {
     Engagement(usize, Engagement),
     Body(usize, BodyChecked),
     Leftover(Leftover),
-}
-
-/// Does `count` pieces of work, each by its number from zero, on as many
-/// threads as the computer runs at once, and gives what each gave in the
-/// order of their numbers.
-pub(crate) fn side_by_side<T: Send>(count: usize, piece: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(count);
-    if threads < 2 {
-        return (0..count).map(piece).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let one = || {
-        let mut did = Vec::new();
-        loop {
-            let n = next.fetch_add(1, Ordering::Relaxed);
-            if n >= count {
-                return did;
-            }
-            did.push((n, piece(n)));
-        }
-    };
-    let mut did: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(one)).collect();
-        workers
-            .into_iter()
-            .flat_map(|w| {
-                w.join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
-    });
-    did.sort_by_key(|(n, _)| *n);
-    did.into_iter().map(|(_, done)| done).collect()
 }
 
 impl Project {

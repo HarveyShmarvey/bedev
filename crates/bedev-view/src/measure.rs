@@ -15,8 +15,8 @@ use crate::watch::Update;
 /// in millimetres.
 pub const TOLERANCE: f64 = 0.01;
 
-/// The most pieces that are measured at once. Half of what the computer
-/// runs at once is left for planning and for drawing.
+/// The most pieces that are measured at once, under the most threads core
+/// work takes at once, which leaves the rest for drawing.
 const WORKERS: usize = 8;
 
 /// One thing checking says.
@@ -217,8 +217,7 @@ impl<S: FnMut(Update) -> bool + Send + 'static> Measurer<S> {
             }),
             Condvar::new(),
         ));
-        let count = thread::available_parallelism().map_or(1, |n| n.get() / 2);
-        for _ in 0..count.clamp(1, WORKERS) {
+        for _ in 0..bedev_stock::most_threads().min(WORKERS) {
             let slot = slot.clone();
             thread::spawn(move || work(&slot));
         }
