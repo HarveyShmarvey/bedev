@@ -68,6 +68,36 @@ pub struct Leftover {
     pub unprobed: usize,
 }
 
+/// Says how much is left standing and the thickest place found, and
+/// whether it may be thicker where it was not measured; or that nothing is
+/// left standing.
+impl fmt::Display for Leftover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.cells == 0 {
+            return write!(
+                f,
+                "nothing is left standing that the finished part does not keep"
+            );
+        }
+        write!(
+            f,
+            "{:.1} cubic mm is left standing that the finished part does not keep",
+            self.volume
+        )?;
+        if let Some(deepest) = self.deepest {
+            write!(
+                f,
+                ", the thickest {:.3} mm at ({:.3}, {:.3}, {:.3})",
+                deepest.thickness, deepest.at.x, deepest.at.y, deepest.at.z
+            )?;
+        }
+        if self.unprobed > 0 {
+            write!(f, ", and it may be thicker where it was not measured")?;
+        }
+        Ok(())
+    }
+}
+
 /// What `stock` holds that the finished part, `target`, does not keep.
 /// Nothing nearer the part than `tolerance`, in millimetres, is counted.
 /// `places` is the most places to list.
@@ -187,6 +217,36 @@ fn foot(target: &dyn Target, from: P3, h: f64, tolerance: f64) -> Option<P3> {
 mod tests {
     use super::*;
     use crate::testing::Bench;
+
+    #[test]
+    fn what_is_left_standing_is_said_in_one_line() {
+        let mut left = Leftover {
+            cells: 0,
+            volume: 0.0,
+            deepest: None,
+            places: Vec::new(),
+            unprobed: 0,
+        };
+        assert_eq!(
+            left.to_string(),
+            "nothing is left standing that the finished part does not keep"
+        );
+        left.cells = 12;
+        left.volume = 36.04;
+        assert_eq!(
+            left.to_string(),
+            "36.0 cubic mm is left standing that the finished part does not keep"
+        );
+        left.deepest = Some(Standing {
+            at: P3::new(1.0, -2.0, 3.5),
+            thickness: 0.25,
+        });
+        left.unprobed = 4;
+        assert_eq!(
+            left.to_string(),
+            "36.0 cubic mm is left standing that the finished part does not keep, the thickest 0.250 mm at (1.000, -2.000, 3.500), and it may be thicker where it was not measured"
+        );
+    }
 
     /// A square pocket 16 across whose floor is 4 below the frame's
     /// origin, open above, as a signed distance: negative inside it.

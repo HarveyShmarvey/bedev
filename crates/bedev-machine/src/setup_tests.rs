@@ -57,8 +57,9 @@ fn the_program_stops_where_the_setup_changes_and_nowhere_else() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.iter().filter(|l| **l == "M00").count(), 2);
     // The lines that stop it stand between two paths' lines and are
-    // neither's.
-    assert_eq!(wrote[1].first, wrote[0].last + 1);
+    // neither's. Between two paths of one setup, the line that ends the
+    // stop and begins the ready is written once, and is both's.
+    assert_eq!(wrote[1].first, wrote[0].last);
     assert_eq!(wrote[2].first, wrote[1].last + 3);
     assert_eq!(wrote[3].first, wrote[2].last + 3);
     assert_eq!(
@@ -92,7 +93,7 @@ fn a_stop_that_is_not_where_the_setup_changes_is_caught() {
     // The same lines read as two paths of one setup differ by the stop.
     let sections = read(&machine, &text).expect("read");
     assert!(sections[1].moved);
-    let unstopped = text.replace("M00\n(move the part)\n", "");
+    let unstopped = text.replace("M00\n(move the part)\nG53 G00 Z0\n", "");
     assert!(!read(&machine, &unstopped).expect("read")[1].moved);
     // Half a stop is no line of the program.
     let half = text.replace("(move the part)\n", "");

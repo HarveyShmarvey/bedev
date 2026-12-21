@@ -599,3 +599,60 @@ fn a_run_moved_after_the_next_lands_below_it_and_a_comment_over_that_one_stays_o
     let under = move_before(&text, face, Some(pocket)).expect("moved");
     assert!(under.contains("# the pocket\nrun Face("));
 }
+
+#[test]
+fn what_stands_as_one_value_or_one_row_is_what_an_edit_takes_as_one() {
+    let read = Project::read(POCKET).expect("reads");
+    let stock = read.statements.iter().position(|s| s.line == Line::Stock);
+    let drawn = read.statements.iter().position(|s| !s.rows.is_empty());
+    let (stock, drawn) = (stock.expect("a stock"), drawn.expect("a curve"));
+    // Refused for how it is written, not for what it says.
+    let unwritten = |changed: Result<String, EditError>| match changed {
+        Err(EditError::NotOneValue) => true,
+        Err(EditError::Read(e)) => matches!(
+            e.fault,
+            Fault::Bracket | Fault::Open { .. } | Fault::Twice(_)
+        ),
+        _ => false,
+    };
+    for typed in [
+        "5",
+        "climb",
+        "0 0 1",
+        "H1 H2",
+        "\"ER20\"",
+        "",
+        "5, lift=2",
+        "5)",
+        "5 # fast",
+        "(5",
+        " 5",
+        "5 ",
+        "5\n6",
+        "a=b",
+        "twenty",
+        "arc 1 2 ccw",
+        "20 20, 30 30",
+        "frame=Deck",
+        "20 # 20",
+    ] {
+        let set = set(POCKET, stock, Spot::Field("w"), typed);
+        assert_eq!(is_value(typed), !unwritten(set), "value {typed:?}");
+        if !typed.is_empty() {
+            let put = insert_row(POCKET, drawn, 0, typed);
+            assert_eq!(is_row(typed), !unwritten(put), "row {typed:?}");
+        }
+    }
+    for value in ["5", "climb", "0 0 1", "H1 H2", "\"ER20\""] {
+        assert!(is_value(value), "{value}");
+    }
+    for value in ["5, lift=2", "5)", "5 # fast", "(5", "5 "] {
+        assert!(!is_value(value), "{value}");
+    }
+    for row in ["20 20", "arc 1 2 ccw", "twenty"] {
+        assert!(is_row(row), "{row}");
+    }
+    for row in ["", "20 20, 30 30", "20 20)", "frame=Deck", "20 # 20"] {
+        assert!(!is_row(row), "{row}");
+    }
+}
