@@ -60,7 +60,10 @@ earlier program's blank turned over as the stock words, the sidecar measures
 the blank's margins instead of taking an allowance, and leaves the
 plan-bounding rim to the earlier setup (`rim_given`); `--origin` there reads
 the given blank, and the `given from` line says where the earlier zero went
-(`at=`). The
+(`at=`). `--preview`, with `--solid` alone, reads no face: it writes
+`<outdir>/model.stl` and `<outdir>/preview.json`, the solid in the STEP
+file's own frame and which triangles are each face's, so the solid can be
+looked at before anything is declared of it. The
 full contract — schema, invariants,
 determinism rules — is `sidecar/CONTRACT.md`.
 
