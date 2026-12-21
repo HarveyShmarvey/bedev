@@ -8,14 +8,14 @@
 use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use bedev_project::{
-    kept_findings, kept_runs, PlanError, Planned, Project, ProjectError, RunReport,
+    kept_findings, kept_runs, Line, PlanError, Planned, Project, ProjectError, RunReport,
 };
 use bedev_stock::{Stock, StockError};
 
@@ -93,6 +93,8 @@ pub(crate) enum Update {
     Planning(Planning),
     /// More of what checking says of the part last handed over is known.
     Checked(Arc<Checked>),
+    /// The part last handed over, with the finished part put in.
+    Finished(Arc<Part>),
     /// A change the window asked for was tried on the file.
     Done(Arc<Done>),
     /// A rung of a ladder the window asked for was made, or could not be.
@@ -242,6 +244,63 @@ fn plan_each(project: Arc<Project>, mut kept: Vec<Planned>) -> mpsc::Receiver<Ne
     taken
 }
 
+/// The text of the statements the finished part is made from: the units,
+/// the stock, and the frames, curves and surfaces.
+fn finishing(project: &Project, text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut of = String::new();
+    for placed in &project.statements {
+        let made_from = matches!(
+            placed.line,
+            Line::Units | Line::Stock | Line::Frame | Line::Curve | Line::Surface
+        );
+        let at = placed.first.saturating_sub(1)..placed.last.min(lines.len());
+        for line in lines.get(at).into_iter().flatten().filter(|_| made_from) {
+            of.push_str(line);
+            of.push('\n');
+        }
+    }
+    of
+}
+
+/// How the window has the finished part switched, as the watcher reads it:
+/// not yet, off, or on. It is made only while it may be shown, for making
+/// it takes every core the computer has.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Wanted(Arc<AtomicU8>);
+
+impl Wanted {
+    pub(crate) fn set(&self, switched: Option<bool>) {
+        let said = match switched {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        self.0.store(said, Ordering::Relaxed);
+    }
+
+    /// Whether it is shown on a project that has runs, or none, as
+    /// `Layers::of` says.
+    fn shown(&self, runs: bool) -> bool {
+        match self.0.load(Ordering::Relaxed) {
+            1 => false,
+            2 => true,
+            _ => !runs,
+        }
+    }
+}
+
+/// The finished part's shape, made on a thread of its own and kept while
+/// the statements it is made from are what they were.
+#[derive(Debug, Default)]
+struct Finishing {
+    /// The text of those statements, as [`finishing`] gives it.
+    of: Option<String>,
+    made: Option<Arc<Shape>>,
+    /// The thread making it, until it is made.
+    making: Option<JoinHandle<Shape>>,
+}
+
 /// The last valid project, its planned runs and the view's meshes, held off
 /// the drawing thread so reloads reuse everything above the first change.
 pub(crate) struct Loaded {
@@ -260,6 +319,13 @@ pub(crate) struct Loaded {
     part: Arc<Part>,
     /// What checking says of the part, as far as it is known.
     sheet: Arc<Sheet>,
+    /// The text the finished part of the project held is made from, as
+    /// [`finishing`] gives it.
+    key: String,
+    /// The finished part last made or being made.
+    finishing: Finishing,
+    /// Whether the window may show the finished part.
+    wanted: Wanted,
 }
 
 impl Loaded {
@@ -279,7 +345,8 @@ impl Loaded {
         let blank = project.stock().ok();
         let part = Arc::new(Part::bare(name.clone(), text, &project, blank.as_ref()));
         let planned = Arc::new(Vec::new());
-        Ok(Self {
+        let key = finishing(&project, text);
+        let mut loaded = Self {
             sheet: Sheet::of(part.clone(), project.clone(), planned.clone(), Vec::new()),
             name,
             project,
@@ -288,7 +355,54 @@ impl Loaded {
             machine,
             planned,
             part,
-        })
+            key,
+            finishing: Finishing::default(),
+            wanted: Wanted::default(),
+        };
+        loaded.finish();
+        Ok(loaded)
+    }
+
+    /// Puts the finished part of the project held in its part once it is
+    /// made, and gives the part with it. While the window may show it, and
+    /// none is made or being made from the statements it is made from as
+    /// they are, it is begun.
+    fn finish(&mut self) -> Option<Arc<Part>> {
+        let runs = !self.project.runs.is_empty();
+        if self.finishing.of.as_ref() != Some(&self.key) && self.wanted.shown(runs) {
+            let making = self.blank.clone().map(|blank| {
+                let project = self.project.clone();
+                thread::spawn(move || part::shape(project.finished_surface(&blank)))
+            });
+            self.finishing = Finishing {
+                of: Some(self.key.clone()),
+                made: None,
+                making,
+            };
+        }
+        self.land()
+    }
+
+    /// Puts the finished part in the part once it is made, if it is of the
+    /// project held and the part has none, and gives the part with it.
+    /// What checking says from then on is said of that.
+    fn land(&mut self) -> Option<Arc<Part>> {
+        let finishing = &mut self.finishing;
+        if finishing
+            .making
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
+            let made = finishing.making.take().map(JoinHandle::join);
+            finishing.made = made.and_then(Result::ok).map(Arc::new);
+        }
+        if finishing.of.as_ref() != Some(&self.key) || self.part.finished.is_some() {
+            return None;
+        }
+        let made = finishing.made.clone()?;
+        self.part = Arc::new(self.part.with_finished(made));
+        self.sheet.now_of(self.part.clone());
+        Some(self.part.clone())
     }
 
     /// Holds a text that reads and could not be planned in the place of
@@ -305,6 +419,8 @@ impl Loaded {
         self.project = Arc::new(project);
         self.blank = blank;
         self.part = Arc::new(part);
+        self.key = finishing(&self.project, text);
+        self.finish();
         Some(self.part.clone())
     }
 
@@ -389,13 +505,14 @@ impl Loaded {
     /// Reads and plans `text`, keeping the runs above the first change, and
     /// gives its part and how many runs were kept. `on` is asked again and
     /// again while the runs are planned, told how far that has come once it
-    /// has taken a moment, and planning is given up when it says no: then
-    /// nothing is given. On a fault, and when it is given up, the previous
-    /// valid project and part remain untouched.
+    /// has taken a moment, and the part before with its finished part put
+    /// in if that is made meanwhile; and planning is given up when it says
+    /// no: then nothing is given. On a fault, and when it is given up, the
+    /// previous valid project and part remain, but for the finished part.
     pub(crate) fn reload_while(
         &mut self,
         text: &str,
-        on: &mut dyn FnMut(Option<Planning>) -> bool,
+        on: &mut dyn FnMut(Option<Update>) -> bool,
     ) -> Result<Option<(Arc<Part>, usize)>, LoadError> {
         let project = Arc::new(Project::read(text).map_err(LoadError::Project)?);
         let same_stock = self.blank.is_some() && self.project.stock == project.stock;
@@ -427,7 +544,19 @@ impl Loaded {
             if tell.is_some() {
                 told = Some(done);
             }
-            if !on(tell) {
+            // The part shown while a text is first planned is that text's,
+            // and its finished part may be made meanwhile.
+            let landed = if self.unplanned {
+                self.finish()
+            } else {
+                self.land()
+            };
+            if let Some(part) = landed {
+                if !on(Some(Update::Finished(part))) {
+                    return Ok(None);
+                }
+            }
+            if !on(tell.map(Update::Planning)) {
                 return Ok(None);
             }
             match next.recv_timeout(SETTLE) {
@@ -472,8 +601,10 @@ impl Loaded {
         self.machine = machine;
         self.unplanned = false;
         self.planned = planned;
-        self.part = part.clone();
-        Ok(Some((part, kept)))
+        self.part = part;
+        self.key = finishing(&self.project, text);
+        self.finish();
+        Ok(Some((self.part.clone(), kept)))
     }
 }
 
@@ -518,7 +649,13 @@ impl Source {
     /// Starts the background thread that polls the file and hands each
     /// reload or fault to `send`. Stops when the returned [`Guard`] is
     /// dropped or `send` returns `false`.
-    pub(crate) fn spawn(self, send: impl FnMut(Update) -> bool + Send + 'static) -> Guard {
+    /// `wanted` says whether the window may show the finished part.
+    pub(crate) fn spawn(
+        mut self,
+        wanted: Wanted,
+        send: impl FnMut(Update) -> bool + Send + 'static,
+    ) -> Guard {
+        self.loaded.wanted = wanted;
         self.spawn_every(POLL, send)
     }
 
@@ -545,9 +682,8 @@ impl Source {
             while !flag.load(Ordering::Relaxed) {
                 if let Some(text) = owed.take() {
                     let path = &self.path;
-                    let reloaded = self.loaded.reload_while(&text, &mut |planning| {
-                        let wanted = planning
-                            .is_none_or(|planning| measurer.send(Update::Planning(planning)));
+                    let reloaded = self.loaded.reload_while(&text, &mut |told| {
+                        let wanted = told.is_none_or(|told| measurer.send(told));
                         wanted && !flag.load(Ordering::Relaxed) && stamp(path) == seen_stamp
                     });
                     current = matches!(reloaded, Ok(Some(_)));
@@ -572,6 +708,13 @@ impl Source {
                 }
                 if flag.load(Ordering::Relaxed) {
                     break;
+                }
+                // The finished part is made after the part, and comes when
+                // it is.
+                if let Some(part) = self.loaded.finish() {
+                    if !measurer.send(Update::Finished(part)) {
+                        break;
+                    }
                 }
                 // The machine's file is no part of the project's text, and
                 // the program is written from it: when it changes, is made
@@ -674,9 +817,16 @@ impl Guard {
 #[derive(Default)]
 pub(crate) struct Watching {
     guard: Option<Guard>,
+    /// Whether the window may show the finished part, told to every watch.
+    wanted: Wanted,
 }
 
 impl Watching {
+    /// How the window has the finished part switched.
+    pub(crate) fn want(&self, switched: Option<bool>) {
+        self.wanted.set(switched);
+    }
+
     /// Watches `source` from now on, and what was watched no longer:
     /// nothing more of it is handed over once this returns. Its thread is
     /// waited for off this one, for it may be in the middle of measuring.
@@ -689,7 +839,7 @@ impl Watching {
             old.stop();
             thread::spawn(move || drop(old));
         }
-        self.guard = Some(source.spawn(send));
+        self.guard = Some(source.spawn(self.wanted.clone(), send));
     }
 }
 
@@ -858,6 +1008,81 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover={stepover}, direction=climb, 
         assert!(Arc::ptr_eq(&part, &loaded.part()));
     }
 
+    #[test]
+    fn the_finished_part_is_made_from_the_units_the_stock_and_the_surfaces_alone() {
+        let text = pocket("4.0");
+        let of = |text: &str| finishing(&Project::read(text).unwrap(), text);
+        let made = of(&text);
+        assert!(made.starts_with("units mm\nstock Box(w=60"), "{made}");
+        assert!(made.contains("surface Pit Region(loop=Inner)") && made.contains("    45 45"));
+        assert!(!made.contains("tool") && !made.contains("run") && !made.contains("setup"));
+        // A run, a tool or a comment changed, it is what it was.
+        assert_eq!(of(&text.replace("stepover=4.0", "stepover=3.0")), made);
+        assert_eq!(of(&text.replace("dia=10.0", "dia=8.0")), made);
+        assert_eq!(of(&format!("# a note\n{text}")), made);
+        // The stock or a surface's loop changed, it is not.
+        assert_ne!(of(&text.replace("h=20", "h=24")), made);
+        assert_ne!(of(&text.replace("45 45", "44 45")), made);
+    }
+
+    /// Asks again and again for the finished part until it is put in.
+    fn landed(loaded: &mut Loaded) -> Arc<Part> {
+        let began = Instant::now();
+        loop {
+            if let Some(part) = loaded.finish() {
+                return part;
+            }
+            assert!(began.elapsed() < Duration::from_secs(120), "never made");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_finished_part_comes_after_the_part_and_is_kept_while_it_is_what_it_was() {
+        let planned = pocket("4.0");
+        let unrun = planned.split("run ").next().unwrap().to_string();
+        let mut loaded = Loaded::read("p.part".to_string(), &unrun).unwrap();
+        let first = loaded.part();
+        let part = landed(&mut loaded);
+        assert!(part.finishes(&first) && loaded.land().is_none());
+        // What checking says is said of the part with it.
+        assert!(Arc::ptr_eq(&loaded.checked().of, &part));
+        let at = part.finished.unwrap();
+        let shape = part.shapes.0[at].clone();
+        assert!(!shape.lines && !shape.indices.is_empty());
+        // It is no larger than the blank, and the pocket is out of it.
+        for vertex in &shape.vertices {
+            let from: f32 = (0..3).map(|a| (vertex[a] - part.centre[a]).powi(2)).sum();
+            assert!(from.sqrt() <= part.reach * 1.001);
+        }
+        let floor = shape
+            .vertices
+            .iter()
+            .filter(|v| (20.0..40.0).contains(&v[0]) && (20.0..40.0).contains(&v[1]));
+        assert!(floor.into_iter().all(|v| v[2] < -4.0), "the pocket's floor");
+
+        // A run put in leaves it as it was: the part planned has it at once.
+        let (run, _) = loaded.reload(&planned).unwrap();
+        assert!(Arc::ptr_eq(&run.shapes.0[run.finished.unwrap()], &shape));
+        assert!(loaded.land().is_none());
+        // Its stock changed, it is not made again while a project with
+        // runs does not show it, and is once it is switched on.
+        let (taller, _) = loaded.reload(&planned.replace("h=20", "h=24")).unwrap();
+        assert!(taller.finished.is_none() && loaded.finishing.making.is_none());
+        assert!(loaded.finish().is_none() && loaded.finishing.making.is_none());
+        loaded.wanted.set(Some(true));
+        let again = landed(&mut loaded);
+        assert!(!Arc::ptr_eq(
+            &again.shapes.0[again.finished.unwrap()],
+            &shape
+        ));
+        // Switched off, a project with no runs does not make it either.
+        loaded.wanted.set(Some(false));
+        let (unrun, _) = loaded.reload(&unrun.replace("w=60", "w=64")).unwrap();
+        assert!(unrun.finished.is_none() && loaded.finishing.making.is_none());
+    }
+
     const TWO_RUNS: &str = "units mm
 stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
 tool T1 Endmill(dia=10.0)
@@ -936,8 +1161,8 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         // It is not said at once, and then once for each run, of the text
         // being planned.
         let mut said = Vec::new();
-        let reloaded = loaded.reload_while(&edited, &mut |planning| {
-            if let Some(Planning { read, done, of }) = planning {
+        let reloaded = loaded.reload_while(&edited, &mut |told| {
+            if let Some(Update::Planning(Planning { read, done, of })) = told {
                 assert_eq!((read.text.text(), of), (&*edited, 2));
                 said.push(done);
             }
@@ -1023,7 +1248,10 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         let source = Source::open(&path).unwrap();
         let (tx, rx) = mpsc::channel();
         let guard = source.spawn_every(Duration::from_millis(20), move |update| {
-            let aside = matches!(update, Update::Checked(_) | Update::Planning(_));
+            let aside = matches!(
+                update,
+                Update::Checked(_) | Update::Planning(_) | Update::Finished(_)
+            );
             aside || tx.send(update).is_ok()
         });
         let next = || match rx.recv_timeout(Duration::from_secs(10)).expect("a part") {
@@ -1042,7 +1270,9 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
             "{:?}",
             made.program
         );
-        assert!(Arc::ptr_eq(&initial.shapes, &made.shapes));
+        assert_eq!(initial.reading, made.reading);
+        let kept = initial.shapes.0.iter().zip(&made.shapes.0);
+        assert!(kept.into_iter().all(|(a, b)| Arc::ptr_eq(a, b)));
         assert_eq!(initial.text, made.text);
 
         // Gone again, the program says so.
@@ -1077,7 +1307,10 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         // What checking says further comes when it is known, between the
         // parts and the faults this follows.
         let guard = source.spawn_every(Duration::from_millis(20), move |update| {
-            let aside = matches!(update, Update::Checked(_) | Update::Planning(_));
+            let aside = matches!(
+                update,
+                Update::Checked(_) | Update::Planning(_) | Update::Finished(_)
+            );
             aside || tx.send(update).is_ok()
         });
 

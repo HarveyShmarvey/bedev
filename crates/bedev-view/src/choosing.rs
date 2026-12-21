@@ -53,7 +53,10 @@ impl Window {
             return None;
         };
         let checked = self.checked.as_deref()?;
-        Arc::ptr_eq(&checked.of, part).then_some(checked)
+        // What is said of a part is said of it with its finished part put
+        // in, which is the same reading.
+        let of = Arc::ptr_eq(&checked.of, part) || checked.of.reading == part.reading;
+        of.then_some(checked)
     }
 
     /// What checking says of each run of the part shown, as far as it is

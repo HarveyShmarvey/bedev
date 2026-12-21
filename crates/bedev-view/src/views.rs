@@ -377,17 +377,26 @@ impl Preset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     Stock,
+    /// The finished part.
+    Finished,
     Path,
     Tool,
     Drawing,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 4] = [Layer::Stock, Layer::Path, Layer::Tool, Layer::Drawing];
+    pub const ALL: [Layer; 5] = [
+        Layer::Stock,
+        Layer::Finished,
+        Layer::Path,
+        Layer::Tool,
+        Layer::Drawing,
+    ];
 
     pub fn word(self) -> &'static str {
         match self {
             Layer::Stock => "stock",
+            Layer::Finished => "finished",
             Layer::Path => "path",
             Layer::Tool => "tool",
             Layer::Drawing => "drawing",
@@ -399,6 +408,9 @@ impl Layer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layers {
     pub stock: bool,
+    /// Whether the finished part is shown, once it has been switched.
+    /// Until then it is shown on a project with no runs and on no other.
+    pub finished: Option<bool>,
     pub path: bool,
     pub tool: bool,
     pub drawing: bool,
@@ -408,6 +420,7 @@ impl Default for Layers {
     fn default() -> Self {
         Self {
             stock: true,
+            finished: None,
             path: true,
             tool: true,
             drawing: true,
@@ -416,9 +429,21 @@ impl Default for Layers {
 }
 
 impl Layers {
+    /// The layers as they are shown on a project that has runs, or none:
+    /// each switched one way or the other.
+    pub fn of(self, runs: bool) -> Layers {
+        Layers {
+            finished: Some(self.finished.unwrap_or(!runs)),
+            ..self
+        }
+    }
+
+    /// Whether a layer is shown. The finished part is shown only once it
+    /// is switched on: see [`Layers::of`].
     pub fn get(self, layer: Layer) -> bool {
         match layer {
             Layer::Stock => self.stock,
+            Layer::Finished => self.finished == Some(true),
             Layer::Path => self.path,
             Layer::Tool => self.tool,
             Layer::Drawing => self.drawing,
@@ -428,14 +453,17 @@ impl Layers {
     pub fn set(&mut self, layer: Layer, on: bool) {
         match layer {
             Layer::Stock => self.stock = on,
+            Layer::Finished => self.finished = Some(on),
             Layer::Path => self.path = on,
             Layer::Tool => self.tool = on,
             Layer::Drawing => self.drawing = on,
         }
     }
 
-    pub fn toggle(&mut self, layer: Layer) {
-        self.set(layer, !self.get(layer));
+    /// Switches a layer the other way from how it is shown on a project
+    /// that has runs, or none.
+    pub fn toggle(&mut self, layer: Layer, runs: bool) {
+        self.set(layer, !self.of(runs).get(layer));
     }
 }
 
@@ -729,6 +757,26 @@ pub fn tooltip<'a>(label: String, hover: Hover, palette: Palette) -> Element<'a,
 mod tests {
     use super::*;
     use crate::viewport::perspective;
+
+    #[test]
+    fn the_finished_part_is_shown_on_a_project_with_no_runs_until_it_is_switched() {
+        let first = Layers::default();
+        assert!(first.of(false).get(Layer::Finished));
+        assert!(!first.of(true).get(Layer::Finished));
+        // Switched where it is shown, it is hidden on every project.
+        let mut off = first;
+        off.toggle(Layer::Finished, false);
+        assert_eq!(off.finished, Some(false));
+        assert!(!off.of(false).get(Layer::Finished) && !off.of(true).get(Layer::Finished));
+        // Switched where it is not, it is shown on every project.
+        let mut on = first;
+        on.toggle(Layer::Finished, true);
+        assert!(on.of(false).get(Layer::Finished) && on.of(true).get(Layer::Finished));
+        // The other layers are what they are whatever the runs.
+        let mut stock = first;
+        stock.toggle(Layer::Stock, true);
+        assert!(!stock.stock && stock.finished.is_none());
+    }
 
     fn apply(m: Matrix, p: [f32; 4]) -> [f32; 4] {
         std::array::from_fn(|row| (0..4).map(|k| m[k][row] * p[k]).sum())

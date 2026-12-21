@@ -125,7 +125,28 @@ to one side: it may depend on any core crate and nothing depends on it.
   pane chooses in all. The outline groups statements into collapsible
   sections (`Machine & Stock`, `Tools`, `Setups`, `Surfaces`, `Runs`, and
   `Geometry`, which starts collapsed and expands when a frame or curve is
-  chosen).
+  chosen). The holes are listed with the surfaces, as what a run may be
+  pointed at. With a machine read, those are grouped under the setup that
+  cuts them, the one the first run pointed at them is cut in, or failing
+  that the first that reaches them, and those no setup reaches stand
+  last. Each row says how many runs it has or that it is `uncut`, and
+  the section's head how many of them are cut.
+- **What is known of a statement is told beside it.** Where the outline
+  is made, off the thread that draws, `facts.rs` tells each statement
+  what `Project::surface_facts`, `Project::hole_facts` and
+  `Project::comments` say of it, once for each text and again when the
+  machine's file changes, so a frame works nothing out. The properties
+  show it as a card over a surface's or a hole's fields: the setups that
+  reach it, its height and depth below the blank's top, its corners and
+  the widest tool that fits them, its walls, and for a hole its diameter,
+  depth, bottom and the holes like it. Every statement shows the comment
+  above it, and a surface or a curve with none of its own the comment
+  above what it is made of, where an import writes what it noticed.
+- **What is not yet said is said quietly.** A project with no runs says
+  how many of what may be cut are uncut in the top bar, one that names no
+  machine says it has no program yet in the program's pane, and what an
+  import could not say is counted beside the report's heading: each in
+  the quiet colour, not the fault's.
 - **Properties bridge surfaces, runs and machines.** On a run, the
   properties show its target surface(s) or hole(s) with `inspect` jumps
   and, for single-surface runs, a `retarget` mode that writes the next
@@ -282,7 +303,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   a frame, and the picture before stays until they all are.
 - **The 3D view's eye, views and layers.** `views.rs` holds where the eye
   looks (`Aim`: orbit, zoom, and pan in the stage's held frame), the
-  independent layer toggles (`stock`, `path`, `tool`, `drawing`), the
+  independent layer toggles (`stock`, `finished`, `path`, `tool`,
+  `drawing`), the
   orbit nudge increment in degrees, and any named custom views. Left-drag
   turns the eye, right-drag, middle-drag or Shift+left-drag pans it, and
   the wheel brings it nearer. `views` in the 3D view's top bar opens an
@@ -316,6 +338,19 @@ to one side: it may depend on any core crate and nothing depends on it.
   graphics card. The face nearest the eye is picked, unless a line stands
   clearly in front of it; with no face there, the nearest line. A press
   that moves is a drag, which turns the eye.
+- **The finished part is shown inside the stock.** The `finished` layer
+  draws the finished part as a solid, as `Project::finished_surface`
+  gives it over the cells of the blank, and while it is shown the stock
+  around it is drawn as glass, so that what is still to come off shows.
+  On a project with no runs it is shown until the layer is switched, and
+  on one with runs only once it is switched on; once switched, it is
+  remembered. It is made where the part is, off the thread that draws,
+  after the part is handed over, and only while it may be shown, for
+  making it takes every core: the window shows the part at once and the
+  finished part when it comes (`Update::Finished`), the same part with
+  one shape more. It is kept while the text of the units, the stock and
+  the frames, curves and surfaces is what it was, so a change to a run or
+  a tool does not make it again.
 - **A tool stands on the path.** `revolved.rs` turns a tool's outline, as
   `bedev_tool::Silhouette` gives it, about its axis into triangles: what
   cuts, the neck and shank, and the holder, each a shape with a role of its
@@ -348,6 +383,7 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **What flows in.** `Project::read`, `Project::statements`,
   `Project::plan`, `Project::plan_from`, `Project::report_from`,
   `Project::program`, `Project::program_lines`,
+  `Project::finished_surface`,
   `bedev_project::machine`, `bedev_project::through` and
   `bedev_project::between`. The window calls nothing below `bedev-project` to
   compute anything; it reads the types they return. Each of

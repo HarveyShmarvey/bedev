@@ -1,13 +1,14 @@
 //! A project as the 3D view shows it: the stock before any run and after
 //! each, with the path that cut it, seen from an eye the mouse turns.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use bedev_machine::{Carried, Joint, Machine};
 use bedev_math::{P3, V3};
 use bedev_path::{Motion, Path};
 use bedev_project::{Line, Planned, Project, Setup};
-use bedev_stock::Stock;
+use bedev_stock::{Stock, Surface};
 use iced::widget::shader::{self, Action};
 use iced::{keyboard, mouse, Event, Point, Rectangle, Size};
 
@@ -28,6 +29,10 @@ use crate::views::{self, Aim, Hover, Layers};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Paint {
     Stock,
+    /// The stock seen through, so that the finished part inside it shows.
+    Glass,
+    /// The finished part.
+    Finished,
     /// The moves of a path that cut.
     Cuts,
     /// The moves of a path that reposition.
@@ -75,7 +80,12 @@ impl Paint {
             | Paint::Drawn(Regard::Quiet)
             | Paint::Rotary(false)
             | Paint::Envelope => 1.25,
-            Paint::Stock | Paint::Faces(_) | Paint::Tool(_) | Paint::Drawn(Regard::Idle) => 1.0,
+            Paint::Stock
+            | Paint::Glass
+            | Paint::Finished
+            | Paint::Faces(_)
+            | Paint::Tool(_)
+            | Paint::Drawn(Regard::Idle) => 1.0,
         }
     }
 
@@ -90,7 +100,8 @@ impl Paint {
             ),
         };
         floats(match self {
-            Paint::Stock => palette.stock,
+            Paint::Stock | Paint::Finished => palette.stock,
+            Paint::Glass => palette.stock.scale_alpha(palette.glass),
             Paint::Cuts => palette.cuts,
             Paint::Repositions => palette.repositions,
             Paint::Drawn(regard) => drawn(regard).0,
@@ -221,6 +232,20 @@ pub struct Part {
     /// True when none of the project's runs is planned, because its text
     /// could not be: the part is the blank and the drawing, and no more.
     pub bare: bool,
+    /// How many runs the project's text has, planned or not.
+    pub runs: usize,
+    /// Which of the part's shapes is the finished part, once it is made.
+    pub finished: Option<usize>,
+    /// Which reading of the project's text the part is. The part with its
+    /// program written again, or with its finished part put in, is the
+    /// same reading.
+    pub reading: u64,
+}
+
+/// A new reading of a project's text.
+pub(crate) fn reading() -> u64 {
+    static READINGS: AtomicU64 = AtomicU64::new(0);
+    READINGS.fetch_add(1, Ordering::Relaxed)
 }
 
 fn at(p: P3) -> [f32; 3] {
@@ -433,7 +458,11 @@ fn normals(project: &Project) -> Vec<Option<[f32; 3]>> {
 
 /// The stock's surface as a shape.
 pub fn surface(stock: &Stock) -> Shape {
-    let surface = stock.surface();
+    shape(stock.surface())
+}
+
+/// A closed surface, as `bedev-stock` draws one, as a shape.
+pub fn shape(surface: Surface) -> Shape {
     let vertices = surface
         .verts
         .iter()
@@ -754,6 +783,9 @@ impl Part {
             centre,
             reach,
             bare: false,
+            runs: project.runs.len(),
+            finished: None,
+            reading: reading(),
         }
     }
 
@@ -764,12 +796,45 @@ impl Part {
         program: Result<Program, NoProgram>,
         machine: Option<Arc<Machine>>,
     ) -> Part {
+        self.with(program, machine, self.shapes.clone(), self.finished)
+    }
+
+    /// This part with the finished part's shape after its own, and all
+    /// else what it is.
+    pub fn with_finished(&self, finished: Arc<Shape>) -> Part {
+        let mut shapes = self.shapes.0.clone();
+        shapes.push(finished);
+        let program = match &self.program {
+            Ok(program) => Ok(program.clone()),
+            Err(why) => Err(why.again()),
+        };
+        let at = shapes.len() - 1;
+        self.with(
+            program,
+            self.machine.clone(),
+            Arc::new(Shapes(shapes)),
+            Some(at),
+        )
+    }
+
+    /// True when `self` is `other` with the finished part put in.
+    pub fn finishes(&self, other: &Part) -> bool {
+        self.reading == other.reading && self.finished.is_some() && other.finished.is_none()
+    }
+
+    fn with(
+        &self,
+        program: Result<Program, NoProgram>,
+        machine: Option<Arc<Machine>>,
+        shapes: Arc<Shapes>,
+        finished: Option<usize>,
+    ) -> Part {
         Part {
             name: self.name.clone(),
             text: self.text.clone(),
             program,
             machine,
-            shapes: self.shapes.clone(),
+            shapes,
             stages: self.stages.clone(),
             outline: self.outline.clone(),
             drawing: self.drawing.clone(),
@@ -781,6 +846,9 @@ impl Part {
             segment: self.segment,
             marker: self.marker,
             bare: self.bare,
+            runs: self.runs,
+            finished,
+            reading: self.reading,
         }
     }
 
@@ -813,6 +881,9 @@ impl Part {
                 segment: 0,
                 marker: 1,
                 bare: true,
+                runs: project.runs.len(),
+                finished: None,
+                reading: reading(),
             },
         };
         part.outline = outline::unplanned(project);
@@ -1038,6 +1109,22 @@ impl<Message> Showing<'_, Message> {
         self.at(camera, bounds, cursor.position_over(bounds)?)
     }
 
+    /// The finished part's shape, when it is made and its layer is on.
+    fn finished(&self) -> Option<usize> {
+        self.part
+            .finished
+            .filter(|_| self.layers.get(views::Layer::Finished))
+    }
+
+    /// How the stock is painted: seen through while the finished part is
+    /// drawn inside it.
+    fn stock(&self) -> Paint {
+        match self.finished() {
+            Some(_) => Paint::Glass,
+            None => Paint::Stock,
+        }
+    }
+
     /// A shape of a stage as a frame shows it, all of it and where it is.
     fn one(&self, shape: usize, paint: Paint) -> Drawn {
         Drawn {
@@ -1075,7 +1162,7 @@ impl<Message> Showing<'_, Message> {
                 Paint::Cuts => done.cuts,
                 Paint::Repositions => done.repositions,
                 Paint::Stock if head.ended() => {
-                    drawn.push(self.one(shape, paint));
+                    drawn.push(self.one(shape, self.stock()));
                     continue;
                 }
                 // The stock is the last rung at or before the playhead,
@@ -1091,10 +1178,14 @@ impl<Message> Showing<'_, Message> {
                             blocks = Some(Blocks {
                                 first: self.part.shapes.0.len(),
                                 shown: rung.blocks.clone(),
-                                colour: paint.colour(&self.palette),
+                                colour: self.stock().colour(&self.palette),
+                                after: drawn.len(),
                             });
                         }
-                        None => drawn.extend(self.before().map(|shape| self.one(shape, paint))),
+                        None => {
+                            let stock = self.stock();
+                            drawn.extend(self.before().map(|shape| self.one(shape, stock)));
+                        }
                     }
                     continue;
                 }
@@ -1352,6 +1443,11 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
         let mut blocks = None;
         let mut drawn = Vec::new();
         let mut tool = Vec::new();
+        // The finished part is drawn before the stock it shows through.
+        drawn.extend(
+            self.finished()
+                .map(|shape| self.one(shape, Paint::Finished)),
+        );
         if let Some(stage) = self.part.stages.get(self.stage) {
             match self.head.filter(|head| stage.plays(head)) {
                 Some(head) => {
@@ -1366,7 +1462,11 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
                         Paint::Cuts | Paint::Repositions => self.layers.path,
                         _ => true,
                     });
-                    drawn.extend(whole.map(|(shape, paint)| self.one(*shape, *paint)));
+                    let stock = self.stock();
+                    drawn.extend(whole.map(|(shape, paint)| match paint {
+                        Paint::Stock => self.one(*shape, stock),
+                        _ => self.one(*shape, *paint),
+                    }));
                 }
             }
         }
@@ -1424,7 +1524,7 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::FOV;
+    use crate::views::{Layer, FOV};
     use std::f32::consts::FRAC_PI_2;
 
     fn apply(m: Matrix, p: [f32; 3]) -> [f32; 3] {
@@ -1610,6 +1710,94 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
         assert_ne!(camera.aim.pan, before.pan);
         camera.stop_pan();
         assert!(!camera.dragging());
+    }
+
+    /// What a frame draws of a part, its layers as a project with or
+    /// without runs shows them.
+    fn frame(part: &Part, layers: Layers) -> Vec<Drawn> {
+        let shapes = part.shapes.clone();
+        let showing: Showing<'_, ()> = Showing {
+            part,
+            shapes: &shapes,
+            stage: 0,
+            head: None,
+            ladder: None,
+            chosen: None,
+            aim: Aim::default(),
+            aim_epoch: 0,
+            layers: layers.of(part.runs > 0),
+            geometry: false,
+            marked: None,
+            palette: Palette::default(),
+            choose: |_| (),
+            view: |_| (),
+        };
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(400.0, 300.0));
+        let drawn = shader::Program::draw(
+            &showing,
+            &Camera::default(),
+            mouse::Cursor::Unavailable,
+            bounds,
+        );
+        drawn.drawn
+    }
+
+    #[test]
+    fn the_finished_part_is_drawn_inside_the_blank_seen_through() {
+        let text = TEXT.split("run ").next().unwrap();
+        let project = Project::read(text).unwrap();
+        let blank = project.stock().unwrap();
+        let part = Part::bare("a.part".to_string(), text, &project, Some(&blank));
+        assert_eq!((part.runs, part.finished), (0, None));
+        let cover = |drawn: &[Drawn], shape: usize| {
+            let one = drawn.iter().find(|d| d.shape == shape);
+            one.map(|d| d.colour[3])
+        };
+        // Until it is made the blank is drawn as it is.
+        let layers = Layers::default();
+        assert_eq!(cover(&frame(&part, layers), 0), Some(1.0));
+
+        let finished = part.with_finished(Arc::new(crate::solid::shape()));
+        let at = finished.finished.expect("it is put in");
+        assert_eq!(at, part.shapes.0.len());
+        assert!(finished.finishes(&part) && !part.finishes(&finished));
+        let kept = part.shapes.0.iter().zip(&finished.shapes.0);
+        assert!(kept.into_iter().all(|(a, b)| Arc::ptr_eq(a, b)));
+        // Made, it is drawn first and whole, and the blank over it seen
+        // through.
+        let drawn = frame(&finished, layers);
+        assert_eq!(drawn[0].shape, at);
+        assert_eq!(drawn[0].colour[3], 1.0);
+        let glass = cover(&drawn, 0).expect("the blank is drawn");
+        assert!(glass > 0.0 && glass < 1.0, "{glass}");
+        // Switched off, the blank is drawn as it is.
+        let mut off = layers;
+        off.toggle(Layer::Finished, false);
+        let drawn = frame(&finished, off);
+        assert_eq!((cover(&drawn, at), cover(&drawn, 0)), (None, Some(1.0)));
+        // With the stock hidden the finished part stands alone.
+        let mut alone = layers;
+        alone.toggle(Layer::Stock, false);
+        let drawn = frame(&finished, alone);
+        assert_eq!((cover(&drawn, at), cover(&drawn, 0)), (Some(1.0), None));
+    }
+
+    #[test]
+    fn a_project_with_runs_shows_its_finished_part_once_it_is_switched_on() {
+        let project = Project::read(TEXT).unwrap();
+        let blank = project.stock().unwrap();
+        let part = Part::bare("a.part".to_string(), TEXT, &project, Some(&blank));
+        let part = part.with_finished(Arc::new(crate::solid::shape()));
+        let at = part.finished.unwrap();
+        assert_eq!(part.runs, 1);
+        let layers = Layers::default();
+        let drawn = frame(&part, layers);
+        assert!(drawn.iter().all(|d| d.shape != at));
+        let mut on = layers;
+        on.toggle(Layer::Finished, true);
+        let drawn = frame(&part, on);
+        assert_eq!(drawn[0].shape, at);
+        assert!(drawn.iter().any(|d| d.shape == 0 && d.colour[3] < 1.0));
     }
 
     const TEXT: &str = "units mm

@@ -181,6 +181,20 @@ impl Window {
         }
     }
 
+    /// Takes in the part shown with its finished part put in, which is
+    /// shown in its place and looked at as it was. A part that is not the
+    /// one shown is nothing.
+    pub(crate) fn finished(&mut self, part: Arc<Part>) {
+        let Show::Part(shown) = &self.show else {
+            return;
+        };
+        if part.finishes(shown) {
+            let held = self.handed();
+            self.show = Show::Part(part);
+            self.hand(held);
+        }
+    }
+
     /// Takes in how far the runs of the text the file holds are planned.
     pub(crate) fn planning_runs(&mut self, planning: watch::Planning) {
         self.planning = Some((planning.done, planning.of));

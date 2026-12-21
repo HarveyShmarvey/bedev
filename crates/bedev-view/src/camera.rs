@@ -105,7 +105,7 @@ impl Window {
                     chosen: self.chosen_drawn(),
                     aim: self.aim,
                     aim_epoch: self.aim_epoch,
-                    layers: self.layers,
+                    layers: self.shown_layers(),
                     geometry: !self.collapsed.is(outline::Group::Geometry),
                     marked: self.marked,
                     palette: self.palette,
@@ -120,7 +120,7 @@ impl Window {
                 });
                 let card = self.views_open.then(|| {
                     views::overlay(
-                        self.layers,
+                        self.shown_layers(),
                         &self.saved_views,
                         &self.view_draft,
                         self.nudge,
@@ -226,7 +226,8 @@ impl Window {
                 self.hovered = None;
             }
             views::Act::Layer(layer) => {
-                self.layers.toggle(layer);
+                let runs = self.part().is_some_and(|part| part.runs > 0);
+                self.layers.toggle(layer, runs);
                 if layer == views::Layer::Drawing && !self.layers.drawing {
                     self.hovered = None;
                 }

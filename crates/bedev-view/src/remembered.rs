@@ -195,6 +195,10 @@ pub fn write(remembered: &Remembered) -> String {
         views::format_nudge(remembered.nudge),
         switch(remembered.auto_properties),
     );
+    // The finished part is remembered once it has been switched.
+    if let Some(on) = layers.finished {
+        out.push_str(&format!("finished {}\n", switch(on)));
+    }
     let hidden = remembered.hidden.tokens();
     if !hidden.is_empty() {
         out.push_str("hidden ");
@@ -321,6 +325,7 @@ pub fn read(text: &str) -> Result<Remembered, Unread> {
             }
             ["drifting", word] => remembered.look.drifting = on(word)?,
             ["stock", word] => remembered.layers.stock = on(word)?,
+            ["finished", word] => remembered.layers.finished = Some(on(word)?),
             ["path", word] => remembered.layers.path = on(word)?,
             ["tool", word] => remembered.layers.tool = on(word)?,
             ["drawing", word] => remembered.layers.drawing = on(word)?,
@@ -504,6 +509,7 @@ mod tests {
             look,
             layers: Layers {
                 stock: true,
+                finished: Some(false),
                 path: false,
                 tool: true,
                 drawing: false,
@@ -551,6 +557,7 @@ tool on
 drawing off
 nudge 5.5
 auto-properties off
+finished off
 hidden text report
 colour behind #10203040
 colour fault #ff8000
