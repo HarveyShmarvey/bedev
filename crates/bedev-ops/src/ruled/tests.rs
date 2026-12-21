@@ -420,22 +420,26 @@ fn a_corner_that_points_away_and_hardly_turns_is_gone_past_standing_off_both_sid
             assert!(into <= ON, "{into} at {pose:?}");
         }
     }
-    // Square to either side of the corner the tool stands off by as much
-    // more as keeps it off the other.
+    // At the corner it stands once, halfway between square to either
+    // side, off both by as much more as that takes.
     let (dent, _) = walls.ruling(1, 0.0);
     let at: Vec<&Station> = pass
         .iter()
         .filter(|s| (s.low - dent).length() < 1e-9)
         .collect();
-    assert_eq!(at.len(), 2);
-    let turn = at[0].normal.dot(at[1].normal);
-    for s in at {
-        assert!(s.off >= 3.0 / turn - 1e-12, "{}", s.off);
-        assert!(s.off - 3.0 < 1e-6, "{}", s.off);
-    }
+    assert_eq!(at.len(), 1);
+    let (from, to) = (
+        facing(&walls, 0, 1.0).expect("a normal"),
+        facing(&walls, 1, 0.0).expect("a normal"),
+    );
+    assert!(from.dot(to) < 1.0 - 1e-9);
+    let s = at[0];
+    assert!((s.normal - (from + to).unit().expect("a way")).length() < 1e-12);
+    assert!((s.off * s.normal.dot(from) - 3.0).abs() < 1e-9, "{}", s.off);
+    assert!(s.off - 3.0 < 1e-6, "{}", s.off);
     // Pushed in farther, the corner turns through more than standing off
     // by the chord tolerance makes up for, and the tool cannot reach in.
-    let refused = plan(&dented_boss(0.5), &endmill(6.0), &PASS, Direction::Climb).err();
+    let refused = plan(&dented_boss(1.0), &endmill(6.0), &PASS, Direction::Climb).err();
     assert!(
         matches!(refused, Some(OpsError::InsideCorner { radius, needs, .. }) if radius == 0.0 && needs == 3.0),
         "{refused:?}"

@@ -375,10 +375,9 @@ radius than they come to, and a sharp corner that points away from the
 tool is refused whatever the tool. A corner that points away and hardly
 turns, as where a loop's arcs are fitted to a model and meet the pieces
 beside them a little out of line, is no sharp corner where the tool,
-square to either side of it, stays off the other by standing no more
-than `chord` farther off: there it stands that much farther off at the
-end of the one side and the start of the other. Only an end mill cuts
-ruled walls.
+square to neither side but halfway between, stays off both by standing
+no more than `chord` farther off: there it stands, once, between the
+two sides. Only an end mill cuts ruled walls.
 
 With `lead` the tool comes down its own axis that far off the start of
 the pass, square to the walls, and feeds in and out again as on other

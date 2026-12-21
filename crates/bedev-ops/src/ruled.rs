@@ -233,11 +233,11 @@ fn facing(walls: &Ruled, piece: usize, along: f64) -> Option<V3> {
 }
 
 /// How much farther than `off` from the walls the tool stands at a corner
-/// that points away from it, where `piece` ends and the next begins, so
-/// that standing square to either piece it is `off` from the other too:
-/// `off` over the cosine of the angle their normals turn through there,
-/// less `off`, at whichever loop they turn through more. Without end
-/// where they turn through a quarter turn or more.
+/// that points away from it, where `piece` ends and the next begins,
+/// square to neither piece but halfway between, so that it is `off` from
+/// both: `off` over the cosine of half the angle their normals turn
+/// through there, less `off`, at whichever loop they turn through more.
+/// Without end where they turn through half a turn.
 fn away(walls: &Ruled, piece: usize, off: f64) -> f64 {
     let next = (piece + 1) % walls.pieces();
     [0.0, walls.height()]
@@ -247,7 +247,9 @@ fn away(walls: &Ruled, piece: usize, off: f64) -> f64 {
                 walls.normal(piece, 1.0, height),
                 walls.normal(next, 0.0, height),
             ) {
-                (Some(from), Some(to)) if from.dot(to) > 0.0 => off * (1.0 / from.dot(to) - 1.0),
+                (Some(from), Some(to)) if from.dot(to) > -1.0 => {
+                    off * (1.0 / ((1.0 + from.dot(to)) / 2.0).sqrt() - 1.0)
+                }
                 _ => f64::INFINITY,
             }
         })
@@ -292,9 +294,9 @@ fn stations(walls: &Ruled, off: f64, chord: Option<f64>) -> Result<Vec<Station>,
             out.push(s);
         }
     };
-    // How much farther off the start of the piece about to be gone along
-    // stands, after a corner that points away from the tool.
-    let mut pushed = 0.0;
+    // Whether the piece about to be gone along starts at a corner that
+    // points away from the tool, where the tool already stands.
+    let mut met = false;
     for i in 0..n {
         let start = out.len();
         let (low, high) = (walls.low().piece(i), walls.high().piece(i));
@@ -344,10 +346,10 @@ fn stations(walls: &Ruled, off: f64, chord: Option<f64>) -> Result<Vec<Station>,
                 }
             }
         }
-        if pushed > 0.0 && out.len() > start {
-            out[start] = out[start].farther(pushed);
+        if met && out.len() > start {
+            out.remove(start);
         }
-        pushed = 0.0;
+        met = false;
         let next = (i + 1) % n;
         match corner(walls, i) {
             None => {}
@@ -363,15 +365,22 @@ fn stations(walls: &Ruled, off: f64, chord: Option<f64>) -> Result<Vec<Station>,
                         at: walls.ruling(next, 0.0).0,
                     });
                 }
-                if let Some(end) = out.last_mut() {
-                    *end = end.farther(push);
-                }
+                let (from, to) = (normal(i, 1.0)?, normal(next, 0.0)?);
+                let corner = Station::on(
+                    walls,
+                    i,
+                    1.0,
+                    (from + to).unit().unwrap_or(from),
+                    off + push,
+                );
                 if next == 0 {
-                    if let Some(first) = out.first_mut() {
-                        *first = first.farther(push);
-                    }
+                    out.pop();
+                    out[0] = corner;
                 } else {
-                    pushed = push;
+                    if let Some(end) = out.last_mut() {
+                        *end = corner;
+                    }
+                    met = true;
                 }
             }
             Some(true) => {
@@ -473,10 +482,10 @@ fn clear_way(walls: &Ruled, from: &Pose, to: &Pose) -> bool {
 /// of the walls: an arc the tool is inside of may at no height between
 /// the loops have a radius less than they come to, and a sharp corner
 /// that points away from the tool is refused whatever the tool. A corner
-/// that points away and turns so little that the tool, square to either
-/// side of it, is off the other where it stands no more than `chord`
-/// farther off is no sharp corner: the tool stands that much farther off
-/// at the end of the one side and the start of the other.
+/// that points away and turns so little that the tool, standing halfway
+/// between square to the one side and to the other, is off both where it
+/// stands no more than `chord` farther off is no sharp corner: the tool
+/// stands there, once, between the two sides.
 ///
 /// The tool comes down its own axis onto the start of the pass at the
 /// plunge feed, and lifts from it to its travel height once the pass has
