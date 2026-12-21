@@ -123,6 +123,10 @@ pub(crate) enum Update {
     /// A look at a STEP file being imported came, or why it did not, by
     /// the serial it was asked for under.
     Looked(u64, Result<Arc<crate::preview::Looked>, Arc<FileError>>),
+    /// What the library's file keeps now.
+    Kept(Arc<crate::library::Kept>),
+    /// The library's file was written, saying this, or why it was not.
+    Shelved(Result<String, Arc<crate::library::Unshelved>>),
 }
 
 /// How far planning the runs of a text has come.

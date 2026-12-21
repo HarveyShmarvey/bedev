@@ -386,24 +386,14 @@ pub fn read(text: &str) -> Result<Remembered, Unread> {
 pub const PLACE: &str = "BEDEV_WINDOW";
 
 /// The file the window remembers in: the one the environment names, or
-/// `bedev/window.txt` where this system keeps a user's settings. Nothing
-/// when the environment says neither.
+/// `window.txt` beside the user's library, which is `bedev/library.txt`
+/// where this system keeps a user's settings (`bedev_project::library_place`).
+/// Nothing when the environment says neither.
 pub fn place() -> Option<PathBuf> {
-    let said = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    if let Some(file) = said(PLACE) {
-        return Some(PathBuf::from(file));
+    match std::env::var_os(PLACE).filter(|value| !value.is_empty()) {
+        Some(file) => Some(PathBuf::from(file)),
+        None => Some(bedev_project::library_place()?.with_file_name("window.txt")),
     }
-    let settings = if cfg!(windows) {
-        PathBuf::from(said("APPDATA")?)
-    } else if cfg!(target_os = "macos") {
-        PathBuf::from(said("HOME")?).join("Library/Application Support")
-    } else {
-        match said("XDG_CONFIG_HOME") {
-            Some(settings) => PathBuf::from(settings),
-            None => PathBuf::from(said("HOME")?).join(".config"),
-        }
-    };
-    Some(settings.join("bedev").join("window.txt"))
 }
 
 /// What a file remembers. A file that is not there, or does not read,

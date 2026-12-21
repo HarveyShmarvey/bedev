@@ -311,6 +311,8 @@ pub enum Row {
     Reached(Option<usize>),
     /// A statement, by its place in the outline.
     Statement(usize),
+    /// What opens the library's tools, at the foot of the tools.
+    Kept,
 }
 
 /// The rows of the grouped outline, in the order they stand: each
@@ -319,18 +321,25 @@ pub enum Row {
 /// [`Told::setup`] says, in the setups' order and then those none
 /// reaches, each under a row that says which, where the machine says
 /// which setups reach them. Within each the statements stand as they
-/// are written.
+/// are written. The tools' section stands with no tools too, and at its
+/// foot what opens the library's.
 pub fn rows(entries: &[Entry], collapsed: Collapsed) -> Vec<Row> {
-    let mut rows = Vec::with_capacity(entries.len() + Group::ALL.len());
+    let mut rows = Vec::with_capacity(entries.len() + Group::ALL.len() + 1);
     for group in Group::ALL {
         let mut members: Vec<usize> = (0..entries.len())
             .filter(|&at| Group::listing(&entries[at]) == group)
             .collect();
-        if members.is_empty() {
+        let tools = group == Group::Tools;
+        if members.is_empty() && !tools {
             continue;
         }
         rows.push(Row::Section(group));
         if collapsed.is(group) {
+            continue;
+        }
+        if tools {
+            rows.extend(members.into_iter().map(Row::Statement));
+            rows.push(Row::Kept);
             continue;
         }
         let reached = |at: usize| entries[at].told.setup();
@@ -402,7 +411,7 @@ pub fn strip_grouped(
     let mut found: Option<f32> = None;
     for row in rows(entries, collapsed) {
         match row {
-            Row::Section(_) => total += SECTION_WEIGHT,
+            Row::Section(_) | Row::Kept => total += SECTION_WEIGHT,
             Row::Reached(_) => total += REACHED_WEIGHT,
             Row::Statement(at) => {
                 if at == target {
@@ -593,6 +602,18 @@ pub fn view<'a>(
             }
             Row::Reached(setup) => {
                 rows = rows.push(reached(setup, entries, palette));
+                continue;
+            }
+            Row::Kept => {
+                let opens = Message::Add(crate::adding::Act::Kept);
+                let word = text(crate::adding::FROM_LIBRARY)
+                    .size(NUMBER)
+                    .wrapping(Wrapping::None);
+                let opens = button(word)
+                    .on_press(opens)
+                    .padding([1, 7])
+                    .style(move |_, status| palette.small(true, status));
+                rows = rows.push(container(opens).padding([1, 10]));
                 continue;
             }
             Row::Statement(at) => at,
@@ -882,6 +903,27 @@ setup Top(offset=G54, sits=0 0 0)
         assert!(!collapsed.any_collapsed(&entries));
         assert!(collapsed.any_expanded(&entries));
     }
+    #[test]
+    fn the_tools_stand_with_none_over_what_opens_the_librarys() {
+        let bare = [entry(Line::Units, None), entry(Line::Stock, None)];
+        let collapsed = Collapsed::default();
+        let rows = rows(&bare, collapsed);
+        let tools = rows
+            .iter()
+            .position(|row| *row == Row::Section(Group::Tools));
+        assert_eq!(rows[tools.unwrap() + 1], Row::Kept);
+        let tooled = [entry(Line::Stock, None), entry(Line::Tool, Some("T1"))];
+        let rows = self::rows(&tooled, collapsed);
+        let tools = rows
+            .iter()
+            .position(|row| *row == Row::Section(Group::Tools));
+        assert_eq!(rows[tools.unwrap() + 1..], [Row::Statement(1), Row::Kept]);
+        // A closed section shows nothing under it.
+        let mut shut = collapsed;
+        shut.toggle(Group::Tools);
+        assert!(!self::rows(&tooled, shut).contains(&Row::Kept));
+    }
+
     /// The statements of an oracle case, with what can be told of them by
     /// its machine.
     fn case(name: &str) -> Vec<Entry> {
@@ -908,7 +950,7 @@ setup Top(offset=G54, sits=0 0 0)
         let mut reached = Vec::new();
         for row in &rows[surfaces + 1..] {
             match *row {
-                Row::Section(_) => break,
+                Row::Section(_) | Row::Kept => break,
                 Row::Reached(setup) => {
                     reached.push(setup);
                     under = Some(setup);

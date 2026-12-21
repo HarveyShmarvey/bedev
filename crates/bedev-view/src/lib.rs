@@ -15,6 +15,7 @@ mod grid;
 mod host;
 mod import;
 mod ladder;
+mod library;
 mod lines;
 mod listing;
 mod look;
@@ -253,6 +254,12 @@ struct Window {
     chrome_act: Option<chrome::Act>,
     /// What the import the project came from could not say of the model.
     unsaid: Vec<String>,
+    /// What the user's library keeps, once its file has been read.
+    kept: Option<Arc<library::Kept>>,
+    /// A text that has yet to be written to the library's file.
+    shelving: Option<library::Shelving>,
+    /// What is kept while something is saved to the library.
+    shelf: library::Shelf,
 }
 
 #[derive(Debug, Clone)]
@@ -367,6 +374,10 @@ enum Message {
     Opened(Arc<Part>, PathBuf, Arc<[String]>),
     /// What was asked for of a file could not be done.
     Unopened(Arc<file::FileError>),
+    /// What the library's file keeps now.
+    Kept(Arc<library::Kept>),
+    /// Save something to the library, or take in what came of it.
+    Shelf(library::Act),
 }
 
 impl Window {
@@ -424,6 +435,9 @@ impl Window {
             max_hovered: false,
             chrome_act: None,
             unsaid: Vec::new(),
+            kept: None,
+            shelving: None,
+            shelf: library::Shelf::default(),
             stage,
             chosen,
             also: Vec::new(),
@@ -580,6 +594,7 @@ impl Window {
         let mut operations: Vec<Box<dyn Operation>> = Vec::new();
         operations.extend(self.keep_typing());
         operations.extend(self.importing.as_mut().and_then(|asked| asked.give()));
+        operations.extend(self.give_naming());
         if let Some(adding) = &mut self.adding {
             operations.extend(adding.operations());
         }
@@ -777,6 +792,8 @@ impl Window {
                 self.unopened = Some(why);
             }
             Message::Fault(fault) => self.file_fault(fault),
+            Message::Kept(kept) => self.kept(kept),
+            Message::Shelf(act) => self.shelf_act(act),
             Message::Unplanned(unplanned) => {
                 self.faulty = None;
                 self.unplanned(unplanned);
@@ -984,7 +1001,13 @@ impl Window {
     /// place the statement being put in.
     fn properties(&self) -> Element<'_, Message> {
         if let Some(adding) = &self.adding {
-            return adding::view(adding, self.entries(), self.chosen, self.palette);
+            let around = adding::Around {
+                entries: self.entries(),
+                chosen: self.chosen,
+                kept: self.kept.as_deref(),
+                project: self.project(),
+            };
+            return adding::view(adding, around, self.palette);
         }
         if self.part().is_some() && !self.also.is_empty() {
             return properties::several(&self.every_chosen(), self.entries(), self.palette);
@@ -1001,6 +1024,7 @@ impl Window {
                 refused: self.edits.kept.as_ref(),
                 checked: self.said_of(),
                 marked: self.marked,
+                shelf: self.shelf_section(),
                 palette: self.palette,
             }),
             None => no_project(self.palette),
