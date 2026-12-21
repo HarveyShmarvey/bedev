@@ -201,7 +201,7 @@ impl Window {
                 Some((run, step)) => (run, Some(step)),
                 None => (program.run_at(line)?, None),
             };
-            let statement = outline::run(&part.outline, run)?;
+            let statement = outline::nth(&part.outline, Line::Run, run)?;
             Some((statement, step))
         });
         if let Some((statement, step)) = hit {

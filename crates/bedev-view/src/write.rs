@@ -181,7 +181,7 @@ mod tests {
             base: base.to_string(),
             change: Change::Undo(Step {
                 text: text.to_string(),
-                run: None,
+                chosen: None,
             }),
         };
         let (done, tried) = mpsc::channel();
