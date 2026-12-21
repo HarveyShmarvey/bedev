@@ -15,7 +15,7 @@ use std::fmt;
 
 use bedev_machine::Machine;
 use bedev_math::P3;
-use bedev_surface::{Break, Edge, Outline, ToolSide};
+use bedev_surface::{Break, Outline, ToolSide};
 use bedev_tool::{Kind, Tool};
 
 use crate::{
@@ -650,9 +650,7 @@ impl Ask<'_> {
                 },
                 Some(walls) => {
                     let s = &p.surfaces[walls];
-                    let through = matches!(facts.bottom, Some(Bottom::Through))
-                        || s.extrude()
-                            .is_some_and(|w| s.less.is_empty() && open_below(p, w));
+                    let through = matches!(facts.bottom, Some(Bottom::Through));
                     let pointed = matches!(facts.bottom, Some(Bottom::Point(_)));
                     if !(through || pointed) || !s.less.is_empty() || s.within.is_some() {
                         continue;
@@ -1217,33 +1215,6 @@ fn overhung(project: &Project, walls: &bedev_surface::Extrude) -> bool {
             let uv = [q[0] + n[0] * d * toward, q[1] + n[1] * d * toward];
             stands(project, walls.at(uv, walls.high() + NEAR))
         })
-    })
-}
-
-/// Whether nothing of the finished part stands under round walls, at
-/// their centre or near their rim, as far below their low end as a drill
-/// of their diameter with the sharpest point there is would go: the
-/// hole goes through.
-fn open_below(project: &Project, walls: &bedev_surface::Extrude) -> bool {
-    let outline = walls.true_outline();
-    let (Some(&corner), Some(&Edge::Arc { centre, .. })) =
-        (outline.corners().first(), outline.edges().first())
-    else {
-        return false;
-    };
-    let r = (corner[0] - centre[0]).hypot(corner[1] - centre[1]);
-    let near = 0.9 * r;
-    let places = [
-        centre,
-        [centre[0] + near, centre[1]],
-        [centre[0] - near, centre[1]],
-        [centre[0], centre[1] + near],
-        [centre[0], centre[1] - near],
-    ];
-    places.iter().all(|&uv| {
-        [NEAR, r, 2.0 * r]
-            .iter()
-            .all(|&d| !stands(project, walls.at(uv, walls.low() - d)))
     })
 }
 
