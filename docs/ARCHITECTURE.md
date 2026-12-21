@@ -153,7 +153,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   reach it, its height and depth below the blank's top, its corners and
   the widest tool that fits them, its walls, and for a hole its diameter,
   depth, bottom and the holes like it, with `choose the N like it` under
-  them, which chooses it and them together. Every statement shows the comment
+  them, which chooses it and them together, and its walls by name with
+  `inspect`, which chooses them. Every statement shows the comment
   above it, and a surface or a curve with none of its own the comment
   above what it is made of, where an import writes what it noticed.
 - **What is not yet said is said quietly.** A project with no runs says
@@ -161,14 +162,23 @@ to one side: it may depend on any core crate and nothing depends on it.
   machine says it has no program yet in the program's pane, and what an
   import could not say is counted beside the report's heading: each in
   the quiet colour, not the fault's.
+- **What can be done is offered where the part is.** While what is chosen
+  is a surface, a hole or several holes, and nothing is being put in or
+  pointed anew, a strip at the foot of the 3D view names it and offers
+  what it may be cut by (`actions.rs`): for a surface or a hole `+` and
+  the word of each kind of run whose target field may name it, as
+  `Takes::target` says, and for several holes `+ drill these`. Each opens
+  the add form as `+ add run` and `+ drill these` do, of that kind of run.
+  Beside them `normal` looks down what is chosen's axis.
 - **Properties bridge surfaces, runs and machines.** On a run, the
   properties show its target surface(s) or hole(s) with `inspect` jumps
   and, for single-surface runs, a `retarget` mode that writes the next
   compatible surface picked in the 3D view or outline straight into the
   run's target field. On a surface or `Circle` curve, the properties list
   every run that targets it with `edit ->` jumps and `+ add run`, which
-  opens the add-statement form narrowed to compatible run kinds with only
-  the target field filled in. Under `+` to add an optional field, the
+  opens the add-statement form narrowed to compatible run kinds with the
+  target field filled in, and `setup` when the facts say only one setup
+  reaches it. Under `+` to add an optional field, the
   fields the statement may still take appear as clickable chips, but for
   those `Takes::refuses_given` says what it says leaves no place for. On the
   `machine` statement, the properties show the parsed machine's spindle
@@ -369,7 +379,12 @@ to one side: it may depend on any core crate and nothing depends on it.
   is drawn under the cursor from the same shapes and the same eye the
   frame is drawn with, on the processor, where it is tested without a
   graphics card. The face nearest the eye is picked, unless a line stands
-  clearly in front of it; with no face there, the nearest line. A press
+  clearly in front of it; with no face there, the nearest line. What is
+  found on a hole's walls, round walls with the tool inside them on a
+  hole's circle, is the hole while it is drawn, for a hole is what a press
+  in one means, and choosing a hole lights its walls with it. While a run
+  is pointed anew at what the walls may be and the hole may not, a press
+  on the hole is one on its walls. A press
   that moves is a drag, which turns the eye, or with Shift held moves it.
 - **The finished part is shown inside the stock.** The `finished` layer
   draws the finished part as a solid, as `Project::finished_surface`

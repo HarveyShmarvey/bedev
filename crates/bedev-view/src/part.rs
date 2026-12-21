@@ -651,6 +651,9 @@ impl Part {
                     faces,
                     always: made.always,
                     cut: made.cut,
+                    hole: made
+                        .walls_of
+                        .and_then(|curve| project.statement(Line::Curve, curve)),
                 });
             }
         }

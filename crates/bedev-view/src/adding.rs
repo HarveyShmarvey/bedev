@@ -200,12 +200,14 @@ pub enum Act {
     Open,
     /// Begin a run that cuts in these surfaces or circles, named one
     /// after another, all of `(line, kind)`, with `given` fields filled
-    /// in besides.
+    /// in besides: of the kind `run` when it is given, and otherwise of
+    /// one of the kinds that may cut in them.
     RunFor {
         target: String,
         line: Line,
         kind: String,
         given: Vec<(&'static str, String)>,
+        run: Option<&'static Takes>,
     },
     /// It is of this kind.
     Kind(&'static Takes),
@@ -659,7 +661,7 @@ fn cuts_in(takes: &Takes, line: Line, kind: &str) -> Option<&'static str> {
 }
 
 /// The kinds of run that may cut in a statement of `(line, kind)`.
-fn runs_for(line: Line, kind: &str) -> Vec<&'static Takes> {
+pub(crate) fn runs_for(line: Line, kind: &str) -> Vec<&'static Takes> {
     let fits = |takes: &&Takes| cuts_in(takes, line, kind).is_some();
     TAKES.iter().filter(fits).collect()
 }
@@ -684,10 +686,13 @@ impl Adding {
     }
 
     /// Begins adding a run that cuts `seed`'s target. Jumps straight to
-    /// the form when only one run kind fits, or narrows the kind picker to
-    /// the compatible run kinds.
-    fn begin_run_for(seed: Seed, entries: &[Entry]) -> Option<Self> {
-        let matching = runs_for(seed.line, &seed.kind);
+    /// the form when only one run kind fits, or `run` is given and fits,
+    /// or narrows the kind picker to the compatible run kinds.
+    fn begin_run_for(seed: Seed, run: Option<&'static Takes>, entries: &[Entry]) -> Option<Self> {
+        let mut matching = runs_for(seed.line, &seed.kind);
+        if let Some(run) = run {
+            matching.retain(|takes| *takes == run);
+        }
         match matching.as_slice() {
             [] => None,
             [takes] => {
@@ -1094,6 +1099,7 @@ impl Window {
             line,
             kind,
             given,
+            run,
         } = act
         {
             let seed = Seed {
@@ -1103,7 +1109,7 @@ impl Window {
                 given,
             };
             if self.part().is_some() && self.adding.is_none() {
-                if let Some(mut adding) = Adding::begin_run_for(seed, self.entries()) {
+                if let Some(mut adding) = Adding::begin_run_for(seed, run, self.entries()) {
                     adding.ask(self.project(), None);
                     self.edits.editing = None;
                     self.retarget = None;

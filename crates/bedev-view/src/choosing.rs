@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
+use bedev_project::Line;
+
 use crate::panes::Kind;
 use crate::report::{Checked, Mark};
-use crate::{edit, outline, play, Show, Window};
+use crate::{edit, facts, outline, play, Show, Window};
 
 impl Window {
     /// The statement chosen, as the part shown lists it: while the text
@@ -237,13 +239,43 @@ impl Window {
     /// `None` clears the choice. With `also`, a press with Shift held, it
     /// is put among those chosen alongside the chosen one or taken from
     /// them, and a press on nothing changes nothing.
+    ///
+    /// A press on a hole's walls is one on the hole, but while a run is
+    /// being pointed anew at what the walls may be and the hole may not,
+    /// it is one on the walls.
     pub(crate) fn pick(&mut self, statement: Option<usize>, also: bool) {
-        match (statement.map(|statement| self.listed(statement)), also) {
+        let listed = statement.map(|statement| self.listed(statement));
+        let listed = listed.map(|listed| listed.map(|at| self.retargeted(at)));
+        match (listed, also) {
             (Some(Some(statement)), false) => self.choose(statement),
             (Some(Some(statement)), true) => self.also_choose(statement),
             (Some(None), _) | (None, true) => {}
             (None, false) => self.clear_choice(),
         }
+    }
+
+    /// The walls of the hole at `statement`, while a run is being pointed
+    /// anew at what they may be and the hole may not; otherwise
+    /// `statement`.
+    fn retargeted(&self, statement: usize) -> usize {
+        let Some(retarget) = self.retarget else {
+            return statement;
+        };
+        let entries = self.entries();
+        let Some(entry) = entries.get(statement).filter(|e| !retarget.accepts(e)) else {
+            return statement;
+        };
+        let walls = match &entry.told.facts {
+            Some(facts::Facts::Hole(hole)) => hole.walls,
+            _ => None,
+        };
+        let walls = walls.and_then(|walls| {
+            let at = |e: &outline::Entry| e.placed.line == Line::Surface && e.placed.index == walls;
+            entries.iter().position(at)
+        });
+        walls
+            .filter(|walls| retarget.accepts(&entries[*walls]))
+            .unwrap_or(statement)
     }
 
     /// Chooses a statement pressed in the outline: alongside the chosen
