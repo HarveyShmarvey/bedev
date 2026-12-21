@@ -2068,3 +2068,38 @@ fn a_hole_names_its_walls_and_a_run_pointed_anew_at_walls_takes_them_from_a_pres
     window.update(Message::Pick(Some(h2)));
     assert_eq!(window.chosen, Some(h2));
 }
+
+#[test]
+fn what_puts_a_statement_in_stays_at_the_outlines_foot_as_checking_comes_and_goes() {
+    let mut window = opened(Show::Part(fake_part("a.part", 1)));
+    // While checking runs nothing is left standing yet.
+    assert_eq!(window.under_outline(), vec![Under::Adding]);
+
+    let part = shown(&window).clone();
+    let left = |cells| {
+        Message::Checked(Arc::new(Checked {
+            of: part.clone(),
+            runs: vec![bedev_project::RunReport::default()],
+            leftover: Some(bedev_verify::Leftover {
+                cells,
+                volume: 1.5,
+                deepest: None,
+                places: Vec::new(),
+                unprobed: 0,
+            }),
+            failed: None,
+        }))
+    };
+    window.update(left(4));
+    assert_eq!(window.under_outline(), vec![Under::Left, Under::Adding]);
+
+    // What is said over it comes and goes, and it stays last.
+    window.edits.said = Some("refused".to_string());
+    assert_eq!(
+        window.under_outline(),
+        vec![Under::Refused, Under::Left, Under::Adding]
+    );
+    window.edits.said = None;
+    window.update(left(0));
+    assert_eq!(window.under_outline(), vec![Under::Adding]);
+}
