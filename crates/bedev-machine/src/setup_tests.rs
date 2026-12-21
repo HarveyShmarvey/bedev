@@ -45,6 +45,7 @@ fn run(path: &Path) -> Run<'_> {
         coolant: false,
         offset: path.setup.0 as usize,
         origin: P3::ORIGIN,
+        cutting: Some(0.0),
     }
 }
 

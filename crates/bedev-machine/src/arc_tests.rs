@@ -71,6 +71,7 @@ fn run(path: &Path) -> Run<'_> {
         coolant: false,
         offset: 0,
         origin: P3::ORIGIN,
+        cutting: Some(0.0),
     }
 }
 
@@ -102,7 +103,7 @@ fn written(machine: &Machine, run: Run) -> String {
     let mut step = 0;
     for (i, (m, stand)) in section.moves.iter().zip(&stands).enumerate() {
         let last = step + stand - 1;
-        let ends: Vec<f64> = values[0][last]
+        let ends: Vec<f64> = values[0].values[last]
             .iter()
             .map(|v| machine.words.written(*v))
             .collect();
@@ -112,8 +113,13 @@ fn written(machine: &Machine, run: Run) -> String {
             Some(arc) => {
                 let from = &section.moves[i - 1].values;
                 let round = Round::of(machine, from, &m.values, arc).expect("an arc");
-                let (by, at) = strays(machine, run.origin, &round, &values[0][step - 1..=last])
-                    .expect("in order");
+                let (by, at) = strays(
+                    machine,
+                    run.origin,
+                    &round,
+                    &values[0].values[step - 1..=last],
+                )
+                .expect("in order");
                 assert!(by <= within, "{by} at {at} of the arc to step {last}");
                 assert_eq!(m.along(machine, from, 1.0), m.values);
             }
@@ -425,6 +431,7 @@ fn on_a_turned_table_an_arc_is_written_where_the_slides_make_one() {
     machine.check().expect("sound");
     let sits = |path| Run {
         origin: SITS,
+        cutting: Some(0.0),
         ..run(path)
     };
     // About the tool's axis the tool goes round in the plane square to
@@ -584,6 +591,7 @@ fn a_move_is_followed_from_its_start_to_its_end() {
             clockwise: false,
         }),
         held: vec![Held::Unsaid; 3],
+        inverse: false,
     };
     let from = [60.0, 30.0, -2.0];
     let half = arc.along(&machine, &from, 0.5);

@@ -73,6 +73,9 @@ end "%"
 | `arc_largest degrees` | The most one line goes round: `360` for a full circle, or less. Once. |
 | `arc_helix yes` or `arc_helix no` | Whether the slide that is not of an arc's plane may move as the tool goes round. Once, or left out, which is `no`. |
 | `arc_plane Word Word Centre(words=Word Word, select=Word)` | A plane arcs lie in: the two slides that span it, the two words that say how far the centre is from the arc's start along each of them, and the line that chooses the plane. `select` is left out on a machine with one plane and no need to choose it. |
+| `inverse_time Word`, `per_minute Word` | The words, each a line of its own, after which a feed is the inverse of the minutes a move takes, and after which it is a length a minute again. Once each. See below. |
+| `turn_within mm` | How far any point of the tool that cuts may stray from where the path means it while the part turns. Once. |
+| `turn_rate Word degrees` | The most degrees a minute the joint that turns which the word names is turned at while the tool moves along a path. Once for a joint, or left out. |
 
 A line of a program is written once for each line, in the order the
 program has them. What is in the quotes is written as it stands. Where
@@ -146,8 +149,8 @@ says when it holds:
   path that keeps the joint still is made clamped. A path whose joint
   stands where the last left it is cut as the brake already holds.
 - **A path that turns the joint is cut released**, from its first move
-  to its last. No such path is written yet: a path whose tool axis
-  turns within it is refused.
+  to its last: one whose axis turns within it, so that the joint moves
+  while the tool cuts.
 
 ```
 G43 H7
@@ -271,9 +274,10 @@ A table that tilts the part about one line and turns it about another
 that the tilt carries. The second line is said where it is with every
 joint at nothing, A at 0 here, and is tilted with the part.
 
-Each path holds one axis, and the two joints are set to bring it to the
-spindle before the tool comes to the part, on one line that says both,
-and are held there through the path. Every move says both.
+The two joints are set to bring a path's first axis to the spindle
+before the tool comes to the part, on one line that says both. A path
+that holds one axis holds them there; one whose axis turns turns them,
+as below. Every move says both.
 
 Most axes can be reached two ways: with the first joint at one value and
 the second at another, or with the first the other side of nothing and
@@ -294,6 +298,94 @@ from what it needs, within its limits. Which is written is chosen so:
 
 A machine with one joint that turns chooses the same way: its value a
 whole number of turns from what it needs that is nearest where it was.
+
+## Cuts while the part turns
+
+```
+inverse_time G93
+per_minute G94
+turn_within 0.005
+turn_rate A 5400
+turn_rate C 10800
+```
+
+A path's axis may turn from pose to pose, as it does where the tool's
+side is along a wall that leans and goes round a corner. The joints that
+turn then move while the tool moves along the path. A machine whose file
+has these lines is given such a path. One whose file has none of them is
+given none: a path that turns the part as the tool moves, cutting or
+not, is refused, and the fault says what the file lacks. A file with any
+of the lines has `inverse_time`, `per_minute` and `turn_within`, and a
+`turn_rate` for any joint that turns, or none.
+
+- **The joints follow the axis.** Each pose's joints are as near as they
+  can be to the pose's before, so a joint with limits of many turns
+  turns on past a half turn, and the two joints never go from one way of
+  reaching an axis to the other within a path. A path whose axes they
+  could follow only so is taken the other way from its first pose if
+  they can follow it from there: a tilt that goes past its limit is cut
+  with the part the other way up. Where neither way can, the path is
+  refused at the step where the joints would leap.
+- **The tool keeps near where the path means it.** A path means the
+  tip to go along the straight line between two poses and the axis
+  along the shortest arc between their axes. A control moves every joint
+  evenly from one line's values to the next, so as the part turns the
+  tool leaves that move. A move that turns is written as as many lines
+  as keep every point of the tool that cuts, from its tip to the top of
+  its flutes, within `turn_within` of where the path means it, each
+  ending at a pose along the way. In a cut with the tool's side along a
+  wall the whole of the flutes rides the wall, so their top is held as
+  the tip is. How far up the tool cuts is the tool's: to the top of its
+  flutes, of a drawn outline or of a ground form, or for a rod with no
+  `flute_len` to its `stickout`, or its `gauge_len`. A tool with none of
+  them cannot be held so, and its path is refused where it turns the
+  part.
+- **Not a move that does not cut.** A move that does not cut and turns
+  the part is written as a cut is, line by line and in inverse time, at
+  the fastest feed its path cuts at, or where the path never cuts as
+  fast as the joints' `turn_rate` allow. A control takes the move that
+  does not cut its own way, which no program says and checking cannot
+  follow; written so, the tool goes where checking sees it go. The only
+  move that does not cut and turns the part is the one before each
+  path, once the lines that ready a tool have taken it clear.
+- **A feed in inverse time.** The line `inverse_time` stands before the
+  first line of a move that turns, and the line `per_minute` after the
+  last, and the next cut says its feed again. Each line between gives
+  the inverse of the minutes it takes: its tip's distance in the part's
+  frame at the move's feed, or longer where a joint would turn more
+  degrees a minute than its `turn_rate`. It is written with the places of
+  `decimals`, in either unit, and has no greatest value: a short line
+  that the joints turn little in is given a large one, and a control
+  that takes no feed so large refuses it. A move that turns the part
+  about the tip and has no `turn_rate` to time it by is refused.
+
+```
+G01 X28.982 Y-30.000 Z-18.988 A90.000 C2.000 F1000.000
+G93
+G01 X28.830 Y-31.160 Z-18.870 A89.741 C1.966 F851.255
+G01 X28.677 Y-32.319 Z-18.741 A89.482 C1.932 F851.255
+G01 X28.229 Y-33.400 Z-18.655 A89.241 C1.832 F851.255
+G01 X27.782 Y-34.480 Z-18.558 A89.000 C1.732 F851.255
+G01 X27.069 Y-35.408 Z-18.510 A88.793 C1.573 F851.255
+G01 X26.356 Y-36.337 Z-18.452 A88.586 C1.415 F851.255
+G01 X25.426 Y-37.050 Z-18.446 A88.427 C1.207 F851.255
+G01 X24.496 Y-37.764 Z-18.430 A88.268 C1.000 F851.255
+G01 X23.413 Y-38.214 Z-18.467 A88.168 C0.759 F851.255
+G01 X22.328 Y-38.665 Z-18.494 A88.068 C0.518 F851.255
+G01 X21.164 Y-38.821 Z-18.572 A88.034 C0.259 F851.255
+G01 X20.000 Y-38.976 Z-18.639 A88.000 C0.000 F851.255
+G94
+G01 X-10.000 Y-38.976 Z-18.639 A88.000 C0.000 F1000.000
+```
+
+A program is read back with each of these lines held to the same: the
+tool within `turn_within` of where the path means it, and the rounding
+of its numbers, going on along the line; the axis following; and the
+feed the time the move takes.
+
+Checking follows the path as it means the tool to move, not the lines
+a control makes of it, so what it sees is the move written to within
+`turn_within`.
 
 ## What can be written for
 

@@ -77,7 +77,7 @@ cut in, when there are some:
   - under `# Edges broken, which no surface here says:`, a comment for
     each chamfer and rounded edge the setup sees that no walls state.
 - Last, under `# Cut in no setup proposed here.`, the surfaces no setup
-  faces.
+  faces, and walls that lean.
 
 There are no tools and no runs. Those are choices. Each setup's work
 offset is the next of `G54`, `G55` and so on, and it sits at `0 0 0`:
@@ -319,6 +319,58 @@ groove, and the comment ends `with the part over both of their ends: no
 tool comes down to them`. A `Side` run with a `TSlotCutter` comes to them
 from beside the stock, as `docs/PART.md` says.
 
+### Walls that lean
+
+Faces that go round between a loop of one flat face and a loop of
+another in a plane parallel to it, each face from an edge of the one
+loop to an edge of the other, are walls that lean when they are not all
+square to the two planes. They are written as `Ruled` walls
+(`docs/PART.md`) between the two loops when, to within the sidecar's
+tolerance of 0.01 (`sidecar/CONTRACT.md`), each face's two edges are a
+line, or an arc that turns the same way, and the faces lie on the walls
+ruled between the loops those edges make:
+
+```
+# F4 F7 F9 F10 F8 F6 F3 F1, ruled from F2 to F5, to within 0.0031: they lean, and no setup proposed here turns the tool along their rulings
+frame Walls1LowFrame(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Walls1HighFrame(origin=0 0 30, normal=0 0 1, u=1 0 0)
+curve Walls1Low Loop(frame=Walls1LowFrame
+    -12.5 -8.5024
+    arc -8.5033 -8.5033 ccw
+    -8.5024 -12.5
+    ...
+)
+curve Walls1High Loop(frame=Walls1HighFrame
+    -11.4524 -7.4548
+    arc -7.4556 -7.4556 ccw
+    -7.4548 -11.4524
+    ...
+)
+surface Walls1 Ruled(low=Walls1Low, high=Walls1High, side=outside)
+```
+
+- A model often has the rounded corners of such walls as splines or
+  ellipses a few microns off the arcs they stand for. An edge that is no
+  line or circle is drawn as the arc
+  through its two ends whose circle it lies nearest. The comment says
+  how far the faces lie from the walls that are written, unless that is
+  nothing to a tenth of a micron.
+- The rounded corners are arcs of the loops, so no comment says them.
+- The low loop is the one the walls rise from along the part's z, or
+  failing that its y or its x. Both frames look the way they rise. The
+  low loop runs counter-clockwise from its least corner, as every loop
+  does, and the high loop the same way round from the corner paired with
+  that one.
+- They are cut in no setup proposed here: they lean, and a tool cuts
+  them laid along their rulings, with an axis that turns it.
+- Where the part stands on the tool's side of them between the two
+  planes, they are not written, and their faces are read as they would be
+  without them.
+
+Faces that lean between two flat loops and are ruled walls only farther
+off than the tolerance are not said, and the line says how near they
+are.
+
 ## Holes
 
 A whole cylinder with the part outside it is a hole, unless it rises from
@@ -418,8 +470,10 @@ the wall says it if a run must cut there.
   `Walls1`... and holes `Hole1`... Each is counted in the order it is
   written. A surface's frame and loop have its name with `Frame` and
   `Loop` after it, its islands its name with `Island1`, `Island2`, and
-  the loop walls stand in their name with `Within`. A hole's circle has
-  the hole's name, and its walls that name with `Walls`.
+  the loop walls stand in their name with `Within`. Walls that lean
+  have two loops, their name with `Low` and `High` after it, each in a
+  frame of its own, the loop's name with `Frame` after it. A hole's
+  circle has the hole's name, and its walls that name with `Walls`.
 
 ## Not said yet
 
@@ -435,3 +489,5 @@ the wall says it if a run must cut there.
 | `these walls go round no loop` | Faces a setup reaches as walls that are in no closed loop of walls, at a flat face or beyond the broken edges of one. |
 | `no setup proposed here reaches it` | A flat face that looks along one of the part's axes, with nothing over it, that no setup faces. |
 | `its boundary encloses no area` | A flat face whose corners lie in a line. |
+| `these faces lean between two flat loops, and their edges are lines and arcs only to within 0.05, more than 0.01` | Walls that lean, an edge of which is neither a line nor an arc to within the tolerance, or one of whose faces has a line for one edge and an arc for the other. |
+| `these faces lean between two flat loops, and are walls ruled between them only to within 0.0213, more than 0.01` | Walls that lean, whose faces lie farther than the tolerance from the walls ruled between their two loops. |

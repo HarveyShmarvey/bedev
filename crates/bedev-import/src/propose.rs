@@ -10,7 +10,7 @@
 //! is listed, each face with the reason by name.
 
 use crate::blank::{Allowance, Bounds};
-use crate::faces::{About, Curve, Edge, Model, Round, Shape, Walls};
+use crate::faces::{About, Curve, Edge, Leaning, Model, Round, Shape, Walls};
 use crate::report::{Surface, Up};
 use bedev_math::{snap, Portable, P3, V3};
 use bedev_surface::{Break, ToolSide};
@@ -134,6 +134,24 @@ pub enum Kind {
         through: Option<bool>,
         walls: Option<Drilled>,
     },
+    /// Walls ruled between the loop in the frame, which is their low end,
+    /// and the loop at their high end, with the tool on `side` of them.
+    Ruled { side: ToolSide },
+}
+
+/// The high end of ruled walls, and what they are ruled between.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuledHigh {
+    /// The frame of the high loop: the low loop's moved along its normal.
+    pub frame: Frame,
+    /// The high loop, each piece paired with the low loop's piece in the
+    /// same place.
+    pub outline: Outline,
+    /// The ids of the flat faces whose loops the low loop and the high
+    /// loop are.
+    pub between: [String; 2],
+    /// The farthest the model's faces lie from the walls.
+    pub off: f64,
 }
 
 /// The walls of a hole: its circle carried from `low`, a height above
@@ -189,6 +207,8 @@ pub struct Proposal {
     /// Whether the part stands over both ends of walls, so that no tool
     /// that comes along them reaches them: a groove in the part's side.
     pub overhung: bool,
+    /// For ruled walls: their high end.
+    pub ruled: Option<RuledHigh>,
     pub kind: Kind,
     /// The ids of the model's faces it is: one for a region, or for one
     /// whose loop is drawn past the blank every face in its plane; the
@@ -201,18 +221,32 @@ pub struct Proposal {
 }
 
 impl Proposal {
-    /// The name of the frame statement.
+    /// The name of the frame statement: for ruled walls the low loop's.
     pub fn frame_name(&self) -> String {
-        format!("{}Frame", self.name)
+        match self.kind {
+            Kind::Ruled { .. } => format!("{}LowFrame", self.name),
+            _ => format!("{}Frame", self.name),
+        }
     }
 
     /// The name of the curve statement that is the surface's loop, or the
-    /// hole's circle.
+    /// hole's circle: for ruled walls the low loop.
     pub fn loop_name(&self) -> String {
         match self.kind {
             Kind::Hole { .. } => self.name.clone(),
+            Kind::Ruled { .. } => format!("{}Low", self.name),
             _ => format!("{}Loop", self.name),
         }
+    }
+
+    /// The name of the frame statement of ruled walls' high loop.
+    pub fn high_frame_name(&self) -> String {
+        format!("{}HighFrame", self.name)
+    }
+
+    /// The name of the curve statement of ruled walls' high loop.
+    pub fn high_name(&self) -> String {
+        format!("{}High", self.name)
     }
 
     /// The name of the curve statement of an island, counted from zero.
@@ -421,6 +455,11 @@ pub enum Why {
     /// The face is flat and nothing stands over it, and no proposed setup
     /// faces it or reaches it as a wall.
     NoSetup,
+    /// The faces lean between two flat loops and are ruled walls only to
+    /// within `by`, more than `within`: their edges are lines and arcs only
+    /// that nearly when `drawn` is false, and when it is true the faces
+    /// lie that far from the walls ruled between the loops.
+    NotRuled { drawn: bool, by: f64, within: f64 },
 }
 
 /// Faces of the model that today's text cannot say, and why.
@@ -470,6 +509,16 @@ impl fmt::Display for Unsaid {
             ),
             Why::OpenWalls => write!(f, "these walls go round no loop"),
             Why::NoSetup => write!(f, "no setup proposed here reaches it"),
+            Why::NotRuled { drawn, by, within } => write!(
+                f,
+                "these faces lean between two flat loops, and {} only to within {}, more than {}",
+                match drawn {
+                    false => "their edges are lines and arcs",
+                    true => "are walls ruled between them",
+                },
+                number(length(*by), DECIMALS),
+                number(length(*within), DECIMALS)
+            ),
         }
     }
 }
@@ -663,9 +712,9 @@ fn breaks_as_modelled(outline: &Outline, side: ToolSide, gone: &[[f64; 2]]) -> b
     })
 }
 
-/// A loop given as its edges, drawn in a frame. `None` when an edge of it
-/// is neither a line nor an arc of a circle, or it encloses no area.
-fn outline_of(frame: &Frame, edges: &[Edge]) -> Option<Outline> {
+/// A loop's edges as the sides it is drawn with in a frame. `None` when
+/// an edge of it is neither a line nor an arc of a circle.
+fn sides_of(frame: &Frame, edges: &[Edge]) -> Option<Vec<Side>> {
     let mut sides = Vec::new();
     let n = edges.len();
     for (i, edge) in edges.iter().enumerate() {
@@ -685,6 +734,126 @@ fn outline_of(frame: &Frame, edges: &[Edge]) -> Option<Outline> {
         };
         sides.push(Side { from, to, arc });
     }
+    Some(sides)
+}
+
+/// Twice the area sides enclose, from their corners and the middles of
+/// their arcs: positive when they run counter-clockwise.
+fn sides_area(sides: &[Side]) -> (f64, usize) {
+    let mut round = Vec::new();
+    for side in sides {
+        round.push(side.from);
+        if let Some((_, mid, _)) = side.arc {
+            round.push(mid);
+        }
+    }
+    (twice_area(&round), round.len())
+}
+
+/// Sides turned to run the other way round.
+fn reversed(sides: &mut [Side]) {
+    sides.reverse();
+    for side in sides {
+        std::mem::swap(&mut side.from, &mut side.to);
+        if let Some((_, _, ccw)) = &mut side.arc {
+            *ccw = !*ccw;
+        }
+    }
+}
+
+/// Sides as the corners of a loop as it is written.
+fn corners_of(sides: &[Side]) -> Vec<Corner> {
+    sides
+        .iter()
+        .map(|side| Corner {
+            at: [length(side.from[0]), length(side.from[1])],
+            bend: side.arc.map(|(centre, _, ccw)| Bend {
+                centre: [length(centre[0]), length(centre[1])],
+                ccw,
+            }),
+        })
+        .collect()
+}
+
+/// The place of a loop's least corner, along `u` and then along `v`.
+fn least_corner(corners: &[Corner]) -> usize {
+    (0..corners.len())
+        .min_by(|&a, &b| {
+            let (a, b) = (corners[a].at, corners[b].at);
+            a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))
+        })
+        .unwrap_or(0)
+}
+
+/// The two loops of walls ruled between them, each given as its edges and
+/// drawn in its own frame, the pieces of the one paired in order with the
+/// other's. The low loop runs counter-clockwise seen along its frame's
+/// normal from its least corner, along `u` and then along `v`; the high
+/// loop runs the same way from the corner paired with that one. A corner
+/// that turns nothing in both loops is a corner of neither. Also the
+/// places of the edges in the order they are written, an edge whose
+/// corner is gone after the one before it. `None` when an edge is neither
+/// a line nor an arc, the two have not as many edges, or the low loop
+/// encloses no area.
+fn paired_outlines(
+    (low_frame, low): (&Frame, &[Edge]),
+    (high_frame, high): (&Frame, &[Edge]),
+) -> Option<(Outline, Outline, Vec<usize>)> {
+    let (mut a, mut b) = (sides_of(low_frame, low)?, sides_of(high_frame, high)?);
+    if a.len() != b.len() || a.len() < 2 {
+        return None;
+    }
+    let mut order: Vec<Vec<usize>> = (0..a.len()).map(|i| vec![i]).collect();
+    let mut i = 0;
+    while a.len() > 2 && i < a.len() {
+        let next = (i + 1) % a.len();
+        let straight = |s: &[Side]| {
+            s[i].arc.is_none()
+                && s[next].arc.is_none()
+                && straight_on(s[i].from, s[i].to, s[next].to)
+        };
+        if straight(&a) && straight(&b) {
+            a[i].to = a[next].to;
+            b[i].to = b[next].to;
+            let gone = order[next].clone();
+            order[i].extend(gone);
+            for list in [&mut a, &mut b] {
+                list.remove(next);
+            }
+            order.remove(next);
+            i = i.saturating_sub(1);
+        } else {
+            i += 1;
+        }
+    }
+    let (area, points) = sides_area(&a);
+    if points < 3 || area.abs() < CORNER_EPS {
+        return None;
+    }
+    if area < 0.0 {
+        reversed(&mut a);
+        reversed(&mut b);
+        order.reverse();
+        for each in &mut order {
+            each.reverse();
+        }
+    }
+    let (mut low, mut high) = (corners_of(&a), corners_of(&b));
+    let least = least_corner(&low);
+    low.rotate_left(least);
+    high.rotate_left(least);
+    order.rotate_left(least);
+    Some((
+        Outline::Loop(low),
+        Outline::Loop(high),
+        order.into_iter().flatten().collect(),
+    ))
+}
+
+/// A loop given as its edges, drawn in a frame. `None` when an edge of it
+/// is neither a line nor an arc of a circle, or it encloses no area.
+fn outline_of(frame: &Frame, edges: &[Edge]) -> Option<Outline> {
+    let mut sides = sides_of(frame, edges)?;
     // One edge that ends where it starts is a whole circle.
     if let [Side {
         to,
@@ -716,43 +885,16 @@ fn outline_of(frame: &Frame, edges: &[Edge]) -> Option<Outline> {
     }
     // Which way round it runs, from its corners and the middles of its
     // arcs.
-    let mut round = Vec::new();
-    for side in &sides {
-        round.push(side.from);
-        if let Some((_, mid, _)) = side.arc {
-            round.push(mid);
-        }
-    }
-    let area = twice_area(&round);
-    if round.len() < 3 || area.abs() < CORNER_EPS {
+    let (area, points) = sides_area(&sides);
+    if points < 3 || area.abs() < CORNER_EPS {
         return None;
     }
     if area < 0.0 {
-        sides.reverse();
-        for side in &mut sides {
-            std::mem::swap(&mut side.from, &mut side.to);
-            if let Some((_, _, ccw)) = &mut side.arc {
-                *ccw = !*ccw;
-            }
-        }
+        reversed(&mut sides);
     }
-    let mut corners: Vec<Corner> = sides
-        .iter()
-        .map(|side| Corner {
-            at: [length(side.from[0]), length(side.from[1])],
-            bend: side.arc.map(|(centre, _, ccw)| Bend {
-                centre: [length(centre[0]), length(centre[1])],
-                ccw,
-            }),
-        })
-        .collect();
+    let mut corners = corners_of(&sides);
     // The loop begins at its least corner, along `u` and then along `v`.
-    let least = (0..corners.len())
-        .min_by(|&a, &b| {
-            let (a, b) = (corners[a].at, corners[b].at);
-            a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))
-        })
-        .unwrap_or(0);
+    let least = least_corner(&corners);
     corners.rotate_left(least);
     Some(Outline::Loop(corners))
 }
@@ -1174,6 +1316,10 @@ struct Draft {
 ///   them from their open end. One set of wall faces is proposed once.
 ///   Walls the part stands over at both ends are proposed as well, after
 ///   the others, so that the finished part is without what they bound.
+/// - Walls that lean between a loop of one flat face and a loop of another
+///   in a parallel plane are ruled between the two, in no setup, when the
+///   sidecar finds them so to within its tolerance and nothing of the part
+///   on the tool's side of them. Ones it finds farther off are listed.
 /// - A round hole is a circle at its mouth.
 /// - A chamfer or a rounded edge is listed and no surface.
 /// - Names are `Floor`, `Flat`, `Slope`, `Walls` and `Hole` with a number,
@@ -1474,13 +1620,133 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 closed: Vec::new(),
                 along: Vec::new(),
                 overhung: false,
+                ruled: None,
                 kind: Kind::Region,
                 faces: vec![shape.id.clone()],
                 setup,
             },
         })
     };
-    for face in (0..count).filter(|&face| region_ok[face]) {
+    // Walls that lean between two flat loops, each set once: ruled from
+    // the loop of the face they rise from along the part's z, or failing
+    // that its y or its x, to the other face's loop. They are cut in no
+    // setup proposed here. Where the part stands on the tool's side of
+    // them they are not said, and their faces are read as they would be
+    // without them.
+    let rising = |base: usize, leaning: &Leaning| -> V3 {
+        let normal = r
+            .shape(base)
+            .flat
+            .as_ref()
+            .map_or(V3::Z, |flat| flat.normal);
+        normal * leaning.height.signum()
+    };
+    let upward = |d: V3| {
+        [d.z, d.y, d.x]
+            .into_iter()
+            .find(|part| part.abs() > SQUARE)
+            .is_some_and(|part| part > 0.0)
+    };
+    let mut leaning_sets: BTreeMap<Vec<usize>, (usize, &Leaning)> = BTreeMap::new();
+    for (base, shape) in model.faces.iter().enumerate() {
+        for leaning in shape.flat.iter().flat_map(|flat| &flat.ruled) {
+            let mut key: Vec<usize> = leaning.faces.iter().map(|id| r.index(id)).collect();
+            key.sort_unstable();
+            let up = upward(rising(base, leaning));
+            let held = leaning_sets.get(&key).copied();
+            if held.is_none_or(|(other, theirs)| up && !upward(rising(other, theirs))) {
+                leaning_sets.insert(key, (base, leaning));
+            }
+        }
+    }
+    let mut ruled_faces: BTreeSet<usize> = BTreeSet::new();
+    for (members, (base, leaning)) in leaning_sets {
+        if members.iter().any(|&face| done[face]) {
+            continue;
+        }
+        let refused = |why| Unsaid {
+            faces: leaning.faces.clone(),
+            why,
+        };
+        let why = match &leaning.drawn {
+            None => Some(Why::NotRuled {
+                drawn: false,
+                by: leaning.fit,
+                within: leaning.tolerance,
+            }),
+            Some(drawn) if drawn.off > leaning.tolerance => Some(Why::NotRuled {
+                drawn: true,
+                by: drawn.off,
+                within: leaning.tolerance,
+            }),
+            Some(_) => None,
+        };
+        let Some(drawn) = leaning.drawn.as_ref().filter(|_| why.is_none()) else {
+            for &face in &members {
+                done[face] = true;
+            }
+            unsaid.extend(why.map(refused));
+            continue;
+        };
+        if drawn.clear != Some(true) {
+            continue;
+        }
+        for &face in &members {
+            done[face] = true;
+        }
+        let up = rising(base, leaning);
+        let frames = (
+            frame_through(drawn.trace[0].to, up, 0.0),
+            frame_through(drawn.far[0].to, up, 0.0),
+        );
+        let paired = match frames {
+            (Some(low), Some(high)) => {
+                paired_outlines((&low, &drawn.trace), (&high, &drawn.far)).map(|p| (low, high, p))
+            }
+            _ => None,
+        };
+        let Some((low_frame, high_frame, (low, high, order))) = paired else {
+            unsaid.push(refused(Why::NoArea));
+            continue;
+        };
+        ruled_faces.extend(&members);
+        let faces = order
+            .iter()
+            .filter_map(|&at| drawn.trace[at].across.clone())
+            .collect();
+        drafts.push(Draft {
+            anchor: base,
+            word: "Walls",
+            proposal: Proposal {
+                name: String::new(),
+                frame: low_frame,
+                outline: low,
+                islands: Vec::new(),
+                within: None,
+                beyond: false,
+                footed: false,
+                out: Vec::new(),
+                past: false,
+                closed: Vec::new(),
+                along: Vec::new(),
+                overhung: false,
+                ruled: Some(RuledHigh {
+                    frame: high_frame,
+                    outline: high,
+                    between: [r.id(base), leaning.to.clone()],
+                    off: drawn.off,
+                }),
+                kind: Kind::Ruled { side: leaning.side },
+                faces,
+                setup: None,
+            },
+        });
+    }
+
+    let regions: Vec<usize> = (0..count)
+        .filter(|&face| region_ok[face] && !done[face])
+        .collect();
+    for face in regions {
         let setup = match r.facing(face) {
             Some(up) => match setup_of(up) {
                 Some(setup) => Some(setup),
@@ -1745,6 +2011,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                     closed,
                     along: Vec::new(),
                     overhung,
+                    ruled: None,
                     kind: Kind::Extrude {
                         low,
                         high,
@@ -1867,6 +2134,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 closed: Vec::new(),
                 along: Vec::new(),
                 overhung: false,
+                ruled: None,
                 kind: Kind::Hole {
                     dia: length(2.0 * radius),
                     depth,
@@ -1899,6 +2167,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                 closed: Vec::new(),
                 along: Vec::new(),
                 overhung: false,
+                ruled: None,
                 kind: Kind::Region,
                 faces: r.ids(faces),
                 setup,
@@ -1916,7 +2185,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
         .filter(|draft| draft.proposal.setup.is_some())
         .flat_map(|draft| draft.proposal.faces.iter().map(|id| r.index(id)))
         .collect();
-    let slopes = r.slopes(|face| !stated.contains(&face));
+    let slopes = r.slopes(|face| !stated.contains(&face) && !ruled_faces.contains(&face));
     for (i, slope) in slopes.iter().enumerate() {
         let setup = Some(held.len() + i);
         for &face in &slope.faces {
@@ -2033,6 +2302,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
                     closed: Vec::new(),
                     along: r.ids(&along),
                     overhung: false,
+                    ruled: None,
                     kind: Kind::Extrude {
                         low: 0.0,
                         high: radius,
@@ -2272,7 +2542,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
         let ends = match p.kind {
             Kind::Region => None,
             Kind::Extrude { high, .. } => Some(high),
-            Kind::Hole { .. } => continue,
+            Kind::Hole { .. } | Kind::Ruled { .. } => continue,
         };
         if p.setup.is_some() {
             continue;
@@ -2316,7 +2586,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
         let id = r.id(face);
         let of = |walls: bool| {
             surfaces.iter().find(|p| {
-                matches!(p.kind, Kind::Extrude { .. }) == walls
+                matches!(p.kind, Kind::Extrude { .. } | Kind::Ruled { .. }) == walls
                     && !matches!(p.kind, Kind::Hole { .. })
                     && p.faces.contains(&id)
             })
@@ -2573,9 +2843,23 @@ impl Proposals {
 /// is that comment for a region whose loop is drawn past the blank.
 fn write_proposal(out: &mut String, p: &Proposal, past: &str) {
     use fmt::Write;
-    let Frame { origin, normal, u } = p.frame;
+    let Frame { normal, .. } = p.frame;
     // Writing to a `String` cannot fail.
     let _ = match p.kind {
+        Kind::Ruled { .. } => {
+            let (between, off) = p.ruled.as_ref().map_or((String::new(), 0.0), |high| {
+                (high.between.join(" to "), high.off)
+            });
+            let within = match number(length(off), DECIMALS).as_str() {
+                "0" => String::new(),
+                some => format!(", to within {some}"),
+            };
+            writeln!(
+                out,
+                "\n# {}, ruled from {between}{within}: they lean, and no setup proposed here turns the tool along their rulings",
+                p.faces.join(" ")
+            )
+        }
         Kind::Hole {
             dia,
             depth,
@@ -2632,25 +2916,30 @@ fn write_proposal(out: &mut String, p: &Proposal, past: &str) {
             }
         ),
     };
-    let _ = writeln!(
-        out,
-        "frame {}(origin={}, normal={}, u={})",
-        p.frame_name(),
-        triple(origin.x, origin.y, origin.z, DECIMALS),
-        triple(normal.x, normal.y, normal.z, 9),
-        triple(u.x, u.y, u.z, 9)
-    );
-    let curve = |out: &mut String, name: &str, outline: &Outline| {
+    let frame = |out: &mut String, name: &str, frame: &Frame| {
+        let Frame { origin, normal, u } = *frame;
+        let _ = writeln!(
+            out,
+            "frame {name}(origin={}, normal={}, u={})",
+            triple(origin.x, origin.y, origin.z, DECIMALS),
+            triple(normal.x, normal.y, normal.z, 9),
+            triple(u.x, u.y, u.z, 9)
+        );
+    };
+    frame(out, &p.frame_name(), &p.frame);
+    if let Some(high) = &p.ruled {
+        frame(out, &p.high_frame_name(), &high.frame);
+    }
+    let curve_in = |out: &mut String, name: &str, outline: &Outline, frame: &str| {
         let _ = match outline {
             Outline::Circle { centre, dia } => writeln!(
                 out,
-                "curve {name} Circle(frame={}, centre={}, dia={})",
-                p.frame_name(),
+                "curve {name} Circle(frame={frame}, centre={}, dia={})",
                 pair(*centre),
                 number(*dia, DECIMALS)
             ),
             Outline::Loop(corners) => {
-                let _ = writeln!(out, "curve {name} Loop(frame={}", p.frame_name());
+                let _ = writeln!(out, "curve {name} Loop(frame={frame}");
                 for corner in corners {
                     let _ = writeln!(out, "    {}", pair(corner.at));
                     if let Some(bend) = corner.bend {
@@ -2666,7 +2955,13 @@ fn write_proposal(out: &mut String, p: &Proposal, past: &str) {
             }
         };
     };
+    let curve = |out: &mut String, name: &str, outline: &Outline| {
+        curve_in(out, name, outline, &p.frame_name());
+    };
     curve(out, &p.loop_name(), &p.outline);
+    if let Some(high) = &p.ruled {
+        curve_in(out, &p.high_name(), &high.outline, &p.high_frame_name());
+    }
     for (i, island) in p.islands.iter().enumerate() {
         curve(out, &p.island_name(i), island);
     }
@@ -2683,6 +2978,17 @@ fn write_proposal(out: &mut String, p: &Proposal, past: &str) {
     }
     let _ = match p.kind {
         Kind::Hole { walls: None, .. } => Ok(()),
+        Kind::Ruled { side } => writeln!(
+            out,
+            "surface {} Ruled(low={}, high={}, side={})",
+            p.name,
+            p.loop_name(),
+            p.high_name(),
+            match side {
+                ToolSide::Inside => "inside",
+                ToolSide::Outside => "outside",
+            }
+        ),
         Kind::Hole {
             walls: Some(walls), ..
         } => writeln!(
@@ -2748,7 +3054,7 @@ mod tests {
     /// Every carried model with what it proposes.
     fn carried() -> Vec<(String, Model, Proposals)> {
         let names = fixtures_named(".faces.golden.json");
-        assert_eq!(names.len(), 36);
+        assert_eq!(names.len(), 37);
         names
             .into_iter()
             .map(|name| {
@@ -2980,7 +3286,7 @@ mod tests {
     #[test]
     fn the_text_reads_as_a_project_with_what_is_proposed() {
         let (mut arcs, mut circles, mut bounded) = (0, 0, 0);
-        let (mut broken, mut drilled_walls, mut pointed) = (0, 0, 0);
+        let (mut broken, mut drilled_walls, mut pointed, mut ruled) = (0, 0, 0, 0);
         for (name, _, proposals) in carried() {
             let text = proposals.text();
             let project = Project::read(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
@@ -3072,6 +3378,25 @@ mod tests {
                         drilled_walls += 1;
                         pointed += drilled.point.is_some() as usize;
                     }
+                    (SurfaceKind::Ruled(walls), Kind::Ruled { side }) => {
+                        assert_eq!(read.name, p.name, "{name}");
+                        assert_eq!(walls.tool_side(), side, "{name}: {}", p.name);
+                        assert_eq!(
+                            project.curves[read.high.unwrap()].name,
+                            p.high_name(),
+                            "{name}"
+                        );
+                        let high = p.ruled.as_ref().unwrap();
+                        let (outline, frame) = read_outline(&project, &p.high_name());
+                        assert!((frame.normal - p.frame.normal).length() < 1e-12, "{name}");
+                        assert!((frame.origin - high.frame.origin).length() < 1e-9, "{name}");
+                        let Outline::Loop(corners) = &high.outline else {
+                            panic!("{name}: {} has no loop at its high end", p.name)
+                        };
+                        assert_eq!(outline.corners().len(), corners.len(), "{name}");
+                        assert_eq!(walls.pieces(), corners.len(), "{name}");
+                        ruled += 1;
+                    }
                     (read, _) => panic!("{name}: {} reads as a {}", p.name, read.word()),
                 }
                 // The tool stands along the direction of the setup the
@@ -3105,6 +3430,7 @@ mod tests {
             broken >= 5 && drilled_walls >= 8 && pointed >= 2,
             "{broken} broken, {drilled_walls} holes with walls, {pointed} with a point"
         );
+        assert!(ruled >= 3, "{ruled} ruled walls");
     }
 
     #[test]
@@ -4932,5 +5258,178 @@ mod tests {
         // One hole of a size is no group.
         let (_, proposals) = proposed("round_corners.faces.golden.json");
         assert!(!proposals.text().contains("run Drill"));
+    }
+
+    /// The tube of `drafted_tube`, its faces.json edited by `change`.
+    fn tube_edited(change: impl Fn(&mut serde_json::Value)) -> (Model, Proposals) {
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fixture("drafted_tube.faces.golden.json")).unwrap();
+        for face in json["faces"].as_array_mut().unwrap() {
+            for ruled in face
+                .get_mut("ruled")
+                .into_iter()
+                .flat_map(|r| r.as_array_mut().unwrap())
+            {
+                change(ruled);
+            }
+        }
+        let model = Model::parse(&json.to_string()).unwrap();
+        let proposals = propose(&model);
+        (model, proposals)
+    }
+
+    #[test]
+    fn walls_that_lean_between_two_flat_loops_are_ruled_between_them() {
+        let (model, proposals) = proposed("drafted_tube.faces.golden.json");
+        let ruled: Vec<&Proposal> = proposals
+            .surfaces
+            .iter()
+            .filter(|p| matches!(p.kind, Kind::Ruled { .. }))
+            .collect();
+        let ids = |from: usize, to: usize| -> BTreeSet<String> {
+            (from..=to)
+                .filter(|&f| f != 2 && f != 4)
+                .map(|f| format!("F{f}"))
+                .collect()
+        };
+        let [outside, inside] = ruled.as_slice() else {
+            panic!("{ruled:?}")
+        };
+        assert_eq!(
+            outside.kind,
+            Kind::Ruled {
+                side: ToolSide::Outside
+            }
+        );
+        assert_eq!(
+            inside.kind,
+            Kind::Ruled {
+                side: ToolSide::Inside
+            }
+        );
+        assert_eq!(
+            outside.faces.iter().cloned().collect::<BTreeSet<_>>(),
+            ids(1, 10)
+        );
+        assert_eq!(
+            inside.faces.iter().cloned().collect::<BTreeSet<_>>(),
+            ids(11, 18)
+        );
+        // The comment names the faces in the loop's order, from its first
+        // corner, and says how near the model lies.
+        let text = proposals.text();
+        assert!(
+            text.contains(
+                "# F5 F1 F3 F7 F9 F10 F8 F6, ruled from F2 to F4, to within 0.0001: they lean, \
+                 and no setup proposed here turns the tool along their rulings"
+            ),
+            "{text}"
+        );
+        // They are cut in no setup, and the rounds of their corners are in
+        // their loops: no line says them, and no other surface.
+        for p in &ruled {
+            assert_eq!(p.setup, None);
+            assert_eq!(p.frame.normal, V3::Z);
+            let high = p.ruled.as_ref().unwrap();
+            assert_eq!(high.between, ["F2".to_string(), "F4".to_string()]);
+            assert!((high.frame.origin.z - 10.0).abs() < 1e-12);
+            let Outline::Loop(corners) = &p.outline else {
+                panic!()
+            };
+            assert_eq!(corners.iter().filter(|c| c.bend.is_some()).count(), 5);
+        }
+        assert!(proposals.edgings.is_empty(), "{:?}", proposals.edgings);
+        let listed: Vec<&String> = proposals.unsaid.iter().flat_map(|u| &u.faces).collect();
+        assert_eq!(listed, ["F2", "F4"], "{:?}", proposals.unsaid);
+        // Read back, the walls go through every point the model gives of
+        // their faces' boundaries, as near as the model's faces lie to
+        // them and the text is written.
+        let project = Project::read(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        for p in &ruled {
+            let read = project.surfaces.iter().find(|s| s.name == p.name).unwrap();
+            let walls = read.ruled().unwrap();
+            assert!((walls.height() - 10.0).abs() < 1e-12);
+            let off = p.ruled.as_ref().unwrap().off;
+            for id in &p.faces {
+                for point in points_of(model.face(id).unwrap(), 0) {
+                    let d = read.distance_tool_side(point);
+                    assert!(
+                        d.abs() < off + 1e-4,
+                        "{}: {id} {point:?} is {d} off",
+                        p.name
+                    );
+                }
+            }
+        }
+        // The tube is what is left between them, its front wall leaning
+        // in as it rises, outside and in.
+        let at = |y: f64, z: f64| project.finished(P3::new(0.0, y, z));
+        assert!(at(0.0, 5.0) > 3.0);
+        assert!(at(-7.0, 5.0) < -0.5);
+        assert!(
+            at(-7.6, 0.5) < 0.0 && at(-7.6, 9.9) > 0.0,
+            "{} {}",
+            at(-7.6, 0.5),
+            at(-7.6, 9.9)
+        );
+        assert!(
+            at(-5.8, 0.5) > 0.0 && at(-5.8, 9.9) < 0.0,
+            "{} {}",
+            at(-5.8, 0.5),
+            at(-5.8, 9.9)
+        );
+    }
+
+    #[test]
+    fn walls_that_lean_but_are_not_ruled_closely_enough_are_listed_with_how_near() {
+        // The faces lie farther from the walls than the sidecar allows.
+        let (_, proposals) = tube_edited(|ruled| ruled["off"] = 0.0213.into());
+        assert!(!proposals.text().contains("Ruled("));
+        let [outside, inside] = proposals
+            .unsaid
+            .iter()
+            .filter(|u| u.faces.len() == 8)
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("{:?}", proposals.unsaid)
+        };
+        assert_eq!(
+            outside.why,
+            Why::NotRuled {
+                drawn: true,
+                by: 0.0213,
+                within: 0.01
+            }
+        );
+        assert!(inside.faces.contains(&"F11".to_string()));
+        assert_eq!(
+            outside.to_string(),
+            "F6 F8 F10 F9 F7 F3 F1 F5: these faces lean between two flat loops, and are walls ruled between them only to within 0.0213, more than 0.01"
+        );
+        // Their edges are no lines and arcs as near as that.
+        let (_, proposals) = tube_edited(|ruled| {
+            let map = ruled.as_object_mut().unwrap();
+            for field in ["trace", "far", "off", "clear"] {
+                map.remove(field);
+            }
+            map.insert("fit".to_string(), 0.05.into());
+        });
+        let said: Vec<String> = proposals.unsaid.iter().map(|u| u.to_string()).collect();
+        assert!(
+            said.iter().any(|u| u.ends_with(
+                "these faces lean between two flat loops, and their edges are lines and arcs only to within 0.05, more than 0.01"
+            )),
+            "{said:?}"
+        );
+        // Walls with the part on the tool's side are not said, and their
+        // faces are read as they would be without them.
+        let (_, proposals) = tube_edited(|ruled| ruled["clear"] = false.into());
+        assert!(!proposals.text().contains("Ruled("));
+        let curved = proposals
+            .unsaid
+            .iter()
+            .filter(|u| matches!(u.why, Why::Curved(_)))
+            .count();
+        assert_eq!(curved, 16, "{:?}", proposals.unsaid);
     }
 }

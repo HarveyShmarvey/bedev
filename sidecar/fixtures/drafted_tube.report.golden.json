@@ -1,0 +1,153 @@
+{
+  "faces": [
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F1",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "plane_downward",
+      "id": "F2",
+      "reason": "downward-facing planar face -- unreachable from above (undercut relative to the tool axis)",
+      "status": "unsupported",
+      "surface": "plane"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F3",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "1.1",
+      "id": "F4",
+      "part": "feature F4_Top Plane(z=10.0)",
+      "status": "proposed",
+      "surface": "plane",
+      "why": "planar, normal +Z, topmost planar face"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F5",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F6",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F7",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F8",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F9",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F10",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F11",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F12",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F13",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F14",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F15",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F16",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F17",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    },
+    {
+      "checklist_row": "no row",
+      "code": "surface_not_graduated",
+      "id": "F18",
+      "reason": "surface type 'bspline' not yet graduated to a proposable primitive; recognition breadth is a later slice",
+      "status": "unsupported",
+      "surface": "bspline"
+    }
+  ],
+  "faces_total": 18,
+  "schema": "bedev-recognition-report",
+  "source": "drafted_tube.step",
+  "units": "mm",
+  "version": 1
+}
