@@ -256,13 +256,27 @@ to one side: it may depend on any core crate and nothing depends on it.
   through the fields, Enter puts the statement in and Escape drops it.
 - **A value is offered and never filled in.** A field that names something
   offers the names the project has, a field that holds one of a list of
-  words offers its words, and any other the values the project's last
-  statements of that kind have there, said to be `used`. A machine is
-  offered the machines' files beside the project, and one the person picks
-  elsewhere is copied there, never over another of its name. One goes into
-  its field only when it is taken, and a field left empty is asked for, so
-  no run goes in with a value that was not seen. Only the name of a new
-  statement stands filled in, as one that is free.
+  words offers its words, a setup's offset the offsets of the machine the
+  project names, as its file was read where the project was planned, and
+  any other the values the project's last statements of that kind have
+  there, said to be `used`. A machine is offered the machines' files
+  beside the project, and one the person picks elsewhere is copied there,
+  never over another of its name. One goes into its field only when it is
+  taken, and a field left empty is asked for, so no run goes in with a
+  value that was not seen. Only the name of a new statement stands filled
+  in, as one that is free.
+- **A value typed over is offered what the add form offers.** In the
+  properties, a value typed over that names something, holds one of a
+  list of words or is a setup's offset is offered under it what the add
+  form offers for it, by the same code; a number, which stands there
+  already, is offered nothing. A machine's file is offered the library's
+  machines, written as the add form puts them in, the machines' files
+  beside the project, and one picked elsewhere. One pressed is written at
+  once, as if typed and Enter pressed, and so brings up what it needs;
+  in a field that names several, or among fields typed together, it is
+  taken into what is typed and written with the rest. Up and Down go
+  through what is offered. A value offered something stays open when it
+  loses the keyboard, so that what is offered can be pressed.
 - **The library is offered where it is used.** `library.rs` reads the
   user's library (`docs/LIBRARY.md`), at `bedev_project::library_place`,
   off the thread that draws when the window opens and whenever its file

@@ -8,9 +8,11 @@
 //! A value is offered beside a field and never filled in: the names the
 //! project has for a field that names something, and for any other field
 //! the values its last statements of that kind have, and for a field that
-//! holds one of a list of words, its words. What each field holds is what
-//! the project's reader says of it. Nothing goes into the project that is
-//! not in the field that says it.
+//! holds one of a list of words, its words, and for a setup's offset the
+//! machine's offsets. What each field holds is what the project's reader
+//! says of it. Nothing goes into the project that is not in the field that
+//! says it. What is offered here is offered too where a value is typed
+//! over in the properties (`edit.rs`).
 
 use std::sync::{Arc, Mutex};
 
@@ -143,6 +145,9 @@ struct Form {
     /// The machines' files beside the project, for a machine: nothing
     /// until they are asked for.
     files: Option<Vec<String>>,
+    /// The work offsets of the machine the project names, as its file was
+    /// read where the project was planned.
+    offsets: Vec<String>,
     /// The fields it needs past those its kind always needs, given what is
     /// filled in, as the project's reader last said.
     needs: Vec<&'static str>,
@@ -272,9 +277,119 @@ pub enum Act {
 /// Something offered for a part: what it fills in, and what stands beside
 /// it to know it by.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Offer {
-    text: String,
-    beside: Option<String>,
+pub(crate) struct Offer {
+    pub text: String,
+    pub beside: Option<String>,
+}
+
+impl Offer {
+    /// What is offered with nothing beside it.
+    pub fn plain(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            beside: None,
+        }
+    }
+}
+
+/// What is offered for the field `name` of a statement of the kind
+/// `takes`, which holds `holds`: the names the project has of what it
+/// names, the words it holds one of, the machine's work offsets for an
+/// offset, and for any other field the values the project's last
+/// statements of the kind have there, the last first.
+pub(crate) fn offers_for(
+    takes: &Takes,
+    name: &str,
+    holds: Holds,
+    entries: &[Entry],
+    offsets: &[String],
+) -> Vec<Offer> {
+    match holds {
+        Holds::Names(names) => {
+            let named = entries.iter().filter(|e| e.placed.line == names.line);
+            let offer = |e: &Entry| {
+                let kind = e.placed.kind.as_ref().map(|kind| kind.text.clone());
+                let offer = Offer {
+                    text: e.placed.name.clone()?,
+                    beside: e.tool().or(kind.clone()),
+                };
+                names.allows(kind.as_deref()).then_some(offer)
+            };
+            return named.filter_map(offer).collect();
+        }
+        Holds::Words(words) => return words.iter().map(|word| Offer::plain(word)).collect(),
+        Holds::Offset if !offsets.is_empty() => {
+            return offsets.iter().map(|offset| Offer::plain(offset)).collect()
+        }
+        _ => {}
+    }
+    let mut used: Vec<Offer> = Vec::new();
+    for entry in entries.iter().rev() {
+        let placed = &entry.placed;
+        let kind = placed.kind.as_ref().map(|kind| kind.text.as_str());
+        if placed.line != takes.line || kind != takes.kind {
+            continue;
+        }
+        let has = placed.fields.iter().find(|f| f.name == name);
+        let has = has.map(|has| Offer::plain(&has.value.text));
+        used.extend(has.filter(|has| !used.contains(has)));
+        if used.len() == USED {
+            break;
+        }
+    }
+    used
+}
+
+/// True when what [`offers_for`] offers for a field that holds `holds` are
+/// the values other statements have, and are said to be `used`.
+pub(crate) fn said_used(holds: Holds, offsets: &[String]) -> bool {
+    match holds {
+        Holds::Names(_) | Holds::Words(_) => false,
+        Holds::Offset => offsets.is_empty(),
+        _ => true,
+    }
+}
+
+/// What is typed once `offer` is taken into a field that holds `typed`:
+/// `offer` alone, or where the field may name several, the names typed
+/// with `offer` among them, or no longer among them if it was. What is
+/// half typed at the end gives way to it, unless it is one of `offers`.
+pub(crate) fn taken(typed: &str, offer: &str, offers: &[Offer], several: bool) -> String {
+    if !several {
+        return offer.to_string();
+    }
+    let named = |word: &&str| offers.iter().any(|offer| offer.text == *word);
+    let (before, word) = last_word(typed);
+    let last = Some(word).filter(named);
+    let mut words: Vec<&str> = before.split_whitespace().chain(last).collect();
+    match words.iter().position(|word| *word == offer) {
+        Some(at) => drop(words.remove(at)),
+        None => words.push(offer),
+    }
+    words.join(" ")
+}
+
+/// What is typed once the arrows go to the next of `offers` after what is
+/// typed, or the one before it when not `on`: of a field that may name
+/// several, the last name. Nothing when nothing is offered.
+pub(crate) fn stepped(typed: &str, offers: &[Offer], several: bool, on: bool) -> Option<String> {
+    let (before, word) = if several {
+        last_word(typed)
+    } else {
+        ("", typed)
+    };
+    let mut offered = narrowed(offers, word);
+    offered.retain(|offer| !before.split_whitespace().any(|named| named == offer.text));
+    let count = offered.len();
+    let at = offered.iter().position(|offer| offer.text == word.trim());
+    let next = match (at, on) {
+        _ if count == 0 => return None,
+        (Some(at), true) => (at + 1) % count,
+        (Some(at), false) => (at + count - 1) % count,
+        (None, true) => 0,
+        (None, false) => count - 1,
+    };
+    Some(format!("{before}{}", offered[next].text))
 }
 
 /// How many of the values the project's statements have are offered for a
@@ -353,6 +468,7 @@ impl Form {
             rows: rows.unwrap_or_default(),
             more: String::new(),
             files: None,
+            offsets: Vec::new(),
             needs: Vec::new(),
             refuses: Vec::new(),
         }
@@ -611,57 +727,23 @@ impl Form {
         fault.field().and_then(field).or_else(named)
     }
 
-    /// What is offered for a part: the things a field may name, or the
-    /// values the project's statements of this kind have there, the last
-    /// first; and for a field to bring in, the fields.
+    /// What is offered for a part: as [`offers_for`] says for a field, the
+    /// machines' files for a machine, and for a field to bring in, the
+    /// fields.
     fn offers(&self, part: Part, entries: &[Entry]) -> Vec<Offer> {
-        let plain = |text: &str| Offer {
-            text: text.to_string(),
-            beside: None,
-        };
         let field = match part {
-            Part::More => return self.may().map(plain).collect(),
+            Part::More => return self.may().map(Offer::plain).collect(),
             Part::Field(name) => self.field(name),
             _ => None,
         };
         if part == Part::Value && self.names_file() {
             let files = self.files.iter().flatten();
-            return files.map(|file| plain(file)).collect();
+            return files.map(|file| Offer::plain(file)).collect();
         }
         let Some(field) = field else {
             return Vec::new();
         };
-        match field.holds {
-            Holds::Names(names) => {
-                let named = entries.iter().filter(|e| e.placed.line == names.line);
-                let offer = |e: &Entry| {
-                    let kind = e.placed.kind.as_ref().map(|kind| kind.text.clone());
-                    let offer = Offer {
-                        text: e.placed.name.clone()?,
-                        beside: e.tool().or(kind.clone()),
-                    };
-                    names.allows(kind.as_deref()).then_some(offer)
-                };
-                return named.filter_map(offer).collect();
-            }
-            Holds::Words(words) => return words.iter().map(|word| plain(word)).collect(),
-            _ => {}
-        }
-        let mut used: Vec<Offer> = Vec::new();
-        for entry in entries.iter().rev() {
-            let placed = &entry.placed;
-            let kind = placed.kind.as_ref().map(|kind| kind.text.as_str());
-            if placed.line != self.takes.line || kind != self.takes.kind {
-                continue;
-            }
-            let has = placed.fields.iter().find(|f| f.name == field.name);
-            let has = has.map(|has| plain(&has.value.text));
-            used.extend(has.filter(|has| !used.contains(has)));
-            if used.len() == USED {
-                break;
-            }
-        }
-        used
+        offers_for(self.takes, field.name, field.holds, entries, &self.offsets)
     }
 
     /// Keeps one empty row at the end of the rows.
@@ -786,6 +868,16 @@ impl Adding {
         if let Stage::Filling(form) = &mut self.stage {
             if form.names_file() {
                 form.files = Some(files);
+            }
+        }
+    }
+
+    /// Takes in the work offsets of the machine the project names, to be
+    /// offered for a setup's offset.
+    fn know(&mut self, offsets: &[String]) {
+        if let Stage::Filling(form) = &mut self.stage {
+            if form.offsets != offsets {
+                form.offsets = offsets.to_vec();
             }
         }
     }
@@ -950,34 +1042,25 @@ impl Adding {
     /// Goes to the next of the kinds, or fills in what is offered next
     /// after what is typed; or the one before it.
     fn offer(&mut self, on: bool, entries: &[Entry]) {
-        let step = |at: Option<usize>, count: usize| match (at, on) {
-            _ if count == 0 => None,
-            (Some(at), true) => Some((at + 1) % count),
-            (Some(at), false) => Some((at + count - 1) % count),
-            (None, true) => Some(0),
-            (None, false) => Some(count - 1),
-        };
         let part = self.at;
         let form = match &mut self.stage {
             Stage::Choosing { kinds, at, .. } => {
-                *at = step(*at, kinds.len());
+                let count = kinds.len();
+                *at = match (*at, on) {
+                    _ if count == 0 => None,
+                    (Some(at), true) => Some((at + 1) % count),
+                    (Some(at), false) => Some((at + count - 1) % count),
+                    (None, true) => Some(0),
+                    (None, false) => Some(count - 1),
+                };
                 return;
             }
             Stage::Filling(form) => form,
             Stage::Kept(_) => return,
         };
         let typed = form.typed(part).unwrap_or_default();
-        let (before, word) = if form.several(part) {
-            last_word(typed)
-        } else {
-            ("", typed)
-        };
         let offers = form.offers(part, entries);
-        let mut offered = narrowed(&offers, word);
-        offered.retain(|offer| !before.split_whitespace().any(|named| named == offer.text));
-        let at = offered.iter().position(|offer| offer.text == word.trim());
-        if let Some(next) = step(at, offered.len()) {
-            let now = format!("{before}{}", offered[next].text);
+        if let Some(now) = stepped(typed, &offers, form.several(part), on) {
             self.typed(part, now);
             self.give(part, false);
         }
@@ -1013,21 +1096,14 @@ impl Adding {
         let Stage::Filling(form) = &self.stage else {
             return;
         };
-        let now = if form.several(part) {
-            let offers = form.offers(part, entries);
-            let named = |word: &&str| offers.iter().any(|offer| offer.text == *word);
-            // What is half typed at the end gives way to what is taken.
-            let (before, word) = last_word(form.typed(part).unwrap_or_default());
-            let last = Some(word).filter(named);
-            let mut words: Vec<&str> = before.split_whitespace().chain(last).collect();
-            match words.iter().position(|word| *word == offer) {
-                Some(at) => drop(words.remove(at)),
-                None => words.push(&offer),
-            }
-            words.join(" ")
-        } else {
-            offer
-        };
+        let several = form.several(part);
+        let offers = form.offers(part, entries);
+        let now = taken(
+            form.typed(part).unwrap_or_default(),
+            &offer,
+            &offers,
+            several,
+        );
         self.typed(part, now);
         self.give(part, false);
     }
@@ -1187,6 +1263,7 @@ impl Window {
             if self.part().is_some() && self.adding.is_none() {
                 if let Some(mut adding) = Adding::begin_run_for(seed, run, self.entries()) {
                     adding.ask(self.project(), None);
+                    adding.know(self.offsets());
                     self.edits.editing = None;
                     self.retarget = None;
                     self.adding = Some(adding);
@@ -1277,6 +1354,7 @@ impl Window {
                 self.update(Message::File(Want::Machines(folder)));
             }
         }
+        adding.know(self.offsets());
         self.adding = Some(adding);
     }
 
@@ -1857,68 +1935,105 @@ fn offered<'a>(
     entries: &'a [Entry],
     palette: Palette,
 ) -> Option<Element<'a, Message>> {
-    let quiet = |word: String| small(word).color(palette.quiet);
     let offers = form.offers(part, entries);
     let field = match part {
         Part::Field(name) => form.field(name),
         _ => None,
     };
-    let names = field.and_then(Given::names);
-    let chooses = part == Part::Value && form.names_file();
-    if offers.is_empty() && !chooses {
-        let names = names?;
-        // One kind is worth naming, and all there are is not.
-        let kind = match names.kinds()[..] {
-            [kind] => format!(" {kind}"),
-            _ => String::new(),
-        };
-        let said = format!("no {}{kind} is declared", names.line.word());
-        return Some(quiet(said).into());
-    }
-    let typed = form.typed(part).unwrap_or_default();
-    let several = form.several(part);
-    let word = if several { last_word(typed).1 } else { typed };
-    let on = |offer: &Offer| {
-        let mut named = typed.split_whitespace();
-        (several && named.any(|named| named == offer.text)) || typed.trim() == offer.text
+    let chooses = (part == Part::Value && form.names_file()).then_some(Message::Add(Act::Choose));
+    let offering = Offering {
+        offers: &offers,
+        typed: form.typed(part).unwrap_or_default(),
+        several: form.several(part),
+        used: field.is_some_and(|field| said_used(field.holds, &form.offsets)),
+        names: field.and_then(Given::names).copied(),
+        chooses,
     };
-    let shown = narrowed(&offers, word);
-    if shown.is_empty() && !chooses {
-        return None;
-    }
-    let mut line = row![].spacing(4).align_y(Center);
-    // The values other statements have are said to be theirs.
-    let used = field.is_some_and(|field| !matches!(field.holds, Holds::Names(_) | Holds::Words(_)));
-    if used {
-        line = line.push(quiet("used".to_string()));
-    }
-    let choice = |said: Element<'a, Message>, act: Act, on: bool| {
-        button(said)
-            .on_press(Message::Add(act))
-            .padding([1, 6])
-            .style(move |_, status| palette.switch(on, status))
-    };
-    for offer in shown.iter().take(MOST) {
-        let mut said = row![small(offer.text.clone())].spacing(5);
-        if let Some(beside) = &offer.beside {
-            said = said.push(quiet(beside.clone()));
-        }
-        let act = match form
+    let act = |offer: &Offer| {
+        let brings = form
             .may()
-            .find(|may| part == Part::More && *may == offer.text)
-        {
+            .find(|may| part == Part::More && *may == offer.text);
+        Message::Add(match brings {
             Some(name) => Act::Bring(name),
             None => Act::Take(part, offer.text.clone()),
+        })
+    };
+    offering.view(act, palette)
+}
+
+/// What is offered for a value being typed, to be shown under it.
+pub(crate) struct Offering<'o, 't> {
+    pub offers: &'o [Offer],
+    /// What is typed there now, which narrows what is shown.
+    pub typed: &'t str,
+    /// True when the value may name several things.
+    pub several: bool,
+    /// True when what is offered is what other statements have there.
+    pub used: bool,
+    /// What the value names, when it names something.
+    pub names: Option<Names>,
+    /// What picks a machine's file from elsewhere, when one may be.
+    pub chooses: Option<Message>,
+}
+
+impl Offering<'_, '_> {
+    /// What is offered, to press, each pressed saying what `act` gives
+    /// for it; the one typed, or with several each named, is lit. Nothing
+    /// when there is nothing to offer, but for a value that names
+    /// something of which the project has none, which says so.
+    pub fn view<'a>(
+        &self,
+        act: impl Fn(&Offer) -> Message,
+        palette: Palette,
+    ) -> Option<Element<'a, Message>> {
+        let quiet = |word: String| small(word).color(palette.quiet);
+        let (typed, several) = (self.typed, self.several);
+        if self.offers.is_empty() && self.chooses.is_none() {
+            let names = self.names?;
+            // One kind is worth naming, and all there are is not.
+            let kind = match names.kinds()[..] {
+                [kind] => format!(" {kind}"),
+                _ => String::new(),
+            };
+            let said = format!("no {}{kind} is declared", names.line.word());
+            return Some(quiet(said).into());
+        }
+        let word = if several { last_word(typed).1 } else { typed };
+        let on = |offer: &Offer| {
+            let mut named = typed.split_whitespace();
+            (several && named.any(|named| named == offer.text)) || typed.trim() == offer.text
         };
-        line = line.push(choice(said.into(), act, on(offer)));
+        let shown = narrowed(self.offers, word);
+        if shown.is_empty() && self.chooses.is_none() {
+            return None;
+        }
+        let mut line = row![].spacing(4).align_y(Center);
+        // The values other statements have are said to be theirs.
+        if self.used {
+            line = line.push(quiet("used".to_string()));
+        }
+        let choice = |said: Element<'a, Message>, message: Message, on: bool| {
+            button(said)
+                .on_press(message)
+                .padding([1, 6])
+                .style(move |_, status| palette.switch(on, status))
+        };
+        for offer in shown.iter().take(MOST) {
+            let mut said = row![small(offer.text.clone())].spacing(5);
+            if let Some(beside) = &offer.beside {
+                said = said.push(quiet(beside.clone()));
+            }
+            line = line.push(choice(said.into(), act(offer), on(offer)));
+        }
+        if shown.len() > MOST {
+            line = line.push(quiet(format!("{} more", shown.len() - MOST)));
+        }
+        if let Some(chooses) = &self.chooses {
+            let said = small(CHOOSE.to_string()).into();
+            line = line.push(choice(said, chooses.clone(), false));
+        }
+        Some(line.wrap().vertical_spacing(4).into())
     }
-    if shown.len() > MOST {
-        line = line.push(quiet(format!("{} more", shown.len() - MOST)));
-    }
-    if chooses {
-        line = line.push(choice(small(CHOOSE.to_string()).into(), Act::Choose, false));
-    }
-    Some(line.wrap().vertical_spacing(4).into())
 }
 
 #[cfg(test)]

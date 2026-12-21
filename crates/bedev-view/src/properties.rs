@@ -350,8 +350,23 @@ pub fn refusal() -> Id {
     Id::new("refusal")
 }
 
-/// What is being typed, with why it was refused under it. `hint` stands
-/// there until something is typed.
+/// What is offered at the value of `editing` at `at`, to press, while it
+/// has the keyboard or last had it.
+fn offered<'a>(editing: &'a Editing, at: usize, palette: Palette) -> Option<Element<'a, Message>> {
+    if editing.typing_at() != at {
+        return None;
+    }
+    let offered = editing.offered.get(at)?.as_ref()?;
+    let typed = match editing.names().is_empty() {
+        true => editing.typed.as_str(),
+        false => editing.values.get(at)?.as_str(),
+    };
+    let take = |offer: &adding::Offer| Message::Edit(Act::Take(offer.text.clone()));
+    offered.offering(typed).view(take, palette)
+}
+
+/// What is being typed, with why it was refused under it and what is
+/// offered for it. `hint` stands there until something is typed.
 fn typing<'a>(editing: &'a Editing, hint: &'a str, palette: Palette) -> Element<'a, Message> {
     let typed = text_input(hint, &editing.typed)
         .id(edit::input())
@@ -363,7 +378,7 @@ fn typing<'a>(editing: &'a Editing, hint: &'a str, palette: Palette) -> Element<
     if let Some(refused) = &editing.refused {
         lines = lines.push(kept(refused, palette));
     }
-    lines.into()
+    lines.push(offered(editing, 0, palette)).into()
 }
 
 /// New-field input with a dismiss mark and clickable optional-field chips.
@@ -420,6 +435,7 @@ fn together<'a>(editing: &'a Editing, at: usize, palette: Palette) -> Element<'a
     let why = editing.refused.as_deref().filter(|_| said);
     let typed = column![typed]
         .push(why.map(|why| kept(why, palette)))
+        .push(offered(editing, at, palette))
         .spacing(4);
     row![
         text(name)
