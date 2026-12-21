@@ -106,6 +106,7 @@ impl Window {
                     aim: self.aim,
                     aim_epoch: self.aim_epoch,
                     layers: self.layers,
+                    geometry: !self.collapsed.is(outline::Group::Geometry),
                     marked: self.marked,
                     palette: self.palette,
                     choose: Message::Pick,

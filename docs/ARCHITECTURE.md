@@ -303,13 +303,19 @@ to one side: it may depend on any core crate and nothing depends on it.
   the part is made. A region's islands, the curves `Surface::less`
   names, are drawn with its loop and left out of what is filled, so a
   press inside one is not a press on the region and a press on its side
-  is one on its curve. The 3D view draws each faintly through the stock and
-  in full where nothing hides it, the chosen statement's lit, and the
-  view's top hides them all. A press on one chooses its statement:
-  `Drawing::pick` finds what stands under the cursor from the same shapes
-  and the same eye the frame is drawn with, on the processor, where it is
-  tested without a graphics card. A press that moves is a drag, which
-  turns the eye.
+  is one on its curve while that is drawn. What a run may be pointed at, the surfaces and the
+  holes, is always drawn, and a surface or hole no run is pointed at more
+  quietly than one a run is. A frame, or a curve that is no hole, is drawn
+  only while the outline's `Geometry` is open, or while it is chosen or is
+  what the chosen statement is made of or drawn in (`Drawing::brings`). The
+  3D view draws each faintly through the stock and in full where nothing
+  hides it, the chosen statement's lit, and the view's top hides them
+  all. A press on one chooses its statement: `Drawing::pick` finds what
+  is drawn under the cursor from the same shapes and the same eye the
+  frame is drawn with, on the processor, where it is tested without a
+  graphics card. The face nearest the eye is picked, unless a line stands
+  clearly in front of it; with no face there, the nearest line. A press
+  that moves is a drag, which turns the eye.
 - **A tool stands on the path.** `revolved.rs` turns a tool's outline, as
   `bedev_tool::Silhouette` gives it, about its axis into triangles: what
   cuts, the neck and shank, and the holder, each a shape with a role of its

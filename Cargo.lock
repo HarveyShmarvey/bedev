@@ -249,6 +249,7 @@ dependencies = [
  "bedev-path",
  "bedev-project",
  "bedev-stock",
+ "bedev-surface",
  "bedev-tool",
  "bedev-verify",
  "iced",
