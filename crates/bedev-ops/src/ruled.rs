@@ -220,6 +220,18 @@ fn corner(walls: &Ruled, piece: usize) -> Option<bool> {
     points
 }
 
+/// The way the tool stands off the ruling `along` the way along `piece`:
+/// square to it, halfway between the way the walls face at its low end
+/// and at its high end. Where the walls twist about the ruling the tool,
+/// whose side lies along all of it, cannot be square to them at every
+/// height; halfway, it turns from them by no more than half the twist at
+/// either end.
+fn facing(walls: &Ruled, piece: usize, along: f64) -> Option<V3> {
+    let low = walls.normal(piece, along, 0.0)?;
+    let high = walls.normal(piece, along, walls.height())?;
+    (low + high).unit()
+}
+
 /// How much farther than `off` from the walls the tool stands at a corner
 /// that points away from it, where `piece` ends and the next begins, so
 /// that standing square to either piece it is `off` from the other too:
@@ -263,7 +275,7 @@ fn stations(walls: &Ruled, off: f64, chord: Option<f64>) -> Result<Vec<Station>,
     let inside = walls.tool_side() == ToolSide::Inside;
     let normal = |piece: usize, along: f64| {
         // Walls that read have no piece without length.
-        walls.normal(piece, along, 0.0).ok_or(OpsError::NoRoom)
+        facing(walls, piece, along).ok_or(OpsError::NoRoom)
     };
     let station = |piece: usize, along: f64, push: f64| {
         Ok::<_, OpsError>(Station::on(
@@ -435,9 +447,9 @@ fn clear_way(walls: &Ruled, from: &Pose, to: &Pose) -> bool {
 ///
 /// The tool goes round the walls in one pass at each level. At each
 /// place it stands along the ruling there, its axis the ruling's way from
-/// the low loop to the high one, and its axis a radius from the ruling
-/// square to the walls at their low end, on the tool's side: so its side
-/// lies along the ruling. With stock to leave it stands that much
+/// the low loop to the high one, and its axis a radius from the ruling on
+/// the tool's side, square to the walls halfway between the way they
+/// face at the ruling's two ends: so its side lies along the ruling. With stock to leave it stands that much
 /// farther off. A level is a height above the low loop's plane, and the
 /// tool's end is where each ruling is at that height. The levels are
 /// those of `side`: what stands where the tool goes, along the rulings
@@ -475,9 +487,9 @@ fn clear_way(walls: &Ruled, from: &Pose, to: &Pose) -> bool {
 ///
 /// Where a ruling leans along the walls as well as across them, the
 /// tool's end, square to it, goes below the low loop's plane beside it.
-/// Where the walls twist about a ruling between its ends, a tool square
-/// to them at the low end is nearer them at the high end. Both are for
-/// checking to find.
+/// Where the walls twist about a ruling between its ends, the tool, square
+/// to them at neither end, is nearer them at both. Both are for checking
+/// to find.
 ///
 /// Only a flat-ended tool is planned for, and not a cutter on a neck.
 #[allow(clippy::too_many_arguments)]
@@ -588,7 +600,7 @@ fn standing(
         let count = (low.length().max(high.length()) / cell).ceil().max(1.0) as usize;
         for k in 0..=count {
             let along = k as f64 / count as f64;
-            let Some(normal) = walls.normal(i, along, 0.0) else {
+            let Some(normal) = facing(walls, i, along) else {
                 continue;
             };
             let s = Station::on(walls, i, along, normal, 0.0);

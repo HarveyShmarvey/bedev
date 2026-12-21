@@ -232,10 +232,10 @@ fn into(walls: &Ruled, pose: &Pose, r: f64) -> f64 {
 }
 
 /// How far a tool laid along walls that twist goes into them at most: a
-/// tool square to them at a ruling's low end, where they turn about the
-/// ruling by `angle` between its ends, is nearer them at its high end by
-/// its radius less the cosine of that. Nothing for walls that do not
-/// twist.
+/// tool that stands off a ruling square to neither end of it, where the
+/// walls turn about the ruling between its ends, is nearer them at the
+/// end it turns farther from by its radius less the cosine of that.
+/// Nothing for walls that do not twist.
 fn twist(walls: &Ruled, pass: &[Station]) -> f64 {
     pass.iter()
         .map(|s| {
@@ -243,7 +243,7 @@ fn twist(walls: &Ruled, pass: &[Station]) -> f64 {
                 .normal(s.piece, s.along, walls.height())
                 .expect("a normal");
             let low = walls.normal(s.piece, s.along, 0.0).expect("a normal");
-            s.off * (1.0 - low.dot(high))
+            s.off * (1.0 - s.normal.dot(low).min(s.normal.dot(high)))
         })
         .fold(0.0, f64::max)
 }
@@ -293,10 +293,9 @@ fn every_pose_round_the_walls_stands_along_the_ruling_it_lies_on() {
                 let way = (high - low).unit().expect("a ruling");
                 assert!((station.axis - way).length() < 1e-12);
                 assert!((station.low - low).length() < 1e-12);
-                // Square to the walls, and to the ruling.
-                let normal = walls
-                    .normal(station.piece, station.along, 0.0)
-                    .expect("a normal");
+                // Square to the ruling, and halfway between the way the
+                // walls face at its two ends.
+                let normal = facing(&walls, station.piece, station.along).expect("a normal");
                 assert!(station.normal.dot(way).abs() < 1e-12);
                 // The same as the walls', but where the tool turns about
                 // a corner.
@@ -328,7 +327,7 @@ fn round_a_sharp_corner_the_tool_turns_about_the_ruling_there() {
             let (low, high) = walls.ruling((i + 1) % walls.pieces(), 0.0);
             let way = (high - low).unit().expect("a ruling");
             // In the order they turn through, from the first wall's end.
-            let first = walls.normal(i, 1.0, 0.0).expect("a normal");
+            let first = facing(&walls, i, 1.0).expect("a normal");
             let mut about: Vec<&Station> = pass
                 .iter()
                 .filter(|s| (s.low - low).length() < 1e-9)
@@ -362,6 +361,32 @@ fn round_a_sharp_corner_the_tool_turns_about_the_ruling_there() {
         }
         assert_eq!(turned, walls.pieces());
     }
+}
+
+#[test]
+fn where_the_walls_twist_the_tool_turns_from_them_by_half_the_twist_at_either_end() {
+    // The D's arcs turn through different angles, so its walls twist
+    // about their rulings there.
+    let walls = d_boss();
+    let pass = pass_along(&walls, 3.0, Some(CHORD), Direction::Climb).expect("pass");
+    let (mut half, mut whole): (f64, f64) = (0.0, 0.0);
+    for s in &pass {
+        let low = walls.normal(s.piece, s.along, 0.0).expect("a normal");
+        let high = walls
+            .normal(s.piece, s.along, walls.height())
+            .expect("a normal");
+        if (s.normal - facing(&walls, s.piece, s.along).expect("a normal")).length() > 1e-12 {
+            // The tool turning about a corner.
+            continue;
+        }
+        assert!((s.normal.dot(low) - s.normal.dot(high)).abs() < 1e-12);
+        half = half.max(s.off * (1.0 - s.normal.dot(low)));
+        whole = whole.max(s.off * (1.0 - low.dot(high)));
+    }
+    // Square to them at one end, it would go a quarter as far again into
+    // them at the other.
+    assert!(whole > 1e-3, "{whole}");
+    assert!(half < 0.3 * whole, "{half} {whole}");
 }
 
 /// A square boss 20 across at its foot and 16 across 10 above it, the
@@ -479,20 +504,14 @@ fn the_path_gouges_nothing_and_travels_through_no_material() {
         }
     }
     // Walls that twist along their rulings are gone into by no more
-    // than the twist takes.
+    // than half the twist takes at either end: here less than checking
+    // finds, where a tool square to them at one end went into them at
+    // the other by more.
     let walls = d_boss();
     let stock = blank(&walls);
     let path = cut(&walls, Direction::Climb);
-    let pass = pass_along(&walls, 3.0, Some(CHORD), Direction::Climb).expect("pass");
     let part = |p: P3| stock.blank().distance(p).max(-walls.distance_tool_side(p));
-    let found = findings(&part, &endmill(6.0), &stock, &path);
-    assert!(!found.is_empty());
-    for finding in found {
-        let bedev_verify::Finding::Gouge { depth, .. } = finding else {
-            panic!("{finding:?}");
-        };
-        assert!(depth <= twist(&walls, &pass), "{depth}");
-    }
+    assert_eq!(findings(&part, &endmill(6.0), &stock, &path), vec![]);
 }
 
 #[test]
