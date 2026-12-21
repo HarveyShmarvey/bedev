@@ -104,6 +104,14 @@
 //! walls with the tool's side along them, the axis turning as it goes
 //! round, and in a second setup its end at z 0, where the blank held it.
 //! It takes about half a minute to check, so its test is slow.
+//!
+//! `disc_ribs` is no project of the previous engine's: the owner's ribbed
+//! disc, from its STEP file through import, on the owner's machine. Two
+//! pads at its rim and two L-shaped bosses stand on its floor, each in
+//! what is gone round the others, and it is cut in one setup: its top
+//! faced, its floor cleared between them and their walls cut with the
+//! tool's side. The corner where each boss's arms meet is sharp, and the
+//! tool's radius stands there. Its test is slow.
 
 use std::fmt;
 
@@ -145,6 +153,13 @@ pub struct Case {
 /// The machine the old projects' programs are written for.
 pub fn machine() -> Machine {
     bedev_project::machine(include_str!("../cases/mill.machine"))
+        .expect("the cases' machine file reads")
+}
+
+/// The owner's vertical machining centre with a rotary table about its
+/// first slide.
+pub fn vmc_machine() -> Machine {
+    bedev_project::machine(include_str!("../cases/vmc_a.machine"))
         .expect("the cases' machine file reads")
 }
 
@@ -228,12 +243,13 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 13] = [
+pub const OWN: [&str; 14] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
     "chamfer_post_arcs",
     "compound_face",
+    "disc_ribs",
     "drilled_plate",
     "pocket_boss",
     "pocket_foot",
@@ -317,6 +333,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             include_str!("../cases/cylinder_boss_arcs.part"),
             arc_machine(),
         ),
+        "disc_ribs" => (include_str!("../cases/disc_ribs.part"), vmc_machine()),
         "disc_step" => (include_str!("../cases/disc_step.part"), machine()),
         "drilled_plate" => (include_str!("../cases/drilled_plate.part"), machine()),
         "edge_round" => (include_str!("../cases/edge_round.part"), machine()),
@@ -687,6 +704,61 @@ mod tests {
         assert_eq!(turning, 2);
         assert!(programs[0].text.contains("\nG93\n"));
         assert!(!programs[1].text.contains("\nG93\n"));
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_ribbed_disc_is_cut_in_one_setup_leaving_only_the_tools_radius_in_the_bosses_corners() {
+        let case = case("disc_ribs").expect("a case").expect("plans");
+        let project = &case.project;
+        let report = reported(project, &case.planned);
+        for (run, said) in report.runs.iter().enumerate() {
+            assert_eq!(said.findings.as_deref(), Some(&[][..]), "run {run}");
+            let body = said.body.as_ref().expect("the body");
+            assert!(body.touches.is_empty(), "run {run}: {:?}", body.touches);
+            assert!(body.unjudged.is_empty(), "run {run}: {:?}", body.unjudged);
+        }
+        // Each wall that stands on the floor is cut by a run.
+        for name in ["Walls1", "Walls2", "Walls3", "Walls4", "Floor1", "Outer1"] {
+            let surface = project.surfaces.iter().position(|s| s.name == name);
+            let cut = project.runs.iter().any(|r| r.cut.surface() == surface);
+            assert!(surface.is_some() && cut, "{name}");
+        }
+        // Something is left, and it stands in the corner where a boss's
+        // arms meet, on the side the tool is, no farther from the corner
+        // than the finishing tool's radius leaves there: nowhere else on
+        // the floor or round the walls is the stock outside the finished
+        // part, and more than the tolerance under the stock's surface, by
+        // more than the chord the runs go round arcs to as well.
+        let left = report.leftover.expect("the leftover");
+        assert!(left.cells > 0, "{left}");
+        let radius = 3.0;
+        let last = &case.planned.last().expect("a path").after;
+        let mut seen = 0;
+        for z in [20.5, 25.0, 29.5] {
+            for i in 0..=244 {
+                for j in 0..=244 {
+                    let p = P3::new(-61.0 + 0.5 * i as f64, -61.0 + 0.5 * j as f64, z);
+                    let deep = 0.01 + 0.01;
+                    if last.distance_at(p) >= -deep || project.finished(p) <= deep {
+                        continue;
+                    }
+                    let side = p.x.signum();
+                    let (dx, dy) = (p.x - 20.5 * side, p.y + 8.0);
+                    let near = (dx * dx + dy * dy).sqrt() < radius * 2.0_f64.sqrt();
+                    assert!(near && dx * side > 0.0 && dy > 0.0, "{p:?}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 0);
+        // One program, for `Top`, read back as the runs it writes.
+        let programs = case.programs().expect("written");
+        assert_eq!(programs.len(), 1);
+        let program = &programs[0];
+        assert_eq!(project.setups[program.setup].name, "Top");
+        let sections = bedev_machine::read(&case.machine, &program.text).expect("read");
+        assert_eq!(sections.len(), project.runs.len());
     }
 
     /// How far a point is from the axis of a hole, and how high above

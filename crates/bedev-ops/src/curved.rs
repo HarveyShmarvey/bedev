@@ -56,9 +56,14 @@ fn left(d: [f64; 2]) -> [f64; 2] {
 /// angle, the corners between
 /// chords lie on one circle about the arc's centre, and no chord is
 /// farther from the arc than the tolerance.
+///
+/// The arc stands `by` off the wall it is beside: an arc of the wall
+/// about the same centre, or the corner it goes round.
 struct Bow {
     centre: [f64; 2],
     radius: f64,
+    /// How far from the centre the wall is: the arc's radius less `by`.
+    wall: f64,
     /// Where the arc starts and ends.
     from: [f64; 2],
     to: [f64; 2],
@@ -74,9 +79,11 @@ struct Bow {
 
 impl Bow {
     /// The arc written as chords within `chord` of it.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         centre: [f64; 2],
         radius: f64,
+        by: f64,
         (from, to): ([f64; 2], [f64; 2]),
         start: [f64; 2],
         turn: f64,
@@ -98,6 +105,7 @@ impl Bow {
         Ok(Bow {
             centre,
             radius,
+            wall: radius - by,
             from,
             to,
             start,
@@ -168,10 +176,14 @@ impl Bow {
     /// Whether a point is between the arc and its chords, more than
     /// `SAME` short of the chords: where the tool's centre might be by
     /// the arc and may not be by the chords that stand for it. For an
-    /// arc with the tool outside its circle, all the circle holds is
-    /// between it and the chords too.
+    /// arc with the tool outside its circle, all the circle holds out to
+    /// the wall is between it and the chords too. What is nearer the
+    /// centre than the wall is beyond the wall, and none of it.
     fn covers(&self, p: [f64; 2]) -> bool {
         let w = sub(p, self.centre);
+        if self.turn < 0.0 && length(w) < self.wall - SAME {
+            return false;
+        }
         let way = self.turn.signum();
         let mut angle = (way * cross(self.start, w)).patan2(dot(self.start, w));
         if angle < 0.0 && self.turn.abs() > PI {
@@ -275,7 +287,10 @@ fn beside(
         if turn < -SAME {
             let ends = (out(piece.from, left(a), by), out(piece.from, left(b), by));
             let chord = chord.ok_or(OpsError::Chord)?;
-            bow(Bow::new(piece.from, by, ends, left(a), turn, chord)?, raw);
+            bow(
+                Bow::new(piece.from, by, by, ends, left(a), turn, chord)?,
+                raw,
+            );
         }
         match piece.edge {
             Edge::Line => {
@@ -304,7 +319,7 @@ fn beside(
                 let turn = if ccw { sweep } else { -sweep };
                 let chord = chord.ok_or(OpsError::Chord)?;
                 bow(
-                    Bow::new(centre, radius, (from, to), start, turn, chord)?,
+                    Bow::new(centre, radius, by, (from, to), start, turn, chord)?,
                     raw,
                 );
             }
@@ -589,11 +604,43 @@ mod tests {
         )
     }
 
+    /// A ring between radii 8 and 20 about the origin, cut by two lines
+    /// 20 degrees either side of y+: its arcs meet its lines at corners,
+    /// and their centre is beyond the far side of each from the other.
+    fn sector() -> Outline {
+        let (s, c) = (20.0_f64.to_radians().sin(), 20.0_f64.to_radians().cos());
+        made(
+            vec![
+                [-20.0 * s, 20.0 * c],
+                [-8.0 * s, 8.0 * c],
+                [8.0 * s, 8.0 * c],
+                [20.0 * s, 20.0 * c],
+            ],
+            vec![
+                Edge::Line,
+                arc([0.0, 0.0], false),
+                Edge::Line,
+                arc([0.0, 0.0], true),
+            ],
+        )
+    }
+
+    /// A square of 10 whose top bulges out on an arc about a centre 20
+    /// under its bottom, meeting its sides at corners.
+    fn domed() -> Outline {
+        made(
+            vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            vec![Edge::Line, Edge::Line, arc([5.0, -10.0], true), Edge::Line],
+        )
+    }
+
     fn shapes() -> Vec<Outline> {
         vec![
             Outline::circle([1.0, -2.0], 9.0),
             slot(),
             d_shape(),
+            sector(),
+            domed(),
             filleted(2.0),
             filleted(5.0),
             keyhole(),

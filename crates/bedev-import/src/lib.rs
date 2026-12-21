@@ -625,7 +625,7 @@ mod tests {
     fn every_step_file_has_the_script_that_made_it() {
         let scripts: String = fixtures_named(".py").iter().map(|n| fixture(n)).collect();
         let steps = fixtures_named(".step");
-        assert_eq!(steps.len(), 41);
+        assert_eq!(steps.len(), 42);
         for step in steps {
             assert!(
                 scripts.contains(&format!("\"{step}\"")),
@@ -701,6 +701,7 @@ mod tests {
             "foot_rounds",
             "footed_bosses",
             "drafted_tube",
+            "disc_ribs",
         ]
         .into_iter()
         .map(|name| (name, plain, name))

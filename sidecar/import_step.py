@@ -5033,13 +5033,21 @@ def faces_text(step_path, solid, entries):
         """Whether the space inside one loop and outside every loop of
         `holes`, between two heights above the plane through `base`, holds
         none of the part. The loops may lie in other planes with the same
-        normal: each is taken along the normal to that one."""
+        normal: each is taken along the normal to that one. With no outer
+        loop the space reaches past the whole part."""
         def moved(loop, inside):
             ring = stood_off(ring_of(loop, n), inside)
             shift = dot([base[k] - loop[0][0][k] for k in range(3)], n)
             return ring.translate(cq.Vector(*[x * shift for x in n]))
+
+        def square():
+            u, v = plane_axes(n)
+            return cq.Wire.makePolygon(
+                [cq.Vector(*[base[k] + 2.0 * reach * (su * u[k] + sv * v[k]) for k in range(3)])
+                 for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))], close=True)
         try:
-            space = cq.Face.makeFromWires(moved(outer, True), [moved(h, False) for h in holes])
+            space = cq.Face.makeFromWires(square() if outer is None else moved(outer, True),
+                                          [moved(h, False) for h in holes])
         except Exception:
             return False
         low, high = low + LIN_TOL, high - LIN_TOL
@@ -5973,6 +5981,49 @@ def faces_text(step_path, solid, entries):
             if top is not None:
                 ring["within"] = dict(loop=other, high=top)
                 break
+        if "within" in ring:
+            continue
+        # Other things that stand beside these walls between their ends:
+        # the loops of other walls with the tool outside them, along the
+        # same normal, that reach from at or under these walls' low end to
+        # at or over their high end, each set of walls once, and none that
+        # stands inside another or that these walls stand inside.
+        standing, standing_faces = [], {frozenset(ring["faces"])}
+        for j, other, theirs in rings:
+            their_faces = frozenset(theirs["faces"])
+            if theirs["side"] != "outside" or their_faces in standing_faces \
+                    or not same_way(j, n):
+                continue
+            lift = dot([other[0][0][k] - base[k] for k in range(3)], n)
+            if lift + min(theirs["height"], 0.0) > low + 2.0 * LIN_TOL or \
+                    lift + max(theirs["height"], 0.0) < high - 2.0 * LIN_TOL:
+                continue
+            standing_faces.add(their_faces)
+            standing.append(other)
+
+        def inside_of(a, b):
+            """Whether every point loop `a` passes is inside loop `b`."""
+            round_b = drawn(b, n, base)[0]
+            return all(holds(round_b, q) for q in drawn(a, n, base)[0])
+        standing = [other for other in standing
+                    if not inside_of(loop, other) and not inside_of(other, loop)]
+        standing = [other for other in standing
+                    if not any(inside_of(other, o) for o in standing if o is not other)]
+        if not standing:
+            continue
+        # These walls stand in a loop with those of them inside it, when
+        # the space between that loop and all of theirs holds none of the
+        # part; failing that, with all of them, when the space outside all
+        # of their loops does.
+        for other in round_it:
+            held_in = [o for o in standing if inside_of(o, other)]
+            if held_in and between(other, [loop] + held_in, n, base, low, high):
+                ring["within"] = dict(loop=other, high=high)
+                ring["less"] = held_in
+                break
+        else:
+            if between(None, [loop] + standing, n, base, low, high):
+                ring["less"] = standing
 
     # The walls that rise from rounds at their foot. What the other sets
     # leave out and stand in is found without them, from the faces' own

@@ -174,6 +174,10 @@ Among them:
   fixture: a drilled plate exported Y-up; `--up y+` recovers its Z-up
   twin's proposals exactly (the generator applies the inverse rotation, so
   the golden's numbers are the human-readable Z-up ones).
+- `make_disc_ribs.py` → `disc_ribs.step` — the owner's ribbed disc:
+  two L-shaped bosses and two pads at the rim on one floor, the bosses
+  within the floor's loop and the pads, which cut into it, within no loop
+  of the model's, each less the others.
 - `make_outer_profile.py` → `outer_profile.step` — outer-profile
   recognition: a plate whose below-top top anchors the part's
   silhouette contour (CW, material inside), a circular boss proposing a

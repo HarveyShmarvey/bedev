@@ -1,0 +1,69 @@
+# A vertical machining centre with a fourth axis: three slides that carry
+# the tool, a spindle along the third, and a rotary table on the machine's
+# table that turns the part about a line along the first slide.
+#
+# Its control takes Fanuc-style words. The travels, where the rotary
+# table's line lies and how far it turns are stand-ins, to be replaced
+# with the machine's own:
+#   X 0..760, Y 0..410, Z -510..0, as a mid-size machining centre has.
+#   The table's line runs along X through Y 205 (the middle of Y's travel)
+#   and Z -350, about where a tool's tip reaches the centre of a rotary
+#   table of ordinary height.
+#   A turns without end in practice. The limits are a turn each way, so
+#   every angle is reached, and the angle nearest nothing is the one taken.
+#
+# Which way A turns: its line is written along -X, so that with A rising
+# the tool, as the part sees it, turns right-handed about +X. A rising
+# value tips the part's top toward +Y, away from the operator. Jog A+ on
+# the machine to see that it does; if it tips toward the operator, write
+# the line along +X.
+units mm
+
+spindle 0 0 1
+
+joint X Linear(carries=tool, direction=1 0 0, min=0, max=760)
+joint Y Linear(carries=tool, direction=0 1 0, min=0, max=410)
+joint Z Linear(carries=tool, direction=0 0 1, min=-510, max=0)
+joint A Rotary(carries=part, axis=-1 0 0, through=0 205 -350, min=-360, max=360)
+
+writes mm(word=G21, decimals=3)
+writes inch(word=G20, decimals=4)
+rapid G00
+feed G01
+feed_rate F
+offsets G54 G55 G56 G57 G58 G59
+
+start "%"
+start "{units}"
+start "G90 G17 G40 G49 G80"
+
+ready "G53 G00 Z0"
+ready "T{tool} M06"
+ready "{offset}"
+ready "S{speed} M03"
+ready "G43 H{tool}"
+
+coolant "M08"
+
+# Written only in the one program for the whole part, between two setups.
+setup_change "M00"
+
+stop "M09"
+stop "M05"
+stop "G53 G00 Z0"
+
+end "M30"
+end "%"
+
+# Arcs in each plane two slides span, a full circle to a line, with the
+# third slide free to move as the tool goes round (a helix). An arc may
+# lie 0.015 from its poses: above the 0.01 chord the project's runs state,
+# by a few of the least steps the program writes.
+arc_clockwise G02
+arc_counter G03
+arc_within 0.015
+arc_largest 360
+arc_helix yes
+arc_plane X Y Centre(words=I J, select=G17)
+arc_plane Z X Centre(words=K I, select=G18)
+arc_plane Y Z Centre(words=J K, select=G19)
