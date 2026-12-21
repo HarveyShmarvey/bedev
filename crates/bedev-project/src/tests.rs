@@ -78,6 +78,7 @@ fn mill() -> Machine {
             stop: lines(&["M05"]),
             end: lines(&["M30"]),
             end_at: Vec::new(),
+            brakes: Vec::new(),
             arcs: None,
         },
     }

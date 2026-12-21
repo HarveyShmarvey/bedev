@@ -13,7 +13,7 @@
 //! straight one.
 
 use bedev_machine::{
-    ArcPlane, Arcs, Carried, Centre, Joint, Machine, MachineError, Unit, Words, Writes,
+    ArcPlane, Arcs, Brake, Carried, Centre, Joint, Machine, MachineError, Unit, Words, Writes,
 };
 use bedev_math::{P3, V3};
 
@@ -188,6 +188,19 @@ fn end_at(s: &Statement) -> Result<(String, f64), ProjectError> {
     }
 }
 
+/// One line of a program that tells a joint's brake to hold or let go:
+/// the joint's word and the line, in quotes.
+fn brake_line(s: &Statement, way: &'static str) -> Result<(String, String), ProjectError> {
+    let rest = s.rest.trim_start();
+    let (word, line) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    match quoted(line.trim()) {
+        Some(text) if s.body.is_none() && !word.is_empty() => {
+            Ok((word.to_string(), text.to_string()))
+        }
+        _ => fail(s.line, Fault::Written(way)),
+    }
+}
+
 /// One unit a machine's programs may be written in.
 fn writes(s: &mut Statement) -> Result<Writes, ProjectError> {
     const WAY: &str = "writes mm(word=, decimals=) or writes inch(word=, decimals=)";
@@ -228,6 +241,8 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let (mut decimals, mut rapid, mut feed, mut feed_rate) = (None, None, None, None);
     let (mut speed_decimals, mut feed_decimals): (Option<(usize, String)>, _) = (None, None);
     let mut ends: Vec<(usize, (String, f64))> = Vec::new();
+    let mut brakes: Vec<Brake> = Vec::new();
+    let mut brake_lines: Vec<(usize, String, String)> = Vec::new();
     let mut offsets: Option<Vec<String>> = None;
     let (mut start, mut ready, mut coolant, mut stop, mut end) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -300,6 +315,34 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             "stop" => program_line(&mut stop, &s, "stop \"line\"")?,
             "end" => program_line(&mut end, &s, "end \"line\"")?,
             "end_at" => ends.push((s.line, end_at(&s)?)),
+            "clamp" | "release" => {
+                let clamps = s.word == "clamp";
+                let way = if clamps {
+                    "clamp Word \"line\""
+                } else {
+                    "release Word \"line\""
+                };
+                let (joint, text) = brake_line(&s, way)?;
+                // A joint's lines are its brake's, in their order.
+                let at = match brakes.iter().position(|b| b.joint == joint) {
+                    Some(at) => at,
+                    None => {
+                        brakes.push(Brake {
+                            joint: joint.clone(),
+                            clamp: Vec::new(),
+                            release: Vec::new(),
+                        });
+                        brakes.len() - 1
+                    }
+                };
+                let held = &mut brakes[at];
+                brake_lines.push((s.line, joint, text.clone()));
+                if clamps {
+                    held.clamp.push(text);
+                } else {
+                    held.release.push(text);
+                }
+            }
             "arc_clockwise" => once(&mut clockwise, &s, "arc_clockwise Word")?,
             "arc_counter" => once(&mut counter, &s, "arc_counter Word")?,
             "arc_within" => once_number(&mut within, &s, "arc_within 0.002")?,
@@ -409,6 +452,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             stop,
             end,
             end_at: ends.into_iter().map(|(_, end)| end).collect(),
+            brakes,
             arcs,
         },
     };
@@ -425,6 +469,14 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 .position(|j| j.word() == word)
                 .map_or(last, |at| lines[at]),
             MachineError::Units => written_lines.last().copied().unwrap_or(last),
+            MachineError::Brake(word) => brake_lines
+                .iter()
+                .find(|(_, w, _)| w == word)
+                .map_or(last, |(line, ..)| *line),
+            MachineError::BrakeLine(text) => brake_lines
+                .iter()
+                .find(|(.., t)| t == text)
+                .map_or(last, |(line, ..)| *line),
             MachineError::EndAt(word) => machine
                 .words
                 .end_at
@@ -974,6 +1026,65 @@ arc_plane Z X Centre(words=K I, select=G18)
             at("end \"G00 A0\""),
             Some((
                 25,
+                Fault::Machine(MachineError::LineMoves("G00 A0".to_string()))
+            ))
+        );
+    }
+
+    #[test]
+    fn the_lines_that_clamp_and_release_a_brake_are_read_in_their_order() {
+        assert!(machine(MILL).expect("read").words.brakes.is_empty());
+        let braked = MILL.replacen(
+            "stop \"M05\"",
+            "clamp A \"M10\"\nrelease A \"M11\"\nrelease A \"(free A)\"\nstop \"M05\"",
+            1,
+        );
+        let m = machine(&braked).expect("read");
+        assert_eq!(
+            m.words.brakes,
+            vec![Brake {
+                joint: "A".to_string(),
+                clamp: vec!["M10".to_string()],
+                release: vec!["M11".to_string(), "(free A)".to_string()],
+            }]
+        );
+        let at = |lines: &str| {
+            machine(&MILL.replacen("stop \"M05\"", &format!("{lines}\nstop \"M05\""), 1))
+                .err()
+                .map(|e| (e.line, e.fault))
+        };
+        assert!(matches!(at("clamp \"M10\""), Some((23, Fault::Written(_)))));
+        assert!(matches!(at("clamp A M10"), Some((23, Fault::Written(_)))));
+        assert!(matches!(
+            at("clamp A(line=M10)"),
+            Some((23, Fault::Written(_)))
+        ));
+        let refused = |word: &str| Fault::Machine(MachineError::Brake(word.to_string()));
+        // Both kinds of line are stated, for a joint that turns, and one.
+        assert_eq!(at("clamp A \"M10\""), Some((23, refused("A"))));
+        assert_eq!(at("release A \"M11\""), Some((23, refused("A"))));
+        assert_eq!(
+            at("clamp X \"M10\"\nrelease X \"M11\""),
+            Some((23, refused("X")))
+        );
+        assert_eq!(
+            at("clamp A \"M10\"\nrelease A \"M11\"\nclamp B \"M12\"\nrelease B \"M13\""),
+            Some((25, refused("B")))
+        );
+        // A line that is the first of another kind could be read two ways.
+        let two = |line: &str| Fault::Machine(MachineError::BrakeLine(line.to_string()));
+        assert_eq!(
+            at("clamp A \"M10\"\nrelease A \"M10\""),
+            Some((23, two("M10")))
+        );
+        assert_eq!(
+            at("clamp A \"M05\"\nrelease A \"M11\""),
+            Some((23, two("M05")))
+        );
+        assert_eq!(
+            at("clamp A \"M10\"\nrelease A \"G00 A0\""),
+            Some((
+                26,
                 Fault::Machine(MachineError::LineMoves("G00 A0".to_string()))
             ))
         );

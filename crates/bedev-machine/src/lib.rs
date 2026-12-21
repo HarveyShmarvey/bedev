@@ -36,7 +36,7 @@ pub use program::{
     emit, emit_lines, emit_lines_in, read, Differs, EmitError, Fault, Lines, Move, ReadError, Run,
     Section,
 };
-pub use words::{ArcPlane, Arcs, Centre, Unit, Words, Writes};
+pub use words::{ArcPlane, Arcs, Brake, Centre, Held, Unit, Words, Writes};
 
 /// How far a direction may be from unit length, and two directions from
 /// the same.
@@ -206,6 +206,14 @@ pub enum MachineError {
     /// is no joint that turns, is named twice, or the value is not within
     /// its limits.
     EndAt(String),
+    /// A brake is stated for the joint of this word, and it is no joint
+    /// that turns, is stated twice, or has no line that clamps it or none
+    /// that releases it.
+    Brake(String),
+    /// A line that clamps or releases a brake is also the first line of
+    /// another of the table's kinds, or of the brake's other kind, so a
+    /// program could be read two ways.
+    BrakeLine(String),
 }
 
 impl fmt::Display for MachineError {
@@ -278,6 +286,14 @@ impl fmt::Display for MachineError {
             MachineError::EndAt(word) => write!(
                 f,
                 "a program may end with {word} at a value only if {word} is a joint that turns, named once, and the value is within its limits"
+            ),
+            MachineError::Brake(word) => write!(
+                f,
+                "a brake is stated only for a joint that turns, with lines that clamp it and lines that release it, and {word} is not so"
+            ),
+            MachineError::BrakeLine(line) => write!(
+                f,
+                "the line `{line}` that clamps or releases a brake is also the first of other lines, so a program could be read two ways"
             ),
         }
     }
@@ -399,6 +415,18 @@ impl Machine {
                 return Err(MachineError::EndAt(word.clone()));
             }
         }
+        for (i, brake) in self.words.brakes.iter().enumerate() {
+            let turns = self
+                .joints
+                .iter()
+                .any(|j| j.turns() && j.word() == brake.joint);
+            let twice = self.words.brakes[..i]
+                .iter()
+                .any(|b| b.joint == brake.joint);
+            if !turns || twice || brake.clamp.is_empty() || brake.release.is_empty() {
+                return Err(MachineError::Brake(brake.joint.clone()));
+            }
+        }
         let words: Vec<&str> = self.joints.iter().map(Joint::word).collect();
         let slides: Vec<&str> = self
             .joints
@@ -480,6 +508,19 @@ impl Machine {
             })
             .collect();
         Some(format!("{}{at}", words.rapid))
+    }
+
+    /// The brakes the machine states, each with which of its joints it
+    /// holds, in the joints' order.
+    pub(crate) fn brakes(&self) -> Vec<(usize, &Brake)> {
+        self.joints
+            .iter()
+            .enumerate()
+            .filter_map(|(j, joint)| {
+                let brake = self.words.brakes.iter().find(|b| b.joint == joint.word())?;
+                Some((j, brake))
+            })
+            .collect()
     }
 
     /// The joints that turn, from the machine's base outward.
@@ -757,6 +798,7 @@ pub(crate) mod tests {
             stop: lines(&["M09", "M05", "G53 G00 Z0"]),
             end: lines(&["M30", "%"]),
             end_at: Vec::new(),
+            brakes: Vec::new(),
             arcs: None,
         }
     }

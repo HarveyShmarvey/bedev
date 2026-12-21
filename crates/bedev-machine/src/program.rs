@@ -7,7 +7,7 @@ use bedev_path::{Motion, Path, ToolId};
 
 use crate::arcs::{strays, Arc, Chain, Round};
 use crate::words::{pieces, Blank, Piece};
-use crate::words::{Unit, Writes};
+use crate::words::{Held, Unit, Writes};
 use crate::{scaled, Machine, MachineError, DIR_EPS};
 
 /// Slack for arithmetic when a written number is compared with the one it
@@ -71,6 +71,10 @@ pub struct Move {
     /// The arc a move that cuts goes along from where the move before it
     /// ended. `None` for a straight move.
     pub arc: Option<Arc>,
+    /// What the program had said of each joint's brake when the move is
+    /// made, in the joints' order: [`Held::Unsaid`] for a joint with no
+    /// brake.
+    pub held: Vec<Held>,
 }
 
 /// What a program says between readying a tool and stopping it.
@@ -191,6 +195,10 @@ pub enum Differs {
     /// The program stops for the part to be moved where the setup is
     /// the one before, or does not where it is another.
     Moved,
+    /// A move is made with the brake of a joint that turns not as its
+    /// path needs: clamped where the path keeps the joint still, and
+    /// released where it turns it.
+    Brake { step: usize },
 }
 
 /// Why no program was written.
@@ -339,6 +347,10 @@ impl fmt::Display for EmitError {
                     Differs::Moved => write!(
                         f,
                         "the stop for the part to be moved is not where the setup changes"
+                    ),
+                    Differs::Brake { step } => write!(
+                        f,
+                        "step {step} is made with the brake not as its path needs"
                     ),
                 }
             }
@@ -544,6 +556,11 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
     }
     let mut last = words.start.len();
     let shared = words.shared();
+    // What the program has said of the brake, and the value the joint
+    // it holds was last written at.
+    let braked = machine.brakes();
+    let mut held = vec![Held::Unsaid; machine.joints.len()];
+    let mut turned_to: Vec<Option<String>> = vec![None; machine.joints.len()];
     for (path, (run, values)) in runs.iter().zip(values).enumerate() {
         let moved = moved(runs, path);
         if moved {
@@ -569,7 +586,27 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
         // onto the first pose and not through what is beside it.
         if turns.iter().any(|t| *t) {
             let turn = joints_at(&values[0], &|j| turns[j]);
+            for &(j, brake) in &braked {
+                let to = words.number(values[0][j]);
+                if let Some(told) = held[j].before(turned_to[j].as_ref() != Some(&to)) {
+                    for text in brake.lines(told) {
+                        line(text);
+                    }
+                    held[j] = told;
+                }
+            }
             line(&format!("{}{turn}", words.rapid));
+            for &(j, brake) in &braked {
+                let first = words.number(values[0][j]);
+                let still = values.iter().all(|v| words.number(v[j]) == first);
+                if let Some(told) = held[j].for_path(still) {
+                    for text in brake.lines(told) {
+                        line(text);
+                    }
+                    held[j] = told;
+                }
+                turned_to[j] = values.last().map(|v| words.number(v[j]));
+            }
         }
         let across = |j: usize| !along[j] && !turns[j];
         if along.iter().any(|a| *a) && (0..along.len()).any(across) {
@@ -690,6 +727,17 @@ fn write(machine: &Machine, runs: &[Run], values: &[Vec<Vec<f64>>]) -> Written {
     }
     // The tool was taken clear by the last stop, so the part may turn.
     if let Some(ending) = machine.ending() {
+        for &(j, brake) in &braked {
+            let Some((_, value)) = words.end_at.iter().find(|(w, _)| *w == brake.joint) else {
+                continue;
+            };
+            let to = words.number(*value);
+            if let Some(told) = held[j].before(turned_to[j].as_ref() != Some(&to)) {
+                for text in brake.lines(told) {
+                    line(text);
+                }
+            }
+        }
         line(&ending);
     }
     for text in &words.end {
@@ -872,7 +920,12 @@ fn read_move(
     // Until every joint's value has been given the tool is on its way to
     // a pose and not yet at one.
     let values: Option<Vec<f64>> = at.iter().copied().collect();
-    Ok(values.map(|values| Move { values, feed, arc }))
+    Ok(values.map(|values| Move {
+        values,
+        feed,
+        arc,
+        held: Vec::new(),
+    }))
 }
 
 /// Reads a program written with a machine's words back into what it
@@ -948,9 +1001,40 @@ fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> 
         .chain(&words.end)
         .map(String::as_str)
         .collect();
+    let brakes = machine.brakes();
+    // Whether these lines begin with those.
+    let begins = |n: usize, said: &[String]| {
+        let rest = &lines[n.min(lines.len())..];
+        rest.len() >= said.len() && rest.iter().zip(said).all(|(a, b)| a == b)
+    };
+    // Where the program ends with a turn, the brakes it moves may be
+    // released before it.
+    let ends = |n: usize| {
+        let mut at = n.min(lines.len());
+        while let Some((_, brake)) = brakes
+            .iter()
+            .find(|(_, b)| ending.is_some() && begins(at, &b.release))
+        {
+            at += brake.release.len();
+        }
+        lines[at..] == end[..]
+    };
+    // What the lines have said of each joint's brake, over the whole
+    // program.
+    let mut held = vec![Held::Unsaid; machine.joints.len()];
+    // The lines that tell a brake to hold or to let go, if these lines
+    // begin with them: which joint's, what they tell it, and how many.
+    let told = |n: usize| {
+        brakes.iter().find_map(|&(j, brake)| {
+            [Held::Clamped, Held::Released]
+                .into_iter()
+                .find(|tell| begins(n, brake.lines(*tell)))
+                .map(|tell| (j, tell, brake.lines(tell).len()))
+        })
+    };
     let change: Vec<&str> = words.setup_change.iter().map(String::as_str).collect();
     let shared = words.shared();
-    while lines[n.min(lines.len())..] != end[..] {
+    while !ends(n) {
         let moved = !change.is_empty() && lines[n.min(lines.len())..].starts_with(&change);
         if moved {
             n += change.len();
@@ -987,13 +1071,24 @@ fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> 
         let mut fed = None;
         let mut moves = Vec::new();
         let mut chosen = None;
-        while let Some(line) = lines.get(n).filter(|l| words.moves(l)) {
+        loop {
+            if let Some((j, tell, count)) = told(n) {
+                held[j] = tell;
+                n += count;
+                continue;
+            }
+            let Some(line) = lines.get(n).filter(|l| words.moves(l)) else {
+                break;
+            };
             match words.selects(line) {
                 Some(plane) => chosen = Some(plane),
                 None => {
                     let read = read_move(machine, line, &mut at, &mut fed, chosen)
                         .map_err(|f| fail(n, f))?;
-                    moves.extend(read);
+                    moves.extend(read.map(|m| Move {
+                        held: held.clone(),
+                        ..m
+                    }));
                 }
             }
             n += 1;
@@ -1042,6 +1137,32 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
             written: stands.len(),
             read: section.moves.len(),
         });
+    }
+    // Every move of a path is made with each brake clamped where the path
+    // keeps its joint still, and released where it turns it. A joint with
+    // no brake is said nothing of.
+    let brakes = machine.brakes();
+    for j in 0..machine.joints.len() {
+        let needs = if brakes.iter().any(|(b, _)| *b == j) {
+            let first = section.moves.first().map(|m| m.values[j]);
+            let still = section.moves.iter().all(|m| Some(m.values[j]) == first);
+            if still {
+                Held::Clamped
+            } else {
+                Held::Released
+            }
+        } else {
+            Held::Unsaid
+        };
+        if let Some(at) = section
+            .moves
+            .iter()
+            .position(|m| m.held.get(j) != Some(&needs))
+        {
+            return Some(Differs::Brake {
+                step: stands[..at].iter().sum(),
+            });
+        }
     }
     let within = machine.words.arcs.as_ref().map_or(0.0, |a| a.within);
     let mut step = 0;
@@ -1784,3 +1905,7 @@ M30
 #[cfg(test)]
 #[path = "arc_tests.rs"]
 mod arc_tests;
+
+#[cfg(test)]
+#[path = "brake_tests.rs"]
+mod brake_tests;

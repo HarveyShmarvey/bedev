@@ -124,11 +124,12 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
             if rest.is_empty() {
                 continue;
             }
-            // What follows the first word in quotes is text as it stands,
-            // brackets and all.
+            // What is in quotes after the first word, where they open
+            // before any bracket, is text as it stands, brackets and all.
             let quoted = rest
                 .split_once(char::is_whitespace)
-                .is_some_and(|(_, tail)| tail.trim_start().starts_with('"'));
+                .and_then(|(_, tail)| tail.find('"').map(|q| (tail, q)))
+                .is_some_and(|(tail, q)| !tail[..q].contains('('));
             let (head, after) = match rest.find('(').filter(|_| !quoted) {
                 Some(at) => (rest[..at].trim(), Some(&rest[at + 1..])),
                 None => (rest, None),
@@ -397,6 +398,22 @@ run Face(tool=T1, lift=5,
                 fault: Fault::Field("tool".to_string())
             })
         );
+    }
+
+    #[test]
+    fn what_is_in_quotes_before_any_bracket_is_text_as_it_stands() {
+        let text = "\
+ready \"M06 T{tool} (change)\"
+release A \"M11 (free A)\"
+tool T1 Endmill(dia=10, holder=\"CAT40 ER16\")
+";
+        let found = statements(text).expect("cut");
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0].rest, "\"M06 T{tool} (change)\"");
+        assert_eq!(found[1].rest, "A \"M11 (free A)\"");
+        assert!(found[0].body.is_none() && found[1].body.is_none());
+        assert_eq!(found[2].rest, "T1 Endmill");
+        assert!(found[2].body.is_some());
     }
 
     #[test]
