@@ -1120,7 +1120,7 @@ impl<Message> Showing<'_, Message> {
     }
 
     /// Which item of the drawing stands at a point of the window, the view
-    /// standing in `bounds`.
+    /// standing in `bounds`: a face only where the finished part is.
     fn at(&self, camera: &Camera, bounds: Rectangle, point: Point) -> Option<usize> {
         if !self.layers.drawing {
             return None;
@@ -1133,6 +1133,7 @@ impl<Message> Showing<'_, Message> {
             [bounds.width, bounds.height],
             [point.x - bounds.x, point.y - bounds.y],
             |item| drawing.shown(item, &chosen, self.geometry),
+            |p| self.part.project.finished(p),
         )
     }
 

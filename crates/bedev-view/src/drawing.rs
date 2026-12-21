@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use bedev_math::P3;
+use bedev_math::{P3, V3};
 use bedev_project::{Frame, Line, Project, Run, SurfaceKind};
 use bedev_surface::ToolSide;
 
@@ -611,13 +611,10 @@ impl Picture {
     }
 
     /// How far in front of the eye a triangle is under the cursor, if it
-    /// is under it. The corners are in the eye's frame.
-    fn triangle(&self, a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<f32> {
-        let ray = [
-            (self.at[0] - self.middle[0]) / self.scale,
-            (self.middle[1] - self.at[1]) / self.scale,
-            -1.0,
-        ];
+    /// is under it, and where on it: how far from `a` towards `b` and
+    /// towards `c`. The corners are in the eye's frame.
+    fn triangle(&self, a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<(f32, [f32; 2])> {
+        let ray = self.ray();
         let (ab, ac) = (sub(b, a), sub(c, a));
         let p = cross(ray, ac);
         let det = dot(ab, p);
@@ -633,21 +630,57 @@ impl Picture {
         }
         // The ray goes one unit deeper for each unit along it.
         let deep = dot(ac, q) / det;
-        (deep >= self.near).then_some(deep)
+        (deep >= self.near).then_some((deep, [u, v]))
+    }
+
+    /// The way the cursor points from the eye, in the eye's frame: one
+    /// unit deeper for each unit along it.
+    fn ray(&self) -> [f32; 3] {
+        [
+            (self.at[0] - self.middle[0]) / self.scale,
+            (self.middle[1] - self.at[1]) / self.scale,
+            -1.0,
+        ]
+    }
+
+    /// How long one pixel of the picture is at `deep` in front of the eye.
+    fn pixel(&self, deep: f32) -> f32 {
+        deep / self.scale
+    }
+}
+
+/// True when something found at `deep` is nearer than what was found so
+/// far. Of two as near as each other the first found is kept.
+fn closer(best: &Option<(f32, usize)>, deep: f32) -> bool {
+    match best {
+        Some((least, _)) => deep < *least * (1.0 - 1e-4),
+        None => true,
     }
 }
 
 /// Keeps the nearer of what was found so far and something found at
-/// `deep`. Of two as near as each other the first found is kept.
+/// `deep`.
 fn nearer(best: &mut Option<(f32, usize)>, deep: f32, item: usize) {
-    let closer = match best {
-        Some((least, _)) => deep < *least * (1.0 - 1e-4),
-        None => true,
-    };
-    if closer {
+    if closer(best, deep) {
         *best = Some((deep, item));
     }
 }
+
+/// Where on a triangle of a shape a point is, `along` it from its first
+/// corner towards the second and the third.
+fn on(a: &[f32; FLOATS], b: &[f32; FLOATS], c: &[f32; FLOATS], along: [f32; 2]) -> P3 {
+    let [u, v] = along.map(f64::from);
+    let place = |k: usize| {
+        let a = f64::from(a[k]);
+        a + (f64::from(b[k]) - a) * u + (f64::from(c[k]) - a) * v
+    };
+    P3::new(place(0), place(1), place(2))
+}
+
+/// How far either side of a face under the cursor, beyond the pixel it is
+/// pressed in, the part is looked for: as far again as an arc is drawn
+/// from its lines.
+const AIR: f64 = 2.0 * ROUND;
 
 /// How much nearer the eye than the face under the cursor a line must be
 /// to be picked before it, as a share of the face's depth.
@@ -676,6 +709,15 @@ impl Drawing {
     /// left. `shapes` are the part's, and only the items `shown` says are
     /// drawn are picked.
     ///
+    /// A face is under the cursor only where the part is: a face is drawn
+    /// over the whole of its loop, and where it is in the air, such as
+    /// over the opening of a pocket, the cursor looks through it to what
+    /// is behind. `finished` is the signed distance to the finished part,
+    /// negative inside it, at a point of the frame the shapes are made in,
+    /// as [`Project::finished`] gives it. A face is in the air where the
+    /// part is neither just in front of it nor just behind it along the
+    /// cursor's way, a pixel there and [`AIR`] away.
+    ///
     /// The face nearest the eye under the cursor is picked, unless a line
     /// the cursor is within [`NEAR`] of stands clearly in front of it. With
     /// no face there, the line nearest the eye is. Of two lines that lie
@@ -689,6 +731,7 @@ impl Drawing {
         size: [f32; 2],
         at: [f32; 2],
         shown: impl Fn(usize) -> bool,
+        finished: impl Fn(P3) -> f64,
     ) -> Option<usize> {
         if !(size[0] > 0.0 && size[1] > 0.0) {
             return None;
@@ -704,6 +747,22 @@ impl Drawing {
                 .vertices
                 .get(index as usize)
                 .map(|vertex| seen(&eye.seen, vertex))
+        };
+        // The cursor's way in the frame the shapes are made in, one long.
+        let ray = picture.ray().map(f64::from);
+        let way: [f64; 3] = std::array::from_fn(|k| {
+            (0..3)
+                .map(|row| f64::from(eye.seen[k][row]) * ray[row])
+                .sum()
+        });
+        let way = V3::new(way[0], way[1], way[2]);
+        let way = way * way.length().recip();
+        // A face is where the part is when the part is just in front of it
+        // or just behind it along the cursor's way, and in the air when it
+        // is neither.
+        let part = |place: P3, deep: f32| {
+            let off = way * (f64::from(picture.pixel(deep)) + AIR);
+            finished(place + off) < 0.0 || finished(place + -off) < 0.0
         };
         let (mut line, mut face) = (None, None);
         for (index, item) in self.items.iter().enumerate() {
@@ -721,14 +780,20 @@ impl Drawing {
                 }
             }
             if let Some(shape) = item.faces.and_then(|faces| shapes.get(faces)) {
+                let vertex = |index: u32| shape.vertices.get(index as usize);
                 for [a, b, c] in shape.indices.as_chunks::<3>().0 {
-                    let (Some(a), Some(b), Some(c)) =
-                        (corner(shape, *a), corner(shape, *b), corner(shape, *c))
-                    else {
+                    let (Some(a), Some(b), Some(c)) = (vertex(*a), vertex(*b), vertex(*c)) else {
                         continue;
                     };
-                    if let Some(deep) = picture.triangle(a, b, c) {
-                        nearer(&mut face, deep, index);
+                    let seen = |vertex| seen(&eye.seen, vertex);
+                    let Some((deep, along)) = picture.triangle(seen(a), seen(b), seen(c)) else {
+                        continue;
+                    };
+                    // Only a face that would be picked before what was
+                    // found is asked where it is, so a press asks the part
+                    // a few times at most.
+                    if closer(&face, deep) && part(on(a, b, c, along), deep) {
+                        face = Some((deep, index));
                     }
                 }
             }
@@ -1019,7 +1084,7 @@ surface Floor Region(loop=Rim, less=Post Pin)
         let press = |x: f32, y: f32, chosen: Option<usize>, geometry: bool| {
             let at = [300.0 + (x - 30.0) * 3.0, 300.0 - (y - 30.0) * 3.0];
             let shown = |item| drawing.shown(item, chosen.as_slice(), geometry);
-            drawing.pick(&shapes, &eye, [600.0, 600.0], at, shown)
+            drawing.pick(&shapes, &eye, [600.0, 600.0], at, shown, anywhere)
         };
         // made: the frame, the three curves, the surface.
         let floor = project.statement(Line::Surface, 0);
@@ -1310,6 +1375,90 @@ surface Disc Region(loop=Ring)
         true
     }
 
+    /// The part is everywhere: no face is looked through.
+    fn anywhere(_: P3) -> f64 {
+        -1.0
+    }
+
+    /// A block with a pocket in its top, the top's region drawn over the
+    /// whole of the block as an import says it, and a hole bored through.
+    const POCKET: &str = "units mm
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+frame Top(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Outline Loop(frame=Top
+    0 0
+    60 0
+    60 60
+    0 60
+)
+surface Outer Region(loop=Outline)
+frame Deep(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+curve Pocket Loop(frame=Deep
+    20 20
+    40 20
+    40 40
+    20 40
+)
+surface Floor Region(loop=Pocket)
+surface Sides Extrude(loop=Pocket, low=0, high=5, side=inside)
+curve Hole Circle(frame=Top, centre=10 10, dia=4)
+surface Bore Extrude(loop=Hole, low=-20, high=0, side=inside)
+";
+
+    /// What a press over a place of the pocketed block's top picks, the eye
+    /// 95 over the middle of the top looking straight down, with the part
+    /// where `finished` says it is.
+    fn pressed(x: f64, y: f64, finished: impl Fn(P3) -> f64) -> Option<String> {
+        let project = Project::read(POCKET).unwrap();
+        let (drawing, shapes) = drawing(&project);
+        let eye = Eye {
+            seen: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [-30.0, -30.0, -95.0, 1.0],
+            ],
+            fov: std::f32::consts::FRAC_PI_2,
+            near: 1.0,
+            far: 1000.0,
+        };
+        // A unit of the top, 95 away, is 300 / 95 pixels of the picture.
+        let pixels = 300.0 / 95.0;
+        let at = [
+            300.0 + (x as f32 - 30.0) * pixels,
+            300.0 - (y as f32 - 30.0) * pixels,
+        ];
+        let item = drawing.pick(&shapes, &eye, [600.0, 600.0], at, all, finished)?;
+        let statement = &project.statements[drawing.items[item].statement];
+        statement.name.clone()
+    }
+
+    #[test]
+    fn a_region_is_looked_through_where_the_part_is_not_to_the_face_below() {
+        let project = Project::read(POCKET).unwrap();
+        let part = |p: P3| project.finished(p);
+        // Over the pocket's opening the top is in the air, and the floor
+        // below is picked.
+        assert_eq!(pressed(30.0, 30.0, part).as_deref(), Some("Floor"));
+        assert_eq!(pressed(23.0, 36.0, part).as_deref(), Some("Floor"));
+        // Where the top is the part's, it is picked.
+        assert_eq!(pressed(50.0, 50.0, part).as_deref(), Some("Outer"));
+        assert_eq!(pressed(10.0, 40.0, part).as_deref(), Some("Outer"));
+        // With the part everywhere, the top is picked over the pocket too.
+        assert_eq!(pressed(30.0, 30.0, anywhere).as_deref(), Some("Outer"));
+    }
+
+    #[test]
+    fn a_press_into_a_hole_through_the_top_picks_the_hole_on_its_walls() {
+        let project = Project::read(POCKET).unwrap();
+        let part = |p: P3| project.finished(p);
+        // The eye looks into the hole aslant: past the top, which is in
+        // the air there, the ray meets the hole's far wall, and the walls
+        // are the hole's.
+        assert_eq!(pressed(10.0, 10.0, part).as_deref(), Some("Hole"));
+        assert_eq!(pressed(10.0, 10.0, anywhere).as_deref(), Some("Outer"));
+    }
+
     /// A square of `half` about the eye's line of sight, `deep` in front
     /// of the eye: its sides as lines, and its inside as faces if asked.
     fn square(half: f32, deep: f32, faces: bool) -> Shape {
@@ -1355,7 +1504,7 @@ surface Disc Region(loop=Ring)
         // pixels is one unit across at one unit away: its sides are 50
         // pixels from the middle.
         let (drawing, shapes) = squares(&[(10.0, 10.0)]);
-        let pick = |x: f32, y: f32| drawing.pick(&shapes, &EYE, SIZE, [x, y], all);
+        let pick = |x: f32, y: f32| drawing.pick(&shapes, &EYE, SIZE, [x, y], all, anywhere);
         assert_eq!(pick(100.0, 50.0), Some(0));
         assert_eq!(pick(60.0, 20.0), Some(0));
         // Outside the square but within reach of its side, and then not.
@@ -1365,7 +1514,7 @@ surface Disc Region(loop=Ring)
         assert_eq!(pick(190.0, 50.0), None);
         // A picture of no size shows nothing to press.
         assert_eq!(
-            drawing.pick(&shapes, &EYE, [200.0, 0.0], [100.0, 0.0], all),
+            drawing.pick(&shapes, &EYE, [200.0, 0.0], [100.0, 0.0], all, anywhere),
             None
         );
     }
@@ -1375,18 +1524,18 @@ surface Disc Region(loop=Ring)
         // A small square in front of a large one, and the other way about.
         let (drawing, shapes) = squares(&[(10.0, 20.0), (2.0, 10.0)]);
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all, anywhere),
             Some(1)
         );
         // Beside the small square only the large one is under the cursor.
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [100.0, 30.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 30.0], all, anywhere),
             Some(0)
         );
 
         let (drawing, shapes) = squares(&[(2.0, 10.0), (10.0, 20.0)]);
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all, anywhere),
             Some(0)
         );
     }
@@ -1396,11 +1545,11 @@ surface Disc Region(loop=Ring)
         // The far square's side lies behind the near square's face.
         let (drawing, shapes) = squares(&[(10.0, 10.0), (10.0, 20.0)]);
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [125.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [125.0, 50.0], all, anywhere),
             Some(0)
         );
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [112.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [112.0, 50.0], all, anywhere),
             Some(0)
         );
 
@@ -1409,11 +1558,11 @@ surface Disc Region(loop=Ring)
         let (mut drawing, shapes) = squares(&[(10.0, 20.0), (2.0, 10.0)]);
         drawing.items[1].faces = None;
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [110.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [110.0, 50.0], all, anywhere),
             Some(1)
         );
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all, anywhere),
             Some(0)
         );
 
@@ -1422,10 +1571,13 @@ surface Disc Region(loop=Ring)
         let (mut drawing, shapes) = squares(&[(10.0, 20.0), (4.0, 19.9)]);
         drawing.items[1].faces = None;
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [110.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [110.0, 50.0], all, anywhere),
             Some(0)
         );
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [160.0, 50.0], all), None);
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [160.0, 50.0], all, anywhere),
+            None
+        );
     }
 
     #[test]
@@ -1433,7 +1585,7 @@ surface Disc Region(loop=Ring)
         // Two squares that look the same size from the eye.
         let (drawing, shapes) = squares(&[(20.0, 20.0), (10.0, 10.0)]);
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], all, anywhere),
             Some(1)
         );
 
@@ -1453,21 +1605,21 @@ surface Disc Region(loop=Ring)
             },
         );
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [152.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [152.0, 50.0], all, anywhere),
             Some(0)
         );
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [148.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [148.0, 50.0], all, anywhere),
             Some(1)
         );
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all, anywhere),
             Some(1)
         );
         // While the curve is not drawn, its lines are the region's.
         let region = |item: usize| item == 1;
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [152.0, 50.0], region),
+            drawing.pick(&shapes, &EYE, SIZE, [152.0, 50.0], region, anywhere),
             Some(1)
         );
     }
@@ -1487,17 +1639,17 @@ surface Disc Region(loop=Ring)
             hole: None,
         });
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all, anywhere),
             Some(1)
         );
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], all, anywhere),
             Some(1)
         );
         // With the hole not drawn the walls are picked as they are.
         let walls = |item: usize| item == 0;
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], walls),
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], walls, anywhere),
             Some(0)
         );
     }
@@ -1507,21 +1659,36 @@ surface Disc Region(loop=Ring)
         let (drawing, shapes) = squares(&[(10.0, 10.0), (10.0, 20.0)]);
         let far = |item: usize| item == 1;
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], far),
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], far, anywhere),
             Some(1)
         );
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], far), None);
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], far, anywhere),
+            None
+        );
         let none = |_: usize| false;
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], none), None);
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], none, anywhere),
+            None
+        );
     }
 
     #[test]
     fn nothing_behind_the_eye_or_nearer_than_is_drawn_is_picked() {
         let (drawing, shapes) = squares(&[(10.0, -10.0)]);
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all), None);
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], all), None);
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all, anywhere),
+            None
+        );
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [150.0, 50.0], all, anywhere),
+            None
+        );
         let (drawing, shapes) = squares(&[(0.5, 0.5)]);
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all), None);
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 50.0], all, anywhere),
+            None
+        );
 
         // A line that comes from behind the eye is picked where it is in
         // front of it.
@@ -1548,9 +1715,12 @@ surface Disc Region(loop=Ring)
         // Four away the line is half a unit under the line of sight, which
         // is 25 pixels.
         assert_eq!(
-            drawing.pick(&shapes, &EYE, SIZE, [100.0, 75.0], all),
+            drawing.pick(&shapes, &EYE, SIZE, [100.0, 75.0], all, anywhere),
             Some(0)
         );
-        assert_eq!(drawing.pick(&shapes, &EYE, SIZE, [130.0, 75.0], all), None);
+        assert_eq!(
+            drawing.pick(&shapes, &EYE, SIZE, [130.0, 75.0], all, anywhere),
+            None
+        );
     }
 }
