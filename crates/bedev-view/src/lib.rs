@@ -784,14 +784,16 @@ impl Window {
             }
             Message::Machines(files) => {
                 self.filing = None;
-                if let Some(adding) = &mut self.adding {
-                    adding.files(files);
+                match &mut self.adding {
+                    Some(adding) => adding.files(files),
+                    None => self.machines_listed(files),
                 }
             }
             Message::Copied(name) => {
                 self.filing = None;
-                if let Some(adding) = &mut self.adding {
-                    adding.copied(name);
+                match &mut self.adding {
+                    Some(adding) => adding.copied(name),
+                    None => self.machine_copied(&name),
                 }
             }
             Message::Planning(planning) => self.planning_runs(planning),

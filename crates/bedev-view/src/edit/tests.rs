@@ -1319,3 +1319,175 @@ fn an_entry_turned_brings_up_what_it_needs_and_what_it_has_no_place_for() {
     assert!(bench.work());
     assert_eq!(bench.disk(), two());
 }
+
+/// What is offered at the value typed over that has the keyboard.
+fn offered(bench: &Bench) -> Option<Vec<String>> {
+    let editing = bench.window.edits.editing.as_ref()?;
+    let offered = editing.offered.get(editing.typing_at())?.as_ref()?;
+    Some(offered.offers.iter().map(|o| o.text.clone()).collect())
+}
+
+#[test]
+fn a_value_typed_over_is_offered_what_the_add_form_offers_and_one_pressed_is_written() {
+    let mut bench = Bench::open("offered", &two());
+    let open = |bench: &mut Bench, field: &str| {
+        bench.act(Act::Open(Spot::Field(field.to_string())));
+        offered(bench)
+    };
+    let words = |words: &[&str]| Some(words.iter().map(|w| w.to_string()).collect());
+    assert_eq!(
+        open(&mut bench, "direction"),
+        words(&["climb", "conventional"])
+    );
+    assert_eq!(
+        open(&mut bench, "entry"),
+        words(&["plunge", "ramp", "helix"])
+    );
+    assert_eq!(open(&mut bench, "coolant"), words(&["on", "off"]));
+    assert_eq!(open(&mut bench, "tool"), words(&["T1"]));
+    assert_eq!(open(&mut bench, "setup"), words(&["Top"]));
+    assert_eq!(open(&mut bench, "floor"), words(&["Deck", "Pit"]));
+    // Where a value stands already, what other runs have is not offered.
+    assert_eq!(open(&mut bench, "feed"), None);
+
+    // The arrows go through what is offered, and nothing is written.
+    bench.act(Act::Open(Spot::Field("direction".to_string())));
+    let key = |bench: &Bench, named| {
+        let key = Key::Named(named);
+        bench.window.key(&key, Modifiers::empty(), true)
+    };
+    let down = key(&bench, Named::ArrowDown).expect("the arrows are heard");
+    bench.window.update(down);
+    assert_eq!(bench.typed(), Some(("conventional", None)));
+    assert!(!bench.work());
+
+    // One pressed is written at once.
+    bench.act(Act::Open(Spot::Field("direction".to_string())));
+    bench.act(Act::Take("conventional".to_string()));
+    assert!(bench.work());
+    let wrote = CLEAR.replace("direction=climb", "direction=conventional");
+    assert_eq!(bench.disk(), [HEAD, SKIM, &wrote].concat());
+    assert_eq!(bench.typed(), None);
+}
+
+#[test]
+fn a_value_pressed_that_needs_others_brings_them_up_with_what_is_offered_for_each() {
+    let mut bench = Bench::open("offered-entry", &two());
+    bench.act(Act::Open(Spot::Field("entry".to_string())));
+    bench.act(Act::Take("helix".to_string()));
+    assert!(!bench.work());
+    assert_eq!(
+        together(&bench),
+        [
+            ("entry", "helix"),
+            ("ramp", ""),
+            ("helix", ""),
+            ("chord", "")
+        ]
+    );
+    // The entry is offered its words, and the numbers nothing.
+    let editing = bench.window.edits.editing.as_ref().unwrap();
+    let offers: Vec<bool> = editing.offered.iter().map(Option::is_some).collect();
+    assert_eq!(offers, [true, false, false, false]);
+    // A word pressed among fields typed together is taken in, and written
+    // with them.
+    editing.at.store(0, Ordering::Relaxed);
+    bench.act(Act::Take("ramp".to_string()));
+    assert!(!bench.work());
+    assert_eq!(together(&bench)[0], ("entry", "ramp"));
+}
+
+#[test]
+fn a_setups_offset_is_offered_the_machines_offsets() {
+    let mut bench = Bench::open("offered-offset", &two());
+    bench.window.update(Message::Choose(SETUP));
+    // With no machine read, the offsets the setups have are offered.
+    bench.act(Act::Open(Spot::Field("offset".to_string())));
+    assert_eq!(offered(&bench), Some(vec!["G54".to_string()]));
+    bench.act(Act::Abandon);
+
+    let mut part = Arc::try_unwrap(part_of(&two())).expect("held once");
+    let machine = include_str!("../../../bedev-oracle/cases/mill.machine");
+    let machine = bedev_project::machine(machine).expect("the machine reads");
+    part.machine = Some(Arc::new(machine));
+    bench.window.update(Message::Reloaded(Arc::new(part)));
+    assert_eq!(bench.window.chosen, Some(SETUP));
+    bench.act(Act::Open(Spot::Field("offset".to_string())));
+    let offsets = ["G54", "G55", "G56", "G57", "G58", "G59"].map(String::from);
+    assert_eq!(offered(&bench), Some(offsets.to_vec()));
+    let editing = bench.window.edits.editing.as_ref().unwrap();
+    assert!(!editing.offered[0].as_ref().unwrap().used);
+    bench.act(Act::Take("G55".to_string()));
+    assert!(bench.work());
+    assert!(bench.disk().contains("setup Top(offset=G55, sits=0 0 0)"));
+}
+
+#[test]
+fn a_machines_file_is_offered_the_librarys_machines_and_those_beside_the_project() {
+    let text = two().replacen("units mm\r\n", "units mm\r\nmachine \"mill.machine\"\n", 1);
+    let mut bench = Bench::open("offered-machine", &text);
+    let folder = bench.window.folder().expect("a project is open");
+    let library = bench.dir.join("library.txt");
+    std::fs::write(&library, "units mm\nmachine Mill \"mills/vmc.machine\"\n").unwrap();
+    let kept = Arc::new(crate::library::Kept::read(&library));
+    bench.window.update(Message::Kept(kept));
+    bench.window.update(Message::Choose(1));
+    assert_eq!(bench.window.entry().unwrap().placed.line, Line::Machine);
+
+    // The files beside the project are listed off the thread that draws.
+    bench.act(Act::Open(Spot::Value));
+    assert_eq!(
+        bench.window.take_want(),
+        Some(Want::Machines(folder.clone()))
+    );
+    // The library's machine is written as the add form puts it in, from
+    // the project's folder, and is known by its name.
+    let vmc = offered(&bench).unwrap().concat();
+    assert!(vmc.ends_with("mills/vmc.machine\""), "{vmc}");
+    let editing = bench.window.edits.editing.as_ref().unwrap();
+    let mill = &editing.offered[0].as_ref().unwrap().offers[0];
+    assert_eq!(mill.beside.as_deref(), Some("Mill"));
+    let files = ["arc.machine", "mill.machine"].map(String::from).to_vec();
+    bench.window.update(Message::Machines(files));
+    let quoted = ["\"arc.machine\"", "\"mill.machine\""].map(String::from);
+    assert_eq!(offered(&bench), Some([&[vmc][..], &quoted].concat()));
+    // One pressed is written at once.
+    bench.act(Act::Take("\"arc.machine\"".to_string()));
+    assert!(bench.work());
+    assert!(bench.disk().contains("machine \"arc.machine\"\n"));
+
+    // One picked elsewhere is copied beside the project, and written.
+    bench.reload();
+    bench.act(Act::Open(Spot::Value));
+    assert!(bench.window.take_want().is_some());
+    bench.window.update(Message::Machines(Vec::new()));
+    bench.act(Act::Choose);
+    assert_eq!(bench.window.take_want(), Some(Want::Machine(folder)));
+    bench
+        .window
+        .update(Message::Copied("bench.machine".to_string()));
+    assert!(bench.work());
+    assert!(bench.disk().contains("machine \"bench.machine\"\n"));
+}
+
+#[test]
+fn a_value_offered_something_stays_open_when_it_loses_the_keyboard() {
+    let mut bench = Bench::open("offered-focus", &two());
+    bench.window.operations();
+    bench.act(Act::Open(Spot::Field("direction".to_string())));
+    let mut value = Keyed(false);
+    let frame = |bench: &mut Bench, value: &mut Keyed| {
+        for mut operation in bench.window.operations() {
+            operation.focusable(Some(&input()), Rectangle::default(), value);
+        }
+    };
+    frame(&mut bench, &mut value);
+    // What is offered is pressed with the mouse, which takes the keyboard
+    // from the value: it stays to be pressed.
+    value.0 = false;
+    frame(&mut bench, &mut value);
+    frame(&mut bench, &mut value);
+    assert!(bench.typed().is_some());
+    bench.act(Act::Take("conventional".to_string()));
+    assert!(bench.work());
+}

@@ -4,18 +4,26 @@
 //! project's file, and shown when the file is read again. What the window
 //! keeps is its own: what is half typed, and the texts it wrote over, to
 //! go back to.
+//!
+//! A value typed over is offered what the add form offers for it
+//! (`adding.rs`) where that is the project's names, a field's words or the
+//! machine's offsets, and a machine's file the library's machines and
+//! those beside the project. One pressed is written at once, but in a
+//! field that names several or is typed with others, where it is taken
+//! into what is typed.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use bedev_project::{EditError, Line, Placed, Project, Takes, TAKES};
+use bedev_project::{EditError, Holds, Library, Line, Names, Placed, Project, Takes, TAKES};
 use iced::advanced::widget::operation::Focusable;
 use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::{key::Named, Key, Modifiers};
 use iced::Rectangle;
 
-use crate::adding;
+use crate::adding::{self, Offer};
+use crate::file::Want;
 use crate::import;
 use crate::outline::{self, Entry};
 use crate::panes::Kind;
@@ -372,6 +380,34 @@ impl Job {
     }
 }
 
+/// What is offered at one value typed over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offered {
+    pub offers: Vec<Offer>,
+    /// True when the value may name several things.
+    pub several: bool,
+    /// True when what is offered is what other statements have there.
+    pub used: bool,
+    /// What the value names, when it names something.
+    pub names: Option<Names>,
+    /// True for a machine's file, which may be picked from elsewhere.
+    pub chooses: bool,
+}
+
+impl Offered {
+    /// What is offered, as the add form shows it, with `typed` typed.
+    pub fn offering<'o>(&'o self, typed: &'o str) -> adding::Offering<'o, 'o> {
+        adding::Offering {
+            offers: &self.offers,
+            typed,
+            several: self.several,
+            used: self.used,
+            names: self.names,
+            chooses: self.chooses.then_some(Message::Edit(Act::Choose)),
+        }
+    }
+}
+
 /// What is being typed at one spot: over a value of the chosen statement,
 /// or something new.
 #[derive(Debug, Clone)]
@@ -385,6 +421,9 @@ pub struct Editing {
     pub refused: Option<String>,
     /// Which of [`Spot::Fields`] the refusal is about, when it names one.
     pub refused_at: Option<&'static str>,
+    /// What is offered at each value typed: at the one spot, or at each of
+    /// [`Spot::Fields`] in their order. Nothing where nothing is offered.
+    pub offered: Vec<Option<Offered>>,
     /// True once the keyboard has been given to the value.
     given: bool,
     /// Which of [`Spot::Fields`] is to have the keyboard, or has it.
@@ -402,6 +441,7 @@ impl Editing {
             values: Vec::new(),
             refused: None,
             refused_at: None,
+            offered: Vec::new(),
             given: false,
             at: Arc::new(AtomicUsize::new(0)),
             focused: Arc::new(AtomicBool::new(true)),
@@ -422,6 +462,42 @@ impl Editing {
             Spot::Fields(names) => names,
             _ => &[],
         }
+    }
+
+    /// Which value typed has the keyboard, or last had it: the place of
+    /// one of [`Spot::Fields`], and 0 at any other spot.
+    pub fn typing_at(&self) -> usize {
+        match &self.spot {
+            Spot::Fields(_) => self.at.load(Ordering::Relaxed),
+            _ => 0,
+        }
+    }
+
+    /// What is offered at the value that has the keyboard, or last had it.
+    fn offered_here(&self) -> Option<&Offered> {
+        self.offered.get(self.typing_at())?.as_ref()
+    }
+
+    /// What is typed at the value that has the keyboard, or last had it.
+    fn typed_here(&self) -> Option<&str> {
+        match &self.spot {
+            Spot::Fields(_) => self.values.get(self.typing_at()).map(String::as_str),
+            _ => Some(&self.typed),
+        }
+    }
+
+    /// Puts `now` where the value that has the keyboard is typed.
+    fn type_here(&mut self, now: String) {
+        let at = self.typing_at();
+        let typed = match &self.spot {
+            Spot::Fields(_) => self.values.get_mut(at),
+            _ => Some(&mut self.typed),
+        };
+        if let Some(typed) = typed {
+            *typed = now;
+        }
+        self.refused = None;
+        self.refused_at = None;
     }
 
     /// The names each thing typed at the spot goes by among the widgets.
@@ -507,6 +583,15 @@ pub enum Act {
     Go {
         on: bool,
     },
+    /// What is offered here was pressed.
+    Take(String),
+    /// Fill in the next thing that is offered, or the one before.
+    Offer {
+        on: bool,
+    },
+    /// Have the person pick a machine's file, to be copied beside the
+    /// project.
+    Choose,
     /// Write what is typed.
     Commit,
     /// Drop what is typed.
@@ -649,11 +734,13 @@ impl Window {
 
     /// The operation that keeps the keyboard on the value being typed.
     /// Typing is abandoned once the value has lost the keyboard, except for
-    /// [`Spot::NewField`] which stays open so optional-field chips stay
-    /// clickable.
+    /// [`Spot::NewField`] and a value that is offered something, which
+    /// stay open so what is offered stays to be pressed.
     pub(crate) fn keep_typing(&mut self) -> Option<Box<dyn Operation>> {
         let editing = self.edits.editing.as_mut()?;
+        let offered = editing.offered.iter().any(Option::is_some);
         if editing.spot != Spot::NewField
+            && !offered
             && editing.given
             && !editing.focused.load(Ordering::Relaxed)
         {
@@ -671,8 +758,12 @@ impl Window {
     pub(crate) fn key(&self, key: &Key, modifiers: Modifiers, captured: bool) -> Option<Message> {
         let act = |act| Some(Message::Edit(act));
         if let Some(editing) = &self.edits.editing {
+            let offered = editing.offered_here().is_some();
             return match key {
                 Key::Named(Named::Escape) => act(Act::Abandon),
+                // Up and Down go through what is offered.
+                Key::Named(Named::ArrowDown) if offered => act(Act::Offer { on: true }),
+                Key::Named(Named::ArrowUp) if offered => act(Act::Offer { on: false }),
                 // Tab goes through fields typed together.
                 Key::Named(Named::Tab) if !editing.names().is_empty() => act(Act::Go {
                     on: !modifiers.shift(),
@@ -767,6 +858,133 @@ impl Window {
         }
     }
 
+    /// The work offsets of the machine the project names, as its file was
+    /// read where the project was planned: none where it was not read.
+    pub(crate) fn offsets(&self) -> &[String] {
+        let machine = self.part().and_then(|part| part.machine.as_deref());
+        machine.map_or(&[], |machine| &machine.words.offsets[..])
+    }
+
+    /// True when `spot` of the chosen statement is a machine's file.
+    fn names_machine(&self, spot: &Spot) -> bool {
+        *spot == Spot::Value && self.entry().is_some_and(|e| e.placed.line == Line::Machine)
+    }
+
+    /// What is offered at each value typed at `spot` of the chosen
+    /// statement, as [`Editing::offered`] says, with the machines' files
+    /// `files` beside the project once they are listed.
+    fn offered_at(&self, spot: &Spot, files: Option<&[String]>) -> Vec<Option<Offered>> {
+        match spot {
+            Spot::Field(name) => vec![self.field_offered(name)],
+            Spot::Fields(names) => names.iter().map(|name| self.field_offered(name)).collect(),
+            spot if self.names_machine(spot) => vec![Some(self.machines_offered(files))],
+            _ => Vec::new(),
+        }
+    }
+
+    /// What is offered at the field `name` of the chosen statement: what
+    /// the add form offers there, where that is the names the project has,
+    /// the field's words or the machine's offsets, and nothing where it is
+    /// the values other statements have.
+    fn field_offered(&self, name: &str) -> Option<Offered> {
+        let takes = takes(&self.entry()?.placed)?;
+        let holds = takes.holds(name)?;
+        let names = match holds {
+            Holds::Names(names) => Some(names),
+            Holds::Words(_) | Holds::Offset => None,
+            _ => return None,
+        };
+        let offsets = self.offsets();
+        let offers = adding::offers_for(takes, name, holds, self.entries(), offsets);
+        Some(Offered {
+            offers,
+            several: names.is_some_and(|names| names.several),
+            used: adding::said_used(holds, offsets),
+            names,
+            chooses: false,
+        })
+    }
+
+    /// What is offered for a machine's file: the library's machines, each
+    /// written as the add form puts it in, and the machines' files beside
+    /// the project, between quotes as a machine's file is written.
+    fn machines_offered(&self, files: Option<&[String]>) -> Offered {
+        let mut offers: Vec<Offer> = Vec::new();
+        if let (Some(kept), Some(part)) = (self.kept.as_deref(), self.part()) {
+            let project = std::path::Path::new(&part.name);
+            let machines = kept.library().map_or(&[][..], |library| &library.machines);
+            let word = format!("{} ", Line::Machine.word());
+            for machine in machines {
+                let text = Library::machine_text(machine, &kept.place, project);
+                offers.push(Offer {
+                    text: text.strip_prefix(&word).unwrap_or(&text).to_string(),
+                    beside: Some(machine.name.clone()),
+                });
+            }
+        }
+        for file in files.into_iter().flatten() {
+            let quoted = format!("\"{file}\"");
+            if !offers.iter().any(|offer| offer.text == quoted) {
+                offers.push(Offer::plain(&quoted));
+            }
+        }
+        Offered {
+            offers,
+            several: false,
+            used: false,
+            names: None,
+            chooses: true,
+        }
+    }
+
+    /// Takes in the machines' files beside the project, while a machine's
+    /// file is typed over.
+    pub(crate) fn machines_listed(&mut self, files: Vec<String>) {
+        let Some(spot) = self.edits.editing.as_ref().map(|e| e.spot.clone()) else {
+            return;
+        };
+        if self.names_machine(&spot) {
+            let offered = self.offered_at(&spot, Some(&files));
+            if let Some(editing) = &mut self.edits.editing {
+                editing.offered = offered;
+            }
+        }
+    }
+
+    /// Writes the name of a machine's file that now stands beside the
+    /// project as the machine's, while a machine's file is typed over.
+    pub(crate) fn machine_copied(&mut self, name: &str) {
+        let Some(editing) = &mut self.edits.editing else {
+            return;
+        };
+        let spot = editing.spot.clone();
+        if self.names_machine(&spot) {
+            self.take(format!("\"{name}\""));
+        }
+    }
+
+    /// Takes what is offered into the value that has the keyboard, or last
+    /// had it, as [`adding::taken`] says. It is written at once, but where
+    /// the value may name several or is typed with others: there the
+    /// keyboard is given back to it.
+    fn take(&mut self, offer: String) {
+        let Some(editing) = &mut self.edits.editing else {
+            return;
+        };
+        let Some(offered) = editing.offered_here() else {
+            return;
+        };
+        let several = offered.several;
+        let typed = editing.typed_here().unwrap_or_default();
+        let now = adding::taken(typed, &offer, &offered.offers, several);
+        editing.type_here(now);
+        if several || !editing.names().is_empty() {
+            editing.given = false;
+        } else {
+            self.commit();
+        }
+    }
+
     /// Asks for a change to `base`, unless one is still being made.
     pub(crate) fn ask(&mut self, base: Option<String>, change: Change) {
         if self.edits.busy {
@@ -810,7 +1028,9 @@ impl Window {
             .map(|name| has(placed, name).unwrap_or_default().to_string())
             .collect();
         self.edits.kept = None;
-        self.edits.editing = Some(Editing::fields(names, values, at));
+        let mut editing = Editing::fields(names, values, at);
+        editing.offered = self.offered_at(&editing.spot, None);
+        self.edits.editing = Some(editing);
     }
 
     /// Where the field `name` is to say `value` and that alone is not
@@ -984,7 +1204,15 @@ impl Window {
                     }
                 }
                 self.edits.kept = None;
-                self.edits.editing = Some(Editing::at(spot, typed));
+                let mut editing = Editing::at(spot, typed);
+                editing.offered = self.offered_at(&editing.spot, None);
+                // The files a machine may name are listed off the thread
+                // that draws.
+                let machine = self.names_machine(&editing.spot);
+                self.edits.editing = Some(editing);
+                if let Some(folder) = self.folder().filter(|_| machine) {
+                    self.update(Message::File(Want::Machines(folder)));
+                }
             }
             Act::Typed(typed) => {
                 if let Some(editing) = &mut self.edits.editing {
@@ -1022,6 +1250,23 @@ impl Window {
                     let next = if on { at + 1 } else { at + count - 1 } % count;
                     editing.at.store(next, Ordering::Relaxed);
                     editing.given = false;
+                }
+            }
+            Act::Take(offer) => self.take(offer),
+            Act::Offer { on } => {
+                if let Some(editing) = &mut self.edits.editing {
+                    let offered = editing.offered_here();
+                    let typed = editing.typed_here().unwrap_or_default();
+                    let now =
+                        offered.and_then(|o| adding::stepped(typed, &o.offers, o.several, on));
+                    if let Some(now) = now {
+                        editing.type_here(now);
+                    }
+                }
+            }
+            Act::Choose => {
+                if let Some(folder) = self.folder() {
+                    self.update(Message::File(Want::Machine(folder)));
                 }
             }
             Act::Commit => self.commit(),
