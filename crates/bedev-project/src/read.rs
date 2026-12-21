@@ -10,6 +10,7 @@ use bedev_surface::{
 };
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
+use crate::given::{has_arc, steps_over, within, PECKED, TURNED};
 use crate::takes::{chosen, COOLANTS, DIRECTIONS, ENTRIES, SIDES};
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::Unit;
@@ -347,9 +348,8 @@ impl Reading {
         }
         let offset = offset.to_string();
         let [x, y, z] = body.need_triple(s.line, "sits")?.map(|v| v * self.per());
-        // Where the part's x and z point on the machine: both, or
-        // neither.
-        let turned = if body.field_at("x").is_some() || body.field_at("z").is_some() {
+        // Where the part's x and z point on the machine.
+        let turned = if body.all_or_none(s.line, &TURNED)? {
             let direction = |[x, y, z]: [f64; 3]| V3::new(x, y, z).unit();
             let along_x = direction(body.need_triple(s.line, "x")?);
             let along_z = direction(body.need_triple(s.line, "z")?);
@@ -640,15 +640,16 @@ impl Reading {
                 }
             }
             let mut within_at = line;
+            let has_within = within(side, !less.is_empty());
             let within = match body.take("within") {
                 None => None,
-                Some((at, _)) if side == ToolSide::Inside => return fail(at, Fault::WithinInside),
+                Some((at, _)) if has_within == Some(false) => return fail(at, Fault::WithinInside),
                 Some((at, wanted)) => {
                     within_at = at;
                     Some(bounds(at, wanted)?)
                 }
             };
-            if within.is_none() && !less.is_empty() && side == ToolSide::Outside {
+            if within.is_none() && has_within == Some(true) {
                 return fail(less_at, Fault::LessUnbounded);
             }
             body.done(false)?;
@@ -901,7 +902,7 @@ impl Reading {
         // way of coming down has and no others.
         let entry = |body: &mut Body| {
             let (at, said) = body.need(line, "entry")?;
-            let Some(word) = ENTRIES.into_iter().find(|word| *word == said) else {
+            let Some((word, has)) = ENTRIES.into_iter().find(|(word, _)| *word == said) else {
                 return fail(at, Fault::Value("entry"));
             };
             let mut stated = |field: &'static str, has: bool| {
@@ -913,8 +914,8 @@ impl Reading {
                     None => Ok(None),
                 }
             };
-            let angle = stated("ramp", word != "plunge")?;
-            let diameter = scaled(stated("helix", word == "helix")?);
+            let angle = stated("ramp", has.contains(&"ramp"))?;
+            let diameter = scaled(stated("helix", has.contains(&"helix"))?);
             Ok(match (angle, diameter) {
                 (Some(angle), Some(diameter)) => Entry::Helix { angle, diameter },
                 (Some(angle), None) => Entry::Ramp { angle },
@@ -944,8 +945,7 @@ impl Reading {
                 direction: direction(&mut body)?,
                 chord: scaled(body.number("chord")?),
                 lead: scaled(body.number("lead")?),
-                // Only a cutter on a neck goes round more than once.
-                stepover: if self.tools[tool].tool.kind == Kind::TSlotCutter {
+                stepover: if steps_over(self.tools[tool].tool.kind) {
                     scaled(body.number("stepover")?)
                 } else {
                     None
@@ -985,32 +985,16 @@ impl Reading {
                 return fail(named_at, Fault::NoBreak(cuts.name.clone()));
             }
         }
-        // A tool goes round a corner that points at it on an arc written
-        // as chords: every corner for a tool outside walls, and for a
-        // tool inside an outline the corners where it turns inward. It
-        // goes beside an arc of the outline on an arc, and a helix is
-        // written as chords too.
-        let stated = match (&cut, &cuts.kind) {
-            (Cut::Pocket { chord, entry, .. }, SurfaceKind::Region(floor)) => Some((
-                chord,
-                !floor.is_convex() || floor.has_arc() || matches!(entry, Entry::Helix { .. }),
-            )),
-            (Cut::Side { chord, .. } | Cut::Edge { chord, .. }, SurfaceKind::Extrude(walls)) => {
-                Some((
-                    chord,
-                    walls.tool_side() == ToolSide::Outside || !walls.is_convex() || walls.has_arc(),
-                ))
+        // A run whose path holds an arc states its chord, and one whose
+        // path holds none states no chord.
+        let (chord, helix) = match &cut {
+            Cut::Pocket { chord, entry, .. } => {
+                (Some(*chord), matches!(entry, Entry::Helix { .. }))
             }
-            (Cut::Side { chord, .. }, SurfaceKind::Ruled(walls)) => Some((
-                chord,
-                walls.tool_side() == ToolSide::Outside
-                    || [walls.low(), walls.high()]
-                        .iter()
-                        .any(|outline| !outline.is_convex() || outline.has_arc()),
-            )),
-            _ => None,
+            Cut::Side { chord, .. } | Cut::Edge { chord, .. } => (Some(*chord), false),
+            _ => (None, false),
         };
-        match stated {
+        match chord.zip(has_arc(kind, &cuts.kind, helix)) {
             Some((None, true)) => return fail(line, Fault::Missing("chord")),
             Some((Some(_), false)) => {
                 let at = body.take("chord").map_or(line, |(at, _)| at);
@@ -1100,18 +1084,13 @@ impl Reading {
             holes.push(found);
         }
         let depth = body.need_number(line, "depth")? * per;
-        let peck = match body.number("peck")? {
-            Some(takes) => Some(Peck {
-                takes: takes * per,
+        let peck = if body.all_or_none(line, &PECKED)? {
+            Some(Peck {
+                takes: body.need_number(line, "peck")? * per,
                 back: body.need_number(line, "back")? * per,
-            }),
-            None => match body.take("back") {
-                Some((at, _)) => {
-                    let (field, beside) = ("back", "peck");
-                    return fail(at, Fault::Without { field, beside });
-                }
-                None => None,
-            },
+            })
+        } else {
+            None
         };
         let feed = body.need_number(line, "feed")? * per;
         let lift = body.need_number(line, "lift")? * per;

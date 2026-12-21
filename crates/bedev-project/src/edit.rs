@@ -1,5 +1,6 @@
 //! Changing a project's text: one value written anew, a field, a row or
-//! a statement put in or taken out, or one statement's lines moved.
+//! a statement put in or taken out, several fields of one statement
+//! written at once, or one statement's lines moved.
 //! Everything else stays byte for byte, and a change whose result does
 //! not read is refused.
 //!
@@ -90,6 +91,18 @@ fn cut(text: &str) -> Result<Vec<Placed>, EditError> {
 /// comes back differs from the text given only on the bytes the value
 /// stood on, and it reads.
 pub fn set(text: &str, statement: usize, spot: Spot<'_>, value: &str) -> Result<String, EditError> {
+    reads(written(text, statement, spot, value)?)
+}
+
+/// The text, if it reads.
+fn reads(text: String) -> Result<String, EditError> {
+    Project::read(&text).map_err(EditError::Read)?;
+    Ok(text)
+}
+
+/// A project's text with one value of one statement written anew, as
+/// [`set`] writes it, whether or not the result reads.
+fn written(text: &str, statement: usize, spot: Spot<'_>, value: &str) -> Result<String, EditError> {
     let before = cut(text)?;
     let placed = before
         .get(statement)
@@ -107,7 +120,6 @@ pub fn set(text: &str, statement: usize, spot: Spot<'_>, value: &str) -> Result<
     if !stands {
         return Err(EditError::NotOneValue);
     }
-    Project::read(&out).map_err(EditError::Read)?;
     Ok(out)
 }
 
@@ -270,9 +282,9 @@ fn said(placed: &Placed) -> (Vec<(&str, &str)>, Vec<&str>) {
     (fields, rows)
 }
 
-/// The changed text, if its statement now says what it was meant to and
-/// the text reads. `wanted` is given what the statement said before the
-/// change and makes of it what it should say after.
+/// The changed text, if its statement now says what it was meant to.
+/// `wanted` is given what the statement said before the change and makes
+/// of it what it should say after.
 fn stands<'a>(
     out: String,
     before: &'a [(Statement, Placed)],
@@ -285,7 +297,6 @@ fn stands<'a>(
     if after.len() != before.len() || said(&after[statement]) != (fields, rows) {
         return Err(EditError::NotOneValue);
     }
-    Project::read(&out).map_err(EditError::Read)?;
     Ok(out)
 }
 
@@ -367,6 +378,12 @@ pub fn insert_field(
     name: &str,
     value: &str,
 ) -> Result<String, EditError> {
+    reads(put(text, statement, name, value)?)
+}
+
+/// A project's text with a field put into a statement's bracket, as
+/// [`insert_field`] puts it, whether or not the result reads.
+fn put(text: &str, statement: usize, name: &str, value: &str) -> Result<String, EditError> {
     let before = cut_whole(text)?;
     let body = bracket(&before, statement)?;
     let items = body.items();
@@ -400,6 +417,12 @@ pub fn insert_field(
 /// back. Refused when the statement has no such field, and when the
 /// result does not read: a field the statement must have stays.
 pub fn remove_field(text: &str, statement: usize, name: &str) -> Result<String, EditError> {
+    reads(taken(text, statement, name)?)
+}
+
+/// A project's text with one field taken out of a statement's bracket,
+/// as [`remove_field`] takes it out, whether or not the result reads.
+fn taken(text: &str, statement: usize, name: &str) -> Result<String, EditError> {
     let before = cut_whole(text)?;
     let body = bracket(&before, statement)?;
     let field = body.field_at(name).ok_or(EditError::NoSpot)?;
@@ -510,7 +533,9 @@ pub fn insert_row(
         (body.open..body.open, row.to_string())
     };
     let out = changed(text, vec![change]);
-    stands(out, &before, statement, |_, rows| rows.insert(index, row))
+    reads(stands(out, &before, statement, |_, rows| {
+        rows.insert(index, row)
+    })?)
 }
 
 /// A project's text with the row at `index` among a statement's rows,
@@ -539,9 +564,41 @@ pub fn remove_row(text: &str, statement: usize, index: usize) -> Result<String, 
         .nth(index)
         .ok_or(EditError::NoSpot)?;
     let out = changed(text, without(text, body, at));
-    stands(out, &before, statement, |_, rows| {
+    reads(stands(out, &before, statement, |_, rows| {
         rows.remove(index);
-    })
+    })?)
+}
+
+/// A project's text with several fields of one statement written in one
+/// change. Each field named holds the value given with it afterwards:
+/// written anew as [`set`] writes it where the statement has the field,
+/// put in as [`insert_field`] puts it where it does not, and taken out as
+/// [`remove_field`] takes it out where the value is nothing. They are
+/// written in the order given. `statement` is its place in
+/// [`Project::statements`].
+///
+/// Only the text they make together has to read, so fields that go
+/// together, as [`Takes::together`](crate::Takes::together) says, are
+/// put in, changed and taken out as one. Refused when the statement has
+/// no bracket, when a field to take out is not there, when a value would
+/// not stand as one value, and when the result does not read.
+pub fn set_fields(
+    text: &str,
+    statement: usize,
+    fields: &[(&str, Option<&str>)],
+) -> Result<String, EditError> {
+    bracket(&cut_whole(text)?, statement)?;
+    let mut out = text.to_string();
+    for (name, value) in fields {
+        let found = cut_whole(&out)?;
+        let has = bracket(&found, statement)?.field_at(name).is_some();
+        out = match (has, value) {
+            (true, Some(value)) => written(&out, statement, Spot::Field(name), value)?,
+            (false, Some(value)) => put(&out, statement, name, value)?,
+            (_, None) => taken(&out, statement, name)?,
+        };
+    }
+    reads(out)
 }
 
 /// The line end a text's lines are written with: that of the line a

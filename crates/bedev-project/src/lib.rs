@@ -14,6 +14,7 @@
 //! the line it stands on.
 
 mod edit;
+mod given;
 mod kept;
 mod machine;
 mod nearby;
@@ -48,7 +49,7 @@ use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{
     insert_after, insert_before, insert_field, insert_row, is_row, is_value, move_after,
-    move_before, remove_field, remove_row, remove_statement, set, EditError, Spot,
+    move_before, remove_field, remove_row, remove_statement, set, set_fields, EditError, Spot,
 };
 pub use kept::{kept_findings, kept_runs};
 pub use machine::machine;
@@ -781,11 +782,6 @@ pub enum Fault {
     NotDrill { tool: String, kind: &'static str },
     /// A `Drill` run names a curve that is not a `Circle`.
     NotCircle(String),
-    /// A field that has a use only beside another is given without it.
-    Without {
-        field: &'static str,
-        beside: &'static str,
-    },
     /// `point` is given on walls that are not a `Circle`'s with the tool
     /// inside them.
     Pointed,
@@ -847,7 +843,7 @@ impl Fault {
         let field: &str = match self {
             Fault::Missing(name) | Fault::Value(name) | Fault::Direction(name) => name,
             Fault::Field(name) | Fault::Misspelt { name, .. } => name,
-            Fault::NotWith { field, .. } | Fault::Without { field, .. } => field,
+            Fault::NotWith { field, .. } => field,
             Fault::NotBoth { other, .. } => other,
             Fault::NoCorner => "chord",
             Fault::WithinInside => "within",
@@ -1062,10 +1058,6 @@ impl fmt::Display for ProjectError {
             Fault::NotCircle(name) => write!(
                 f,
                 "a `Drill` run drills curves that are `Circle`, and `{name}` is not one"
-            ),
-            Fault::Without { field, beside } => write!(
-                f,
-                "`{field}` is given without `{beside}`, and has no use without it"
             ),
             Fault::Pointed => write!(
                 f,
