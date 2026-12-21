@@ -378,8 +378,12 @@ to one side: it may depend on any core crate and nothing depends on it.
   it alongside, where a press on nothing does nothing: `Drawing::pick` finds what
   is drawn under the cursor from the same shapes and the same eye the
   frame is drawn with, on the processor, where it is tested without a
-  graphics card. The face nearest the eye is picked, unless a line stands
-  clearly in front of it; with no face there, the nearest line. What is
+  graphics card. A face is drawn over the whole of its loop but is under
+  the cursor only where the part is: where the finished part, as
+  `Project::finished` says, is neither just in front of it nor just
+  behind it, as over the opening of a pocket, the cursor looks through it
+  to what is behind. The face nearest the eye is picked, unless a line
+  stands clearly in front of it; with no face there, the nearest line. What is
   found on a hole's walls, round walls with the tool inside them on a
   hole's circle, is the hole while it is drawn, for a hole is what a press
   in one means, and choosing a hole lights its walls with it. While a run
