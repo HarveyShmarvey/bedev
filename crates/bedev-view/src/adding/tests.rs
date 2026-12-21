@@ -50,6 +50,7 @@ fn form(bench: &Bench) -> &Form {
     match &bench.window.adding.as_ref().expect("one is put in").stage {
         Stage::Filling(form) => form,
         Stage::Choosing { .. } => panic!("no kind is chosen"),
+        Stage::Kept(_) => panic!("the library's tools are being chosen"),
     }
 }
 
@@ -782,4 +783,140 @@ fn several_holes_begin_a_drill_with_their_names_and_their_setup_and_write_nothin
     // written until it is put in.
     assert_eq!(window.every_chosen(), holes);
     assert!(window.take_job().is_none());
+}
+
+/// A library of the user's own, as the watch would hand it to the window.
+struct Shelf {
+    dir: std::path::PathBuf,
+}
+
+impl Shelf {
+    fn of(name: &str, text: &str, bench: &mut Bench) -> Self {
+        let dir = std::env::temp_dir().join(format!("bedev-shelf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let place = dir.join("library.txt");
+        std::fs::write(&place, text).unwrap();
+        let kept = std::sync::Arc::new(Kept::read(&place));
+        bench.window.update(Message::Kept(kept));
+        Self { dir }
+    }
+}
+
+impl Drop for Shelf {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const LIBRARY: &str = "units mm
+machine Mill \"mills/vmc.machine\"
+tool T5 Endmill(dia=10.0, note=\"3 flute carbide\")
+tool T7 Drill(dia=5, point=118, flute_len=30)
+preset Rough Pocket(tool=T5, stepover=4, stepdown=2.5, direction=climb, entry=plunge,
+                    feed=900, plunge=300, lift=5, spindle=8000, coolant=on)
+preset Finish Pocket(tool=Endmill, stepover=1, stepdown=5, direction=climb, entry=plunge,
+                     feed=600, plunge=200, lift=5, spindle=9000, coolant=on)
+preset Holes Drill(feed=200, lift=5, spindle=1500, coolant=on)
+";
+
+fn tooled() -> String {
+    BARE.replacen("setup Top", &format!("{TOOL}setup Top"), 1)
+}
+
+#[test]
+fn the_librarys_tools_are_chosen_and_put_in_under_the_last_tool_with_the_numbers_given() {
+    let mut bench = Bench::open("add-kept-tools", &tooled());
+    let _shelf = Shelf::of("tools", LIBRARY, &mut bench);
+    act(&mut bench, Act::Kept);
+    // Nothing chosen, nothing is asked for.
+    assert!(!put(&mut bench));
+    assert_eq!(refused(&bench), (None, NONE_CHOSEN.to_string()));
+    // The drill first, then the end mill, which the project has a T5 of.
+    act(&mut bench, Act::Pick(1));
+    act(&mut bench, Act::Pick(0));
+    act(&mut bench, Act::Pick(0));
+    act(&mut bench, Act::Pick(0));
+    assert!(put(&mut bench));
+    let disk = bench.disk();
+    let tools = "tool T5 Endmill(dia=10.0)\n\
+                 tool T7 Drill(dia=5, point=118, flute_len=30)\n\
+                 tool T1 Endmill(dia=10.0)\n";
+    assert!(disk.contains(tools), "{disk}");
+    // The note is the library's, and the project is never given it.
+    assert!(!disk.contains("carbide"));
+    assert!(bench.window.adding.is_none());
+}
+
+#[test]
+fn a_preset_fills_in_the_runs_fields_to_be_seen_and_changed_before_it_goes_in() {
+    let mut bench = Bench::open("add-preset", &tooled());
+    let _shelf = Shelf::of("preset", LIBRARY, &mut bench);
+    begin(&mut bench, Line::Run, "Pocket");
+    let library = bench.window.library().unwrap().clone();
+    let project = bench.window.project().cloned();
+    // Until the tool is named, every preset for a pocket fits.
+    let (tool, fit) = fits(form(&bench), "Pocket", Some(&library), project.as_ref());
+    assert_eq!((tool, fit), (None, vec![0, 1]));
+    field(&mut bench, "tool", "T5");
+    // The project's T5 is the library's T5, so both fit it.
+    let (tool, fit) = fits(form(&bench), "Pocket", Some(&library), project.as_ref());
+    assert_eq!((tool, fit), (Some("T5"), vec![0, 1]));
+    act(&mut bench, Act::Preset(0));
+    let typed = |bench: &Bench, name| form(bench).typed(Part::Field(name)).map(str::to_string);
+    assert_eq!(typed(&bench, "stepover").as_deref(), Some("4"));
+    assert_eq!(typed(&bench, "spindle").as_deref(), Some("8000"));
+    // What the project says is not the preset's to fill in.
+    assert_eq!(typed(&bench, "floor").as_deref(), Some(""));
+    // Another preset is typed over the first, and a value over that.
+    act(&mut bench, Act::Preset(1));
+    assert_eq!(typed(&bench, "stepover").as_deref(), Some("1"));
+    field(&mut bench, "stepover", "1.5");
+    field(&mut bench, "setup", "Top");
+    field(&mut bench, "floor", "Floor");
+    assert!(put(&mut bench));
+    let disk = bench.disk();
+    assert!(
+        disk.contains("stepover=1.5") && disk.contains("spindle=9000"),
+        "{disk}"
+    );
+}
+
+#[test]
+fn a_preset_of_a_library_in_another_unit_fills_in_nothing_and_says_why() {
+    let mut bench = Bench::open("add-preset-inch", &tooled());
+    let inch = LIBRARY.replacen("units mm", "units inch", 1);
+    let _shelf = Shelf::of("inch", &inch, &mut bench);
+    begin(&mut bench, Line::Run, "Pocket");
+    act(&mut bench, Act::Preset(0));
+    let typed = form(&bench).typed(Part::Field("stepover"));
+    assert!(typed.is_none_or(str::is_empty));
+    let (at, why) = refused(&bench);
+    assert_eq!(at, None);
+    assert_eq!(why, "the library is written in inch and the project in mm");
+}
+
+#[test]
+fn the_librarys_machine_is_put_in_written_from_the_projects_folder() {
+    let mut bench = Bench::open("add-kept-machine", BARE);
+    let shelf = Shelf::of("machine", LIBRARY, &mut bench);
+    begin(&mut bench, Line::Machine, "");
+    act(&mut bench, Act::Machine(0));
+    assert!(bench.work());
+    let disk = bench.disk();
+    let line = disk
+        .lines()
+        .find(|line| line.starts_with("machine "))
+        .unwrap();
+    assert!(line.ends_with("mills/vmc.machine\""), "{line}");
+    // Nothing of the library but its file's place is copied in.
+    assert!(!disk.contains("Mill"));
+    // It names the library's machine's file from where the project is.
+    let kept = shelf.dir.join("mills").join("vmc.machine");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, "").unwrap();
+    let file = line.trim_start_matches("machine \"").trim_end_matches('"');
+    let found = bench.window.folder().unwrap().join(file);
+    let same = |path: &std::path::Path| std::fs::canonicalize(path).unwrap();
+    assert_eq!(same(&found), same(&kept));
 }

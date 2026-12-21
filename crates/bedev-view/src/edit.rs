@@ -189,6 +189,12 @@ pub enum Change {
     /// A whole statement put in under the one at this place, or at the
     /// text's end.
     Insert { after: Option<usize>, new: String },
+    /// Whole statements put in one under another, the first under the
+    /// one at this place, or at the text's end, in one change.
+    InsertAll {
+        after: Option<usize>,
+        new: Vec<String>,
+    },
     /// The statement at this place taken out.
     Remove { statement: usize },
     /// The statement at this place written again under itself.
@@ -317,6 +323,18 @@ impl Job {
                     None => read()?.statements.len().saturating_sub(1),
                 };
                 bedev_project::insert_after(base, after, new)
+            }
+            Change::InsertAll { after, new } => {
+                let first = match after {
+                    Some(after) => *after,
+                    None => read()?.statements.len().saturating_sub(1),
+                };
+                // Each stands under the one put in before it.
+                let mut text = base.to_string();
+                for (at, new) in (first..).zip(new) {
+                    text = bedev_project::insert_after(&text, at, new).map_err(Refused::Edit)?;
+                }
+                Ok(text)
             }
             Change::Remove { statement } => bedev_project::remove_statement(base, *statement),
             Change::Duplicate { statement } => {
@@ -1084,7 +1102,7 @@ impl Window {
                 // was typed, on the value it would take out, or else at
                 // the outline's foot.
                 self.edits.refused = true;
-                let saying = matches!(change, Change::Insert { .. });
+                let saying = matches!(change, Change::Insert { .. } | Change::InsertAll { .. });
                 if let Some(adding) = self.adding.as_mut().filter(|_| saying) {
                     adding.refuse(refused);
                     return;
@@ -1119,7 +1137,7 @@ impl Window {
         if change.typed_at().is_some() {
             self.edits.editing = None;
         }
-        if matches!(change, Change::Insert { .. }) {
+        if matches!(change, Change::Insert { .. } | Change::InsertAll { .. }) {
             self.adding = None;
         }
         if text == base {
@@ -1155,9 +1173,9 @@ impl Window {
                 // A statement put in is chosen, and where one is taken
                 // out the one that stands in its place.
                 edits.follow = match other {
-                    Change::Insert { after, .. } => Some(Follow::Statement(
-                        after.map_or(usize::MAX, |after| after + 1),
-                    )),
+                    Change::Insert { after, .. } | Change::InsertAll { after, .. } => Some(
+                        Follow::Statement(after.map_or(usize::MAX, |after| after + 1)),
+                    ),
                     Change::Duplicate { statement } => Some(Follow::Statement(statement + 1)),
                     Change::Remove { statement } => Some(Follow::Statement(*statement)),
                     _ => None,

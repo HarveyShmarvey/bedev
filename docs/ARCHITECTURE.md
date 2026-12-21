@@ -114,7 +114,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   which 3D layers are shown, any saved camera views, hidden panes,
   whether Properties auto-collapses, how the panes of a window on a
   project are arranged, and the projects last opened, to a small text,
-  `bedev/window.txt` among the user's settings or the file `BEDEV_WINDOW`
+  `window.txt` beside the user's library, where
+  `bedev_project::library_place` says it is, or the file `BEDEV_WINDOW`
   names, off the thread that draws, whenever one of them changes. A
   window opens as that text says. A text that does not read is taken to
   say nothing, and is left as it is until something changes.
@@ -138,7 +139,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   remembered. The outline groups statements into collapsible
   sections (`Machine & Stock`, `Tools`, `Setups`, `Surfaces`, `Runs`, and
   `Geometry`, which starts collapsed and expands when a frame or curve is
-  chosen). The holes are listed with the surfaces, as what a run may be
+  chosen). `Tools` stands with no tools too, and at its foot `from
+  library…` opens the library's tools to put in. The holes are listed with the surfaces, as what a run may be
   pointed at. With a machine read, those are grouped under the setup that
   cuts them, the one the first run pointed at them is cut in, or failing
   that the first that reaches them, and those no setup reaches stand
@@ -234,6 +236,33 @@ to one side: it may depend on any core crate and nothing depends on it.
   its field only when it is taken, and a field left empty is asked for, so
   no run goes in with a value that was not seen. Only the name of a new
   statement stands filled in, as one that is free.
+- **The library is offered where it is used.** `library.rs` reads the
+  user's library (`docs/LIBRARY.md`), at `bedev_project::library_place`,
+  off the thread that draws when the window opens and whenever its file
+  changes, is made or goes. What it keeps is offered as text that says it
+  all, and nothing of it stands in the project but what is put in there.
+  The add form for a machine offers the library's machines by their names,
+  and one pressed puts in the `machine` line `Library::machine_text`
+  writes, its file from the project's folder. The add form for a tool, and
+  `from library…`, list the library's tools, each with the name
+  `Library::tool_text` gives it beside the project's tools and those
+  chosen before it, its kind and diameter, and its note; those pressed
+  are put in as one change under the project's last tool, without their
+  notes. The add form for a run offers the presets of its kind, and once
+  the project declares the tool it names, those `Library::presets_for`
+  gives with it; one pressed fills in the fields `Library::preset_fields`
+  gives, over what was typed there, to be seen and changed before `add`.
+  On a tool's properties `save to library` puts it into the library
+  (`Library::add_tool`) under its own name, or the first `T` number free
+  there, or says it is `kept in the library as` the tool that is the
+  same; on a run's, `save as preset` puts its fields that a preset may
+  give (`Preset::may`) into the library under the name typed
+  (`Library::add_preset`), for the library's tool where it keeps the
+  run's and otherwise for its kind of tool. The library's file is
+  written whole off the thread that draws, only while it holds what the
+  window read, and made, from `EMPTY_LIBRARY`, where there is none yet.
+  A library that does not read, or is written in another unit, says why
+  where it is used, quietly, and holds nothing else up.
 - **What a field holds is the reader's to say.** The fields of each kind,
   what each holds and what a run cuts in come from `bedev_project::TAKES`,
   and where a fault stands from the fault. The window has no list of its
@@ -468,6 +497,10 @@ to one side: it may depend on any core crate and nothing depends on it.
   statement needs and has no place for given what its others say, of the
   project read from the text shown, which is kept with that text, and
   `Takes::together` which go together.
+  `Library::read` reads the user's library, `library_place` says where it
+  is, and `Library::machine_text`, `Library::tool_text`,
+  `Library::presets_for`, `Library::preset_fields` and `Preset::may` say
+  what of it a project is given.
   `Project::comments` holds the comment written right above each
   statement. `Project::surface_facts` and `Project::hole_facts` tell what
   the text says of a surface or of a `Circle` curve, worked out: where it
@@ -495,7 +528,9 @@ to one side: it may depend on any core crate and nothing depends on it.
   and `remove_statement` put a whole statement in and take one out, and
   `move_before` and `move_after` move one statement's lines. Each takes
   the project's text and gives the new text, the rest of it byte for
-  byte, or refuses a change whose result does not read.
+  byte, or refuses a change whose result does not read. The library's
+  text, to its file: `Library::add_tool` and `Library::add_preset` give
+  its new text in the same way.
 
 ## Project text
 

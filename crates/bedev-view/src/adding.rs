@@ -14,7 +14,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use bedev_project::{EditError, Fault, Holds, Line, Names, Project, Takes, TAKES};
+use bedev_project::{EditError, Fault, Holds, Library, Line, Names, Project, Takes, TAKES};
 use iced::advanced::widget::operation::{focusable::focus, text_input::select_all, Focusable};
 use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::{key::Named, Key, Modifiers};
@@ -24,6 +24,7 @@ use iced::{Center, Element, Fill, Rectangle};
 
 use crate::edit::{Change, Refused};
 use crate::file::Want;
+use crate::library::{self, Kept};
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
 use crate::panes::Kind;
@@ -161,6 +162,30 @@ enum Stage {
         typed: String,
     },
     Filling(Box<Form>),
+    /// Tools of the library are being chosen to be put in.
+    Kept(Taking),
+}
+
+/// The library's tools being chosen to be put into the project.
+#[derive(Debug, Clone)]
+struct Taking {
+    /// Those chosen, by their place in the library, in the order they
+    /// were chosen.
+    chosen: Vec<usize>,
+    /// The statement each of the library's tools would be given as, in
+    /// its order, or why none can be.
+    given: Result<Vec<String>, String>,
+}
+
+/// What stands round the statement being put in: the project's
+/// statements and what the reader made of them, the one chosen, and what
+/// the library keeps.
+#[derive(Debug, Clone, Copy)]
+pub struct Around<'a> {
+    pub entries: &'a [Entry],
+    pub chosen: Option<usize>,
+    pub kept: Option<&'a Kept>,
+    pub project: Option<&'a Project>,
 }
 
 /// A statement being put in.
@@ -234,6 +259,14 @@ pub enum Act {
     Put,
     /// Put nothing in.
     Abandon,
+    /// Choose tools of the library to put in.
+    Kept,
+    /// Choose the library's tool at this place, or choose it no longer.
+    Pick(usize),
+    /// Fill in the fields the library's preset at this place gives.
+    Preset(usize),
+    /// Put in the library's machine at this place.
+    Machine(usize),
 }
 
 /// Something offered for a part: what it fills in, and what stands beside
@@ -797,6 +830,7 @@ impl Adding {
         match &self.stage {
             Stage::Choosing { .. } => vec![Part::Whole],
             Stage::Filling(form) => form.parts(),
+            Stage::Kept(_) => Vec::new(),
         }
     }
 
@@ -816,7 +850,7 @@ impl Adding {
         let part = match (&mut self.stage, refused) {
             (Stage::Choosing { .. }, _) => Some(Part::Whole),
             (Stage::Filling(form), Refused::Edit(EditError::Read(e))) => form.place(&e.fault),
-            (Stage::Filling(_), _) => None,
+            (Stage::Filling(_) | Stage::Kept(_), _) => None,
         };
         self.refuse_at(part, said(refused));
     }
@@ -930,6 +964,7 @@ impl Adding {
                 return;
             }
             Stage::Filling(form) => form,
+            Stage::Kept(_) => return,
         };
         let typed = form.typed(part).unwrap_or_default();
         let (before, word) = if form.several(part) {
@@ -963,6 +998,7 @@ impl Adding {
                     form.even_rows();
                 }
             }
+            Stage::Kept(_) => {}
         }
         self.lacking.retain(|lacks| *lacks != part);
         // What is refused of one part is so until that part is changed,
@@ -1020,6 +1056,45 @@ impl Adding {
         }
     }
 
+    /// Fills in the fields a preset gives, each brought in where it is
+    /// not yet, over what was typed there. The keyboard goes to the first
+    /// thing left empty.
+    fn preset(&mut self, fields: &[(&'static str, String)]) {
+        let Stage::Filling(form) = &mut self.stage else {
+            return;
+        };
+        let takes = form.takes;
+        for (name, value) in fields {
+            if !takes.needs.contains(name) && !takes.may.contains(name) {
+                continue;
+            }
+            if form.field(name).is_none() {
+                form.fields.push(Given::of(takes, name));
+            }
+            if let Some(typed) = form.typed_mut(Part::Field(name)) {
+                value.clone_into(typed);
+            }
+        }
+        let empty = |part: &Part| form.typed(*part).is_some_and(|said| said.trim().is_empty());
+        let first = form.parts().into_iter().find(empty).unwrap_or(Part::More);
+        self.lacking.clear();
+        self.refused = None;
+        self.give(first, true);
+    }
+
+    /// Chooses tools of the library to put in, in the place of whatever
+    /// was being said.
+    fn keep(&mut self) {
+        self.stage = Stage::Kept(Taking {
+            chosen: Vec::new(),
+            given: Ok(Vec::new()),
+        });
+        self.seed = None;
+        self.lacking.clear();
+        self.refused = None;
+        self.give = None;
+    }
+
     /// Takes away a field that was brought in. The keyboard goes to the
     /// field over it.
     fn take_away(&mut self, name: &'static str) {
@@ -1045,6 +1120,7 @@ impl Adding {
                 return (!typed.is_empty()).then(|| typed.to_string());
             }
             Stage::Filling(form) => form,
+            Stage::Kept(_) => return None,
         };
         let lacking = form.lacking();
         if let Some(first) = lacking.first().copied() {
@@ -1119,6 +1195,19 @@ impl Window {
             }
             return;
         }
+        if matches!(act, Act::Kept) {
+            if self.part().is_some() {
+                let mut adding = self.adding.take();
+                let adding = adding.get_or_insert_with(|| Adding::begin(self.entries()));
+                adding.keep();
+                self.edits.editing = None;
+                self.retarget = None;
+                self.adding = Some(adding.clone());
+                self.retake();
+                self.update(Message::Front(Kind::Properties));
+            }
+            return;
+        }
         let Some(mut adding) = self.adding.take() else {
             return;
         };
@@ -1131,11 +1220,27 @@ impl Window {
                 Part::Field(name) => Some(Some(name)),
                 _ => None,
             },
-            Act::Kind(_) | Act::Enter(_) | Act::Drop(_) => Some(None),
+            Act::Kind(_) | Act::Enter(_) | Act::Drop(_) | Act::Preset(_) => Some(None),
             _ => None,
         };
         match act {
-            Act::Open | Act::RunFor { .. } => {}
+            Act::Open | Act::RunFor { .. } | Act::Kept => {}
+            Act::Pick(at) => {
+                if let Stage::Kept(taking) = &mut adding.stage {
+                    match taking.chosen.iter().position(|chosen| *chosen == at) {
+                        Some(was) => drop(taking.chosen.remove(was)),
+                        None => taking.chosen.push(at),
+                    }
+                    taking.given = self.given_tools(&taking.chosen);
+                    adding.refused = None;
+                }
+            }
+            Act::Preset(at) => match self.preset_fields(at) {
+                Some(Ok(fields)) => adding.preset(&fields),
+                Some(Err(why)) => adding.refuse_at(None, why),
+                None => {}
+            },
+            Act::Machine(at) => self.put_machine(at, &adding),
             Act::Abandon => return,
             Act::Kind(takes) => adding.fill(takes, self.entries()),
             Act::Typed(part, typed) => adding.typed(part, typed),
@@ -1197,13 +1302,102 @@ impl Window {
         }
     }
 
+    /// The statement each of the library's tools would be given to the
+    /// project as, beside those `chosen`; or why none can be.
+    fn given_tools(&self, chosen: &[usize]) -> Result<Vec<String>, String> {
+        let Some(kept) = &self.kept else {
+            return Ok(Vec::new());
+        };
+        if let Some(fault) = kept.fault() {
+            return Err(fault);
+        }
+        match (kept.library(), self.project()) {
+            (Some(library), Some(project)) => {
+                library::tools_given(library, project, chosen).map_err(|e| e.to_string())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Says again what each of the library's tools would be given as,
+    /// while they are being chosen: the library or the project changed.
+    pub(crate) fn retake(&mut self) {
+        let Some(Stage::Kept(taking)) = self.adding.as_ref().map(|adding| &adding.stage) else {
+            return;
+        };
+        let given = self.given_tools(&taking.chosen);
+        if let Some(Stage::Kept(taking)) = self.adding.as_mut().map(|adding| &mut adding.stage) {
+            taking.given = given;
+        }
+    }
+
+    /// The fields the library's preset at `at` gives, or why it gives
+    /// none to this project.
+    fn preset_fields(&self, at: usize) -> Option<Result<Vec<(&'static str, String)>, String>> {
+        let library = self.library()?;
+        let preset = library.presets.get(at)?;
+        let fields = library.preset_fields(preset, self.project()?);
+        Some(fields.map_err(|e| e.to_string()))
+    }
+
+    /// Puts in the library's machine at `at`, written as its file is from
+    /// the project's folder.
+    fn put_machine(&mut self, at: usize, adding: &Adding) {
+        let Stage::Filling(form) = &adding.stage else {
+            return;
+        };
+        let (Some(kept), Some(part)) = (&self.kept, self.part()) else {
+            return;
+        };
+        let Some(machine) = kept.library().and_then(|l| l.machines.get(at)) else {
+            return;
+        };
+        let new = Library::machine_text(machine, &kept.place, std::path::Path::new(&part.name));
+        let after = under(form.takes, self.entries(), self.chosen);
+        self.ask(
+            self.held().map(str::to_string),
+            Change::Insert { after, new },
+        );
+    }
+
+    /// Asks for the library's tools chosen to be put in, as one change,
+    /// under the project's last tool.
+    fn put_kept(&mut self, adding: &mut Adding) {
+        let Stage::Kept(taking) = &adding.stage else {
+            return;
+        };
+        let given = match self.given_tools(&taking.chosen) {
+            Ok(given) => given,
+            Err(why) => return adding.refuse_at(None, why),
+        };
+        let new: Vec<String> = taking
+            .chosen
+            .iter()
+            .filter_map(|at| given.get(*at).cloned())
+            .collect();
+        if new.is_empty() {
+            return adding.refuse_at(None, NONE_CHOSEN.to_string());
+        }
+        let Some(tool) = TAKES.iter().find(|takes| takes.line == Line::Tool) else {
+            return;
+        };
+        let after = under(tool, self.entries(), self.chosen);
+        self.ask(
+            self.held().map(str::to_string),
+            Change::InsertAll { after, new },
+        );
+    }
+
     /// Asks for what is said to be put into the project.
     fn put(&mut self, adding: &mut Adding) {
+        if matches!(adding.stage, Stage::Kept(_)) {
+            return self.put_kept(adding);
+        }
         let Some(new) = adding.made() else {
             return;
         };
         let after = match &adding.stage {
-            Stage::Choosing { .. } => self.chosen,
+            Stage::Choosing { .. } | Stage::Kept(_) => self.chosen,
             Stage::Filling(form) => under(form.takes, self.entries(), self.chosen),
         };
         self.ask(
@@ -1215,6 +1409,22 @@ impl Window {
 
 /// What a statement's name goes by.
 const NAME: &str = "name";
+
+/// What is said when the library's tools are to be put in and none is
+/// chosen.
+const NONE_CHOSEN: &str = "no tool of the library is chosen";
+
+/// What opens the library's tools to choose from.
+pub const FROM_LIBRARY: &str = "from library\u{2026}";
+
+/// What the library's machines and tools stand beside.
+const LIBRARY: &str = "library";
+
+/// What the presets for a run stand beside.
+const PRESETS: &str = "presets";
+
+/// What is said where the library keeps no tools.
+const NO_TOOLS: &str = "the library keeps no tools";
 
 /// What stands where a field is named until something is typed.
 const MAY: &str = "a field it may have";
@@ -1260,31 +1470,33 @@ fn small<'a>(word: String) -> text::Text<'a, iced::Theme, iced::Renderer> {
 /// The statement being put in, in the place of the properties: the kinds
 /// there are to choose from, or the fields of the one chosen, and under
 /// them what puts it in. `chosen` is the statement chosen in the outline.
-pub fn view<'a>(
-    adding: &'a Adding,
-    entries: &'a [Entry],
-    chosen: Option<usize>,
-    palette: Palette,
-) -> Element<'a, Message> {
-    responsive(move |size| within(adding, entries, chosen, size.width < NARROW, palette)).into()
+pub fn view<'a>(adding: &'a Adding, around: Around<'a>, palette: Palette) -> Element<'a, Message> {
+    responsive(move |size| within(adding, around, size.width < NARROW, palette)).into()
 }
 
 /// The statement being put in, in a pane that is narrow or not.
 fn within<'a>(
     adding: &'a Adding,
-    entries: &'a [Entry],
-    chosen: Option<usize>,
+    around: Around<'a>,
     narrow: bool,
     palette: Palette,
 ) -> Element<'a, Message> {
+    let Around {
+        entries, chosen, ..
+    } = around;
     let (rows, stands) = match &adding.stage {
         Stage::Choosing { kinds, at, typed } => {
             (choosing(adding, kinds, *at, typed, narrow, palette), chosen)
         }
         Stage::Filling(form) => (
-            filling(adding, form, entries, narrow, palette),
+            filling(adding, form, around, narrow, palette),
             under(form.takes, entries, chosen),
         ),
+        Stage::Kept(taking) => {
+            let tool = TAKES.iter().find(|takes| takes.line == Line::Tool);
+            let stands = tool.and_then(|tool| under(tool, entries, chosen));
+            (keeping(taking, around.kept, narrow, palette), stands)
+        }
     };
     let contents = scrollable(rows)
         .id(scrolled(Kind::Properties))
@@ -1384,14 +1596,16 @@ fn choosing<'a>(
 fn filling<'a>(
     adding: &'a Adding,
     form: &'a Form,
-    entries: &'a [Entry],
+    around: Around<'a>,
     narrow: bool,
     palette: Palette,
 ) -> Element<'a, Message> {
+    let entries = around.entries;
     let takes = form.takes;
     let kind = text(takes.kind.unwrap_or_default()).font(crate::STRONG);
     let kind = container(kind).padding([0.0, if narrow { 0.0 } else { INSET }]);
     let mut rows = column![named(takes.line.word(), kind.into(), narrow, palette)].spacing(6);
+    rows = rows.push(shelved(form, around, narrow, palette));
     for part in form.parts() {
         let field = match part {
             Part::Field(name) => form.field(name),
@@ -1439,6 +1653,196 @@ fn filling<'a>(
         let what = column![line, column![].push(why).push(offered).spacing(4)].spacing(3);
         let line = named(name, what.into(), narrow, palette);
         rows = rows.push(container(line).id(part.around()));
+    }
+    rows.into()
+}
+
+/// What the library keeps for the statement being filled in, to press:
+/// for a machine the library's machines, for a tool what opens its tools,
+/// and for a run the presets that fit it, with the tool named once the
+/// project declares it. A library that does not read says why, quietly.
+fn shelved<'a>(
+    form: &Form,
+    around: Around<'a>,
+    narrow: bool,
+    palette: Palette,
+) -> Option<Element<'a, Message>> {
+    let kept = around.kept?;
+    let quiet = |said: String| {
+        small(said)
+            .color(palette.quiet)
+            .wrapping(Wrapping::WordOrGlyph)
+    };
+    let chip = |said: Element<'a, Message>, act: Act| {
+        button(said)
+            .on_press(Message::Add(act))
+            .padding([1, 6])
+            .style(move |_, status| palette.switch(false, status))
+    };
+    let fault = kept.fault();
+    let (word, what): (&str, Element<'a, Message>) = match form.takes.line {
+        Line::Machine => {
+            let what = match fault {
+                Some(fault) => quiet(fault).into(),
+                None => {
+                    let machines = &kept.library()?.machines;
+                    if machines.is_empty() {
+                        return None;
+                    }
+                    let mut line = row![].spacing(4).align_y(Center);
+                    for (at, machine) in machines.iter().enumerate() {
+                        let said = row![
+                            small(machine.name.clone()),
+                            small(machine.file.clone()).color(palette.quiet)
+                        ]
+                        .spacing(5);
+                        line = line.push(chip(said.into(), Act::Machine(at)));
+                    }
+                    line.wrap().vertical_spacing(4).into()
+                }
+            };
+            (LIBRARY, what)
+        }
+        Line::Tool => (
+            LIBRARY,
+            chip(small(FROM_LIBRARY.to_string()).into(), Act::Kept).into(),
+        ),
+        Line::Run => {
+            let run = form.takes.kind?;
+            let what = match (fault, kept.library()) {
+                (Some(fault), _) => quiet(fault).into(),
+                (None, library) => presets(form, run, library, around.project, palette),
+            };
+            (PRESETS, what)
+        }
+        _ => return None,
+    };
+    Some(named(word, what, narrow, palette))
+}
+
+/// The presets of the library that fit a run of the kind `run` being
+/// filled in, by their places in it: those for its tool once the project
+/// declares the tool it names, and every one for the kind until then;
+/// and the tool, when it is declared.
+fn fits<'a>(
+    form: &'a Form,
+    run: &str,
+    library: Option<&Library>,
+    project: Option<&Project>,
+) -> (Option<&'a str>, Vec<usize>) {
+    let named = form.field("tool").map(|tool| tool.typed.trim());
+    let tool = named.and_then(|named| {
+        let tool = project?.tools.iter().find(|tool| tool.name == named)?;
+        Some((named, tool.tool.clone()))
+    });
+    let Some(library) = library else {
+        return (tool.map(|(named, _)| named), Vec::new());
+    };
+    let fit = match &tool {
+        Some((_, tool)) => library.presets_for(run, tool),
+        None => library.presets.iter().filter(|p| p.run == run).collect(),
+    };
+    let places = library.presets.iter().enumerate();
+    let places = places.filter(|(_, preset)| fit.iter().any(|fits| std::ptr::eq(*fits, *preset)));
+    (
+        tool.map(|(named, _)| named),
+        places.map(|(at, _)| at).collect(),
+    )
+}
+
+/// The presets of the library for a run of the kind `run` being filled in,
+/// to press, as [`fits`] says. Where none fits, says so.
+fn presets<'a>(
+    form: &Form,
+    run: &'static str,
+    library: Option<&'a Library>,
+    project: Option<&Project>,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let (tool, fits) = fits(form, run, library, project);
+    let fits: Vec<(usize, &bedev_project::Preset)> = fits
+        .into_iter()
+        .filter_map(|at| Some((at, library?.presets.get(at)?)))
+        .collect();
+    if fits.is_empty() {
+        let with = tool.map(|named| format!(" with {named}"));
+        let said = format!(
+            "the library keeps none for a {run} run{}",
+            with.unwrap_or_default()
+        );
+        return small(said)
+            .color(palette.quiet)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into();
+    }
+    let mut line = row![].spacing(4).align_y(Center);
+    for (at, preset) in fits {
+        let mut said = row![small(preset.name.clone())].spacing(5);
+        if let Some(material) = &preset.material {
+            said = said.push(small(material.clone()).color(palette.quiet));
+        }
+        line = line.push(
+            button(said)
+                .on_press(Message::Add(Act::Preset(at)))
+                .padding([1, 6])
+                .style(move |_, status| palette.switch(false, status)),
+        );
+    }
+    line.wrap().vertical_spacing(4).into()
+}
+
+/// The library's tools, each to press to choose it to be put in or no
+/// longer: the name the project would give it, its kind and diameter, and
+/// what the library notes of it. A library that does not read, or keeps
+/// no tools, says so.
+fn keeping<'a>(
+    taking: &'a Taking,
+    kept: Option<&'a Kept>,
+    narrow: bool,
+    palette: Palette,
+) -> Element<'a, Message> {
+    let quiet = |said: String| {
+        text(said)
+            .color(palette.quiet)
+            .wrapping(Wrapping::WordOrGlyph)
+    };
+    let kind = text(LIBRARY).font(crate::STRONG);
+    let kind = container(kind).padding([0.0, if narrow { 0.0 } else { INSET }]);
+    let mut rows = column![named(Line::Tool.word(), kind.into(), narrow, palette)].spacing(6);
+    let library = kept.and_then(Kept::library).filter(|l| !l.tools.is_empty());
+    match (kept.and_then(Kept::fault), &taking.given, library) {
+        (Some(fault), ..) => rows = rows.push(quiet(fault)),
+        (None, Err(why), _) => rows = rows.push(quiet(why.clone())),
+        (None, Ok(given), Some(library)) => {
+            for (at, tool) in library.tools.iter().enumerate() {
+                let on = taking.chosen.contains(&at);
+                let name = given.get(at).map_or("", |given| library::given_name(given));
+                let mut line = row![
+                    text(name.to_string())
+                        .font(crate::STRONG)
+                        .wrapping(Wrapping::None),
+                    text(library::tool_said(tool)).wrapping(Wrapping::None),
+                ]
+                .spacing(8)
+                .align_y(Center);
+                if let Some(note) = &tool.note {
+                    line = line.push(
+                        container(quiet(note.clone()).wrapping(Wrapping::None))
+                            .width(Fill)
+                            .clip(true),
+                    );
+                }
+                rows = rows.push(
+                    button(line)
+                        .on_press(Message::Add(Act::Pick(at)))
+                        .padding([3, 8])
+                        .width(Fill)
+                        .clip(true)
+                        .style(move |_, status| palette.switch(on, status)),
+                );
+            }
+        }
+        (None, Ok(_), None) => rows = rows.push(quiet(NO_TOOLS.to_string())),
     }
     rows.into()
 }

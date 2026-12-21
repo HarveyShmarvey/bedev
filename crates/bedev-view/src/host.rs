@@ -23,6 +23,7 @@ use crate::chrome;
 use crate::edit::{Act, Typing};
 use crate::file::{self, Came, Dialogs};
 use crate::ladder::Maker;
+use crate::library;
 use crate::remembered::{Remembered, Saver};
 use crate::watch::{Faulted, Source, Update, Watching};
 use crate::write::Writer;
@@ -152,6 +153,11 @@ struct Host {
     remembered: Remembered,
     /// What writes the file the window remembers in, when there is one.
     saver: Option<Saver>,
+    /// What reads the library's file, when the system names a place for
+    /// it.
+    _library: Option<library::Watch>,
+    /// What the library keeps, until there is a window to say it.
+    kept: Option<Arc<library::Kept>>,
 }
 
 /// The graphics the window is drawn with. On Windows this is the one that
@@ -465,6 +471,16 @@ fn look_work(
     });
 }
 
+/// Writes the library's file on a thread of its own, and wakes the event
+/// loop with what came of it.
+fn shelf_work(job: library::Shelving, proxy: EventLoopProxy<Update>) {
+    std::thread::spawn(move || {
+        let shelved = library::shelve(&job).map(|()| job.done).map_err(Arc::new);
+        // A window that has closed has no use for it.
+        let _ = proxy.send_event(Update::Shelved(shelved));
+    });
+}
+
 impl Host {
     /// Watches a project's file and writes to it from now on, in the
     /// place of the one that was shown, and has the window show it.
@@ -517,6 +533,9 @@ impl ApplicationHandler<Update> for Host {
                 if let Some(faulted) = self.faulted.take() {
                     standing.window.faulted(faulted);
                 }
+                if let Some(kept) = self.kept.take() {
+                    standing.window.update(Message::Kept(kept));
+                }
                 // The first frame makes everything that draws, which takes
                 // longer than a frame may. The window is shown once it is
                 // drawn, and not empty before.
@@ -562,6 +581,7 @@ impl ApplicationHandler<Update> for Host {
         }
         let Some(standing) = &mut self.standing else {
             match (event, &mut self.show) {
+                (Update::Kept(kept), _) => self.kept = Some(kept),
                 (Update::Part(part), Show::Part(shown)) => {
                     *shown = part;
                     self.faulted = None;
@@ -598,6 +618,11 @@ impl ApplicationHandler<Update> for Host {
             Update::Checked(checked) => standing.window.update(Message::Checked(checked)),
             Update::Done(done) => standing.window.update(Message::Edit(Act::Done(done))),
             Update::Made(made) => standing.window.update(Message::Made(made)),
+            Update::Kept(kept) => standing.window.update(Message::Kept(kept)),
+            Update::Shelved(shelved) => {
+                let act = library::Act::Shelved(shelved);
+                standing.window.update(Message::Shelf(act));
+            }
         }
         standing.shown.request_redraw();
     }
@@ -659,6 +684,9 @@ impl ApplicationHandler<Update> for Host {
                 if let Some(look) = standing.window.take_look() {
                     look_work(look, self.sidecar.clone(), self.proxy.clone());
                 }
+                if let Some(job) = standing.window.take_shelving() {
+                    shelf_work(job, self.proxy.clone());
+                }
                 if let (Some(text), Some(saver)) = (standing.window.take_remembered(), &self.saver)
                 {
                     saver.send(text);
@@ -699,6 +727,14 @@ pub(crate) fn run(
         let proxy = proxy.clone();
         Maker::spawn(move |made| proxy.send_event(Update::Made(Arc::new(made))).is_ok())
     };
+    // The library is read off the thread that draws, as it is now and
+    // whenever its file changes.
+    let watched = bedev_project::library_place().map(|place| {
+        let proxy = proxy.clone();
+        library::Watch::spawn(place, move |kept| {
+            proxy.send_event(Update::Kept(kept)).is_ok()
+        })
+    });
     let mut host = Host {
         pace,
         show,
@@ -713,6 +749,8 @@ pub(crate) fn run(
         sidecar,
         remembered,
         saver,
+        _library: watched,
+        kept: None,
     };
     if let Some(source) = source {
         host.open(file::Opened {

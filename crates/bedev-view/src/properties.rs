@@ -67,6 +67,8 @@ pub struct Context<'a> {
     pub refused: Option<&'a (Spot, String)>,
     pub checked: Option<&'a RunReport>,
     pub marked: Option<P3>,
+    /// What stands about the library: what saves the statement to it.
+    pub shelf: Option<Element<'a, Message>>,
     pub palette: Palette,
 }
 
@@ -1149,6 +1151,7 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             rows = rows.push(put_in(editing, ""));
         }
     }
+    rows = rows.push(ctx.shelf);
     if let Some(runs) = surface_runs_section(statement, entry, ctx.entries, palette) {
         rows = rows.push(runs);
     }
