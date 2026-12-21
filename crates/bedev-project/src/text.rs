@@ -274,6 +274,12 @@ impl Body {
         Some(field.whole.clone())
     }
 
+    /// The line the field with this name is on, if the bracket holds it.
+    pub fn line_of(&self, name: &str) -> Option<usize> {
+        let field = self.fields.iter().find(|f| f.name == name)?;
+        Some(field.line)
+    }
+
     /// The value of a field and the line it is on, if the bracket holds
     /// it. The field counts as read from then on.
     pub fn take(&mut self, name: &'static str) -> Option<(usize, &str)> {

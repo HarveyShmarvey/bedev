@@ -242,6 +242,65 @@ impl fmt::Display for ToolError {
 
 impl std::error::Error for ToolError {}
 
+/// A neck: its diameter and its length, all or none.
+const NECK: [&str; 2] = ["neck_dia", "neck_len"];
+
+/// A holder's numbers.
+const HOLDER: [&str; 3] = ["holder_nose_dia", "holder_nose_len", "holder_body_dia"];
+
+/// The nose's length says where the holder's body starts, and the body
+/// needs that bottom: all or none.
+const HOLDER_BODY: [&str; 2] = ["holder_nose_len", "holder_body_dia"];
+
+/// A field a tool has only beside another, and the fields any one of
+/// which needs it.
+type NeededBy = (&'static str, &'static [&'static str]);
+
+/// A drill's point comes with the flutes that carry away what it cuts.
+const POINTED: NeededBy = ("flute_len", &["point"]);
+
+/// On a rod only the flute length gives the shank a bottom.
+const SHANKED: NeededBy = ("flute_len", &["shank_dia"]);
+
+/// The neck starts where the flutes end.
+const NECKED: NeededBy = ("flute_len", &NECK);
+
+/// The holder's nose face is at the stickout plane.
+const HELD: NeededBy = ("stickout", &HOLDER);
+
+/// A holder's body sits on its nose.
+const NOSED: NeededBy = ("holder_nose_dia", &HOLDER_BODY);
+
+impl Kind {
+    /// The groups of fields a tool of this kind has all of or none of,
+    /// as the declaration names them.
+    pub fn together(self) -> &'static [&'static [&'static str]] {
+        if self.ground() {
+            &[&HOLDER_BODY]
+        } else {
+            &[&NECK, &HOLDER_BODY]
+        }
+    }
+
+    /// The fields a tool of this kind with no drawn outline has only
+    /// beside another, as the declaration names them: each field, and
+    /// the fields any one of which needs it. A tool that declares one of
+    /// those and not the field is refused as needing it.
+    pub fn needed_by(self) -> &'static [(&'static str, &'static [&'static str])] {
+        match self {
+            Kind::Drill => &[POINTED, SHANKED, NECKED, HELD, NOSED],
+            _ if self.ground() => &[HELD, NOSED],
+            _ => &[SHANKED, NECKED, HELD, NOSED],
+        }
+    }
+
+    /// Whether a tool of this kind cuts with a form ground into it,
+    /// which says where it narrows and where it stops cutting.
+    fn ground(self) -> bool {
+        matches!(self, Kind::CornerRounder | Kind::ChamferMill)
+    }
+}
+
 fn positive(field: &'static str, value: f64) -> Result<(), ToolError> {
     if value > 0.0 {
         Ok(())
@@ -269,6 +328,43 @@ impl Tool {
         self.check_cut()
     }
 
+    /// Whether the field so named, of those a tool has only beside
+    /// another, is declared.
+    fn declares(&self, field: &str) -> bool {
+        match field {
+            "point" => self.point.is_some(),
+            "flute_len" => self.flute_len.is_some(),
+            "shank_dia" => self.shank_dia.is_some(),
+            "neck_dia" => self.neck_dia.is_some(),
+            "neck_len" => self.neck_len.is_some(),
+            "stickout" => self.stickout.is_some(),
+            "holder_nose_dia" => self.holder_nose_dia.is_some(),
+            "holder_nose_len" => self.holder_nose_len.is_some(),
+            "holder_body_dia" => self.holder_body_dia.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Refused as needing the first of these fields it lacks where it
+    /// declares some of them and not all.
+    fn check_together(&self, fields: &[&'static str]) -> Result<(), ToolError> {
+        let declared = fields.iter().find(|field| self.declares(field));
+        let lacked = fields.iter().find(|field| !self.declares(field));
+        match (declared, lacked) {
+            (Some(&needed_by), Some(&field)) => Err(ToolError::Needs { field, needed_by }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refused as needing the field where it declares one of the fields
+    /// that needs it and not the field.
+    fn check_needed(&self, (field, by): NeededBy) -> Result<(), ToolError> {
+        match by.iter().find(|said| self.declares(said)) {
+            Some(&needed_by) if !self.declares(field) => Err(ToolError::Needs { field, needed_by }),
+            _ => Ok(()),
+        }
+    }
+
     /// A drill's point: an angle only a drill has, with the flutes that
     /// carry away what it cuts.
     fn check_point(&self) -> Result<(), ToolError> {
@@ -284,17 +380,14 @@ impl Tool {
         if !(angle > 0.0 && angle < 180.0) {
             return Err(ToolError::AngleOutOfRange { angle });
         }
-        let Some(flute_len) = self.flute_len else {
-            return Err(ToolError::Needs {
-                field: "flute_len",
-                needed_by: "point",
-            });
-        };
-        match self.point_len() {
-            Some(point_len) if point_len > flute_len => Err(ToolError::PointPastFlutes {
-                point_len,
-                flute_len,
-            }),
+        self.check_needed(POINTED)?;
+        match (self.point_len(), self.flute_len) {
+            (Some(point_len), Some(flute_len)) if point_len > flute_len => {
+                Err(ToolError::PointPastFlutes {
+                    point_len,
+                    flute_len,
+                })
+            }
             _ => Ok(()),
         }
     }
@@ -550,12 +643,8 @@ impl Tool {
                         dia: self.dia,
                     });
                 }
-            } else if self.profile.is_none() && self.flute_len.is_none() {
-                // On a rod only the flute length gives the shank a bottom.
-                return Err(ToolError::Needs {
-                    field: "flute_len",
-                    needed_by: "shank_dia",
-                });
+            } else if self.profile.is_none() {
+                self.check_needed(SHANKED)?;
             }
         }
         self.check_neck()?;
@@ -563,21 +652,9 @@ impl Tool {
     }
 
     fn check_neck(&self) -> Result<(), ToolError> {
-        let (neck_dia, neck_len) = match (self.neck_dia, self.neck_len) {
-            (None, None) => return Ok(()),
-            (Some(_), None) => {
-                return Err(ToolError::Needs {
-                    field: "neck_len",
-                    needed_by: "neck_dia",
-                })
-            }
-            (None, Some(_)) => {
-                return Err(ToolError::Needs {
-                    field: "neck_dia",
-                    needed_by: "neck_len",
-                })
-            }
-            (Some(d), Some(l)) => (d, l),
+        self.check_together(&NECK)?;
+        let (Some(neck_dia), Some(neck_len)) = (self.neck_dia, self.neck_len) else {
+            return Ok(());
         };
         // A drawn or ground tool's outline already says where it narrows.
         if let Some(with) = self.outline_owner() {
@@ -586,12 +663,9 @@ impl Tool {
                 with,
             });
         }
-        // The neck starts where the flutes end.
+        self.check_needed(NECKED)?;
         let Some(flute_len) = self.flute_len else {
-            return Err(ToolError::Needs {
-                field: "flute_len",
-                needed_by: "neck_dia",
-            });
+            return Ok(());
         };
         // Relieved means ground back from the cutting diameter. A neck is
         // not held narrower than the shank: a reduced shank is odd, not
@@ -618,12 +692,7 @@ impl Tool {
 
     /// The holder's numbers. Its name is free to stand alone.
     fn check_holder(&self) -> Result<(), ToolError> {
-        let declared = [
-            ("holder_nose_dia", self.holder_nose_dia),
-            ("holder_nose_len", self.holder_nose_len),
-            ("holder_body_dia", self.holder_body_dia),
-        ];
-        let Some(&(first, _)) = declared.iter().find(|(_, v)| v.is_some()) else {
+        let Some(&first) = HOLDER.iter().find(|field| self.declares(field)) else {
             return Ok(());
         };
         // A rod and a ground tool have a holder over their shank. A drawn
@@ -634,36 +703,12 @@ impl Tool {
                 with: "profile",
             });
         }
-        // The nose face is at the stickout plane.
-        if self.stickout.is_none() {
-            return Err(ToolError::Needs {
-                field: "stickout",
-                needed_by: first,
-            });
-        }
+        self.check_needed(HELD)?;
+        self.check_needed(NOSED)?;
+        self.check_together(&HOLDER_BODY)?;
         let Some(nose_dia) = self.holder_nose_dia else {
-            return Err(ToolError::Needs {
-                field: "holder_nose_dia",
-                needed_by: first,
-            });
+            return Ok(());
         };
-        // The nose's length says where the body starts, and the body needs
-        // that bottom: both or neither.
-        match (self.holder_nose_len, self.holder_body_dia) {
-            (Some(_), None) => {
-                return Err(ToolError::Needs {
-                    field: "holder_body_dia",
-                    needed_by: "holder_nose_len",
-                })
-            }
-            (None, Some(_)) => {
-                return Err(ToolError::Needs {
-                    field: "holder_nose_len",
-                    needed_by: "holder_body_dia",
-                })
-            }
-            _ => {}
-        }
         if let Some(body_dia) = self.holder_body_dia {
             if nose_dia > body_dia {
                 return Err(ToolError::NoseWiderThanBody { nose_dia, body_dia });
@@ -1137,6 +1182,86 @@ mod tests {
                 tip_dia,
             } => assert!((width_at_tip - 2.0).abs() < 1e-9 && tip_dia == 0.5),
             other => panic!("refused for the wrong reason: {other}"),
+        }
+    }
+
+    /// A tool of this kind that declares every field the rules of its
+    /// kind name.
+    fn full(kind: Kind) -> Tool {
+        let base = match kind {
+            Kind::CornerRounder => rounder(),
+            Kind::ChamferMill => chamfer_mill(),
+            _ => Tool {
+                flute_len: Some(20.0),
+                neck_dia: Some(8.0),
+                neck_len: Some(10.0),
+                point: (kind == Kind::Drill).then_some(118.0),
+                ..Tool::new(kind, 10.0)
+            },
+        };
+        Tool {
+            shank_dia: Some(12.0),
+            stickout: Some(40.0),
+            holder_nose_dia: Some(30.0),
+            holder_nose_len: Some(15.0),
+            holder_body_dia: Some(50.0),
+            ..base
+        }
+    }
+
+    #[test]
+    fn a_field_the_rules_say_goes_beside_another_is_refused_without_it() {
+        for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::FormTool) {
+            let tool = full(kind);
+            assert_eq!(tool.check(), Ok(()), "{kind:?}");
+            let mut named: Vec<&str> = kind
+                .together()
+                .iter()
+                .flat_map(|g| g.iter())
+                .copied()
+                .collect();
+            for (field, by) in kind.needed_by() {
+                named.push(field);
+                named.extend(*by);
+                assert!(!by.contains(field), "{kind:?} {field}");
+            }
+            for field in named {
+                assert!(tool.declares(field), "{kind:?} {field}");
+                let mut without = tool.clone();
+                without.take(field);
+                assert!(!without.declares(field), "{kind:?} {field}");
+            }
+            let mut needed: Vec<&str> = kind.needed_by().iter().map(|(f, _)| *f).collect();
+            needed.extend(kind.together().iter().flat_map(|g| g.iter()));
+            for field in needed {
+                let mut without = tool.clone();
+                without.take(field);
+                assert!(
+                    matches!(without.check(), Err(ToolError::Needs { field: f, .. }) if f == field),
+                    "{kind:?} {field}: {:?}",
+                    without.check()
+                );
+            }
+        }
+        assert_eq!(Kind::named("Drill"), Some(Kind::Drill));
+        assert_eq!(Kind::named("Mill"), None);
+    }
+
+    impl Tool {
+        /// The tool with the field so named not declared.
+        fn take(&mut self, field: &str) {
+            match field {
+                "point" => self.point = None,
+                "flute_len" => self.flute_len = None,
+                "shank_dia" => self.shank_dia = None,
+                "neck_dia" => self.neck_dia = None,
+                "neck_len" => self.neck_len = None,
+                "stickout" => self.stickout = None,
+                "holder_nose_dia" => self.holder_nose_dia = None,
+                "holder_nose_len" => self.holder_nose_len = None,
+                "holder_body_dia" => self.holder_body_dia = None,
+                other => panic!("no field `{other}`"),
+            }
         }
     }
 

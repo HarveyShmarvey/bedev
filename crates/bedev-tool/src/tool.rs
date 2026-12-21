@@ -33,6 +33,22 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Every kind there is.
+    pub const ALL: [Kind; 7] = [
+        Kind::Endmill,
+        Kind::Ballmill,
+        Kind::Drill,
+        Kind::TSlotCutter,
+        Kind::FormTool,
+        Kind::CornerRounder,
+        Kind::ChamferMill,
+    ];
+
+    /// The kind project text spells so, if it is one.
+    pub fn named(word: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|kind| kind.name() == word)
+    }
+
     /// The kind's name as project text spells it.
     pub fn name(self) -> &'static str {
         match self {

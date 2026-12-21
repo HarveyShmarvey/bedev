@@ -6,11 +6,11 @@ use bedev_path::ToolId;
 use bedev_stock::Blank;
 use bedev_surface::{
     BoundError, Break, Drawing, Edge, Extrude, ExtrudeError, IslandError, Region, RegionError,
-    Ruled, RuledError, ToolSide,
+    Ruled, RuledError,
 };
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
-use crate::given::{has_arc, steps_over, within, PECKED, TURNED};
+use crate::given::{has_arc, may_point, steps_over, within, APART, PECKED, TURNED};
 use crate::takes::{chosen, COOLANTS, DIRECTIONS, ENTRIES, SIDES};
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::Unit;
@@ -253,15 +253,10 @@ impl Reading {
         let Some(number) = number else {
             return fail(s.line, Fault::ToolName(name.to_string()));
         };
-        let kind = match kind {
-            "Endmill" => Kind::Endmill,
-            "Ballmill" => Kind::Ballmill,
-            "Drill" => Kind::Drill,
-            "TSlotCutter" => Kind::TSlotCutter,
-            "CornerRounder" => Kind::CornerRounder,
-            "ChamferMill" => Kind::ChamferMill,
-            "FormTool" => return fail(s.line, Fault::NotRead(kind.to_string())),
-            _ => {
+        let kind = match Kind::named(kind) {
+            Some(Kind::FormTool) => return fail(s.line, Fault::NotRead(kind.to_string())),
+            Some(kind) => kind,
+            None => {
                 return fail(
                     s.line,
                     Fault::Kind {
@@ -557,6 +552,12 @@ impl Reading {
             let Some(side) = chosen(&SIDES, said) else {
                 return fail(at, Fault::Value("side"));
             };
+            // Fields that have no place beside each other.
+            for (one, other, fault) in APART {
+                if let (Some(_), Some(at)) = (body.field_at(one), body.line_of(other)) {
+                    return fail(at, fault);
+                }
+            }
             // The cone a drill's point leaves under a hole.
             let point = match body.take("point") {
                 None => None,
@@ -565,7 +566,7 @@ impl Reading {
                         return fail(at, Fault::Value("point"));
                     };
                     match drawn.circle() {
-                        Some((centre, dia)) if side == ToolSide::Inside => Some(Pointed {
+                        Some((centre, dia)) if may_point(Some(side), Some(true)) => Some(Pointed {
                             angle,
                             centre,
                             radius: dia / 2.0,
@@ -576,17 +577,9 @@ impl Reading {
             };
             // How the edge at the high end is broken: one way, or not.
             let chamfer = body.number("chamfer")?.map(|v| v * self.per());
+            // Walls with both are refused above.
             let broken = match (chamfer, body.take("round")) {
-                (Some(_), Some((at, _))) => {
-                    return fail(
-                        at,
-                        Fault::NotBoth {
-                            one: "chamfer",
-                            other: "round",
-                        },
-                    )
-                }
-                (Some(width), None) => Some(Break::Chamfer(width)),
+                (Some(width), _) => Some(Break::Chamfer(width)),
                 (None, Some((at, text))) => match number(text) {
                     Some(radius) => Some(Break::Round(radius * self.per())),
                     None => return fail(at, Fault::Value("round")),
@@ -594,22 +587,7 @@ impl Reading {
                 (None, None) => None,
             };
             // The round where the walls meet what lies at their low end.
-            let foot = match body.field_at("foot_round") {
-                None => None,
-                Some(_) if point.is_some() => return fail(line, Fault::PointedFoot),
-                Some(_) => body.number("foot_round")?.map(|v| v * self.per()),
-            };
-            // Walls that end in a drill's point are a hole's, whose mouth
-            // no run of these breaks.
-            if let (Some(_), Some(how)) = (&point, broken) {
-                return fail(
-                    line,
-                    Fault::NotBoth {
-                        one: "point",
-                        other: how.word(),
-                    },
-                );
-            }
+            let foot = body.number("foot_round")?.map(|v| v * self.per());
             // The loops that bound the space on the tool's side: those
             // left out of it, and the one the walls stand inside, each
             // with the line that names it.
@@ -636,9 +614,6 @@ impl Reading {
                 less_at = at;
                 if names.is_empty() {
                     return fail(at, Fault::Value("less"));
-                }
-                if point.is_some() {
-                    return fail(at, Fault::PointedLess);
                 }
                 for wanted in names.split_whitespace() {
                     let found = bounds(at, wanted)?;
