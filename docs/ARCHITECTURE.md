@@ -144,8 +144,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   typed as it is written in the text, and taken out by the mark that
   shows beside it under the cursor. A curve with no rows yet is given its
   first there too. From the outline a statement is put in, the chosen one
-  is taken out or written again under itself, and a run is moved among the
-  runs (`edit.rs`). What is typed is asked of the text, which refuses what
+  is taken out or written again under itself, and a run, a setup or a tool
+  is moved among those of its kind (`edit.rs`). What is typed is asked of the text, which refuses what
   does not read. Off the thread that draws, `write.rs` asks
   `bedev-project` for the new text and puts it in the file's place whole,
   only if the file still holds the text the change was made to. The window

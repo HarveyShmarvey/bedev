@@ -303,10 +303,51 @@ fn a_run_moved_changes_places_in_the_file_and_stays_chosen() {
     bench.act(Act::Move { down: true });
     assert!(!bench.work());
 
-    // A run that is not chosen is not moved, nor anything that is no run.
-    bench.window.update(Message::Choose(2));
-    bench.act(Act::Move { down: true });
+    // A tool with no other to pass stays, and a frame is in no order a
+    // person puts statements in.
+    for lone in [2, 4] {
+        bench.window.update(Message::Choose(lone));
+        bench.act(Act::Move { down: true });
+        bench.act(Act::Move { down: false });
+        assert!(!bench.work());
+    }
+}
+
+#[test]
+fn a_setup_moved_changes_places_among_the_setups_and_stays_chosen() {
+    const BACK: &str = "setup Back(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)\n";
+    let text = [HEAD, BACK, SKIM].concat();
+    let mut bench = Bench::open("setup", &text);
+    // It stands where the first run stands under the head alone.
+    let back = FIRST_RUN;
+    bench.window.update(Message::Choose(back));
+    assert_eq!(
+        bench.window.entry().map(|e| e.placed.line),
+        Some(Line::Setup)
+    );
+
+    // Up one: it stands over the setup it passes, which is no neighbour of
+    // it in the text.
+    bench.act(Act::Move { down: false });
+    assert!(bench.work());
+    let top = "setup Top(";
+    let moved = [&HEAD.replace(top, &format!("{BACK}{top}")), SKIM].concat();
+    assert_eq!(bench.disk(), moved);
+    bench.reload();
+    let chosen = bench.window.entry().and_then(|e| e.placed.name.clone());
+    assert_eq!(chosen.as_deref(), Some("Back"));
+    assert_eq!(bench.window.chosen, Some(3));
+
+    // It is the first setup now, and goes no higher.
+    bench.act(Act::Move { down: false });
     assert!(!bench.work());
+
+    // Undone, it stands where it stood, and is chosen there.
+    bench.act(Act::Undo);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), text);
+    bench.reload();
+    assert_eq!(bench.window.chosen, Some(back));
 }
 
 #[test]
