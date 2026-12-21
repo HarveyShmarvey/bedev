@@ -175,7 +175,7 @@ run Side(setup=End, tool=T1, walls=Outer, stepdown=35, direction=climb, chord=0.
 
 #[test]
 #[ignore = "slow"]
-fn the_tubes_walls_are_cut_with_the_tools_side_and_gouged_nowhere() {
+fn the_tubes_walls_are_cut_with_the_tools_side_and_check_clean() {
     let project = Project::read(TUBE).expect("the tube reads");
     let planned = project.plan().expect("planned");
     let swarf = &planned[1].path;
@@ -184,11 +184,27 @@ fn the_tubes_walls_are_cut_with_the_tools_side_and_gouged_nowhere() {
     // to the high, by no more than the walls lean.
     assert!(!swarf.has_fixed_axis());
     for step in &swarf.steps {
-        let lean = step.pose.axis.dot(walls.axis()).acos().to_degrees();
+        let lean = step.pose.axis.dot(walls.axis()).pacos().to_degrees();
         assert!(lean < 3.0, "{lean}");
     }
-    let found = project.check(&planned, 0.01).expect("checked");
-    assert_eq!(found, vec![vec![], vec![]]);
+    // Nothing cut that the tube keeps, nothing above the flutes in
+    // material, and nothing left standing on the walls.
+    let report = project
+        .report(&planned, Checks::ALL, 0.01)
+        .expect("checked");
+    for run in &report.runs {
+        assert_eq!(run.findings, Some(vec![]));
+        let body = run.body.as_ref().expect("judged");
+        assert!(
+            body.touches.is_empty() && body.unjudged.is_empty(),
+            "{body:?}"
+        );
+        // The tool's side is in the cut all the way up the walls.
+        let along = run.engagement.and_then(|e| e.axial).expect("in the cut");
+        assert!(along.amount > 29.0 && along.amount < 35.0, "{along:?}");
+    }
+    let left = report.leftover.expect("measured");
+    assert_eq!((left.cells, left.unprobed), (0, 0), "{left}");
 }
 
 #[test]
