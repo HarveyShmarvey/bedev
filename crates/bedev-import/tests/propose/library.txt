@@ -1,0 +1,52 @@
+# The library runs are proposed from for the carried models: a mill, the
+# tools their surfaces and holes ask for, and a preset for each kind of
+# run.
+units mm
+
+machine Mill "mill.machine"
+
+tool T1 Endmill(dia=12, flute_len=30, shank_dia=12, stickout=50)
+tool T2 Endmill(dia=8, flute_len=30, shank_dia=8, stickout=50)
+tool T3 Endmill(dia=6, flute_len=25, shank_dia=6, stickout=50)
+tool T4 Endmill(dia=4, flute_len=16, shank_dia=6, stickout=40)
+tool T5 Endmill(dia=2, flute_len=8, shank_dia=6, stickout=30)
+tool T6 Endmill(dia=8, corner_radius=1, flute_len=30, shank_dia=8, stickout=50)
+tool T7 Endmill(dia=8, corner_radius=1.5, flute_len=30, shank_dia=8, stickout=50)
+tool T8 Endmill(dia=8, corner_radius=2, flute_len=30, shank_dia=8, stickout=50)
+tool T9 Endmill(dia=10, flute_len=55, shank_dia=10, stickout=75)
+tool T10 Drill(dia=3, point=118, flute_len=30)
+tool T11 Drill(dia=4, point=118, flute_len=40)
+tool T12 Drill(dia=6, point=118, flute_len=40)
+tool T13 Drill(dia=8, point=118, flute_len=40)
+tool T14 Drill(dia=10, point=118, flute_len=45)
+tool T15 Drill(dia=12, point=118, flute_len=50)
+tool T20 ChamferMill(angle=90, gauge_dia=8, gauge_z=3.75, dia=12, tip_dia=0.5)
+tool T21 CornerRounder(radius=1, effective_dia=4, gauge_z=2, dia=6, pilot=3.9)
+tool T22 CornerRounder(radius=3, effective_dia=6, gauge_z=6, dia=12, pilot=5.94)
+tool T23 CornerRounder(radius=0.8, effective_dia=4, gauge_z=1.8, dia=6, pilot=3.9)
+tool T30 TSlotCutter(dia=20, flute_len=3, neck_dia=8, neck_len=40, shank_dia=10)
+
+preset Facing Face(tool=Endmill, stepover=6, stepdown=3, feed=1000, plunge=300,
+                   lift=5, spindle=8000, coolant=on)
+preset Clearing Pocket(tool=Endmill, stepover=3, stepdown=3, leave=0.2,
+                       direction=climb, entry=ramp, ramp=3, chord=0.005,
+                       feed=800, plunge=300, lift=5, spindle=8000, coolant=on)
+preset Floor Pocket(tool=Endmill, stepover=3, stepdown=8, direction=climb,
+                    entry=ramp, ramp=3, chord=0.005, feed=600, plunge=300,
+                    lift=5, spindle=8000, coolant=on)
+preset FineClearing Pocket(tool=T5, stepover=1, stepdown=1, leave=0.1,
+                           direction=climb, entry=ramp, ramp=3, chord=0.005,
+                           feed=400, plunge=150, lift=5, spindle=12000,
+                           coolant=on)
+preset FineFloor Pocket(tool=T5, stepover=1, stepdown=2, direction=climb,
+                        entry=ramp, ramp=3, chord=0.005, feed=300, plunge=150,
+                        lift=5, spindle=12000, coolant=on)
+preset Walls Side(tool=Endmill, stepdown=6, direction=climb, chord=0.005,
+                  feed=600, plunge=300, lift=5, spindle=8000, coolant=on)
+preset Groove Side(tool=TSlotCutter, stepover=3, stepdown=3, direction=climb,
+                   chord=0.005, feed=300, plunge=200, lift=5, spindle=1200,
+                   coolant=on)
+preset Break Edge(direction=climb, chord=0.005, feed=400, plunge=150, lift=5,
+                  spindle=6000, coolant=on)
+preset Holes Drill(tool=Drill, peck=3, back=0.5, feed=150, lift=5,
+                   spindle=2500, coolant=on)

@@ -89,3 +89,88 @@ A machine, a tool or a preset put into the library is written as one
 line, after the last of its kind or at the end when there is none, with
 the text's own line ends. Every other byte stays as it was, comments and
 all, and what would not read is not put in.
+
+## Proposing runs
+
+```
+cargo bedev propose path/to/main.part
+cargo bedev propose path/to/main.part --library path/to/library.txt --setup Top --material 6061
+cargo bedev propose path/to/main.part --write
+```
+
+prints the `tool` and `run` statements that would cut what no run of the
+project cuts yet, from what the library keeps, and under them a comment
+for each surface or hole it leaves out, with why. With `--write` they are
+put into the file as well: the tools after the project's last tool, or
+after its stock, and each run after the last run of its setup, or at the
+end. Nothing else in the file changes. `bedev_project::propose` gives the
+same to the window, and `Proposal::applied` puts it in as one change.
+
+The library is the one among the user's settings unless `--library`
+names another. A project that names no machine is given the library's,
+as a `machine` line: the one it keeps, or the one `--machine` names.
+`--setup` proposes for what that setup is the first to reach and nothing
+else. `--material` uses the presets for that material as well as those
+for none; without it only those for none are used.
+
+What is proposed is a proposal: text written out in full, to be read
+before it is put in and changed like any other. Every value in it is a
+fact of the project or a value of a preset. None is made up.
+
+- **The setup.** Each surface and hole is cut in the first of the
+  project's setups in which the machine holds a tool along its axis.
+- **The kind of run.** A region is faced where nothing of the part stands
+  beyond its edges, from its plane up to the blank's top and as far out
+  as the tool reaches past them, and pocketed otherwise. Walls are cut
+  with a `Side` run, by a `TSlotCutter` where the part stands over their
+  high end. A hole whose walls go through the part or end in a point is
+  drilled, and holes of one diameter, axis, depth and bottom in one
+  setup are drilled by one run, to the depth their walls go. Walls that
+  state a `chamfer` or a `round` have an `Edge` run as well.
+- **The order.** A setup's runs are its faces, pockets, walls, holes and
+  edges, in that order, the higher of each before the lower. The setups
+  come in the project's order.
+- **The tool.** For a pocket or walls, the widest end mill whose radius
+  fits the narrowest inside arc of what it cuts and whose flutes reach as
+  far below the blank's top as that goes; one with no corner before one
+  with a corner as wide. Walls with a `foot_round` take one whose corner
+  is that round. A `TSlotCutter` is no thicker than the walls are high,
+  and its flutes and neck reach that far down. A face takes the widest
+  end mill that it can run past the region's edges with. A hole takes a
+  drill of its diameter whose point leaves the cone the hole ends in to
+  within 0.005, and whose flutes reach from the blank's top to its depth
+  and the point. An edge takes a `ChamferMill` whose `angle` and
+  `angle_error` make 90 degrees, or a `CornerRounder` whose `radius` and
+  `radius_error` make the round's. Of the tools that fit, the project's
+  own come first and then the library's, in their order, and one of the
+  library's is given to the project as said above.
+- **The values.** A face, a pocket and walls are roughed with the first
+  preset that fits and leaves stock, where there is one, and finished
+  with the first that fits and leaves none. An edge and a hole take the
+  first that fits. Presets for the material come before those for none,
+  and of each those for the tool by its name, then its kind, then any. A
+  field the run has no place for, given its others, is left out of it: a
+  `chord` round a loop with no corner to go round. A drill's `depth` is
+  the hole's, whatever the preset says.
+- **Read and planned.** What is proposed is read and planned with the
+  project's own runs, in the order the text will cut them. A run the text
+  or the planner refuses is proposed with the next tool that fits, and
+  with none left it is left out with the refusal.
+
+What is left out, and why:
+
+| The comment says | When |
+|---|---|
+| `a run already cuts it` | A run of the project is pointed at it. |
+| `no setup holds a tool along its axis on the machine` | No setup reaches it. |
+| ``there is no `Endmill` `` | Neither the library nor the project has a tool of the kind that cuts it. |
+| `every tool that would cut it is wider than its inside arc` | No end mill's radius fits its narrowest inside arc. Ruled walls with a sharp inside corner say that no tool goes into it. |
+| `no tool that fits it has flutes ... long` | It goes deeper below the blank's top than the flutes of any tool that fits it reach. |
+| `no drill is ... across with a point that leaves its bottom` | No drill is the hole's diameter, or its point does not leave the cone the hole ends in. |
+| `no walls say how deep the hole goes` | A `Circle` no surface is made from. |
+| ``the part stands over them and no `TSlotCutter` fits them`` | The walls are overhung and no cutter on a neck is thin enough for them. |
+| `no end mill has a corner of radius ...` | No end mill's corner is the walls' `foot_round`. |
+| ``no `ChamferMill` ...``, ``no `CornerRounder` ...`` | No tool cuts the walls' break. |
+| `no preset is for a ... run with ...` | No preset fits the run, its tool and the material. Where presets for other materials would, it names them. |
+| `preset ... gives a ... run no ...` | The preset gives no value for a field the run needs. |
+| `the text refuses it`, `it cannot be planned` | It is refused with every tool that fits. |
