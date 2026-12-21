@@ -357,6 +357,43 @@ A flat face (`plane`) has as well:
   what is inside it but the inner loops the part stands on or over.
 - `over` — the places in `loops` of the inner loops the part stands over
   and not on: the mouth of a pocket that something rises through.
+- `ruled` — present when a loop of the face makes walls that lean
+  between it and a loop of another flat face in a parallel plane, and
+  makes no `walls`: every edge of the loop has across it a face, one for
+  each edge and two at least, that is bounded by that edge, by an edge of
+  the other face's loop and by an edge it shares with each face beside it
+  in the loop, and not every one of those faces stands along the face's
+  normal. The same walls are found from both faces. Each entry has
+  `loop`, `faces`, `height` and `side` as an entry of `walls` has, and:
+  - `to` — `face`, the other flat face's id, and `loop`, its loop's place
+    in that face's `loops`.
+  - `tolerance` — `RULED_TOL`, 0.01: the farthest `fit` and `off` may be
+    for the faces to be the walls ruled between the two loops.
+  - `fit` — the farthest any edge of the two loops lies from the line or
+    arc it is drawn as. A face's two edges are drawn as one kind: as lines
+    where both are lines to within the tolerance, and failing that as arcs
+    that turn the same way. An arc goes through the edge's two ends, about
+    the circle's own centre for a circle, moved to be as far from both
+    ends, and for any other edge about the centre of the circle the edge
+    lies nearest. It is measured at `FIT_SAMPLES` points of the edge.
+  - `trace` and `far` — present when `fit` is within the tolerance: the
+    two loops so drawn, as edges with `curve`, `to`, an arc's `centre` and
+    `mid`, and `across`, the face of the walls the edge bounds. `trace` is
+    in this face's plane, in its loop's order, and `far` in the other's,
+    its edges paired with `trace`'s in the same order.
+  - `off` — with them: the farthest any point of the faces lies from the
+    walls ruled between `trace` and `far`, each point a share of the way
+    along an edge of `trace` joined by a straight line to the point the
+    same share of the way along its edge of `far`, along an arc the share
+    of the angle it turns through. It is measured at `RULED_GRID` by
+    `RULED_GRID` points of each face's parameters that are on it and at
+    `FIT_SAMPLES` points along each of its edges, each across the plane
+    through it parallel to the two loops'.
+  - `clear` — present when `off` is within the tolerance: whether the
+    side of the walls that is not the part, between the two planes, holds
+    none of the part. The space is that of walls ruled between the loops
+    moved `WALL_GAP` farther off the walls than `off`, and stops short of
+    both planes.
 
 A `cylinder`, a `cone` and a `torus` have as well:
 
@@ -976,8 +1013,8 @@ values may appear under it. The report is at `"version": 1`. `faces.json`
 is at `"version": 2`: its `walls` came to mean walls of lines and arcs,
 flat and round, where version 1's were flat rectangles only, and every
 face came to carry `loops` and `open`. `walls_beyond`, `loop_beyond`,
-`over`, the `less` and `within` of a set of walls and a cylinder's
-`runs_out` are additions under it. Removing, renaming, or repurposing a
+`over`, the `less` and `within` of a set of walls, a cylinder's
+`runs_out` and a flat face's `ruled` are additions under it. Removing, renaming, or repurposing a
 field revs the version — so does renaming a residue code, which a consumer keys
 on; adding one is additive. A code a GRADUATION retires simply stops
 appearing and is never reused for another meaning — a consumer keyed on it

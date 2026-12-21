@@ -147,6 +147,52 @@ pub struct Walls {
     pub within: Option<Within>,
 }
 
+/// The two loops of walls that lean, each piece drawn as a line or an arc,
+/// and how near the model's faces lie to the walls ruled between them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuledLoops {
+    /// The loop in the face's own plane, an edge for each face of the
+    /// walls, with that face across it.
+    pub trace: Vec<Edge>,
+    /// The loop in the other face's plane, its edges paired with
+    /// `trace`'s in the same order.
+    pub far: Vec<Edge>,
+    /// The farthest any point of the walls' faces lies from the walls
+    /// ruled between the two loops.
+    pub off: f64,
+    /// Whether the side of the walls that is not the part's material,
+    /// between the two planes, holds none of the part. `None` when `off`
+    /// is more than the tolerance and it is not asked.
+    pub clear: Option<bool>,
+}
+
+/// Walls that lean between a loop of a flat face and a loop of another
+/// flat face in a parallel plane: each edge of the loop has across it a
+/// face that runs to an edge of the other loop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leaning {
+    /// Which of the face's loops, from zero.
+    pub of_loop: usize,
+    /// The ids of the wall faces, in the loop's order.
+    pub faces: Vec<String>,
+    /// How far the other loop's plane is from the face's along its normal,
+    /// negative behind it.
+    pub height: f64,
+    /// The side of the walls that is not the part's material.
+    pub side: ToolSide,
+    /// The id of the other flat face, and which of its loops.
+    pub to: String,
+    pub to_loop: usize,
+    /// The farthest any edge of the loops lies from the line or the arc it
+    /// is drawn as, both edges of a face drawn as one kind.
+    pub fit: f64,
+    /// The most `fit` and `RuledLoops::off` may be for the faces to be the
+    /// walls ruled between the two loops.
+    pub tolerance: f64,
+    /// Present when `fit` is within the tolerance.
+    pub drawn: Option<RuledLoops>,
+}
+
 /// What `faces.json` says of a flat face.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flat {
@@ -167,6 +213,9 @@ pub struct Flat {
     /// The loops inside the face, from one, that the part stands over
     /// and not on: something rises through the mouth of a pocket.
     pub over: Vec<usize>,
+    /// The walls that lean between its loops and loops of other flat
+    /// faces.
+    pub ruled: Vec<Leaning>,
 }
 
 /// What a face that goes round a line goes round it as.
@@ -453,6 +502,31 @@ impl Model {
                     return Err(dangling(&format!("loop {}", walls.of_loop)));
                 }
             }
+            for leaning in shape.flat.iter().flat_map(|flat| &flat.ruled) {
+                if leaning.of_loop >= shape.loops.len() {
+                    return Err(dangling(&format!("loop {}", leaning.of_loop)));
+                }
+                let Some(other) = self.face(&leaning.to) else {
+                    return Err(dangling(&leaning.to));
+                };
+                if other.flat.is_none() || leaning.to_loop >= other.loops.len() {
+                    let at = format!("loop {} of {}", leaning.to_loop, leaning.to);
+                    return Err(dangling(&at));
+                }
+                let drawn = leaning
+                    .drawn
+                    .iter()
+                    .flat_map(|d| d.trace.iter().chain(&d.far));
+                let named = leaning
+                    .faces
+                    .iter()
+                    .chain(drawn.filter_map(|edge| edge.across.as_ref()));
+                for id in named {
+                    if self.face(id).is_none() {
+                        return Err(dangling(id));
+                    }
+                }
+            }
             for &of_loop in shape.flat.iter().flat_map(|flat| &flat.over) {
                 if of_loop == 0 || of_loop >= shape.loops.len() {
                     return Err(dangling(&format!("loop {of_loop}")));
@@ -512,6 +586,12 @@ fn shape(position: usize, entry: &Value) -> Result<Shape, ModelError> {
                 loops.ok_or(entry.missing("over"))?
             }
         };
+        let mut ruled = Vec::new();
+        if entry.map.contains_key("ruled") {
+            for value in entry.list("ruled")? {
+                ruled.push(leaning(value, at)?);
+            }
+        }
         Some(Flat {
             normal: entry.direction("normal")?,
             covered: entry.flag("covered")?,
@@ -522,6 +602,7 @@ fn shape(position: usize, entry: &Value) -> Result<Shape, ModelError> {
             walls: found,
             beyond,
             over,
+            ruled,
         })
     } else {
         None
@@ -611,11 +692,7 @@ fn walls(value: &Value, face: Option<usize>, field: &'static str) -> Result<Wall
         .iter()
         .map(|id| id.as_str().map(str::to_string))
         .collect();
-    let side = match entry.text("side")? {
-        "inside" => ToolSide::Inside,
-        "outside" => ToolSide::Outside,
-        _ => return Err(entry.missing("side")),
-    };
+    let side = side_of(&entry)?;
     let of_loop = entry.get("loop")?.as_u64().ok_or(entry.missing("loop"))?;
     let clear_above = match entry.map.get("clear_above") {
         None => None,
@@ -718,6 +795,57 @@ fn walls(value: &Value, face: Option<usize>, field: &'static str) -> Result<Wall
         closed,
         less,
         within,
+    })
+}
+
+/// The side of walls that is not the part's material.
+fn side_of(entry: &Entry) -> Result<ToolSide, ModelError> {
+    match entry.text("side")? {
+        "inside" => Ok(ToolSide::Inside),
+        "outside" => Ok(ToolSide::Outside),
+        _ => Err(entry.missing("side")),
+    }
+}
+
+fn leaning(value: &Value, face: Option<usize>) -> Result<Leaning, ModelError> {
+    let entry = Entry::of(value, face, "ruled")?;
+    let faces: Option<Vec<String>> = entry
+        .list("faces")?
+        .iter()
+        .map(|id| id.as_str().map(str::to_string))
+        .collect();
+    let to = Entry::of(entry.get("to")?, face, "to")?;
+    let index = |e: &Entry, field| -> Result<usize, ModelError> {
+        let at = e.get(field)?.as_u64().and_then(|k| usize::try_from(k).ok());
+        at.ok_or(e.missing(field))
+    };
+    let drawn = match entry.map.get("trace") {
+        None => None,
+        Some(value) => Some(RuledLoops {
+            trace: edges(value, face, "trace")?,
+            far: edges(entry.get("far")?, face, "far")?,
+            off: entry.number("off")?,
+            clear: match entry.map.get("clear") {
+                None => None,
+                Some(_) => Some(entry.flag("clear")?),
+            },
+        }),
+    };
+    if let Some(d) = &drawn {
+        if d.trace.len() != d.far.len() {
+            return Err(entry.missing("far"));
+        }
+    }
+    Ok(Leaning {
+        of_loop: index(&entry, "loop")?,
+        faces: faces.ok_or(entry.missing("faces"))?,
+        height: entry.number("height")?,
+        side: side_of(&entry)?,
+        to: to.text("face")?.to_string(),
+        to_loop: index(&to, "loop")?,
+        fit: entry.number("fit")?,
+        tolerance: entry.number("tolerance")?,
+        drawn,
     })
 }
 
@@ -976,6 +1104,63 @@ mod tests {
     }
 
     #[test]
+    fn walls_that_lean_read_with_the_two_loops_they_are_ruled_between() {
+        let text = fixture("drafted_tube.faces.golden.json");
+        let m = Model::parse(&text).unwrap();
+        let foot = m.face("F2").unwrap().flat.as_ref().unwrap();
+        let [outside, inside] = foot.ruled.as_slice() else {
+            panic!("{:?}", foot.ruled)
+        };
+        assert_eq!((outside.of_loop, inside.of_loop), (0, 1));
+        assert_eq!(
+            (outside.side, inside.side),
+            (ToolSide::Outside, ToolSide::Inside)
+        );
+        assert_eq!((outside.to.as_str(), outside.to_loop), ("F4", 0));
+        assert_eq!(outside.height, -10.0);
+        assert_eq!(outside.faces.len(), 8);
+        let drawn = outside.drawn.as_ref().unwrap();
+        assert_eq!((drawn.trace.len(), drawn.far.len()), (8, 8));
+        assert!(drawn.off <= outside.tolerance && outside.fit <= outside.tolerance);
+        assert_eq!(drawn.clear, Some(true));
+        // Each edge of the two loops has the wall face it bounds across it,
+        // the same face in the same place of both.
+        for (k, (low, high)) in drawn.trace.iter().zip(&drawn.far).enumerate() {
+            assert_eq!(low.across.as_ref(), Some(&outside.faces[k]));
+            assert_eq!(high.across, low.across);
+            assert_eq!(low.curve, high.curve);
+        }
+        let refused = |from: &str, to: &str| {
+            assert!(text.contains(from), "{from}");
+            Model::parse(&text.replacen(from, to, 1)).expect_err("the change must be refused")
+        };
+        assert_eq!(
+            refused(
+                r#""to": {"face": "F4", "loop": 0}"#,
+                r#""to": {"face": "F4", "loop": 7}"#
+            ),
+            ModelError::Dangling {
+                face: "F2".to_string(),
+                reference: "loop 7 of F4".to_string()
+            }
+        );
+        assert_eq!(
+            refused(r#""to": {"face": "F4""#, r#""to": {"face": "F1""#),
+            ModelError::Dangling {
+                face: "F2".to_string(),
+                reference: "loop 0 of F1".to_string()
+            }
+        );
+        assert_eq!(
+            refused(r#""tolerance": 0.01, "#, ""),
+            ModelError::Field {
+                face: Some(1),
+                field: "tolerance"
+            }
+        );
+    }
+
+    #[test]
     fn a_file_that_breaks_its_contract_is_refused_with_the_reason() {
         assert!(matches!(Model::parse("[]"), Err(ModelError::NotJson(_))));
         assert_eq!(
@@ -1065,7 +1250,7 @@ mod tests {
     #[test]
     fn every_carried_faces_file_holds_its_reports_faces() {
         let files = fixtures_named(".faces.golden.json");
-        assert_eq!(files.len(), 36);
+        assert_eq!(files.len(), 37);
         for name in files {
             let model = Model::parse(&fixture(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let report = name.replace(".faces.", ".report.");

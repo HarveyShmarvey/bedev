@@ -28,8 +28,8 @@ mod report;
 
 pub use blank::{Allowance, AllowanceError, Bounds};
 pub use faces::{
-    About, Arc, Breaking, Curve, Edge, Flat, Model, ModelError, Round, Shape, Walls, Within,
-    FACES_SCHEMA, FACES_VERSION,
+    About, Arc, Breaking, Curve, Edge, Flat, Leaning, Model, ModelError, Round, RuledLoops, Shape,
+    Walls, Within, FACES_SCHEMA, FACES_VERSION,
 };
 pub use options::{Asking, OptionError, Options};
 pub use propose::{
@@ -557,7 +557,7 @@ mod tests {
     fn every_step_file_has_the_script_that_made_it() {
         let scripts: String = fixtures_named(".py").iter().map(|n| fixture(n)).collect();
         let steps = fixtures_named(".step");
-        assert_eq!(steps.len(), 40);
+        assert_eq!(steps.len(), 41);
         for step in steps {
             assert!(
                 scripts.contains(&format!("\"{step}\"")),
@@ -632,6 +632,7 @@ mod tests {
             "sloped_rim",
             "foot_rounds",
             "footed_bosses",
+            "drafted_tube",
         ]
         .into_iter()
         .map(|name| (name, plain, name))
@@ -700,6 +701,46 @@ mod tests {
             let far = Solid::new(&model).signed_distance(P3::new(1e4, 1e4, 1e4));
             assert!(far > 9e3, "{golden}: {far}");
         }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn ruled_walls_lie_on_the_faces_of_the_model_they_come_from() {
+        let out = OutDir::new("drafted_tube");
+        let import = sidecar()
+            .import_step(
+                &fixture_path("drafted_tube.step"),
+                &out.0,
+                &Setup::default(),
+            )
+            .unwrap();
+        let proposals = propose(&import.faces);
+        let text = proposals.text();
+        let project = bedev_project::Project::read(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let ruled: Vec<&Proposal> = proposals
+            .surfaces
+            .iter()
+            .filter(|p| matches!(p.kind, Kind::Ruled { .. }))
+            .collect();
+        assert_eq!(ruled.len(), 2);
+        // Every point of the model's picture lies on one of its faces, and
+        // the finished part the text says has all of them on its surface:
+        // as near as the sidecar says the faces lie to the walls, and the
+        // text is written.
+        let tolerance = import.faces.faces[1].flat.as_ref().unwrap().ruled[0].tolerance;
+        let off = ruled
+            .iter()
+            .map(|p| p.ruled.as_ref().unwrap().off)
+            .fold(0.0, f64::max);
+        let tris = import.model.expect("the model's picture");
+        let mut most: f64 = 0.0;
+        for tri in &tris {
+            for p in tri.v {
+                most = most.max(project.finished(p).abs());
+            }
+        }
+        assert!(tris.len() > 100, "{} triangles", tris.len());
+        assert!(most < off + 1e-4 && most < tolerance, "{most}, {off}");
     }
 
     #[test]
