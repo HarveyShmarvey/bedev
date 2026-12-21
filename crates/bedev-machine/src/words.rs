@@ -49,8 +49,14 @@ pub struct Writes {
     /// `{units}`.
     pub word: String,
     /// Decimal places every number of a program in this unit is written
-    /// with.
+    /// with, but a feed or a speed whose own places are stated.
     pub decimals: usize,
+    /// Decimal places a spindle's speed is written with in this unit.
+    /// `None` where it is written with `decimals`.
+    pub speed_decimals: Option<usize>,
+    /// Decimal places a feed is written with in this unit. `None` where
+    /// it is written with `decimals`.
+    pub feed_decimals: Option<usize>,
 }
 
 /// What stands in a line that begins every program for the word of the
@@ -66,9 +72,18 @@ pub(crate) const UNITS_BLANK: &str = "{units}";
 /// No other line holds a blank.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Words {
-    /// Decimal places every length, feed and speed is written with, on a
+    /// Decimal places every length, angle, feed and speed is written
+    /// with, but a feed or a speed whose own places are stated, on a
     /// machine that states no unit its programs are written in.
     pub decimals: usize,
+    /// Decimal places a spindle's speed is written with, on a machine
+    /// that states no unit its programs are written in. `None` where it
+    /// is written with `decimals`.
+    pub speed_decimals: Option<usize>,
+    /// Decimal places a feed is written with, on a machine that states
+    /// no unit its programs are written in. `None` where it is written
+    /// with `decimals`.
+    pub feed_decimals: Option<usize>,
     /// The units the machine's programs may be written in. A machine
     /// that states none is written for in millimetres, with no word that
     /// says so. One that states some is written for in the unit asked
@@ -100,6 +115,12 @@ pub struct Words {
     pub stop: Vec<String>,
     /// The lines every program ends with.
     pub end: Vec<String>,
+    /// The joints every program ends with at these values, each a joint
+    /// that turns and its value in degrees. They are written as one move
+    /// that does not cut, after the last path's stop and before the
+    /// lines every program ends with. Empty on a machine whose programs
+    /// end wherever the last path left them.
+    pub end_at: Vec<(String, f64)>,
     /// How the machine takes arcs. `None` on a machine that is given
     /// every move as a straight one.
     pub arcs: Option<Arcs>,
@@ -226,7 +247,8 @@ impl Words {
     /// `joints` are the words of every joint and `slides` those of the
     /// joints that slide.
     pub(crate) fn check(&self, joints: &[&str], slides: &[&str]) -> Result<(), MachineError> {
-        if self.decimals > MAX_DECIMALS {
+        let places = [Some(self.decimals), self.speed_decimals, self.feed_decimals];
+        if places.into_iter().flatten().any(|p| p > MAX_DECIMALS) {
             return Err(MachineError::Decimals);
         }
         // The words that are followed by a number on a line that moves.
@@ -342,7 +364,12 @@ impl Words {
             if !plain || !fresh {
                 return Err(MachineError::Units);
             }
-            if writes.decimals > MAX_DECIMALS {
+            let places = [
+                Some(writes.decimals),
+                writes.speed_decimals,
+                writes.feed_decimals,
+            ];
+            if places.into_iter().flatten().any(|p| p > MAX_DECIMALS) {
                 return Err(MachineError::Decimals);
             }
         }
@@ -412,26 +439,68 @@ impl Words {
             .position(|p| p.select.as_deref() == Some(line))
     }
 
-    /// A number as it reads once written: the nearest the table's
-    /// decimal places show.
+    /// A length or an angle as it reads once written: the nearest the
+    /// table's decimal places show.
     pub(crate) fn written(&self, v: f64) -> f64 {
         self.number(v).parse().unwrap_or(v)
     }
 
-    /// A number as it is written: snapped, then cut to the table's
-    /// decimal places. Nothing is never written with a sign.
+    /// A length or an angle as it is written: snapped, then cut to the
+    /// table's decimal places. Nothing is never written with a sign.
     pub(crate) fn number(&self, v: f64) -> String {
-        let text = format!("{:.*}", self.decimals, snap(v));
-        match text.strip_prefix('-') {
-            Some(digits) if digits.chars().all(|c| c == '0' || c == '.') => digits.to_string(),
-            _ => text,
-        }
+        with_places(self.decimals, v)
     }
 
-    /// Half of the least step a written number can show.
-    pub(crate) fn half_step(&self) -> f64 {
-        (0..self.decimals).fold(0.5, |half, _| half / 10.0)
+    /// A spindle's speed as it is written.
+    pub(crate) fn speed_number(&self, v: f64) -> String {
+        with_places(self.speed_places(), v)
     }
+
+    /// A feed as it is written.
+    pub(crate) fn feed_number(&self, v: f64) -> String {
+        with_places(self.feed_places(), v)
+    }
+
+    /// Decimal places a spindle's speed is written with.
+    fn speed_places(&self) -> usize {
+        self.speed_decimals.unwrap_or(self.decimals)
+    }
+
+    /// Decimal places a feed is written with.
+    fn feed_places(&self) -> usize {
+        self.feed_decimals.unwrap_or(self.decimals)
+    }
+
+    /// Half of the least step a written length or angle can show.
+    pub(crate) fn half_step(&self) -> f64 {
+        half_step(self.decimals)
+    }
+
+    /// Half of the least step a written speed can show.
+    pub(crate) fn half_speed_step(&self) -> f64 {
+        half_step(self.speed_places())
+    }
+
+    /// Half of the least step a written feed can show.
+    pub(crate) fn half_feed_step(&self) -> f64 {
+        half_step(self.feed_places())
+    }
+}
+
+/// A number as it is written with so many decimal places: snapped, then
+/// cut to them. Nothing is never written with a sign.
+fn with_places(places: usize, v: f64) -> String {
+    let text = format!("{:.*}", places, snap(v));
+    match text.strip_prefix('-') {
+        Some(digits) if digits.chars().all(|c| c == '0' || c == '.') => digits.to_string(),
+        _ => text,
+    }
+}
+
+/// Half of the least step a number written with so many decimal places
+/// can show.
+fn half_step(places: usize) -> f64 {
+    (0..places).fold(0.5, |half, _| half / 10.0)
 }
 
 impl Arcs {

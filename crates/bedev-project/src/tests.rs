@@ -64,6 +64,8 @@ fn mill() -> Machine {
         spindle: V3::Z,
         words: Words {
             decimals: 3,
+            speed_decimals: None,
+            feed_decimals: None,
             writes: Vec::new(),
             rapid: "G00".to_string(),
             feed: "G01".to_string(),
@@ -75,6 +77,7 @@ fn mill() -> Machine {
             setup_change: Vec::new(),
             stop: lines(&["M05"]),
             end: lines(&["M30"]),
+            end_at: Vec::new(),
             arcs: None,
         },
     }
