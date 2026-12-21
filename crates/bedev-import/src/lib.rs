@@ -9,6 +9,8 @@
 //! - `report.json`, the recognition report, as `Report`
 //! - `faces.json`, every face's boundary, the directions it lies open from
 //!   and the flat ones' walls, as `Model`
+//! - `preview.json`, one solid's faces before anything is said of how it
+//!   sits, with `model.stl` beside it, as `Preview`
 //! - `model.stl` and `mesh.stl` as triangles
 //! - `.spline` and `.patch` files as exact b-splines
 //!
@@ -19,10 +21,16 @@
 //! say its surfaces, cut from a blank that is the box that bounds it, and
 //! `propose_from` does for a blank that is larger. `Proposals::text`
 //! writes them. `Sidecar::propose` goes from a STEP file to the proposals.
+//!
+//! `Sidecar::preview` is the quick look before an import: the solid in the
+//! file's own frame. `Preview::turned` turns it as an import with a given
+//! `Up` does, `Bounds::with` grows its box into the blank an `Allowance`
+//! says, and `PreviewFace::up` says which `Up` puts a flat face on top.
 
 mod blank;
 mod faces;
 mod options;
+mod preview;
 mod propose;
 mod report;
 
@@ -32,6 +40,7 @@ pub use faces::{
     Walls, Within, FACES_SCHEMA, FACES_VERSION,
 };
 pub use options::{Asking, OptionError, Options};
+pub use preview::{Preview, PreviewError, PreviewFace, UpError, PREVIEW_SCHEMA, PREVIEW_VERSION};
 pub use propose::{
     propose, propose_from, Apart, Bend, Broken, Corner, Drilled, Edging, Frame, Held, Kind,
     Outline, Proposal, Proposals, Raised, Unsaid, Why,
@@ -58,6 +67,10 @@ pub enum ImportError {
     /// The sidecar refused the input. It writes no files when it does.
     /// `message` is what it said.
     Refused { tool: &'static str, message: String },
+    /// The sidecar failed in a way none of its checks meant: its own bug,
+    /// not the input's. `message` is what it said, which names the fault
+    /// and where it was raised.
+    Fault { tool: &'static str, message: String },
     /// The sidecar refused the setup's solid: none was asked for and the
     /// file has several, or the one asked for is not among them. Holds
     /// the number asked for, how many solids the file has, and what the
@@ -77,6 +90,8 @@ pub enum ImportError {
     Report(ReportError),
     /// `faces.json` breaks its contract.
     Faces(ModelError),
+    /// `preview.json` breaks its contract.
+    Preview(PreviewError),
     /// `faces.json` and the report do not hold the same faces: they
     /// differ at the face with this number, from one.
     FacesDiffer { face: usize },
@@ -103,9 +118,14 @@ impl fmt::Display for ImportError {
             Refused { tool, message } | Solid { tool, message, .. } => {
                 write!(f, "{tool} refused the input: {message}")
             }
+            Fault { tool, message } => write!(
+                f,
+                "{tool} failed, a fault in the sidecar and not in the model: {message}"
+            ),
             Unreadable { path, source } => write!(f, "cannot read {}: {source}", path.display()),
             Report(e) => e.fmt(f),
             Faces(e) => e.fmt(f),
+            Preview(e) => e.fmt(f),
             FacesDiffer { face } => write!(
                 f,
                 "faces.json and the report do not hold the same faces: they differ at F{face}"
@@ -128,10 +148,12 @@ impl std::error::Error for ImportError {
             CannotStart { source, .. } | Unreadable { source, .. } => Some(source),
             Report(e) => Some(e),
             Faces(e) => Some(e),
+            Preview(e) => Some(e),
             Mesh { source, .. } => Some(source),
             Nurbs { source, .. } => Some(source),
             NotInstalled { .. }
             | Refused { .. }
+            | Fault { .. }
             | Solid { .. }
             | NothingRead { .. }
             | FacesDiffer { .. } => None,
@@ -151,6 +173,12 @@ impl From<ModelError> for ImportError {
     }
 }
 
+impl From<PreviewError> for ImportError {
+    fn from(e: PreviewError) -> Self {
+        ImportError::Preview(e)
+    }
+}
+
 /// How the model sits, which only a person knows. The sidecar is told and
 /// never guesses.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -160,11 +188,11 @@ pub struct Setup {
     pub solid: Option<u32>,
     /// Which axis of the model points along the setup's +z.
     pub up: Up,
-    /// How far the blank stands above the model's top and outside its
-    /// plan, millimetres, as the sidecar's own proposals take it. The
-    /// faces are read alike whatever it is, and what `propose_from` makes
-    /// of them has an `Allowance` of its own.
-    pub allowance: Option<f64>,
+    /// How far the blank stands past each side of the model, as the
+    /// sidecar's own proposals take it. The faces are read alike whatever
+    /// it is, and what `propose_from` makes of them has an `Allowance` of
+    /// its own.
+    pub allowance: Allowance,
 }
 
 impl Setup {
@@ -178,8 +206,8 @@ impl Setup {
         if self.up != Up::default() {
             args.extend(["--up".to_string(), self.up.word().to_string()]);
         }
-        if let Some(mm) = self.allowance {
-            args.extend(["--allowance".to_string(), mm.to_string()]);
+        if self.allowance != Allowance::default() {
+            args.extend(["--allowance".to_string(), self.allowance.words()]);
         }
         args
     }
@@ -280,14 +308,27 @@ impl Sidecar {
         setup: &Setup,
         allowance: &Allowance,
     ) -> Result<Proposals, ImportError> {
-        /// How many calls this process has made.
-        static CALLS: AtomicU32 = AtomicU32::new(0);
-        let call = CALLS.fetch_add(1, Ordering::Relaxed);
-        let out = std::env::temp_dir().join(format!("bedev_import_{}_{call}", std::process::id()));
-        let imported = self.import_step(model, &out, setup);
-        // A folder left behind is not worth failing the import for.
-        let _ = std::fs::remove_dir_all(&out);
-        Ok(propose_from(&imported?.faces, allowance))
+        let imported = in_scratch(|out| self.import_step(model, out, setup))?;
+        Ok(propose_from(&imported.faces, allowance))
+    }
+
+    /// A first look at one solid of a STEP file, `solid` counted from 1,
+    /// in the file's own frame: its triangles, its box and its faces. A
+    /// file of several solids is refused without one, as an import is.
+    /// The sidecar reads none of the faces for what they would be cut as
+    /// and writes no project. Its files go to a folder of this call's own
+    /// among the system's temporary ones, removed after.
+    pub fn preview(&self, model: &Path, solid: Option<u32>) -> Result<Preview, ImportError> {
+        in_scratch(|out| {
+            let mut args = vec!["--preview".to_string()];
+            if let Some(n) = solid {
+                args.extend(["--solid".to_string(), n.to_string()]);
+            }
+            self.run("import_step.py", model, out, &args)?;
+            let text = read_text(&out.join("preview.json"))?;
+            let triangles = read_stl(&out.join("model.stl"))?;
+            Ok(Preview::parse(&text, triangles)?)
+        })
     }
 
     /// Tessellate the freeform faces of a STEP file, the ones no equation
@@ -366,6 +407,9 @@ impl Sidecar {
             return Ok(());
         }
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if output.status.code() == Some(FAULT_EXIT) {
+            return Err(ImportError::Fault { tool, message });
+        }
         // A refusal file that does not read says nothing more than the
         // error stream does.
         let said = std::fs::read_to_string(&refusal).ok();
@@ -381,9 +425,26 @@ impl Sidecar {
     }
 }
 
+/// Runs `work` with a folder of its own among the system's temporary
+/// ones, which is removed after.
+fn in_scratch<T>(work: impl FnOnce(&Path) -> Result<T, ImportError>) -> Result<T, ImportError> {
+    /// How many folders this process has made.
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let out = std::env::temp_dir().join(format!("bedev_import_{}_{call}", std::process::id()));
+    let done = work(&out);
+    // A folder left behind is not worth failing the work for.
+    let _ = std::fs::remove_dir_all(&out);
+    done
+}
+
 /// The file a sidecar tool writes, and nothing else, when it refuses in a
 /// way its caller can act on.
 const REFUSED: &str = "refused.json";
+
+/// The exit status of a sidecar tool that failed in a way none of its
+/// checks meant.
+const FAULT_EXIT: i32 = 3;
 
 /// What a `refused.json` says of a solid refused: the number asked for,
 /// if one was, and how many solids the file has. None for one that says
@@ -441,7 +502,7 @@ pub fn read_stl(path: &Path) -> Result<Vec<Tri>, ImportError> {
 mod tests {
     use super::*;
     use bedev_geom::mesh::Solid;
-    use bedev_math::P3;
+    use bedev_math::{P3, V3};
 
     fn sidecar_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sidecar")
@@ -497,11 +558,18 @@ mod tests {
         let setup = Setup {
             solid: Some(2),
             up: Up::ZMinus,
-            allowance: Some(1.0),
+            allowance: Allowance::parse("1,bottom=3").unwrap(),
         };
         assert_eq!(
             setup.args(),
-            ["--solid", "2", "--up", "z-", "--allowance", "1"]
+            [
+                "--solid",
+                "2",
+                "--up",
+                "z-",
+                "--allowance",
+                "top=1,bottom=3,x-=1,x+=1,y-=1,y+=1"
+            ]
         );
     }
 
@@ -652,7 +720,7 @@ mod tests {
             ..plain
         };
         let grown = Setup {
-            allowance: Some(1.0),
+            allowance: Allowance::parse("1").unwrap(),
             ..plain
         };
         all.extend([
@@ -701,6 +769,128 @@ mod tests {
             let far = Solid::new(&model).signed_distance(P3::new(1e4, 1e4, 1e4));
             assert!(far > 9e3, "{golden}: {far}");
         }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn a_preview_turned_and_grown_is_what_an_import_reads_and_writes() {
+        /// How far a facet of `model.stl` may stand off the model,
+        /// `MODEL_DEFLECTION_MM` in `sidecar/import_step.py`.
+        const PICTURE: f64 = 0.1;
+        let sidecar = sidecar();
+        // `fmt` writes the picture and the box to three decimals, and a
+        // number the kernel turned may round the other way at the last.
+        let near = |a: P3, b: P3| (a - b).length() <= 2e-3;
+        let allowance = Allowance::parse("2,bottom=5,x+=10").unwrap();
+        let every = &Up::ALL[..];
+        let cases = [
+            ("block_bore", Some(1), every),
+            ("tilted_plate", None, every),
+            ("assembly_pair", Some(2), every),
+            ("sloped_block", None, every),
+        ];
+        for (name, solid, ups) in cases {
+            let step = fixture_path(&format!("{name}.step"));
+            let started = std::time::Instant::now();
+            let preview = sidecar
+                .preview(&step, solid)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            eprintln!("{name}: preview in {:?}", started.elapsed());
+            assert_eq!(preview.solid, solid.unwrap_or(1), "{name}");
+            assert_eq!(preview.source, format!("{name}.step"));
+            for (k, &up) in ups.iter().enumerate() {
+                let at = format!("{name} up {}", up.word());
+                let setup = Setup {
+                    solid,
+                    up,
+                    allowance: Allowance::default(),
+                };
+                let out = OutDir::new(&format!("preview_{name}_{k}"));
+                let import = sidecar
+                    .import_step(&step, &out.0, &setup)
+                    .unwrap_or_else(|e| panic!("{at}: {e}"));
+                let turned = preview.turned(up);
+
+                // The same picture: unturned, the same triangles; turned,
+                // the kernel lays its triangles out afresh, and every
+                // corner of each picture lies on the other's surface, as
+                // near as the mesher keeps to the model's.
+                let model = import.model.expect("the model's picture");
+                if up == Up::ZPlus {
+                    assert_eq!(preview.model, model, "{at}");
+                }
+                for (from, onto) in [(&turned.model, &model), (&model, &turned.model)] {
+                    let onto = Solid::new(onto);
+                    for p in from.iter().flat_map(|tri| tri.v) {
+                        let off = onto.signed_distance(p).abs();
+                        assert!(off <= PICTURE + 2e-3, "{at}: {p:?} is {off} off");
+                    }
+                }
+
+                // The same box, and the blank it grows into is the stock
+                // the project text is written with.
+                let (min, max) = (import.faces.min, import.faces.max);
+                assert!(
+                    near(turned.bounds.min, min) && near(turned.bounds.max, max),
+                    "{at}: {:?} {min:?} {max:?}",
+                    turned.bounds
+                );
+                let blank = turned.bounds.with(&allowance);
+                let stock = propose_from(&import.faces, &allowance).stock;
+                assert!(
+                    near(blank.min, stock.min) && near(blank.max, stock.max),
+                    "{at}"
+                );
+
+                // The same faces, and a flat one faces as the import says;
+                // the face whose `up` this is faces up.
+                assert_eq!(turned.faces.len(), import.faces.faces.len(), "{at}");
+                for (seen, shape) in turned.faces.iter().zip(&import.faces.faces) {
+                    assert_eq!(
+                        (&seen.id, &seen.surface),
+                        (&shape.id, &shape.surface),
+                        "{at}"
+                    );
+                    let normal = shape.flat.as_ref().map(|flat| flat.normal);
+                    assert_eq!(seen.normal.is_some(), normal.is_some(), "{at} {}", seen.id);
+                    if let (Some(a), Some(b)) = (seen.normal, normal) {
+                        assert!((a - b).length() < 1e-8, "{at} {}: {a:?} {b:?}", seen.id);
+                    }
+                }
+                for face in &preview.faces {
+                    if face.up() == Ok(up) {
+                        let shape = import.faces.face(&face.id).unwrap();
+                        assert_eq!(shape.flat.as_ref().unwrap().normal, V3::Z, "{at}");
+                    }
+                }
+            }
+        }
+
+        // A slope faces along no axis, and cannot be turned up.
+        let slopes = sidecar
+            .preview(&fixture_path("sloped_block.step"), None)
+            .unwrap();
+        let leaning = slopes
+            .faces
+            .iter()
+            .filter(|face| matches!(face.up(), Err(UpError::Leaning { .. })))
+            .count();
+        assert!(leaning > 0);
+
+        // A file of several solids is refused without one, as an import is.
+        let pair = fixture_path("assembly_pair.step");
+        let refused = sidecar.preview(&pair, None);
+        assert!(
+            matches!(
+                refused,
+                Err(ImportError::Solid {
+                    asked: None,
+                    solids: 2,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
     }
 
     #[test]
@@ -913,6 +1103,118 @@ mod tests {
                 written == held,
                 "{name}: proposed_stock.part is not its golden"
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn every_carried_model_imports_or_is_refused_whichever_way_is_up() {
+        let sidecar = sidecar();
+        let allowance = Allowance::parse("2,bottom=5").unwrap();
+        let mut faults = Vec::new();
+        for step in fixtures_named(".step") {
+            for up in Up::ALL {
+                let setup = Setup {
+                    up,
+                    ..Setup::default()
+                };
+                let asked = format!("{step} --up {}", up.word());
+                match sidecar.propose(&fixture_path(&step), &setup, &allowance) {
+                    Ok(proposals) => {
+                        let text = proposals.text();
+                        let project = match bedev_project::Project::read(&text) {
+                            Ok(project) => project,
+                            Err(e) => {
+                                faults.push(format!("{asked}: the text does not read: {e}"));
+                                continue;
+                            }
+                        };
+                        let Bounds { min, max } = proposals.stock;
+                        let each = 17;
+                        let along = |low: f64, high: f64, i: usize| {
+                            low + (high - low) * (i as f64 + 0.4871) / each as f64
+                        };
+                        let kept = (0..each * each * each)
+                            .map(|i| {
+                                P3::new(
+                                    along(min.x, max.x, i % each),
+                                    along(min.y, max.y, i / each % each),
+                                    along(min.z, max.z, i / each / each),
+                                )
+                            })
+                            .filter(|p| project.finished(*p) < 0.0)
+                            .count();
+                        if kept == 0 {
+                            faults.push(format!("{asked}: the finished part is empty"));
+                        }
+                    }
+                    Err(ImportError::Refused { .. } | ImportError::Solid { .. }) => {}
+                    Err(e) => faults.push(format!("{asked}: {e}")),
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    /// The box a `stock Box(...)` statement says, as its low and high
+    /// corners.
+    fn stock_box(text: &str) -> Bounds {
+        let words = text
+            .lines()
+            .find_map(|line| line.strip_prefix("stock Box("))
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("no stock Box in\n{text}"));
+        let value = |key: &str| -> f64 {
+            words
+                .split(", ")
+                .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| panic!("no {key} in {words}"))
+        };
+        let (w, l, h) = (value("w"), value("l"), value("h"));
+        let (x, y, z) = (value("x"), value("y"), value("z"));
+        Bounds {
+            min: P3::new(x, y, z - h),
+            max: P3::new(x + w, y + l, z),
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_sidecar_reads_an_allowance_as_the_import_does() {
+        let sidecar = sidecar();
+        let model = Model::parse(&fixture("chamfer_plate.faces.golden.json")).unwrap();
+        let step = fixture_path("chamfer_plate.step");
+        for words in [
+            "2",
+            "2,bottom=5",
+            "top=4",
+            "1.5,x+=10,y-=0.25",
+            "3,bottom=0",
+        ] {
+            let allowance = Allowance::parse(words).unwrap();
+            let imported = propose_from(&model, &allowance).stock;
+            // The words as a person gives them, and as a `Setup` says them.
+            let setup = Setup {
+                allowance,
+                ..Setup::default()
+            };
+            let said = [
+                vec!["--allowance".to_string(), words.to_string()],
+                setup.args(),
+            ];
+            for args in said {
+                let out = OutDir::new("stock_allowance");
+                sidecar
+                    .run("import_stock.py", &step, &out.0, &args)
+                    .unwrap_or_else(|e| panic!("{words}: {e}"));
+                let text = std::fs::read_to_string(out.0.join("proposed_stock.part")).unwrap();
+                let proposed = stock_box(&text);
+                let apart = (proposed.min - imported.min)
+                    .length()
+                    .max((proposed.max - imported.max).length());
+                assert!(apart < 1e-6, "{words} {args:?}: {proposed:?} {imported:?}");
+            }
         }
     }
 }

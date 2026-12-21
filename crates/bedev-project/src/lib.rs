@@ -14,6 +14,8 @@
 //! the line it stands on.
 
 mod edit;
+mod facts;
+mod given;
 mod kept;
 mod library;
 mod machine;
@@ -44,13 +46,14 @@ use bedev_surface::{
     BoundError, Extrude, ExtrudeError, FootError, Outline, OutlineError, Region, RegionError,
     Ruled, RuledError,
 };
-pub use bedev_surface::{Break, Edge};
+pub use bedev_surface::{Break, Edge, ToolSide};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{
     insert_after, insert_before, insert_field, insert_row, is_row, is_value, move_after,
-    move_before, remove_field, remove_row, remove_statement, set, EditError, Spot,
+    move_before, remove_field, remove_row, remove_statement, set, set_fields, EditError, Spot,
 };
+pub use facts::{Bottom, FactsError, Heights, HoleFacts, InsideCorners, SurfaceFacts, WallFacts};
 pub use kept::{kept_findings, kept_runs};
 pub use library::{
     library_place, Library, LibraryError, LibraryFault, LibraryMachine, LibraryTool, Preset,
@@ -557,6 +560,13 @@ pub struct Project {
     /// Every statement of the text and the lines it stands on, in the
     /// order they are written.
     pub statements: Vec<Placed>,
+    /// The comment written just above each statement, one for each of
+    /// `statements` in their order: the lines that hold nothing but a
+    /// comment and stand right above the statement's first line, with no
+    /// line of another kind between, each without its `#` and the spaces
+    /// round what it says. Empty for a statement with none. What the text
+    /// says and how it is written are the same with them or without.
+    pub comments: Vec<Vec<String>>,
 }
 
 /// The kinds of statement a project holds, in the order they are read:
@@ -786,11 +796,6 @@ pub enum Fault {
     NotDrill { tool: String, kind: &'static str },
     /// A `Drill` run names a curve that is not a `Circle`.
     NotCircle(String),
-    /// A field that has a use only beside another is given without it.
-    Without {
-        field: &'static str,
-        beside: &'static str,
-    },
     /// `point` is given on walls that are not a `Circle`'s with the tool
     /// inside them.
     Pointed,
@@ -852,7 +857,7 @@ impl Fault {
         let field: &str = match self {
             Fault::Missing(name) | Fault::Value(name) | Fault::Direction(name) => name,
             Fault::Field(name) | Fault::Misspelt { name, .. } => name,
-            Fault::NotWith { field, .. } | Fault::Without { field, .. } => field,
+            Fault::NotWith { field, .. } => field,
             Fault::NotBoth { other, .. } => other,
             Fault::NoCorner => "chord",
             Fault::WithinInside => "within",
@@ -1067,10 +1072,6 @@ impl fmt::Display for ProjectError {
             Fault::NotCircle(name) => write!(
                 f,
                 "a `Drill` run drills curves that are `Circle`, and `{name}` is not one"
-            ),
-            Fault::Without { field, beside } => write!(
-                f,
-                "`{field}` is given without `{beside}`, and has no use without it"
             ),
             Fault::Pointed => write!(
                 f,
