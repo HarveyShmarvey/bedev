@@ -89,7 +89,7 @@ impl Paint {
         }
     }
 
-    fn colour(self, palette: &Palette) -> [f32; 4] {
+    pub(crate) fn colour(self, palette: &Palette) -> [f32; 4] {
         let drawn = |regard| match regard {
             Regard::Chosen => (palette.drawn_chosen, palette.face_chosen),
             Regard::Hovered => (palette.drawn_hovered, palette.face_hovered),
@@ -978,7 +978,7 @@ impl Camera {
     }
 
     /// Left button went down with the cursor here (orbit / pick).
-    fn press(&mut self, at: Option<Point>) {
+    pub(crate) fn press(&mut self, at: Option<Point>) {
         self.held = at;
         self.pressed = at;
         self.panning = false;
@@ -994,7 +994,7 @@ impl Camera {
     }
 
     /// Pan drag started (middle or right button).
-    fn start_pan(&mut self, at: Option<Point>) {
+    pub(crate) fn start_pan(&mut self, at: Option<Point>) {
         self.held = at;
         self.pressed = None;
         self.panning = at.is_some();
@@ -1004,7 +1004,7 @@ impl Camera {
     /// The cursor moved to here. With a button down it orbits or pans once
     /// it is more than [`STILL`] from a left-button press. True when the
     /// eye moved or entered a drag.
-    fn moved(&mut self, to: Point, size: Size) -> bool {
+    pub(crate) fn moved(&mut self, to: Point, size: Size) -> bool {
         let Some(from) = self.held else {
             return false;
         };
@@ -1022,14 +1022,14 @@ impl Camera {
 
     /// Left button came up. Where it went down, if the cursor has not
     /// dragged the eye since: that is a press.
-    fn release(&mut self) -> Option<Point> {
+    pub(crate) fn release(&mut self) -> Option<Point> {
         self.held = None;
         self.panning = false;
         self.also = false;
         self.pressed.take()
     }
 
-    fn stop_pan(&mut self) {
+    pub(crate) fn stop_pan(&mut self) {
         self.held = None;
         self.pressed = None;
         self.panning = false;
@@ -1037,7 +1037,7 @@ impl Camera {
     }
 
     /// True while actively dragging (orbiting or panning).
-    fn dragging(&self) -> bool {
+    pub(crate) fn dragging(&self) -> bool {
         self.held.is_some() && self.pressed.is_none()
     }
 }
