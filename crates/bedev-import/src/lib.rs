@@ -67,6 +67,10 @@ pub enum ImportError {
     /// The sidecar refused the input. It writes no files when it does.
     /// `message` is what it said.
     Refused { tool: &'static str, message: String },
+    /// The sidecar failed in a way none of its checks meant: its own bug,
+    /// not the input's. `message` is what it said, which names the fault
+    /// and where it was raised.
+    Fault { tool: &'static str, message: String },
     /// The sidecar refused the setup's solid: none was asked for and the
     /// file has several, or the one asked for is not among them. Holds
     /// the number asked for, how many solids the file has, and what the
@@ -114,6 +118,10 @@ impl fmt::Display for ImportError {
             Refused { tool, message } | Solid { tool, message, .. } => {
                 write!(f, "{tool} refused the input: {message}")
             }
+            Fault { tool, message } => write!(
+                f,
+                "{tool} failed, a fault in the sidecar and not in the model: {message}"
+            ),
             Unreadable { path, source } => write!(f, "cannot read {}: {source}", path.display()),
             Report(e) => e.fmt(f),
             Faces(e) => e.fmt(f),
@@ -145,6 +153,7 @@ impl std::error::Error for ImportError {
             Nurbs { source, .. } => Some(source),
             NotInstalled { .. }
             | Refused { .. }
+            | Fault { .. }
             | Solid { .. }
             | NothingRead { .. }
             | FacesDiffer { .. } => None,
@@ -179,11 +188,11 @@ pub struct Setup {
     pub solid: Option<u32>,
     /// Which axis of the model points along the setup's +z.
     pub up: Up,
-    /// How far the blank stands above the model's top and outside its
-    /// plan, millimetres, as the sidecar's own proposals take it. The
-    /// faces are read alike whatever it is, and what `propose_from` makes
-    /// of them has an `Allowance` of its own.
-    pub allowance: Option<f64>,
+    /// How far the blank stands past each side of the model, as the
+    /// sidecar's own proposals take it. The faces are read alike whatever
+    /// it is, and what `propose_from` makes of them has an `Allowance` of
+    /// its own.
+    pub allowance: Allowance,
 }
 
 impl Setup {
@@ -197,8 +206,8 @@ impl Setup {
         if self.up != Up::default() {
             args.extend(["--up".to_string(), self.up.word().to_string()]);
         }
-        if let Some(mm) = self.allowance {
-            args.extend(["--allowance".to_string(), mm.to_string()]);
+        if self.allowance != Allowance::default() {
+            args.extend(["--allowance".to_string(), self.allowance.words()]);
         }
         args
     }
@@ -398,6 +407,9 @@ impl Sidecar {
             return Ok(());
         }
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if output.status.code() == Some(FAULT_EXIT) {
+            return Err(ImportError::Fault { tool, message });
+        }
         // A refusal file that does not read says nothing more than the
         // error stream does.
         let said = std::fs::read_to_string(&refusal).ok();
@@ -429,6 +441,10 @@ fn in_scratch<T>(work: impl FnOnce(&Path) -> Result<T, ImportError>) -> Result<T
 /// The file a sidecar tool writes, and nothing else, when it refuses in a
 /// way its caller can act on.
 const REFUSED: &str = "refused.json";
+
+/// The exit status of a sidecar tool that failed in a way none of its
+/// checks meant.
+const FAULT_EXIT: i32 = 3;
 
 /// What a `refused.json` says of a solid refused: the number asked for,
 /// if one was, and how many solids the file has. None for one that says
@@ -542,11 +558,18 @@ mod tests {
         let setup = Setup {
             solid: Some(2),
             up: Up::ZMinus,
-            allowance: Some(1.0),
+            allowance: Allowance::parse("1,bottom=3").unwrap(),
         };
         assert_eq!(
             setup.args(),
-            ["--solid", "2", "--up", "z-", "--allowance", "1"]
+            [
+                "--solid",
+                "2",
+                "--up",
+                "z-",
+                "--allowance",
+                "top=1,bottom=3,x-=1,x+=1,y-=1,y+=1"
+            ]
         );
     }
 
@@ -697,7 +720,7 @@ mod tests {
             ..plain
         };
         let grown = Setup {
-            allowance: Some(1.0),
+            allowance: Allowance::parse("1").unwrap(),
             ..plain
         };
         all.extend([
@@ -764,7 +787,7 @@ mod tests {
             ("block_bore", Some(1), every),
             ("tilted_plate", None, every),
             ("assembly_pair", Some(2), every),
-            ("sloped_block", None, &[Up::ZPlus, Up::XMinus][..]),
+            ("sloped_block", None, every),
         ];
         for (name, solid, ups) in cases {
             let step = fixture_path(&format!("{name}.step"));
@@ -780,7 +803,7 @@ mod tests {
                 let setup = Setup {
                     solid,
                     up,
-                    allowance: None,
+                    allowance: Allowance::default(),
                 };
                 let out = OutDir::new(&format!("preview_{name}_{k}"));
                 let import = sidecar
@@ -1080,6 +1103,118 @@ mod tests {
                 written == held,
                 "{name}: proposed_stock.part is not its golden"
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn every_carried_model_imports_or_is_refused_whichever_way_is_up() {
+        let sidecar = sidecar();
+        let allowance = Allowance::parse("2,bottom=5").unwrap();
+        let mut faults = Vec::new();
+        for step in fixtures_named(".step") {
+            for up in Up::ALL {
+                let setup = Setup {
+                    up,
+                    ..Setup::default()
+                };
+                let asked = format!("{step} --up {}", up.word());
+                match sidecar.propose(&fixture_path(&step), &setup, &allowance) {
+                    Ok(proposals) => {
+                        let text = proposals.text();
+                        let project = match bedev_project::Project::read(&text) {
+                            Ok(project) => project,
+                            Err(e) => {
+                                faults.push(format!("{asked}: the text does not read: {e}"));
+                                continue;
+                            }
+                        };
+                        let Bounds { min, max } = proposals.stock;
+                        let each = 17;
+                        let along = |low: f64, high: f64, i: usize| {
+                            low + (high - low) * (i as f64 + 0.4871) / each as f64
+                        };
+                        let kept = (0..each * each * each)
+                            .map(|i| {
+                                P3::new(
+                                    along(min.x, max.x, i % each),
+                                    along(min.y, max.y, i / each % each),
+                                    along(min.z, max.z, i / each / each),
+                                )
+                            })
+                            .filter(|p| project.finished(*p) < 0.0)
+                            .count();
+                        if kept == 0 {
+                            faults.push(format!("{asked}: the finished part is empty"));
+                        }
+                    }
+                    Err(ImportError::Refused { .. } | ImportError::Solid { .. }) => {}
+                    Err(e) => faults.push(format!("{asked}: {e}")),
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    /// The box a `stock Box(...)` statement says, as its low and high
+    /// corners.
+    fn stock_box(text: &str) -> Bounds {
+        let words = text
+            .lines()
+            .find_map(|line| line.strip_prefix("stock Box("))
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("no stock Box in\n{text}"));
+        let value = |key: &str| -> f64 {
+            words
+                .split(", ")
+                .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| panic!("no {key} in {words}"))
+        };
+        let (w, l, h) = (value("w"), value("l"), value("h"));
+        let (x, y, z) = (value("x"), value("y"), value("z"));
+        Bounds {
+            min: P3::new(x, y, z - h),
+            max: P3::new(x + w, y + l, z),
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_sidecar_reads_an_allowance_as_the_import_does() {
+        let sidecar = sidecar();
+        let model = Model::parse(&fixture("chamfer_plate.faces.golden.json")).unwrap();
+        let step = fixture_path("chamfer_plate.step");
+        for words in [
+            "2",
+            "2,bottom=5",
+            "top=4",
+            "1.5,x+=10,y-=0.25",
+            "3,bottom=0",
+        ] {
+            let allowance = Allowance::parse(words).unwrap();
+            let imported = propose_from(&model, &allowance).stock;
+            // The words as a person gives them, and as a `Setup` says them.
+            let setup = Setup {
+                allowance,
+                ..Setup::default()
+            };
+            let said = [
+                vec!["--allowance".to_string(), words.to_string()],
+                setup.args(),
+            ];
+            for args in said {
+                let out = OutDir::new("stock_allowance");
+                sidecar
+                    .run("import_stock.py", &step, &out.0, &args)
+                    .unwrap_or_else(|e| panic!("{words}: {e}"));
+                let text = std::fs::read_to_string(out.0.join("proposed_stock.part")).unwrap();
+                let proposed = stock_box(&text);
+                let apart = (proposed.min - imported.min)
+                    .length()
+                    .max((proposed.max - imported.max).length());
+                assert!(apart < 1e-6, "{words} {args:?}: {proposed:?} {imported:?}");
+            }
         }
     }
 }

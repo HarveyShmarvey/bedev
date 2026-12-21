@@ -115,7 +115,7 @@ mod tests {
         options.read(Asking::Allowance, "2,bottom=5").unwrap();
         assert_eq!(options.setup.up, Up::ZMinus);
         assert_eq!(options.setup.solid, Some(2));
-        assert_eq!(options.setup.allowance, None);
+        assert_eq!(options.setup.allowance, Allowance::default());
         assert_eq!(options.allowance, Allowance::parse("2,bottom=5").unwrap());
 
         let kept = options;

@@ -28,8 +28,10 @@ const SIDES: [(&str, Up); 6] = [
 /// model, in the part's frame, millimetres. The default is a blank that
 /// is that box.
 ///
-/// It is no part of an import's `Setup`: the sidecar reads the model
-/// alike whatever the blank is.
+/// The sidecar reads the model's faces alike whatever the blank is. A
+/// `Setup` carries one only for what the sidecar proposes of its own, and
+/// says it to the sidecar side by side (`words`), so the sidecar never
+/// reads a bare length for itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Allowance {
     /// One for each of `SIDES`.
@@ -88,6 +90,17 @@ impl Allowance {
         Ok(Allowance {
             past: own.map(|own| own.unwrap_or(every)),
         })
+    }
+
+    /// The words that say this allowance with every side named, as `parse`
+    /// and the sidecar's `--allowance` both read them.
+    pub fn words(&self) -> String {
+        let said: Vec<String> = SIDES
+            .iter()
+            .zip(self.past)
+            .map(|((name, _), past)| format!("{name}={past}"))
+            .collect();
+        said.join(",")
     }
 
     /// How far the blank stands past the side of the model's box that
@@ -205,6 +218,14 @@ mod tests {
         assert_eq!(
             Allowance::parse("1,x-=2,x-=3"),
             Err(AllowanceError::Twice("x-"))
+        );
+        for words in ["0", "2.5", "1, bottom=3,x+=10", "top=4", "0.1,y-=1e-3"] {
+            let read = Allowance::parse(words).unwrap();
+            assert_eq!(Allowance::parse(&read.words()), Ok(read), "{words}");
+        }
+        assert_eq!(
+            Allowance::parse("1,bottom=3").unwrap().words(),
+            "top=1,bottom=3,x-=1,x+=1,y-=1,y+=1"
         );
         let one_without = Allowance::parse("1,x+=0").unwrap();
         let sides: Vec<Up> = one_without.sides().map(|(side, _)| side).collect();
