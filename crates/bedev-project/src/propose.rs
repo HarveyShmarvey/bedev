@@ -20,10 +20,10 @@ use std::fmt;
 use bedev_machine::Machine;
 use bedev_math::{Portable as _, P3};
 use bedev_path::Path;
-use bedev_stock::Blank;
+use bedev_stock::{side_by_side, Blank, Stock};
 use bedev_surface::{Break, Outline, ToolSide};
 use bedev_tool::{Kind, Silhouette, Tool};
-use bedev_verify::{BodyChecked, BodyPart, Touch, Touched, VerifyError};
+use bedev_verify::{leftover, BodyChecked, BodyPart, Leftover, Touch, Touched, VerifyError};
 
 use crate::report::{Checks, RunReport};
 use crate::sound::{drill_reaches, fits_loops, SAME};
@@ -118,6 +118,79 @@ pub struct ProposedRun {
     pub surfaces: Vec<String>,
     /// The `run` statement.
     pub text: String,
+}
+
+/// What a proposed `Pocket` or `Side` run leaves standing in the space
+/// on the tool's side of the surface it is pointed at, in the stock as
+/// the run leaves it. Where a surface is roughed and then finished, it
+/// is said of the run that finishes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Left {
+    /// Which of the proposal's runs, from zero.
+    pub run: usize,
+    /// The surface's name.
+    pub surface: String,
+    /// What stands there, counted and measured as [`leftover`] does
+    /// against that surface alone: its volume, and the thickest place
+    /// found. Something always stands: a run that leaves nothing has no
+    /// note.
+    pub standing: Leftover,
+}
+
+/// Says what a run leaves standing over its surface: the volume, the
+/// thickest place found, and whether it may be thicker where it was not
+/// measured.
+impl fmt::Display for Left {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:.1} cubic mm is left standing over `{}`",
+            self.standing.volume, self.surface
+        )?;
+        if let Some(deepest) = self.standing.deepest {
+            write!(
+                f,
+                ", the thickest {:.3} mm at ({:.3}, {:.3}, {:.3})",
+                deepest.thickness, deepest.at.x, deepest.at.y, deepest.at.z
+            )?;
+        }
+        if self.standing.unprobed > 0 {
+            write!(f, ", and it may be thicker where it was not measured")?;
+        }
+        Ok(())
+    }
+}
+
+/// A proposal, with what its pockets and sides leave standing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Noted {
+    pub proposal: Proposal,
+    /// What each `Pocket` or `Side` run that leaves something standing
+    /// over its own surface leaves, in the runs' order.
+    pub left: Vec<Left>,
+}
+
+impl Noted {
+    /// The proposal's text, as [`Proposal::text`] gives it, with what a
+    /// run leaves standing said in a comment under it.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for line in &self.proposal.tools {
+            out.push_str(line);
+            out.push('\n');
+        }
+        for (at, run) in self.proposal.runs.iter().enumerate() {
+            out.push_str(&run.text);
+            out.push('\n');
+            for left in self.left.iter().filter(|left| left.run == at) {
+                out.push_str(&format!("# Leaves: {left}\n"));
+            }
+        }
+        for s in &self.proposal.skipped {
+            out.push_str(&format!("# Not proposed: {}: {}\n", s.name, s.why));
+        }
+        out
+    }
 }
 
 /// A surface or a hole no run is proposed for.
@@ -589,6 +662,77 @@ pub fn propose(
     library: &Library,
     asked: &Asked,
 ) -> Result<Proposal, ProposeError> {
+    let (proposal, _) = proposed(text, machine, library, asked)?;
+    Ok(proposal)
+}
+
+/// Proposes as [`propose`] does, the same runs, and says what each
+/// `Pocket` or `Side` run proposed leaves standing in the space on the
+/// tool's side of its own surface: an arm narrower than the tool, a gap
+/// the tool cannot enter, a corner it does not turn in, or stock past
+/// its one pass round walls. A later run meets what stands there. It is
+/// measured in the stock the proposal was planned through, as the run
+/// leaves it, so nothing is planned again; how finely is the stock's
+/// cell and [`TOLERANCE`], as [`Project::fineness`] says them.
+pub fn propose_noted(
+    text: &str,
+    machine: &Machine,
+    library: &Library,
+    asked: &Asked,
+) -> Result<Noted, ProposeError> {
+    let (proposal, ends) = proposed(text, machine, library, asked)?;
+    let project = Project::read(text).map_err(ProposeError::Read)?;
+    // Each surface a pocket or a side is the last to cut, with the run
+    // and the stock it leaves.
+    let mut asked_of: Vec<(usize, usize, &Stock)> = Vec::new();
+    for (at, stock) in ends.iter().enumerate() {
+        let (Some(stock), run) = (stock, &proposal.runs[at]) else {
+            continue;
+        };
+        if !matches!(run.kind, "Pocket" | "Side") {
+            continue;
+        }
+        for name in &run.surfaces {
+            if let Some(surface) = project.surfaces.iter().position(|s| &s.name == name) {
+                asked_of.push((at, surface, stock));
+            }
+        }
+    }
+    let measured = side_by_side(asked_of.len(), |n| {
+        let (_, surface, stock) = asked_of[n];
+        let surface = &project.surfaces[surface];
+        // The blank less the space on the tool's side of this surface
+        // alone: what stands in that space is all that is left over.
+        let kept = |p: P3| {
+            project
+                .stock
+                .distance(p)
+                .max(-surface.distance_tool_side(p))
+        };
+        leftover(&kept, stock, TOLERANCE, 1)
+    });
+    let mut left = Vec::new();
+    for ((run, surface, _), standing) in asked_of.iter().zip(measured) {
+        let standing = standing.map_err(ProposeError::Check)?;
+        if standing.cells > 0 {
+            left.push(Left {
+                run: *run,
+                surface: project.surfaces[*surface].name.clone(),
+                standing,
+            });
+        }
+    }
+    Ok(Noted { proposal, left })
+}
+
+/// The proposal, and for each of its runs that is the last of the runs
+/// proposed for what it cuts, the stock it leaves.
+fn proposed(
+    text: &str,
+    machine: &Machine,
+    library: &Library,
+    asked: &Asked,
+) -> Result<(Proposal, Vec<Option<Stock>>), ProposeError> {
     let project = Project::read(text).map_err(ProposeError::Read)?;
     if library.units != project.units {
         return Err(ProposeError::Units(UnitsDiffer {
@@ -624,8 +768,16 @@ pub fn propose(
             .then(a.order.3.cmp(&b.order.3))
     });
     let mut skipped = std::mem::take(&mut ask.skipped);
-    let chosen = tried(&tooled, &kept, &jobs, &mut skipped)?;
-    Ok(finished(&project, &with, &kept, chosen, skipped))
+    let tried = tried(&tooled, &kept, &jobs, &mut skipped)?;
+    // A job's stock is the one its last run leaves.
+    let mut ends = Vec::new();
+    let mut chosen = Vec::new();
+    for (drafts, stock) in tried {
+        ends.extend(drafts.iter().skip(1).map(|_| None));
+        ends.extend(drafts.last().map(|_| stock));
+        chosen.push(drafts);
+    }
+    Ok((finished(&project, &with, &kept, chosen, skipped), ends))
 }
 
 /// What proposing asks of the project and the library.
@@ -1636,6 +1788,10 @@ fn push_skips(skipped: &mut Vec<(usize, Skipped)>, job: &Job, why: Skip) {
     }
 }
 
+/// The runs proposed for a job, and the stock the last of them leaves,
+/// as it was planned.
+type Chosen = (Vec<Draft>, Option<Stock>);
+
 /// Tries each job's runs in the order they are cut, with the project's
 /// own runs, and gives the runs of each job the text and the planner
 /// take and whose tools touch nothing above their flutes. A job whose
@@ -1652,16 +1808,22 @@ fn push_skips(skipped: &mut Vec<(usize, Skipped)>, job: &Job, why: Skip) {
 /// way are planned once, from what is cut before them. Such a refusal
 /// is the one a job is left out with, before one of the text or the
 /// planner: its run was the nearest to being proposed.
+///
+/// With each job's runs comes the stock the last of them leaves, as it
+/// was planned.
 fn tried(
     tooled: &str,
     kept: &[Kept],
     jobs: &[Job],
     skipped: &mut Vec<(usize, Skipped)>,
-) -> Result<Vec<Vec<Draft>>, ProposeError> {
+) -> Result<Vec<Chosen>, ProposeError> {
     let with = Project::read(tooled).map_err(ProposeError::Read)?;
     let mut at: Vec<usize> = vec![0; jobs.len()];
     let mut refused: Vec<Option<Refusal>> = vec![None; jobs.len()];
     let mut plans = Plans::default();
+    // Which of the project's runs is the last of each job's, once all
+    // are planned.
+    let mut last: Vec<Option<usize>> = vec![None; jobs.len()];
     loop {
         // The runs each job proposes now, in the order they are cut, each
         // with its text, its job and what it is.
@@ -1693,7 +1855,15 @@ fn tried(
                 };
                 let asked = |run: usize| tried(run).is_some();
                 match plan_runs(&p, &mut plans, &asked) {
-                    Ok(()) => None,
+                    Ok(()) => {
+                        last = vec![None; jobs.len()];
+                        for run in 0..p.runs.len() {
+                            if let Some((_, j, _)) = tried(run) {
+                                last[*j] = Some(run);
+                            }
+                        }
+                        None
+                    }
                     Err((_, Stopped::Check(e))) => return Err(ProposeError::Check(e)),
                     Err((run, Stopped::Plan(e))) => match tried(run) {
                         Some((_, j, d)) => Some((*j, Refusal::Plan(kept[d.tool].tried(d, e.why)))),
@@ -1727,7 +1897,11 @@ fn tried(
     let mut chosen = Vec::new();
     for (j, job) in jobs.iter().enumerate() {
         match job.tries.get(at[j]) {
-            Some(drafts) => chosen.push(drafts.clone()),
+            Some(drafts) => {
+                let planned = last[j].and_then(|run| plans.planned.get(run));
+                let stock = planned.map(|planned| planned.after.clone());
+                chosen.push((drafts.clone(), stock));
+            }
             None => {
                 let why = match refused[j].clone() {
                     Some(r) => Skip::Refused(r),

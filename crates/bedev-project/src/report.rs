@@ -1,14 +1,15 @@
 //! Everything checking says of a planned project: what each run did that
 //! it should not have, how much of the tool each put in the cut, where
-//! the tool above its flutes went into material, and what the last stock
-//! holds that the finished part does not keep.
+//! the tool above its flutes went into material, how much of each run's
+//! cutting meets no material, and what the last stock holds that the
+//! finished part does not keep.
 
 use bedev_math::P3;
 use bedev_stock::side_by_side;
 use bedev_tool::Silhouette;
 use bedev_verify::{
-    check_body, check_cut, engagement, leftover, BodyChecked, Engagement, Finding, Leftover,
-    VerifyError,
+    air, check_body, check_cut, engagement, leftover, Air, BodyChecked, Engagement, Finding,
+    Leftover, VerifyError,
 };
 
 use crate::nearby::Nearby;
@@ -31,6 +32,9 @@ pub struct Checks {
     /// It is measured once for the project, in about a twentieth of a
     /// second.
     pub leftover: bool,
+    /// How much of each run's cutting meets no material in the stock the
+    /// runs before left. It costs about what the engagement costs.
+    pub air: bool,
 }
 
 impl Checks {
@@ -40,6 +44,7 @@ impl Checks {
         engagement: true,
         body: true,
         leftover: true,
+        air: true,
     };
 
     /// No part. With one or two fields set, the parts a caller wants
@@ -49,6 +54,7 @@ impl Checks {
         engagement: false,
         body: false,
         leftover: false,
+        air: false,
     };
 }
 
@@ -77,6 +83,11 @@ pub struct Report {
     /// What the stock holds after the last path that the finished part
     /// does not keep. `None` when it was not asked for.
     pub leftover: Option<Leftover>,
+    /// How much of each run's cutting meets no material, one for each
+    /// run that has a path, in the runs' order: the stock is the one the
+    /// runs before left, and what meets none is said to within how
+    /// finely the report looked. `None` when it was not asked for.
+    pub air: Option<Vec<Air>>,
 }
 
 /// One part of a report to make, with the run it is of.
@@ -84,6 +95,7 @@ enum Work {
     Findings(usize),
     Engagement(usize),
     Body(usize),
+    Air(usize),
     Leftover,
 }
 
@@ -92,6 +104,7 @@ enum Did {
     Findings(usize, Vec<Finding>),
     Engagement(usize, Engagement),
     Body(usize, BodyChecked),
+    Air(Air),
     Leftover(Leftover),
 }
 
@@ -115,7 +128,7 @@ impl Project {
     /// is, and one that is not there is made if `checks` asks for it. So
     /// a report made of some parts is completed by giving all of it back
     /// with the parts still wanted. The leftover is of the whole project
-    /// and is never kept.
+    /// and is never kept, and neither is what cuts air.
     pub fn report_from(
         &self,
         planned: &[Planned],
@@ -146,6 +159,9 @@ impl Project {
                 work.push(Work::Body(i));
             }
         }
+        if checks.air {
+            work.extend((0..count).map(Work::Air));
+        }
         if checks.leftover {
             work.push(Work::Leftover);
         }
@@ -169,6 +185,10 @@ impl Project {
                     let (before, cut, tool) = of(i);
                     Did::Body(i, check_body(&part, before, &tool, &cut.path, tolerance)?)
                 }
+                Work::Air(i) => {
+                    let (before, cut, tool) = of(i);
+                    Did::Air(air(before, &tool, &cut.path, tolerance)?)
+                }
                 Work::Leftover => {
                     let last = planned.last().map_or(&blank, |last| &last.after);
                     Did::Leftover(leftover(&part, last, tolerance, LEFTOVER_PLACES)?)
@@ -177,11 +197,14 @@ impl Project {
         });
         // The first that went wrong, in the runs' order, is what is said.
         let mut left = None;
+        let mut in_air = Vec::with_capacity(count);
         for did in did {
             match did? {
                 Did::Findings(i, found) => kept[i].findings = Some(found),
                 Did::Engagement(i, found) => kept[i].engagement = Some(found),
                 Did::Body(i, found) => kept[i].body = Some(found),
+                // Asked for in the runs' order, and given in it.
+                Did::Air(found) => in_air.push(found),
                 Did::Leftover(found) => left = Some(found),
             }
         }
@@ -189,6 +212,7 @@ impl Project {
             fineness: Fineness::of(&blank, tolerance),
             runs: kept,
             leftover: left,
+            air: checks.air.then_some(in_air),
         })
     }
 }
@@ -243,6 +267,7 @@ run Face(setup=Top, tool=T2, on=Deck, stepover=8.0, stepdown=1,
             .expect("reported");
         assert_eq!(none.runs, vec![RunReport::default(); 2]);
         assert_eq!(none.leftover, None);
+        assert_eq!(none.air, None);
         let all = project
             .report(&planned, Checks::ALL, 0.01)
             .expect("reported");
@@ -269,6 +294,10 @@ run Face(setup=Top, tool=T2, on=Deck, stepover=8.0, stepdown=1,
                 leftover: true,
                 ..Checks::NONE
             },
+            Checks {
+                air: true,
+                ..Checks::NONE
+            },
         ] {
             let one = project.report(&planned, part, 0.01).expect("reported");
             assert_eq!(one.leftover.is_some(), part.leftover);
@@ -281,6 +310,7 @@ run Face(setup=Top, tool=T2, on=Deck, stepover=8.0, stepdown=1,
                 assert_eq!(run.body, whole.body.clone().filter(|_| part.body));
             }
             assert_eq!(one.leftover, all.leftover.clone().filter(|_| part.leftover));
+            assert_eq!(one.air, all.air.clone().filter(|_| part.air));
         }
         assert_eq!(
             project.report(&planned, Checks::ALL, 0.0),
@@ -323,6 +353,37 @@ run Face(setup=Top, tool=T2, on=Deck, stepover=8.0, stepdown=1,
         let deepest = left.deepest.expect("something stands");
         let corner = 5.0 * (2.0_f64.sqrt() - 1.0);
         assert!((deepest.thickness - corner).abs() < 0.05, "{deepest}");
+    }
+
+    #[test]
+    fn a_report_says_how_much_of_each_run_cuts_air() {
+        let (project, planned) = planned();
+        let asked = Checks {
+            air: true,
+            ..Checks::NONE
+        };
+        let report = project.report(&planned, asked, 0.01).expect("reported");
+        let air = report.air.expect("measured");
+        let (pocket, face) = (air[0], air[1]);
+        // The pocket comes down to the blank from its lift at each
+        // level, and cuts air nowhere else.
+        assert!(pocket.cuts.length > 50.0, "{pocket:?}");
+        assert!(pocket.air.length > 0.0 && pocket.air.length < 0.25 * pocket.cuts.length);
+        // The face goes over the pocket, which is 16 across of the
+        // blank's 36, and out past the blank's edges.
+        assert!(face.air.length > 0.2 * face.cuts.length, "{face:?}");
+        assert!(face.air.length < 0.8 * face.cuts.length, "{face:?}");
+        let longest = face.longest.expect("some air");
+        assert!(longest.first <= longest.last && longest.last < planned[1].path.steps.len());
+        assert!(longest.travel.length <= face.air.length);
+        for found in [pocket, face] {
+            assert!(found.air.minutes <= found.cuts.minutes);
+        }
+        // The same paths through the stock they left cut nothing but air.
+        let after = &planned[1].after;
+        let tool = Silhouette::of(&project.tools[project.runs[1].tool].tool);
+        let again = bedev_verify::air(after, &tool, &planned[1].path, 0.01).expect("air");
+        assert_eq!(again.air, again.cuts);
     }
 
     #[test]

@@ -18,7 +18,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("verify", "check gouges, leftover, collisions, engagement"),
     (
         "emit",
-        "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, `--sheet` gives each setup's sheet, what is read at the machine before its program is run, in the program's place or with `--out` beside it as <project>.<setup>.sheet.txt, `--report` says how much of the tool each run puts in the cut, and `--with-findings` writes the programs though a run cuts into the finished part, repositions through material or touches it above the flutes",
+        "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, `--sheet` gives each setup's sheet, what is read at the machine before its program is run, in the program's place or with `--out` beside it as <project>.<setup>.sheet.txt, `--report` says how much of the tool each run puts in the cut and how much of its cutting meets no material, and `--with-findings` writes the programs though a run cuts into the finished part, repositions through material or touches it above the flutes",
     ),
     (
         "propose",
@@ -337,8 +337,11 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         None => None,
     };
     let planned = project.plan().map_err(|e| format!("{at}: {e}"))?;
+    // A sheet says how much of each run cuts air, asked for or not, so
+    // that a project has one sheet.
     let checks = Checks {
         engagement: asked.report,
+        air: asked.report || asked.sheet,
         ..Checks::ALL
     };
     let report = project
@@ -350,7 +353,7 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
     // The parts of each tool that no run could judge, by the tool's
     // place among the project's.
     let mut unjudged: BTreeMap<usize, BTreeSet<BodyPart>> = BTreeMap::new();
-    for (run, found) in project.runs.iter().zip(&report.runs) {
+    for (i, (run, found)) in project.runs.iter().zip(&report.runs).enumerate() {
         for finding in found.findings.iter().flatten() {
             findings.push(format!("{at}: line {}: {finding}", run.line));
         }
@@ -368,6 +371,17 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         if let Some(found) = &found.engagement {
             engagement.push(format!("{at}: line {}: {found}", run.line));
         }
+        let air = report.air.as_ref().and_then(|air| air.get(i));
+        if let Some(found) = air.filter(|_| asked.report) {
+            engagement.push(format!("{at}: line {}: {found}", run.line));
+        }
+    }
+    // What "no material" is held to, said once.
+    if asked.report && report.air.as_ref().is_some_and(|air| !air.is_empty()) {
+        engagement.push(format!(
+            "{at}: a cut meets no material where it takes no more than the tolerance from any cell of the stock the runs before left, and stock thinner than a cell may go unseen: {}",
+            report.fineness
+        ));
     }
     for (tool, parts) in unjudged {
         let line = project
@@ -558,7 +572,7 @@ fn propose(asked: &ProposeAsked) -> Result<Proposed, String> {
         Some(setup) => Scope::Setup(setup.clone()),
         None => Scope::Project,
     };
-    let proposed = bedev_project::propose(
+    let noted = bedev_project::propose_noted(
         &text,
         &machine,
         &library,
@@ -568,9 +582,12 @@ fn propose(asked: &ProposeAsked) -> Result<Proposed, String> {
         },
     )
     .map_err(|e| format!("{at}: {e}"))?;
-    let written = proposed.applied(&text).map_err(|e| format!("{at}: {e}"))?;
+    let written = noted
+        .proposal
+        .applied(&text)
+        .map_err(|e| format!("{at}: {e}"))?;
     Ok(Proposed {
-        shown: format!("{given}{}", proposed.text()),
+        shown: format!("{given}{}", noted.text()),
         read: was,
         written,
     })

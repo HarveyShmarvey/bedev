@@ -15,7 +15,7 @@ use bedev_machine::{LeftOut, Machine, PathTime, Reached, Time, ToolChange, Unit}
 use bedev_math::{P3, V3};
 use bedev_stock::Blank;
 use bedev_tool::Kind;
-use bedev_verify::BodyPart;
+use bedev_verify::{BodyPart, Travel};
 
 use crate::header::{length, WrittenFrom};
 use crate::{Fineness, Once, Program, Project, Report, Turned, Warning};
@@ -108,6 +108,9 @@ pub struct SheetRun {
     pub left_out: LeftOut,
     /// How many things checking found that it should not have done.
     pub findings: usize,
+    /// How much of its cutting meets no material, where the report says
+    /// it: how far the tip goes, and how long at the path's feeds.
+    pub air: Option<Travel>,
 }
 
 impl SheetRun {
@@ -262,6 +265,7 @@ impl Project {
                 ends: program.lines[at].last,
                 left_out: program.left_out[at].clone(),
                 findings: found.len() + body.touches.len(),
+                air: report.air.as_ref().and_then(|air| Some(air.get(i)?.air)),
             });
         }
         let unit = machine
@@ -550,7 +554,14 @@ impl Sheet {
         };
         let mut head: Vec<String> = ["run", "kind", "cuts", "tool", "speed"].map(cell).to_vec();
         head.extend(turning.iter().map(|word| plain(word)));
-        head.extend(["line", "restart", "tool change", "cutting", "rapid", "time"].map(cell));
+        // How much of the cutting is in air is said where it is known of
+        // every run.
+        let air = !self.runs.is_empty() && self.runs.iter().all(|run| run.air.is_some());
+        head.extend(["line", "restart", "tool change", "cutting"].map(cell));
+        if air {
+            head.push(cell("in air"));
+        }
+        head.extend(["rapid", "time"].map(cell));
         let right: Vec<usize> = [0]
             .into_iter()
             .chain(4..head.len())
@@ -581,6 +592,9 @@ impl Sheet {
                 ToolChange::Changed(minutes) => part(minutes),
             });
             row.push(clock(run.time.cutting));
+            if let Some(found) = run.air.filter(|_| air) {
+                row.push(clock(found.minutes));
+            }
             row.push(part(run.time.repositioning));
             row.push(clock(run.time.known()));
             rows.push(row);
@@ -666,6 +680,13 @@ impl Sheet {
 
         out.push_str("\nCHECKED\n");
         wrapped(&mut out, &self.fineness.to_string(), 2);
+        if air {
+            wrapped(
+                &mut out,
+                "in air: the part of a run's cutting, at its feeds, that takes no more than the tolerance from any cell of the stock the runs before left. Stock thinner than a cell may go unseen.",
+                2,
+            );
+        }
         let found: usize = self.runs.iter().map(|run| run.findings).sum();
         match found {
             0 => out.push_str("findings: none\n"),

@@ -69,7 +69,8 @@ to one side: it may depend on any core crate and nothing depends on it.
   (`sheet.rs` of `bedev-project`) gives, for each setup's program, what
   is read at the machine before it is run, as typed values: what it was
   written from, as the program's comments say it, the setup, the blank,
-  the tools, each run with its time and the program's line it begins
+  the tools, each run with its time, how much of its cutting meets no
+  material where the report says it, and the program's line it begins
   at, and what the run's lines leave out that the lines before them
   said, which the writer itself records (`LeftOut`) as it writes.
   `Sheet::text` writes it, the same bytes for the same project.

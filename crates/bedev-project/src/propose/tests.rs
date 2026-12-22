@@ -856,3 +856,93 @@ fn the_ribbed_disc_s_floor_is_cleared_between_its_bosses_and_its_bottom_is_left(
     assert_eq!(why(&proposal, "Flat1"), Some(&Skip::NothingStands));
     plans_checks_and_fits_its_gaps(&text, &proposal, &vmc);
 }
+
+/// The part with an arm 6 wide and 10 long off its pocket's far side,
+/// which neither end mill of the library enters.
+fn armed() -> String {
+    let armed = PART.replace(
+        "    45 15\n    45 25\n",
+        "    45 15\n    45 17\n    55 17\n    55 23\n    45 23\n    45 25\n",
+    );
+    assert_ne!(armed, PART);
+    armed
+        .replace("curve H2 Circle(frame=Mouth, centre=55 5, dia=4)\n", "")
+        .replace(
+            "surface H2Walls Extrude(loop=H2, low=-12, high=0, side=inside)\n",
+            "",
+        )
+}
+
+fn noted(text: &str, library: &str) -> Noted {
+    let mill = machine(MILL).unwrap();
+    let library = Library::read(library).unwrap();
+    propose_noted(text, &mill, &library, &asked(Scope::Project)).unwrap()
+}
+
+#[test]
+fn what_a_pocket_leaves_standing_over_its_floor_is_said_under_its_run() {
+    let text = armed();
+    let noted = noted(&text, LIBRARY);
+    // The same runs are proposed, noted or not.
+    assert_eq!(noted.proposal, proposed(&text, LIBRARY));
+    let runs = &noted.proposal.runs;
+    let finish = runs
+        .iter()
+        .rposition(|r| r.kind == "Pocket" && r.surfaces == ["Floor"])
+        .expect("the floor is pocketed");
+    let left = noted
+        .left
+        .iter()
+        .find(|left| left.surface == "Floor")
+        .expect("the arm stands");
+    // It is said of the run that finishes the floor, not of the one
+    // that leaves stock on it for that run.
+    assert_eq!(left.run, finish);
+    assert!(runs[..finish].iter().any(|r| r.surfaces == ["Floor"]));
+    // The arm is 6 by 10 and 4 deep, less what the tool's round end
+    // takes of its mouth, and it stands its whole depth.
+    let standing = &left.standing;
+    assert!(
+        standing.volume > 150.0 && standing.volume < 260.0,
+        "{standing:?}"
+    );
+    let deepest = standing.deepest.expect("something stands");
+    assert!((deepest.thickness - 4.0).abs() < 0.5, "{deepest}");
+    assert!(deepest.at.x > 45.0 && deepest.at.x < 55.0, "{deepest}");
+    assert!(deepest.at.y > 17.0 && deepest.at.y < 23.0, "{deepest}");
+    // The comment stands right under the run's line.
+    let said = noted.text();
+    let lines: Vec<&str> = said.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| *line == runs[finish].text)
+        .expect("the run is written");
+    assert_eq!(lines[at + 1], format!("# Leaves: {left}"));
+    assert!(lines[at + 1].starts_with("# Leaves: ") && lines[at + 1].contains("over `Floor`"));
+    // Without the comments it is the proposal's own text.
+    let plain: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| !line.starts_with("# Leaves: "))
+        .collect();
+    assert_eq!(plain.join("\n") + "\n", noted.proposal.text());
+    // A note is of a run that is a pocket or a side, and names a
+    // surface that run cuts.
+    for left in &noted.left {
+        let run = &runs[left.run];
+        assert!(matches!(run.kind, "Pocket" | "Side"), "{}", run.text);
+        assert!(run.surfaces.contains(&left.surface));
+        assert!(left.standing.cells > 0);
+    }
+}
+
+#[test]
+fn a_pocket_its_tool_clears_has_no_note() {
+    let noted = noted(PART, LIBRARY);
+    assert_eq!(noted.proposal, proposed(PART, LIBRARY));
+    assert!(
+        noted.left.iter().all(|left| left.surface != "Floor"),
+        "{}",
+        noted.text()
+    );
+}

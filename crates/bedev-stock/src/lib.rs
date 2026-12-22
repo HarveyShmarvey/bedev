@@ -18,9 +18,10 @@
 //! is the stock the next starts from, as it is.
 //!
 //! A check that has to know what a path met on its way asks for the
-//! path's sweeps, one solid for each step, and for the cells of material
-//! inside a solid.
+//! path's sweeps, one solid for each step, for the cells of material
+//! inside a solid, and for which steps of a path meet material.
 
+mod met;
 mod surface;
 mod sweep;
 mod threads;
