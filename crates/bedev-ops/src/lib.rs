@@ -616,8 +616,10 @@ impl End {
 /// tool has been found sound.
 fn flat_end(tool: &Tool) -> Result<End, OpsError> {
     tool.check().map_err(OpsError::BadTool)?;
-    // A tool that goes down a hole cuts nothing with its end or across.
-    if matches!(tool.kind, Kind::Tap | Kind::Reamer | Kind::BoringBar) {
+    // A tool that goes down a hole cuts nothing with its end or across:
+    // a drill too, whether or not it states the point it cuts with.
+    let down_a_hole = [Kind::Drill, Kind::Tap, Kind::Reamer, Kind::BoringBar];
+    if down_a_hole.contains(&tool.kind) {
         return Err(OpsError::Tool(tool.kind));
     }
     match Silhouette::of(tool) {
@@ -1098,6 +1100,16 @@ pub(crate) mod tests {
                 ..Tool::new(kind, 6.0)
             };
             assert_eq!(flat_end(&tool).err(), Some(OpsError::Tool(kind)));
+        }
+        // So is a drill that states no point, and it mills as little as
+        // one that states it.
+        let pointed = Tool {
+            point: Some(118.0),
+            flute_len: Some(10.0),
+            ..Tool::new(Kind::Drill, 6.0)
+        };
+        for drill in [Tool::new(Kind::Drill, 6.0), pointed] {
+            assert_eq!(flat_end(&drill).err(), Some(OpsError::Tool(Kind::Drill)));
         }
         assert!(matches!(
             flat_radius(&endmill(-6.0), &HOW),

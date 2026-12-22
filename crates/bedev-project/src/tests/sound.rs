@@ -193,9 +193,8 @@ fn a_run_is_offered_the_tools_planning_would_not_refuse_for_what_it_is_pointed_a
         project.tool_fits("Drill", &[h1], &project.tools[3]),
         Err(Unfit::Refused(Why::Plan(OpsError::NoPoint)))
     );
-    // Walls take the end mill, and no drill with a point.
-    let walls = project.tools_for("Side", &[0]).expect("asked");
-    assert!(walls.contains(&2) && !walls.contains(&0) && !walls.contains(&1));
+    // Walls take the end mill, and no drill, with a point or none.
+    assert_eq!(project.tools_for("Side", &[0]), Ok(vec![2]));
     // What is asked of nothing the project has says so.
     assert_eq!(
         project.tools_for("Thread", &[0]),
@@ -406,5 +405,37 @@ fn a_spindle_speed_that_is_not_positive_is_refused_before_anything_is_planned_or
             format!("line {}: the spindle's speed must be positive", early.line)
         );
         assert_eq!(planned(&text), Err(early), "{name}");
+    }
+}
+
+#[test]
+fn a_drill_that_states_no_point_mills_nothing_as_one_that_states_it() {
+    // A drill cuts with its point and nothing across, whether or not its
+    // text says the point's angle.
+    let cases = [
+        ("profile_pocket.part", "tool T5 Endmill(dia=10.0)", "Side"),
+        ("pocket_levels.part", "tool T5 Endmill(dia=10.0)", "Pocket"),
+    ];
+    for (name, from, kind) in cases {
+        let text = case(name);
+        assert!(text.contains(from), "{name}: {from}");
+        let drills = [
+            "tool T5 Drill(dia=10.0)",
+            "tool T5 Drill(dia=10.0, point=118, flute_len=30)",
+        ];
+        for drill in drills {
+            let text = text.replacen(from, drill, 1);
+            let Some(Unsound::Plan(early)) = early(&text) else {
+                panic!("{name}: `{drill}` is sound");
+            };
+            assert_eq!(early.why, Why::Plan(OpsError::Tool(Kind::Drill)), "{drill}");
+            assert_eq!(planned(&text), Err(early), "{name}: {drill}");
+            let project = Project::read(&text).expect("read");
+            assert_eq!(
+                project.tools_for(kind, &[0]),
+                Ok(Vec::new()),
+                "{name}: {drill}"
+            );
+        }
     }
 }
