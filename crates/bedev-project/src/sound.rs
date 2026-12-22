@@ -193,7 +193,7 @@ impl Project {
     /// Whether planning would refuse a run before it looks at the stock,
     /// asked of every run in order with nothing planned: a tool of the
     /// wrong kind or one that is not sound, a choice that is no feed,
-    /// lift, depth or length a tool can move with, a hole that is not of
+    /// speed, lift, depth or length a tool can move with, a hole that is not of
     /// its drill's diameter, and whatever else each kind of run refuses
     /// first. With a machine, a run in a setup that does not reach what
     /// it is pointed at is refused as [`Project::reached`] refuses it.

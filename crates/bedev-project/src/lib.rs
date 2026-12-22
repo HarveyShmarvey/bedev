@@ -1702,12 +1702,18 @@ impl Project {
     /// beside it. With no stock, nothing is planned and no path is
     /// given: the run is asked only what its path's generator refuses
     /// before it looks at the stock.
+    ///
+    /// A spindle speed that is not positive is refused first, of a run of
+    /// any kind: no program can be written for a run that has one.
     pub(crate) fn made(
         &self,
         run: &Run,
         named: &NamedTool,
         through: Option<(&Stock, &Nearby)>,
     ) -> Result<Option<Made>, Why> {
+        if !(run.spindle.is_finite() && run.spindle > 0.0) {
+            return Err(Why::Plan(OpsError::Speed));
+        }
         let setup = SetupId(run.setup as u32);
         let skips = self.setups[run.setup].skips_air;
         let trims = self.setups[run.setup].trims_air;

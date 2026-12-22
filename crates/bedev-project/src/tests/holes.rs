@@ -557,3 +557,47 @@ fn runs_down_holes_are_kept_until_they_or_their_holes_change() {
     let wider = Project::read(&HOLES.replace("chamfer=0.5, feed", "mouth=6, feed")).expect("read");
     assert_eq!(kept_runs(&old, &wider), 3);
 }
+
+#[test]
+fn a_run_whose_speed_or_coolant_changes_is_kept_and_written_with_the_new_one() {
+    let old = Project::read(HOLES).expect("read");
+    let planned = old.plan().expect("planned");
+    let machine = tilting_mill();
+    let written = |project: &Project, planned: &[Planned]| {
+        let programs = project.programs(&machine, planned).expect("written");
+        programs[0].text.clone()
+    };
+    assert!(!written(&old, &planned).contains("S3500.000"));
+    // The second run's speed and the third's coolant: no pose, feed or
+    // cut of theirs is another, so every run is kept, and the program
+    // says the new speed and leaves the coolant off.
+    let edits = [
+        (
+            "lift=5,\n          spindle=3000, coolant=on",
+            "lift=5,\n          spindle=3500, coolant=on",
+        ),
+        (
+            "lift=5,\n          spindle=3000, coolant=on",
+            "lift=5,\n          spindle=3000, coolant=off",
+        ),
+    ];
+    for (from, to) in edits {
+        assert!(HOLES.contains(from), "{from}");
+        let new = Project::read(&HOLES.replacen(from, to, 1)).expect("read");
+        assert_eq!((kept_runs(&old, &new), kept_findings(&old, &new)), (6, 6));
+        let kept = new.plan_from(planned.clone()).expect("planned");
+        let whole = new.plan().expect("planned");
+        let text = written(&new, &kept);
+        assert_eq!(text, written(&new, &whole), "{to}");
+        assert_ne!(text, written(&old, &planned), "{to}");
+        assert_eq!(text.contains("S3500.000"), to.contains("3500"), "{to}");
+    }
+    // A feed is said at every pose that cuts, so its run is planned again.
+    let slower = Project::read(&HOLES.replacen("feed=120", "feed=110", 1)).expect("read");
+    assert_eq!(kept_runs(&old, &slower), 1);
+    // A tap is fed its pitch for each turn, so its speed is its feed.
+    let faster = Project::read(&HOLES.replace("spindle=400", "spindle=500")).expect("read");
+    assert_eq!(kept_runs(&old, &faster), 5);
+    let (was, is) = (&planned[5].path, &faster.plan().expect("planned")[5].path);
+    assert_ne!(was, is);
+}
