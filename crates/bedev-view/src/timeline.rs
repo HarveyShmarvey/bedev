@@ -20,7 +20,7 @@
 //! between a line along its top and one along its foot.
 
 use bedev_project::{clock, Line, PathTime, Time, ToolChange};
-use bedev_verify::{Air, AirStretch};
+use bedev_verify::{Air, AirStretch, AirStretches};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::text::{self, Paragraph as _};
@@ -69,14 +69,14 @@ const EVERY: [f64; 12] = [
 const DONE: f32 = 0.92;
 const TO_COME: f32 = 0.42;
 
-/// How much of the pane's colour lies over the part of a block where the
-/// run's longest stretch of cutting in air is, and how high the lines of
-/// the block's own colour are that are left along its top and foot.
+/// How much of the pane's colour lies over the parts of a block where the
+/// run's stretches of cutting in air are, and how high the lines of the
+/// block's own colour are that are left along its top and foot.
 const AIR: f32 = 0.62;
 const AIR_EDGE: f32 = 2.0;
 
-/// The least width that part of a block is drawn with, so that a short
-/// stretch is seen.
+/// The least width the run's longest stretch is drawn with, so that a
+/// short one is seen.
 const AIR_LEAST: f32 = 2.0;
 
 /// What is done to the timeline.
@@ -246,23 +246,71 @@ pub fn bar_at(spans: &[Span], run: usize, share: f64) -> Option<f32> {
     Some(span.from + span.wide * share.clamp(0.0, 1.0) as f32)
 }
 
-/// The shares of a run's counted time between which its longest stretch
-/// of cutting that meets no material lies, as the run is played: from
+/// The shares of a run's counted time between which a stretch of its
+/// cutting that meets no material lies, as the run is played: from
 /// where the cut that arrives at the stretch's first step begins to its
 /// last step. Nothing for a stretch that takes none of that time.
-pub fn air_shares(played: &Played, longest: &AirStretch) -> Option<(f64, f64)> {
-    let from = played.share(longest.first.saturating_sub(1) as f64);
-    let to = played.share(longest.last as f64);
+pub fn air_shares(played: &Played, stretch: &AirStretch) -> Option<(f64, f64)> {
+    let from = played.share(stretch.first.saturating_sub(1) as f64);
+    let to = played.share(stretch.last as f64);
     (to > from).then_some((from, to))
+}
+
+/// Where a run's cutting meets no material, as its block shows it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AirShares {
+    /// The shares of the run's counted time between which each stretch
+    /// lies, in the run's order, with those that meet or overlap made
+    /// one.
+    pub every: Vec<(f64, f64)>,
+    /// Those of the longest stretch.
+    pub longest: Option<(f64, f64)>,
+}
+
+/// Where every stretch of a run's cutting that meets no material lies
+/// in the run's counted time, as the run is played.
+pub fn every_air(played: &Played, air: &AirStretches) -> AirShares {
+    let mut every: Vec<(f64, f64)> = Vec::with_capacity(air.stretches.len());
+    for shares in air.stretches.iter().filter_map(|s| air_shares(played, s)) {
+        match every.last_mut() {
+            // The stretches come in the run's order: one that begins
+            // before the last ends goes on from it.
+            Some(last) if shares.0 <= last.1 => last.1 = last.1.max(shares.1),
+            _ => every.push(shares),
+        }
+    }
+    let longest = air.air.longest.and_then(|s| air_shares(played, &s));
+    AirShares { every, longest }
 }
 
 /// Where along a timeline the part of a run's block lies that is between
 /// two shares of its counted time: where it begins, and how wide it is,
-/// never narrower than can be seen nor wider than the block.
-pub fn air_at(span: &Span, shares: (f64, f64)) -> (f32, f32) {
-    let wide = (span.wide * (shares.1 - shares.0) as f32).max(AIR_LEAST.min(span.wide));
+/// never narrower than `least` nor wider than the block.
+pub fn air_at(span: &Span, shares: (f64, f64), least: f32) -> (f32, f32) {
+    let wide = (span.wide * (shares.1 - shares.0) as f32).max(least.min(span.wide));
     let from = span.from + span.wide * shares.0 as f32;
     (from.min(span.from + span.wide - wide).max(span.from), wide)
+}
+
+/// Where along a timeline a run's block is washed for its cutting that
+/// meets no material: where each part begins and how wide it is, in
+/// order, none over another. The longest stretch is never narrower than
+/// can be seen, and parts less than half a pixel apart are one.
+pub fn air_washes(span: &Span, air: &AirShares) -> Vec<(f32, f32)> {
+    let longest = air.longest.map(|shares| air_at(span, shares, AIR_LEAST));
+    let every = air.every.iter().map(|shares| air_at(span, *shares, 0.0));
+    let mut parts: Vec<(f32, f32)> = every.chain(longest).collect();
+    parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut washes: Vec<(f32, f32)> = Vec::with_capacity(parts.len());
+    for (at, wide) in parts {
+        match washes.last_mut() {
+            Some((from, was)) if at <= *from + *was + 0.5 => {
+                *was = (at + wide - *from).max(*was);
+            }
+            _ => washes.push((at, wide)),
+        }
+    }
+    washes
 }
 
 /// The colour a tool's runs have: one of the colours the texts are
@@ -285,10 +333,9 @@ struct Track<'a> {
     program: &'a SetupProgram,
     /// What each run's block says when there is room: its tool's name.
     names: Vec<&'a str>,
-    /// For each run, the shares of its counted time between which its
-    /// longest stretch of cutting that meets no material lies, where
-    /// checking says one.
-    air: Vec<Option<(f64, f64)>>,
+    /// For each run, where its cutting that meets no material lies in
+    /// its counted time, as far as checking has said.
+    air: Vec<AirShares>,
     /// The run the bar is on, and the share of its counted time gone.
     bar: Option<(usize, f64)>,
     /// The run chosen, and the one the cursor was last said to be over.
@@ -464,16 +511,15 @@ where
                     }
                 }
             }
-            // The longest stretch of its cutting that meets no material
-            // is washed out, between a line along the block's top and
-            // one along its foot.
+            // Every stretch of its cutting that meets no material is
+            // washed out, between a line along the block's top and one
+            // along its foot.
             let air = self.air.get(span.run - self.program.held.start);
-            if let Some(shares) = air.copied().flatten() {
-                let (at, wide) = air_at(span, shares);
-                let wash = Color {
-                    a: AIR * cover,
-                    ..palette.pane
-                };
+            let wash = Color {
+                a: AIR * cover,
+                ..palette.pane
+            };
+            for (at, wide) in air.map(|air| air_washes(span, air)).unwrap_or_default() {
                 renderer.fill_quad(
                     quad(
                         left + at,
@@ -728,14 +774,15 @@ impl Window {
                     let time = program.time_of(run)?;
                     let said = format!("{} \u{b7} {}", self.run_named(run)?, time);
                     Some(match air.and_then(|air| air.get(run)) {
-                        Some(air) => format!("{said}, {}", air_said(air)),
+                        Some(air) => format!("{said}, {}", air_said(&air.air)),
                         None => said,
                     })
                 });
                 let stretch = |run: usize| {
-                    let longest = air?.get(run)?.longest?;
-                    let played = part.stages.get(run + 1)?.played.as_ref()?;
-                    air_shares(played, &longest)
+                    let air = air.and_then(|air| air.get(run));
+                    let played = part.stages.get(run + 1).and_then(|s| s.played.as_ref());
+                    let shares = air.zip(played).map(|(air, played)| every_air(played, air));
+                    shares.unwrap_or_default()
                 };
                 head = head.push(
                     container(quiet(told.unwrap_or_default()))
@@ -892,6 +939,50 @@ mod tests {
     }
 
     #[test]
+    fn every_stretch_in_air_is_washed_in_its_runs_block_and_none_twice() {
+        use bedev_verify::Travel;
+        // Down in 2 seconds, along in 6 and in 3, of the 11 the core
+        // counts.
+        let played = crate::play::tests::run();
+        let stretch = |first: usize, last: usize| AirStretch {
+            first,
+            last,
+            travel: Travel::default(),
+        };
+        let air = |stretches: Vec<AirStretch>, longest: usize| AirStretches {
+            air: Air {
+                cuts: Travel::default(),
+                air: Travel::default(),
+                longest: stretches.get(longest).copied(),
+            },
+            stretches,
+        };
+        // Two stretches apart are two parts of the block, the longest
+        // among them.
+        let apart = every_air(&played, &air(vec![stretch(1, 1), stretch(3, 3)], 1));
+        assert_eq!(apart.every.len(), 2);
+        assert_eq!(apart.longest, Some(apart.every[1]));
+        let program = program(vec![time(ToolChange::Kept, 1.0, None); 2]);
+        let spans = spans(&program, 220.0);
+        let washes = air_washes(&spans[1], &apart);
+        assert_eq!(washes.len(), 2);
+        // No part lies over another, and all lie in the block.
+        let (from, to) = (spans[1].from, spans[1].from + spans[1].wide);
+        assert!(washes[0].0 >= from && washes[1].0 + washes[1].1 <= to + 1e-3);
+        assert!(washes[0].0 + washes[0].1 <= washes[1].0);
+        // A step that ends one stretch and begins the next is washed
+        // once: the two are one part.
+        let met = every_air(&played, &air(vec![stretch(1, 2), stretch(2, 3)], 0));
+        assert_eq!(met.every, vec![(0.0, 1.0)]);
+        assert_eq!(air_washes(&spans[1], &met), vec![(from, spans[1].wide)]);
+        // One that takes none of the time has no part, and a run with
+        // none measured is not washed.
+        let none = every_air(&played, &air(vec![stretch(4, 4)], 0));
+        assert_eq!(none, AirShares::default());
+        assert!(air_washes(&spans[1], &none).is_empty());
+    }
+
+    #[test]
     fn the_longest_stretch_in_air_lies_in_its_runs_block_where_it_is_played() {
         use bedev_verify::Travel;
         // Down in 2 seconds, along in 6 and in 3: the cut that arrives
@@ -913,9 +1004,9 @@ mod tests {
         // is drawn as wide as can be seen, inside the block.
         let program = program(vec![time(ToolChange::Kept, 1.0, None); 2]);
         let spans = spans(&program, 220.0);
-        assert_eq!(air_at(&spans[1], (0.25, 0.75)), (137.5, 55.0));
-        assert_eq!(air_at(&spans[1], (0.5, 0.5001)).1, AIR_LEAST);
-        let (at, wide) = air_at(&spans[1], (0.9999, 1.0));
+        assert_eq!(air_at(&spans[1], (0.25, 0.75), AIR_LEAST), (137.5, 55.0));
+        assert_eq!(air_at(&spans[1], (0.5, 0.5001), AIR_LEAST).1, AIR_LEAST);
+        let (at, wide) = air_at(&spans[1], (0.9999, 1.0), AIR_LEAST);
         assert_eq!((at + wide, wide), (220.0, AIR_LEAST));
 
         // What is said with a run's time is how long its cuts in air

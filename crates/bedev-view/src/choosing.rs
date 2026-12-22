@@ -108,7 +108,7 @@ impl Window {
     pub(crate) fn air_of(&self) -> Option<Option<&bedev_verify::Air>> {
         let run = self.entry()?.run()?;
         let air = self.checked().and_then(|checked| checked.air.as_ref());
-        Some(air.and_then(|air| air.get(run)))
+        Some(air.and_then(|air| air.get(run)).map(|air| &air.air))
     }
 
     /// Shows where something was found: its run is chosen and looked at

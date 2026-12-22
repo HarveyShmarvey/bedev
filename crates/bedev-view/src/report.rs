@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use bedev_math::P3;
 use bedev_project::{Fineness, Line, Project, RunReport, SheetError};
-use bedev_verify::{Air, AirStretch, BodyPart, Finding, Leftover, Standing, Touch, Worst};
+use bedev_verify::{Air, AirStretch, AirStretches, BodyPart, Finding, Leftover, Standing, Touch, Worst};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Element, Fill};
@@ -37,9 +37,9 @@ pub struct Checked {
     /// What the stock holds after the last run that the finished part
     /// does not keep. Nothing until it is measured.
     pub leftover: Option<Leftover>,
-    /// How much of each run's cutting meets no material, in the runs'
-    /// order. Nothing until it is measured.
-    pub air: Option<Vec<Air>>,
+    /// How much of each run's cutting meets no material, and every
+    /// stretch of it, in the runs' order. Nothing until it is measured.
+    pub air: Option<Arc<Vec<AirStretches>>>,
     /// The setups' sheets, once all they say is known, or why the core
     /// makes none.
     pub sheets: Option<Arc<Sheets>>,
@@ -111,6 +111,14 @@ impl Found {
 }
 
 impl Checked {
+    /// How much of each run's cutting meets no material, as a report
+    /// says it.
+    #[cfg(test)]
+    pub(crate) fn air_said(&self) -> Option<Vec<Air>> {
+        let air = self.air.as_ref()?;
+        Some(air.iter().map(|run| run.air).collect())
+    }
+
     /// How finely checking looked, as it is said wherever the window
     /// says what checking found.
     pub(crate) fn how_fine(&self) -> Option<String> {
@@ -269,7 +277,8 @@ pub struct AirRow {
 /// the statements `entries` lists. Nothing until that is measured.
 pub fn in_air(entries: &[Entry], checked: Option<&Checked>) -> Option<Vec<AirRow>> {
     let air = checked?.air.as_ref()?;
-    let row = |(run, air): (usize, &Air)| {
+    let row = |(run, air): (usize, &AirStretches)| {
+        let air = &air.air;
         let longest = air.longest?;
         let statement = outline::nth(entries, Line::Run, run)?;
         Some(AirRow {
@@ -869,7 +878,11 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
                 travel: travel(60.0, 0.3),
             }),
         };
-        checked.air = Some(vec![air]);
+        let all = |air: Air| AirStretches {
+            air,
+            stretches: air.longest.into_iter().collect(),
+        };
+        checked.air = Some(Arc::new(vec![all(air)]));
         let rows = in_air(&part.outline, Some(&checked)).unwrap();
         let run = outline::nth(&part.outline, Line::Run, 0).unwrap();
         assert_eq!(rows.len(), 1);
@@ -882,7 +895,7 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         assert_eq!(air_stretch(&longest), "60.000 mm, from step 42 to step 46");
         // A run all of whose cuts meet material is not listed.
         air.longest = None;
-        checked.air = Some(vec![air]);
+        checked.air = Some(Arc::new(vec![all(air)]));
         assert_eq!(in_air(&part.outline, Some(&checked)), Some(Vec::new()));
     }
 

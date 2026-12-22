@@ -417,7 +417,7 @@ impl Loaded {
         let planned = Arc::new(Vec::new());
         let key = finishing(&project, text);
         let mut loaded = Self {
-            sheet: Sheet::of(part.clone(), project.clone(), planned.clone(), Vec::new()),
+            sheet: Sheet::of(part.clone(), project.clone(), planned.clone(), Vec::new(), Vec::new()),
             name,
             project,
             blank,
@@ -688,6 +688,10 @@ impl Loaded {
         let mut reports = self.sheet.checked().runs;
         reports.truncate(checked.min(planned.len()));
         reports.resize_with(planned.len(), RunReport::default);
+        // How much of their cutting meets no material is kept for the
+        // runs that start from the stock they did.
+        let mut air = self.sheet.checked().air.map_or_else(Vec::new, |air| air.to_vec());
+        air.truncate(kept);
         let machine = machine_stamp(&self.name, &project);
         let prior = Prior {
             part: &self.part,
@@ -704,7 +708,7 @@ impl Loaded {
             Some(prior),
         ));
         let planned = Arc::new(planned);
-        self.sheet = Sheet::of(part.clone(), project.clone(), planned.clone(), reports);
+        self.sheet = Sheet::of(part.clone(), project.clone(), planned.clone(), reports, air);
         self.project = project;
         self.blank = Some(blank);
         self.machine = machine;
@@ -1458,7 +1462,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
             .unwrap();
         assert_eq!(all.leftover, whole.leftover);
         assert_eq!(all.runs, whole.runs);
-        assert_eq!(all.air, whole.air);
+        assert_eq!(all.air, whole.air_said());
 
         // With the second run changed, what was said of the first is
         // kept, and the rest is measured again.
@@ -1512,6 +1516,51 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
     }
 
     #[test]
+    fn how_much_cuts_air_is_kept_for_the_runs_that_are_what_they_were() {
+        use bedev_verify::{BodyChecked, Engagement};
+        let loaded = Loaded::open("two.part".to_string(), TWO_RUNS).unwrap();
+        let (project, planned) = (loaded.project.clone(), loaded.planned.clone());
+        let fresh = project.air_from(&planned, Vec::new(), TOLERANCE).unwrap();
+        assert_eq!(fresh.len(), 2);
+        // What it is told for the first run is not measured again: it is
+        // handed back as it was given, and only the rest is made.
+        let mut told = fresh[0].clone();
+        told.air.air.length += 1.0;
+        let known = RunReport {
+            findings: Some(Vec::new()),
+            engagement: Some(Engagement {
+                axial: None,
+                radial: None,
+                flute_length: None,
+            }),
+            body: Some(BodyChecked {
+                touches: Vec::new(),
+                unjudged: Vec::new(),
+            }),
+        };
+        let sheet = Sheet::of(
+            loaded.part(),
+            project,
+            planned,
+            vec![known; 2],
+            vec![told.clone()],
+        );
+        while sheet.measure() {}
+        let air = sheet.checked().air.expect("measured");
+        assert_eq!(*air, vec![told, fresh[1].clone()]);
+
+        // A reload that changes the second run alone keeps the first
+        // run's, and one that changes the first keeps none.
+        let mut loaded = loaded;
+        while loaded.measure() {}
+        let second = TWO_RUNS.replace("stepover=4.0", "stepover=6.0");
+        assert_ne!(second, TWO_RUNS);
+        let (_, kept) = loaded.reload(&second).unwrap();
+        assert_eq!(kept, 1);
+        assert_eq!(loaded.sheet.kept_air(), vec![fresh[0].clone()]);
+    }
+
+    #[test]
     fn how_much_cuts_air_is_measured_last_and_then_the_sheets_are_what_the_core_writes() {
         let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
         let file = cases.join("drilled_plate.part");
@@ -1537,8 +1586,8 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         let machine = crate::program::load_machine(&file, &project).unwrap();
         let planned = project.plan().unwrap();
         let report = project.report(&planned, Checks::ALL, TOLERANCE).unwrap();
-        assert_eq!(whole.air, report.air);
-        assert_eq!(whole.air.as_ref().map(Vec::len), Some(runs));
+        assert_eq!(whole.air_said(), report.air);
+        assert_eq!(whole.air.as_ref().map(|air| air.len()), Some(runs));
         let programs = project.programs(&machine, &planned).unwrap();
         let core = project.sheets(&machine, &programs, &report).unwrap();
         let sheets = whole.sheets.as_deref().expect("the sheets are made");
