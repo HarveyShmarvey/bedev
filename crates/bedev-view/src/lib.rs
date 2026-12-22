@@ -3,6 +3,7 @@
 mod actions;
 mod adding;
 mod away;
+mod beneath;
 mod camera;
 mod caught;
 mod choosing;
@@ -1134,7 +1135,6 @@ impl Window {
         let importing = self.importing.as_ref();
         column![]
             .push(said)
-            .push(self.landed_view())
             .push(importing.map(|importing| import::view(importing, free, palette)))
             .push(strip)
             .spacing(GAP)

@@ -158,14 +158,22 @@ impl Window {
                     ]
                     .spacing(8)
                     .align_y(Center);
-                    container(opaque(
+                    opaque(
                         container(bar)
                             .padding([5, 10])
                             .style(move |_| palette.card()),
-                    ))
-                    .padding(10)
-                    .width(Fill)
-                    .align_x(Center)
+                    )
+                });
+                // What is said over the view stands at its top, over the
+                // picture and nothing that is pressed, and takes no room:
+                // nothing in the window moves when it comes or goes.
+                let landed = self.landed_view();
+                let notices = (banner.is_some() || landed.is_some()).then(|| {
+                    let notices = column![].push(banner).push(landed);
+                    container(notices.spacing(6).align_x(Center))
+                        .padding(10)
+                        .width(Fill)
+                        .align_x(Center)
                 });
                 let toast = self.toast.as_ref().map(|toast| {
                     let palette = self.palette;
@@ -190,8 +198,8 @@ impl Window {
                 if let Some(actions) = actions {
                     scene = scene.push(actions);
                 }
-                if let Some(banner) = banner {
-                    scene = scene.push(banner);
+                if let Some(notices) = notices {
+                    scene = scene.push(notices);
                 }
                 if let Some(toast) = toast {
                     scene = scene.push(toast);

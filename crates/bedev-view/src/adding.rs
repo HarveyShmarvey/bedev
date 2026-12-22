@@ -1972,8 +1972,9 @@ fn filling<'a>(
         let offered = (adding.at == part)
             .then(|| offered(form, part, entries, around.project, palette))
             .flatten();
-        let what = column![line, column![].push(why).push(offered).spacing(4)].spacing(3);
-        let line = named(name, what.into(), narrow, palette);
+        let what = column![line].push(why).spacing(3);
+        let what = crate::beneath::beneath(what, offered, palette);
+        let line = named(name, what, narrow, palette);
         rows = rows.push(container(line).id(part.around()));
     }
     rows.into()
