@@ -1,7 +1,7 @@
 //! Floors and walls with rounds at the foot of the walls, cut with tools
 //! whose corners are sharp, tighter than the round, as large and larger.
 
-use bedev_math::P3;
+use bedev_math::{Portable as _, P3};
 use bedev_path::{Motion, Path, SetupId, ToolId};
 use bedev_stock::{Blank, Stock};
 use bedev_surface::{Extrude, Outline, Region, ToolSide};
@@ -95,7 +95,7 @@ fn as_far_as_the_tool_reaches(
     for uv in grid(lo, hi, 0.7) {
         let near = may
             .iter()
-            .map(|m| (m[0] - uv[0]).hypot(m[1] - uv[1]))
+            .map(|m| (m[0] - uv[0]).phypot(m[1] - uv[1]))
             .fold(f64::INFINITY, f64::min);
         for up in [0.02, 0.1, 0.3, 0.6, 1.0, 1.6, 2.5] {
             let d = after.distance_at(flat.at(uv, tip + up));
@@ -181,7 +181,7 @@ fn a_corner_as_large_as_the_round_leaves_nothing_of_the_pocket() {
                 let near = flat
                     .outline()
                     .iter()
-                    .any(|c| n == 2 && (c[0] - uv[0]).hypot(c[1] - uv[1]) < 4.0);
+                    .any(|c| n == 2 && (c[0] - uv[0]).phypot(c[1] - uv[1]) < 4.0);
                 for k in 0..12 {
                     let p = flat.at(uv, 0.01 + 0.13 * f64::from(k));
                     if !near && after.distance_at(p) < -1e-9 {
@@ -336,7 +336,7 @@ fn a_pass_round_walls_cuts_the_round_at_their_foot_with_a_corner_as_large() {
                 let way = {
                     let d = walls.locate(b).0;
                     let w = [d[0] - uv[0], d[1] - uv[1]];
-                    let len = w[0].hypot(w[1]);
+                    let len = w[0].phypot(w[1]);
                     // A climb cut keeps the walls on its right.
                     [w[1] / len, -w[0] / len]
                 };

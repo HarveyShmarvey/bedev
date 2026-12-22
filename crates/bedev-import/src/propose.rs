@@ -663,7 +663,7 @@ fn outline_in(frame: &Frame, shape: &Shape, of_loop: usize) -> Option<Outline> {
 
 /// A unit direction across a plane, or `None` for no direction.
 fn unit2(v: [f64; 2]) -> Option<[f64; 2]> {
-    let size = v[0].hypot(v[1]);
+    let size = v[0].phypot(v[1]);
     (size > CORNER_EPS).then(|| [v[0] / size, v[1] / size])
 }
 
@@ -865,7 +865,7 @@ fn outline_of(frame: &Frame, edges: &[Edge]) -> Option<Outline> {
         ..
     }] = sides.as_slice()
     {
-        let radius = (to[0] - centre[0]).hypot(to[1] - centre[1]);
+        let radius = (to[0] - centre[0]).phypot(to[1] - centre[1]);
         if radius < CORNER_EPS {
             return None;
         }

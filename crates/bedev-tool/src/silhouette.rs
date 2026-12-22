@@ -697,7 +697,7 @@ mod tests {
             point: Some(118.0),
             ..drill()
         };
-        near(common.point_len().unwrap(), 3.0 / 59f64.to_radians().tan());
+        near(common.point_len().unwrap(), 3.0 / 59f64.to_radians().ptan());
     }
 
     #[test]
@@ -712,7 +712,7 @@ mod tests {
         near(sil.radius_at(0.0), 4.0);
         // On the round, a millimetre from its centre at (4, 1).
         for h in [0.1, 0.4, 0.9] {
-            near((sil.radius_at(h) - 4.0).hypot(h - 1.0), 1.0);
+            near((sil.radius_at(h) - 4.0).phypot(h - 1.0), 1.0);
         }
         near(sil.radius_at(1.0), 5.0);
         // From there up it is the same tool with a sharp corner.
