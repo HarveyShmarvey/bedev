@@ -7,7 +7,7 @@
 use bedev_surface::{Extrude, Region};
 use bedev_tool::Tool;
 
-use crate::{Cutting, Drilling, Entry, Feeds, Hole, OpsError, Pass};
+use crate::{Cutting, Drilling, Entry, Feeds, Hole, OpsError, Pass, Siding};
 
 /// What [`crate::drill`] refuses before it looks at the stock.
 pub fn drill_sound(holes: &[Hole], tool: &Tool, how: &Drilling) -> Result<(), OpsError> {
@@ -30,16 +30,17 @@ pub fn pocket_sound(
     crate::pocket::sound(tool, how, chord, entry).map(drop)
 }
 
-/// What [`crate::side_led`] refuses before it goes round the walls or
+/// What [`crate::side_passes`] refuses before it goes round the walls or
 /// looks at the stock.
 pub fn side_sound(
     walls: &Extrude,
     tool: &Tool,
     how: &Pass,
+    more: &Siding,
     chord: Option<f64>,
     lead: Option<f64>,
 ) -> Result<(), OpsError> {
-    crate::side::sound(walls, tool, how, chord, lead).map(drop)
+    crate::side::sound(walls, tool, how, more, chord, lead).map(drop)
 }
 
 /// What [`crate::side_ruled`] refuses before it goes along the walls or

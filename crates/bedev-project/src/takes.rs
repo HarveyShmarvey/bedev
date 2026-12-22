@@ -15,9 +15,10 @@ pub(crate) const DIRECTIONS: [(&str, Direction); 2] = [
     ("conventional", Direction::Conventional),
 ];
 
-/// The words a pocket's `entry` holds, one for each way of coming down,
-/// and the fields a pocket that comes down that way has: the steepest it
-/// goes, and the diameter of a helix.
+/// The words a run's `entry` holds, one for each way of coming down,
+/// and the fields a run that comes down that way has: the steepest it
+/// goes, and the diameter of a helix. The first is the way a run comes
+/// down that need not say and does not.
 pub(crate) const ENTRIES: [(&str, &[&str]); 3] = [
     ("plunge", &[]),
     ("ramp", &["ramp"]),
@@ -291,7 +292,18 @@ pub const TAKES: [Takes; 22] = [
             "spindle",
             "coolant",
         ],
-        &["chord", "lead", "leave", "stepover"],
+        &[
+            "chord",
+            "lead",
+            "leave",
+            "stepover",
+            "width",
+            "spring",
+            "entry",
+            "ramp",
+            "helix",
+            "leave_floor",
+        ],
     ),
     takes(
         Line::Run,
@@ -353,7 +365,7 @@ impl Takes {
         Some(match (self.line, field) {
             (Line::Stock, "base" | "axis") => Holds::Triple,
             (Line::Tool, "holder") => Holds::Quoted,
-            (Line::Tool, "flute_count") => Holds::Count,
+            (Line::Tool, "flute_count") | (Line::Run, "spring") => Holds::Count,
             (Line::Setup, "offset") => Holds::Offset,
             (Line::Setup, "once") => Holds::Words(&ONCE_WORDS),
             (Line::Setup, "header") => Holds::Words(&HEADER_WORDS),

@@ -13,15 +13,17 @@ use bedev_tool::{Kind, Silhouette, Tool};
 
 use crate::curved::clear_between;
 use crate::outline::{bounds, grid, off_edge};
-use crate::side::{fits_between, holds, lead_from, pass_round};
-use crate::{flat_end, levels, moves, positive, top, Direction, End, OpsError, Pass, Steps, EPS};
+use crate::side::{fits_between, holds, lead_from, pass_round, times_round};
+use crate::{
+    flat_end, levels, moves, positive, steps_over, top, Direction, End, OpsError, Pass, Steps, EPS,
+};
 
 /// What is thinner than this and the chord tolerance, in millimetres, is
 /// not counted as standing beside walls: the chords a pass is written as
 /// leave a skin as thick as they lie off their arc, and no pass is made
 /// for it. The part is found over a tool's neck where it is deeper in it
 /// than this.
-const SKIN: f64 = 0.01;
+pub(crate) const SKIN: f64 = 0.01;
 
 /// Half the way through a cell from corner to corner, in cells: no point
 /// is farther from the centre of the cell that holds it.
@@ -117,25 +119,12 @@ pub fn side_under(
         return Err(OpsError::NothingStands);
     }
     // The times round, the one at the walls first.
-    let mut rounds = vec![pass];
-    if let Some(stepover) = stepover {
-        let outside = walls.tool_side() == ToolSide::Outside;
-        let apart = if outside && walls.is_convex() {
-            stepover
-        } else {
-            stepover.min(r)
-        };
-        let times = (deep / apart).ceil().max(1.0) as usize;
-        for k in 1..times {
-            match pass_round(walls, off + k as f64 * apart, chord, direction) {
-                Ok(round) => rounds.push(round),
-                // Nowhere is so far inside the walls: the rounds nearer
-                // them reach all there is.
-                Err(OpsError::NoRoom) => break,
-                Err(e) => return Err(e),
-            }
+    let mut rounds = match stepover {
+        None => vec![pass],
+        Some(stepover) => {
+            times_round(walls, pass, off, r, deep, stepover, chord, direction, false)?
         }
-    }
+    };
 
     let column = Column::of(&Silhouette::of(tool));
     let led = led_in(
@@ -239,7 +228,7 @@ fn across_blank(walls: &Extrude, stock: &Stock) -> ([f64; 2], [f64; 2]) {
 ///
 /// The stock's cells say how far to within a cell, and points over that
 /// last cell, at most a cell apart, say where between it ends.
-fn reaches(walls: &Extrude, stock: &Stock) -> Option<f64> {
+pub(crate) fn reaches(walls: &Extrude, stock: &Stock) -> Option<f64> {
     let outline = walls.true_outline();
     let cell = stock.cell();
     let mut farthest: Option<f64> = None;
@@ -577,7 +566,7 @@ pub(crate) fn sound(
         return Err(OpsError::Foot { corner, foot });
     }
     holds(chord, r)?;
-    if stepover.is_some_and(|s| !(positive(s) && s <= 2.0 * r + EPS)) {
+    if stepover.is_some_and(|s| !steps_over(s, end)) {
         return Err(OpsError::Stepover);
     }
     if lead.is_some_and(|lead| !positive(lead)) {

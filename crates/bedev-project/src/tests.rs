@@ -7,6 +7,7 @@ mod facts;
 mod foot;
 mod header;
 mod islands;
+mod passes;
 mod round;
 mod ruled;
 mod setups;
@@ -666,8 +667,11 @@ fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
                 let new = format!("{}", old + 0.25);
                 // Surfaces that share a round at the foot of walls have one
                 // loop on one plane: either alone may not change.
+                // A count is a whole number, and a quarter more is none.
+                let count = |fault: &Fault| matches!(fault, Fault::Value("spring" | "flute_count"));
                 let out = match set(&text, at, spot, &new) {
                     Err(EditError::Read(e)) if matches!(e.fault, Fault::Foot { .. }) => continue,
+                    Err(EditError::Read(e)) if count(&e.fault) => continue,
                     out => out.expect("set"),
                 };
                 let (from, to) = (value.at.start, value.at.end);
@@ -1057,6 +1061,10 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
                 chord: None,
                 lead: None,
                 stepover: None,
+                width: None,
+                spring: None,
+                entry: None,
+                leave_floor: None,
             },
             how: Pass {
                 feed: 600.0,
@@ -1091,6 +1099,10 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
             chord: Some(0.01),
             lead: None,
             stepover: None,
+            width: None,
+            spring: None,
+            entry: None,
+            leave_floor: None,
         }
     );
 }
@@ -1174,8 +1186,8 @@ fn walls_and_a_pass_that_are_not_written_right_are_refused_with_their_line() {
         Some((27, Fault::Missing("walls")))
     );
     assert_eq!(
-        fault("walls=Wall,", "walls=Wall, stepover=4.0,"),
-        Some((27, Fault::Field("stepover".to_string())))
+        fault("walls=Wall,", "walls=Wall, peck=4.0,"),
+        Some((27, Fault::Field("peck".to_string())))
     );
     assert_eq!(
         fault(" direction=conventional,", ""),
@@ -1290,6 +1302,10 @@ fn a_run_pointed_at_a_surface_it_does_not_cut_is_not_planned() {
         chord: None,
         lead: None,
         stepover: None,
+        width: None,
+        spring: None,
+        entry: None,
+        leave_floor: None,
     };
     assert_eq!(
         project.plan().err(),
@@ -1518,6 +1534,10 @@ fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_
             chord: Some(0.01),
             lead: None,
             stepover: None,
+            width: None,
+            spring: None,
+            entry: None,
+            leave_floor: None,
         }
     );
     assert_eq!(
@@ -1896,10 +1916,36 @@ fn how_a_pocket_is_entered_is_read_with_the_fields_that_entry_has_and_no_others(
         Project::read(&faced).err().map(|e| (e.line, e.fault)),
         Some((27, Fault::Field("entry".to_string())))
     );
-    let walled = standing(FLAT, "inside").replace("stepdown=20,", "stepdown=20, entry=plunge,");
+    // A pass round walls may say how it comes down, and need not.
+    let walled = |entry: &str| {
+        let to = format!("stepdown=20,{entry}");
+        let text = standing(FLAT, "inside").replace("stepdown=20,", &to);
+        Project::read(&text)
+            .map(|p| match p.runs[0].cut {
+                Cut::Side { entry, .. } => entry,
+                _ => panic!("a `Side` run"),
+            })
+            .map_err(|e| (e.line, e.fault))
+    };
+    assert_eq!(walled(""), Ok(None));
+    assert_eq!(walled(" entry=plunge,"), Ok(Some(Entry::Plunge)));
     assert_eq!(
-        Project::read(&walled).err().map(|e| (e.line, e.fault)),
-        Some((15, Fault::Field("entry".to_string())))
+        walled(" entry=ramp, ramp=3,"),
+        Ok(Some(Entry::Ramp { angle: 3.0 }))
+    );
+    assert_eq!(
+        walled(" ramp=3,"),
+        Err((
+            15,
+            Fault::NotWith {
+                field: "ramp",
+                entry: "plunge"
+            }
+        ))
+    );
+    assert_eq!(
+        walled(" entry=helix, ramp=3, helix=2,"),
+        Err((14, Fault::Missing("chord")))
     );
 }
 

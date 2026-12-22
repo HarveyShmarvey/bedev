@@ -61,7 +61,7 @@ pub use entry::Entry;
 pub use face::face;
 pub use pocket::{pocket, pocket_entered, pocket_round};
 pub use ruled::side_ruled;
-pub use side::{side, side_led};
+pub use side::{side, side_led, side_passes};
 pub use sound::{
     drill_sound, edge_sound, face_sound, pocket_sound, side_ruled_sound, side_sound,
     side_under_sound,
@@ -108,6 +108,41 @@ pub struct Pass {
     /// The stock to leave: how far off the walls the pass stays, in
     /// millimetres. With none the walls are cut to themselves.
     pub leave: Option<f64>,
+}
+
+/// What more a `Side` run round walls may be cut with than [`Pass`] says.
+/// With none of it stated the tool goes round once at each level, at the
+/// walls, comes straight down and takes its tip to the walls' low end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Siding {
+    /// The most the tool takes across at a time, in millimetres: it goes
+    /// round farther from the walls first. No more than the tool's
+    /// diameter. With none it goes round once.
+    pub stepover: Option<f64>,
+    /// How far from the walls the stock to take stands, in millimetres.
+    /// With none, and a stepover, it is read from the stock. It has no
+    /// place without a stepover.
+    pub width: Option<f64>,
+    /// How many times more the pass at the walls is gone round at each
+    /// level, taking nothing further. One or more.
+    pub spring: Option<usize>,
+    /// How the tool comes down into material.
+    pub entry: Entry,
+    /// The stock to leave on the floor: how far above the walls' low end
+    /// the tip stops, in millimetres. With none it goes to the low end.
+    pub leave_floor: Option<f64>,
+}
+
+impl Siding {
+    /// Nothing stated: once round at each level, straight down, to the
+    /// walls' low end.
+    pub const ONCE: Siding = Siding {
+        stepover: None,
+        width: None,
+        spring: None,
+        entry: Entry::Plunge,
+        leave_floor: None,
+    };
 }
 
 /// Which way the cutting edge meets the material, for a cutter that turns
@@ -166,6 +201,20 @@ pub enum OpsError {
     NoHelix,
     /// The lead is not a positive length.
     Lead,
+    /// The width of the stock beside walls is not a positive length, or
+    /// no stepover is stated to take it by.
+    Width,
+    /// The count of spring passes is nothing.
+    Spring,
+    /// The tool cannot go from one time round the walls to the next
+    /// without cutting the walls.
+    NoWayAcross,
+    /// A choice is stated that the path has no place for. Holds the
+    /// choice and the path, each in words.
+    NoPlace {
+        what: &'static str,
+        path: &'static str,
+    },
     /// The drill states no point, so how far its tip stands beyond its
     /// full diameter is not known.
     NoPoint,
@@ -306,6 +355,21 @@ impl fmt::Display for OpsError {
                 "the helix does not fit between the walls where the tool must come down"
             ),
             OpsError::Lead => write!(f, "the lead must be a positive length"),
+            OpsError::Width => write!(
+                f,
+                "the width of the stock beside the walls must be a positive length, and needs a stepover to be taken by"
+            ),
+            OpsError::Spring => write!(
+                f,
+                "the count of spring passes must be one or more"
+            ),
+            OpsError::NoWayAcross => write!(
+                f,
+                "the tool cannot go from one time round the walls to the next without cutting the walls"
+            ),
+            OpsError::NoPlace { what, path } => {
+                write!(f, "{what} is stated, and {path} has no place for it")
+            }
             OpsError::NoPoint => write!(
                 f,
                 "a drill that drills must state its point, the angle between its lips"
@@ -508,12 +572,18 @@ fn moves(
     }
 }
 
+/// Whether a stepover is one a tool with this end can take: more than
+/// nothing and no more than its diameter.
+fn steps_over(stepover: f64, end: End) -> bool {
+    positive(stepover) && stepover <= 2.0 * end.r + EPS
+}
+
 /// The end of the flat-ended tool a flat region is cut with and the
 /// stock to leave as a length, once the tool and the choices have been
 /// found sound.
 fn flat_radius(tool: &Tool, how: &Cutting) -> Result<(End, f64), OpsError> {
     let end = flat_end(tool)?;
-    if !(positive(how.stepover) && how.stepover <= 2.0 * end.r + EPS) {
+    if !steps_over(how.stepover, end) {
         return Err(OpsError::Stepover);
     }
     let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;

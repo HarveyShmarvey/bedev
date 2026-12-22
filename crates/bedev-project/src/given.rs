@@ -79,9 +79,8 @@ pub(crate) fn may_point(side: Option<ToolSide>, circle: Option<bool>) -> bool {
 pub(crate) fn has_arc(run: &str, surface: &SurfaceKind, helix: bool) -> Option<bool> {
     Some(match (run, surface) {
         ("Pocket", SurfaceKind::Region(_)) => surface.goes_round() || helix,
-        ("Side" | "Edge", SurfaceKind::Extrude(_)) | ("Side", SurfaceKind::Ruled(_)) => {
-            surface.goes_round()
-        }
+        ("Side", SurfaceKind::Extrude(_)) => surface.goes_round() || helix,
+        ("Edge", SurfaceKind::Extrude(_)) | ("Side", SurfaceKind::Ruled(_)) => surface.goes_round(),
         _ => return None,
     })
 }
@@ -105,12 +104,6 @@ impl SurfaceKind {
             }
         }
     }
-}
-
-/// Whether a `Side` run cut with a tool of this kind states a stepover:
-/// only a cutter on a neck goes round more than once.
-pub(crate) fn steps_over(tool: Kind) -> bool {
-    tool == Kind::TSlotCutter
 }
 
 /// Whether walls with the tool on this side state the loop they stand
@@ -211,7 +204,13 @@ impl Takes {
         }
         match (self.line, self.kind) {
             (Line::Run, Some(run)) => {
-                let entry = said("entry").and_then(|word| chosen(&ENTRIES, word));
+                // A run that may say how it comes down and does not comes
+                // straight down.
+                let unsaid = (self.may.contains(&"entry") && said("entry").is_none())
+                    .then_some(ENTRIES[0].1);
+                let entry = said("entry")
+                    .and_then(|word| chosen(&ENTRIES, word))
+                    .or(unsaid);
                 if let (Some(has), true) = (entry, self.may.contains(&"ramp")) {
                     let mut fields: Vec<&str> =
                         ENTRIES.iter().flat_map(|(_, f)| *f).copied().collect();
@@ -229,11 +228,6 @@ impl Takes {
                 if let (Some(surface), true) = (surface, self.may.contains(&"chord")) {
                     let helix = said("entry") == Some("helix");
                     rules.extend(has_arc(run, &surface.kind, helix).map(|has| ("chord", has)));
-                }
-                let tool =
-                    said("tool").and_then(|name| project.tools.iter().find(|t| t.name == name));
-                if let (Some(tool), "Side") = (tool, run) {
-                    rules.push(("stepover", steps_over(tool.tool.kind)));
                 }
             }
             (Line::Surface, Some("Extrude")) => {

@@ -773,18 +773,20 @@ owner's to give.
 | Depth | How far below its mouth a hole is drilled at its full diameter, along its axis. The point goes deeper. |
 | Peck | The most a drill goes deeper at a time before it comes right out; and one such bite. The bites of a hole are evenly deep. |
 | Back | How far above where it left off a drill comes back down to, not at a feed, before it feeds again. |
-| Stepover | The most that neighbouring passes may lie apart; and for walls, the most a cutter on a neck takes across at a time. |
+| Stepover | The most that neighbouring passes may lie apart; and for walls, the most the tool takes across at a time, going round farther from them first. |
+| Width | How far from walls the stock stands that a `Side` run with a stepover walks in through. Not stated, it is read from the stock. |
+| Spring pass | The pass at the walls gone round again at the same place, taking nothing further but what the tool sprang away from; and how many times. |
 | Stepdown | The most a run takes along the tool axis in one level. |
 | Level | One height a run cuts at, and all it cuts there. What stands is cut in levels from the top down, evenly deep, the last at the surface or the stock to leave short of it. |
 | Chord | A straight move that stands for part of an arc. A run that goes round corners states how far its chords may lie from the arc. |
 | Plunge | The feed coming down along the tool axis; and the entry that comes straight down. |
-| Entry | How a pocket's tool comes down into material at each level: a plunge, a ramp or a helix. In air it comes straight down whatever the entry. |
+| Entry | How the tool of a pocket, or of a pass round walls, comes down into material at each level: a plunge, a ramp or a helix. In air it comes straight down whatever the entry. |
 | Ramp | An entry that goes down along the loop about to be cut, in whole laps; and the steepest an entry may go, in degrees from the surface's plane. |
 | Helix | An entry that goes down a circle beside a loop's start, in whole laps; and that circle's diameter. |
 | Lead | A straight cut that brings the tool to a pass's start from off the walls, and takes it away again; and its length. |
 | Lift | How far above the stock's top, along the tool axis, the tool travels between cuts. A drill comes out to it between pecks. |
 | Climb, conventional | Which way the cutting edge meets the material: entering at full chip and leaving at none, or the reverse. |
-| Stock to leave | Material deliberately left on a surface for a later path: how far short of the surface a run stops. |
+| Stock to leave | Material deliberately left on a surface for a later path: how far short of the surface a run stops. A pass round walls leaves it on the walls, and may state what it leaves on the floor apart. |
 
 ### Checking
 

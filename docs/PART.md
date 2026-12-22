@@ -75,7 +75,7 @@ that, in one level.
 | `surface Name Ruled(low=, high=, side=)` | Walls ruled between two loops: a straight line joins each point of the `low` loop to the point of the `high` loop in the same place. `side` is the side of the walls the tool is on, as on `Extrude`. A `Side` run cuts them with the tool's side along the straight lines. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
 | `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
-| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and may have `stepover=`. |
+| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. It may have `stepover=`, and with it `width=`, to walk in to the walls in several times round; `spring=`, to go round the last pass again; `entry=`, as a `Pocket` has it, with `ramp=` and `helix=`; and `leave_floor=`. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and of these it may have `stepover=` alone. |
 | `run Edge(setup=, tool=, walls=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that breaks the edge at the high end of walls, as the walls state it, in one pass along it with a `ChamferMill` or a `CornerRounder`. It may have `lead=` as well, and it has `chord=` where a `Side` run round the same walls has it. It has no `stepdown` and no `leave`. |
 | `run Drill(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that drills round holes, each down its own axis. `holes` names one or more `Circle` curves, with spaces between them. It may have `peck=` as well, and with it `back=`. |
 
@@ -106,7 +106,8 @@ above its flutes then touches anything is found when the run is checked.
 `leave` is the stock to leave: how far short of its
 surface a run stops. A `Face` stops that far above its plane. A `Pocket`
 stops that far above its floor and that far off its walls. A `Side` stays
-that far off its walls, and its tip still goes to their low end. A run
+that far off its walls, and its tip still goes to their low end unless it
+states `leave_floor`, which stops it that far above. A run
 with no `leave` cuts its surface to itself. So a run that roughs and a run
 that finishes are two runs pointed at one surface, the first with `leave`
 and the second without.
@@ -282,6 +283,66 @@ between square to the two moves that meet there. A lead the tool cannot
 come in from without cutting the walls is refused. With no `lead` the tool
 comes down onto the pass's start.
 
+## Walking in to walls
+
+```
+run Side(setup=Top, tool=T5, walls=Outline, stepdown=2, direction=climb,
+         stepover=4, width=12, spring=1, entry=ramp, ramp=3, leave=0.3,
+         leave_floor=0.2, chord=0.001, feed=800, plunge=300, lift=5,
+         spindle=3000, coolant=on)
+```
+
+A `Side` run goes once round its walls at each level unless it says
+more. None of what follows is needed, and a run with none of it goes once
+round, straight down onto its start. Walls ruled between two loops have
+none of it, and a
+`TSlotCutter` has `stepover` alone: either is refused with the field
+that has no place.
+
+`stepover` is the most the tool takes across at a time, and no more than
+its diameter. With it the tool goes round as far from the walls as stock
+stands first, then that much nearer, and last at the walls, at every
+level. Where the walls' loop turns inward, or the tool is inside it, the
+times round lie no farther apart than the tool's radius. The tool stays
+down from one time round to the next, and steps across on a slant, eight
+times as far along as across where that keeps it as far from the walls
+as the time round it is going to: straight across it would meet the
+stock over nearly its whole width.
+
+`width` is how far from the walls the stock to take stands, measured
+from the walls themselves. It goes only with `stepover`. With none, how
+far is read from the stock: as far from the walls as anything stands
+between the heights of their two ends, in the space on the tool's side of
+them, and the tool goes round as far out as it can: nowhere farther
+inside walls than it can go, no nearer a loop that bounds the walls'
+space than it fits, and no farther out than one time round follows the
+whole of the walls. What then still stands beyond is found when the run
+is checked. A `width` that is stated is gone round whole, or the run is
+refused.
+
+`spring` is a count, one or more: how many times more the tool goes
+round the pass at the walls, at the same place, at every level, before
+it leaves. It takes nothing further but what the tool sprang away from.
+
+`entry` is what it is for a `Pocket`, with `ramp=` and `helix=` beside
+it, and a run with none comes straight down, as `plunge`. Where the whole
+end of the tool comes down in air it comes straight down by any entry,
+so walls that are open, come to from outside the stock, are come down to
+the same by any entry. Elsewhere a `ramp` goes down along the time round the tool is
+about to cut and a `helix` down a circle beside its start, no move
+steeper than `ramp`. A time round shorter than the tool is wide is
+refused for a ramp, and a helix that does not fit for a helix. With
+`lead` as well the tool comes straight down at the lead's far end, and
+where that is not in air the run is refused: it does not come straight
+down into material when another way was stated. With `lead` and
+`stepover` the tool comes down a lead off the first time round and
+feeds out a lead off the last, where it lifts.
+
+`leave_floor` is the stock to leave on the floor: how far above the
+walls' low end the tip stops. `leave` is the stock to leave on the walls
+alone, and a run with no `leave_floor` takes its tip to the low end. A
+`Pocket`'s `leave` is both, and it has no `leave_floor`.
+
 ## Ruled walls
 
 ```
@@ -446,7 +507,8 @@ tool goes round that much farther off the walls first, as many times as
 it takes, and each time round begins on the way in. Where the walls'
 loop turns inward, or the tool is inside it, the times round lie no
 farther apart than the tool's radius. With no `stepover` it goes round
-once, at the walls. No other tool's `Side` run has a `stepover`.
+once, at the walls. Each time round begins where the one before it
+began, and the cutter steps straight across.
 
 The levels go from the walls' high end to their low. The cutter takes
 its own thickness in the first, with its top at the high end, so
@@ -740,9 +802,9 @@ tool T5 Endmill(dia=0.25)
 With `units inch` every length written in the file is inches: the stock,
 the tools, where a setup sits, a frame's origin, a curve's corners, a
 surface's heights and its `chamfer`, `round` or `foot_round`, and a run's `stepover`,
-`stepdown`, `leave`, `chord`, `lead`, `helix`, `lift`, `depth`, `peck` and
-`back`. `feed` and `plunge` are inches a minute. Directions, `ramp`,
-`point`, `spindle` and a tool's `angle`, `angle_error`, `trail_wall` and
+`width`, `stepdown`, `leave`, `leave_floor`, `chord`, `lead`, `helix`, `lift`, `depth`,
+`peck` and `back`. `feed` and `plunge` are inches a minute. Directions, `ramp`,
+`spring`, `point`, `spindle` and a tool's `angle`, `angle_error`, `trail_wall` and
 `trail_face` are what they are in any unit.
 
 Each of them is turned into millimetres once, where the file is read, by

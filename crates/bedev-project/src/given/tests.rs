@@ -71,9 +71,15 @@ fn refused() -> Vec<(String, Fault)> {
         ),
         (side("T1", "Boss", ""), Fault::Missing("chord")),
         (side("T1", "Pit", ", chord=0.01"), Fault::NoCorner),
+        (side("T1", "Pit", ", entry=ramp"), Fault::Missing("ramp")),
+        (side("T1", "Pit", ", ramp=3"), not_with("ramp", "plunge")),
         (
-            side("T1", "Pit", ", stepover=2"),
-            Fault::Field("stepover".to_string()),
+            side("T1", "Pit", ", entry=ramp, ramp=3, helix=4"),
+            not_with("helix", "ramp"),
+        ),
+        (
+            side("T1", "Pit", ", entry=helix, ramp=3, helix=4"),
+            Fault::Missing("chord"),
         ),
         (drill(", peck=2"), Fault::Missing("back")),
         (drill(", back=0.5"), Fault::Missing("peck")),
