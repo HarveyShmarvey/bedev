@@ -55,6 +55,17 @@ pub fn hinted<'a>(
     side: Side,
     palette: Palette,
 ) -> Element<'a, Message> {
+    saying(over, said, side, palette)
+}
+
+/// `over`, saying `said` on a `side` of it once the pointer rests there,
+/// where what it says is made for it and not a word of its own.
+pub fn saying<'a>(
+    over: impl Into<Element<'a, Message>>,
+    said: impl text::IntoFragment<'a>,
+    side: Side,
+    palette: Palette,
+) -> Element<'a, Message> {
     let said = container(text(said).size(STATUS).wrapping(text::Wrapping::None))
         .padding([3, 8])
         .style(move |_| palette.tooltip());

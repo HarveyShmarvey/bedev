@@ -286,6 +286,9 @@ neither reads what is remembered nor writes it.
   the add form as `+ add run` and `+ drill these` do, of that kind of run.
   For any surfaces and holes chosen it offers `propose runs…` for them.
   Beside them `normal` looks down what is chosen's axis.
+  What the strip says gives way to what is pressed in it (`short.rs`):
+  where the view is narrow, why a surface is not cut is cut short with
+  `…`, said whole under the pointer, and every button is whole.
 - **Runs are proposed, and looked over before they go in.**
   `propose runs…` under the outline proposes for the whole project, on a
   setup's row and over the surfaces it reaches for what that setup is the

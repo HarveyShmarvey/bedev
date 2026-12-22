@@ -360,11 +360,7 @@ pub fn landed_said(landing: &Landing, runs: usize, time: Option<&bedev_project::
         said += &format!(" and {}", facts::counted(landing.tools, "tool", "tools"));
     }
     if let Some(time) = time {
-        said += &format!(
-            ": {}: {}",
-            crate::timeline::whole_said(time),
-            crate::timeline::parts_said(time)
-        );
+        said += &format!(": {}: {}", time.whole_said(), time.parts_said());
     }
     if landing.dropped > 0 {
         let dropped = facts::counted(landing.dropped, "run", "runs");
