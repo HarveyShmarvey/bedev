@@ -695,9 +695,17 @@ fn facts_card<'a>(
 /// them.
 pub const DRILL_THESE: &str = "+ drill these";
 
+/// The kind of run that drills a `Circle`, of those that may cut in one.
+pub(crate) fn drill() -> Option<&'static Takes> {
+    adding::runs_for(Line::Curve, "Circle")
+        .into_iter()
+        .find(|takes| takes.kind == Some("Drill"))
+}
+
 /// What begins a run that drills the statements `chosen` of `entries`,
 /// when they are all holes: their names in its `holes`, and in its
-/// `setup` the one they all stand by in the outline, if they do.
+/// `setup` the one they all stand by in the outline, if they do. The run
+/// is a `Drill` whatever other kinds may cut in a hole.
 pub fn drill_these(chosen: &[usize], entries: &[Entry]) -> Option<adding::Act> {
     fn hole(entry: &Entry) -> Option<&str> {
         let kind = entry.placed.kind.as_ref().map(|k| k.text.as_str());
@@ -720,7 +728,7 @@ pub fn drill_these(chosen: &[usize], entries: &[Entry]) -> Option<adding::Act> {
         line: Line::Curve,
         kind: "Circle".to_string(),
         given: given.into_iter().collect(),
-        run: None,
+        run: Some(drill()?),
     })
 }
 
