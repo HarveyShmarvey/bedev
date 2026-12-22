@@ -1432,16 +1432,18 @@ bytes, on any system.
 | `project`, `machine` | The names of the two files, without their folders. |
 | `checked` | How finely it looked: `cell`, the side of a cell of the stock, `tolerance`, and `said`. |
 | `findings` | Each finding, in the runs' order: `line`, the run's; `kind`, one of `gouge`, `reposition_in_material`, `stock_grew` and `touch`; `step`; `depth`; `at`; for a `touch`, `part`, the tool's `flutes`, `neck`, `shank` or `holder`, `into`, one of `stock`, `finished_part` and `fixture`, and `fixture`, its name; and `said`. |
+| `touch_stretches` | The touches of fixtures as the lines say them, in the runs' order: one part of the tool in one fixture on steps that follow one another is one. `line`, the run's; `first` and `last`, its steps; `count`, how many findings it stands for; `part`; `fixture`, its name; `deepest`, the deepest of them, by its `step`, `depth` and `at`; and `said`. |
 | `warnings` | Each warning, in the order the lines say them: `kind`, one of `tool_not_judged`, `leftover`, `sits`, `past_limit`, `slide_not_judged` and `no_comment`; `line`, where it is said of one; `setup`, where it is of one setup's program; and `said`. |
-| `leftover` | What is left standing that the finished part does not keep, whether or not anything is: `cells`, `volume` in cubic millimetres, `thickest` and `places`, each a `thickness` and where it is `at`, the thickest first, `unprobed`, the cells not looked at closely, and `said`. |
+| `leftover` | What is left standing that the finished part does not keep, whether or not anything is: `cells`, `volume` in cubic millimetres, `thickest` and `places`, each a `thickness` and where it is `at`, the thickest first, `unprobed`, the cells not looked at closely, and `said`. Then `stands`, each of `places` in their order with the surface it stands on: `at`; `surface`, its name, `null` on a face of the blank that no surface cuts; `thickness`, how thick it stands along that surface's normal; `least`, its least distance to air; `why`, why it was left; and `said`. `why` holds `kind`, one of `no_run`, `leave`, `corner`, `beyond` and `not_known`; `line`, the line of the run it is said of; `leave`, the stock that run leaves; `dia`, how far across that run's tool is; and `reach`, how far from the walls that run clears; each is `null` where the kind is another. |
 | `air_held_to` | The sentence that says what a cut that meets no material is held to. |
-| `runs` | Each run, in the project's order: `line`, `kind`, `cuts`, the names of what it is pointed at, `setup`, `tool`, `engagement` and `air`. `engagement` holds `axial` and `radial`, each an `amount` and the `step` it happened on, `flute_len` and `said`. `air` holds `cuts`, every cut of the run, and `air`, those that meet no material, each a `length` and its `minutes` at the run's feeds; `longest`, the longest stretch of them, by the steps it is `first` and `last` on with its `length` and `minutes`; and `said`. |
+| `runs` | Each run, in the project's order: `line`, `kind`, `cuts`, the names of what it is pointed at, `setup`, `tool`, `engagement`, `air` and `time`. `engagement` holds `axial` and `radial`, each an `amount` and the `step` it happened on, `flute_len` and `said`. `air` holds `cuts`, every cut of the run, and `air`, those that meet no material, each a `length` and its `minutes` at the run's feeds; `longest`, the longest stretch of them, by the steps it is `first` and `last` on with its `length` and `minutes`; `said`; and `stretches`, every stretch of them in the path's order, each as `longest` is. `time` is the run's part of its setup's program, `null` for a run no program holds: `known`, what of it is known, `cutting`, `rapid`, `turn_before` and `turn_after`, the turns of the part before the run and at the program's end that `rapid` counts, `tool_change`, `kept` or `changed`, `tool_changing`, the minutes that change takes, nothing where the tool is kept, and `untimed`, how many of its moves are not timed. |
 | `setups` | Each setup that has a program, in the programs' order: `setup`, its name, and `time`: `known`, what of it is known, `cutting`, `rapid`, `tool_changes`, how many, `tool_changing`, `untimed`, how many moves are not timed, and `said`. |
 
 ## Comparing two programs
 
 ```
 cargo bedev compare old/main.Top.nc new/main.Top.nc --machine path/to/mill.machine
+cargo bedev compare old/main.Top.nc new/main.Top.nc --machine path/to/mill.machine --json
 ```
 
 `compare` reads two programs of one setup that `emit` wrote for one
@@ -1496,6 +1498,27 @@ one of another machine is not, a program does not say first that bedev
 wrote it or does not say what its runs are, as one written with its
 setup's header off does not, the two are of two setups, or the machine
 states no way to write a comment.
+
+`--json` prints the same as one JSON document in place of the lines, in
+the manner of `check --json`: its fields are always all there and always
+in this order, a line is counted from one, a time is minutes, a number
+is rounded to nine decimals, and what is not known, or is not of the
+thing said, is `null`. Every `said` is a line the lines say, the first
+without the files before it. The same files give the same bytes, on any
+system.
+
+| Field | Holds |
+|---|---|
+| `version` | `1`. It changes when a field is taken away, renamed or comes to mean something else, and not when one is put in. |
+| `old`, `new`, `machine` | The names of the three files, without their folders. |
+| `identical` | Whether the two programs are the same bytes. |
+| `same` | Whether they are the same to the machine. |
+| `comments` | Whether any comment differs. |
+| `said` | The first line: whether the programs differ. |
+| `header` | Each line of the header that only one program says, the old one's first: `program`, `old` or `new`; `line`, what it says; and `said`. |
+| `other_text` | Each program whose header names another text of the machine than the one it is read with here: `program` and `said`. |
+| `own` | The first of the machine's own lines outside the runs that is not the same in each, `null` where they are the same: `old_line` and `new_line`, each `null` where that program has no more, and `said`. |
+| `runs` | Each run of the new program, in its order, then each only the old one has: `run`, its kind, what it cuts and its tool; `how`, one of `same`, `written`, `changed`, `added` and `removed`; `moved`, whether it stands elsewhere among the runs both have; `old` and `new`, where it stands in each program, `null` in one that has it not; `changed`; and `said`. `old` and `new` hold `number`, the run's number, `place`, its place among the program's runs, `first` and `last`, its lines, `lines`, how many of them are no comment, and `cutting`, the minutes of its moves that cut, `null` where it cuts along an arc. `changed` is `null` but for a changed run, and holds `tool`, by its number, `offset`, by its place among the machine's, `speed` and `coolant`, each an `old` and a `new` or `null` where it is the same; `moves`, with the `old_line` and `new_line` of the first move that differs and how many moves the run has in the `old` and the `new`; and `feeds`, with how many `moves` have another feed, the `old_line` and `new_line` of the first and its feed in the `old` and the `new`. |
 
 ## A setup's sheet
 

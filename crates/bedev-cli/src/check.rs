@@ -5,9 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 
 use bedev_math::{snap, P3};
-use bedev_project::{Fineness, Line, Program, Project, Report, Time, Warning};
+use bedev_project::{
+    Fineness, Line, PathTime, Program, Project, Report, Stands, Time, ToolChange, Warning, WhyLeft,
+};
 use bedev_verify::{
-    Air, BodyPart, Engagement, Finding, Leftover, Standing, Touch, TouchStretch, Touched,
+    Air, AirStretch, AirStretches, BodyPart, Engagement, Finding, Leftover, Standing, Touch,
+    TouchStretch, Touched,
 };
 
 use crate::listed;
@@ -43,6 +46,45 @@ pub struct Found {
     pub together: Option<Option<String>>,
 }
 
+/// One part of the tool in one fixture on steps that follow one another,
+/// as the lines say it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TouchStretched {
+    /// The line the run begins on.
+    pub line: usize,
+    pub stretch: TouchStretch,
+    /// The name of the fixture touched.
+    pub fixture: String,
+    /// The sentence that says it.
+    pub said: String,
+}
+
+/// A place where something is left standing, with what the project says
+/// of it by name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StandsChecked {
+    pub stands: Stands,
+    /// The name of the surface it stands on, where it is on one.
+    pub surface: Option<String>,
+    /// The line of the run that why it was left is said of, where it is
+    /// said of one.
+    pub line: Option<usize>,
+    /// The sentence that says it.
+    pub said: String,
+}
+
+/// How long one run takes in its setup's program.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunTime {
+    pub time: PathTime,
+    /// The turn of the part before the run, in minutes, where it is
+    /// known.
+    pub turn_before: Option<f64>,
+    /// The turn that ends the program after its last run, in minutes,
+    /// where it is known.
+    pub turn_after: Option<f64>,
+}
+
 /// Something warned of, which stops no program.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Warned {
@@ -72,6 +114,11 @@ pub struct RunChecked {
     pub cuts: String,
     pub engagement: Option<Engagement>,
     pub air: Option<Air>,
+    /// Every stretch of its cutting that meets no material, in the
+    /// path's order. `None` where they were not gathered.
+    pub stretches: Option<Vec<AirStretch>>,
+    /// `None` for a run no program holds.
+    pub time: Option<RunTime>,
 }
 
 /// A setup's program, as far as it is said without being written.
@@ -86,9 +133,14 @@ pub struct SetupChecked {
 pub struct Checked {
     pub fineness: Fineness,
     pub found: Vec<Found>,
+    /// The touches of fixtures, gathered as the lines say them.
+    pub touch_stretches: Vec<TouchStretched>,
     pub warned: Vec<Warned>,
     /// What is left standing. `None` when it was not asked for.
     pub leftover: Option<Leftover>,
+    /// Each place the leftover lists, in their order, with the surface
+    /// it stands on. `None` when the leftover was not asked for.
+    pub stands: Option<Vec<StandsChecked>>,
     pub runs: Vec<RunChecked>,
     /// One for each program, in the programs' order.
     pub setups: Vec<SetupChecked>,
@@ -99,7 +151,21 @@ impl Checked {
     /// written for them say.
     pub fn of(project: &Project, report: &Report, programs: &[Program]) -> Checked {
         let mut found = Vec::new();
+        let mut touch_stretches = Vec::new();
         let mut warned = Vec::new();
+        // Each run's time, from the program that holds it.
+        let mut times: BTreeMap<usize, RunTime> = BTreeMap::new();
+        for program in programs {
+            let steps = program.times.iter().zip(&program.step_times);
+            for (run, (time, steps)) in program.runs.clone().zip(steps) {
+                let time = RunTime {
+                    time: *time,
+                    turn_before: steps.turn_before,
+                    turn_after: steps.turn_after,
+                };
+                times.insert(run, time);
+            }
+        }
         let mut runs = Vec::new();
         // The parts of each tool that no run could judge, by the tool's
         // place among the project's.
@@ -118,6 +184,20 @@ impl Checked {
                 // A fixture touched on steps that follow one another is
                 // said once, where the first of them stands.
                 let stretches = body.stretches();
+                for stretch in &stretches {
+                    let Touched::Fixture(at) = stretch.deepest.into else {
+                        continue;
+                    };
+                    let Some(fixture) = project.setups[run.setup].fixtures.get(at) else {
+                        continue;
+                    };
+                    touch_stretches.push(TouchStretched {
+                        line: run.line,
+                        stretch: *stretch,
+                        fixture: fixture.name.clone(),
+                        said: project.touches_said(i, stretch),
+                    });
+                }
                 for touch in &body.touches {
                     let fixture = match touch.into {
                         Touched::Fixture(at) => project.setups[run.setup].fixtures.get(at),
@@ -157,6 +237,8 @@ impl Checked {
                 cuts: project.cut_names(&run.cut),
                 engagement: checked.engagement,
                 air: report.air.as_ref().and_then(|air| air.get(i)).copied(),
+                stretches: None,
+                time: times.get(&i).copied(),
             });
         }
         for (tool, parts) in unjudged {
@@ -227,14 +309,45 @@ impl Checked {
                 time: program.time(),
             })
             .collect();
+        let stands = report.stands.as_ref().map(|stands| {
+            let named = |stands: &Stands| {
+                let run = match stands.why {
+                    WhyLeft::Leave { run, .. }
+                    | WhyLeft::Corner { run, .. }
+                    | WhyLeft::Beyond { run, .. } => Some(run),
+                    WhyLeft::NoRun | WhyLeft::NotKnown => None,
+                };
+                let surface = stands.surface.and_then(|s| project.surfaces.get(s));
+                StandsChecked {
+                    stands: *stands,
+                    surface: surface.map(|surface| surface.name.clone()),
+                    line: run
+                        .and_then(|run| project.runs.get(run))
+                        .map(|run| run.line),
+                    said: project.stands_said(stands),
+                }
+            };
+            stands.iter().map(named).collect()
+        });
         Checked {
             fineness: report.fineness,
             found,
+            touch_stretches,
             warned,
             leftover: report.leftover.clone(),
+            stands,
             runs,
             setups,
         }
+    }
+
+    /// Puts with each run every stretch of its cutting that meets no
+    /// material: one of `air` for each run, in the runs' order.
+    pub fn with_air(mut self, air: &[AirStretches]) -> Checked {
+        for (run, air) in self.runs.iter_mut().zip(air) {
+            run.stretches = Some(air.stretches.clone());
+        }
+        self
     }
 
     /// How finely the check looked, said of the project's file.
@@ -350,6 +463,53 @@ impl Checked {
                 ("said", text(&found.said)),
             ])
         });
+        let touch_stretches = self.touch_stretches.iter().map(|touched| {
+            let stretch = &touched.stretch;
+            let deepest = &stretch.deepest;
+            Json::Fields(vec![
+                ("line", Json::Count(touched.line)),
+                ("first", Json::Count(stretch.first)),
+                ("last", Json::Count(stretch.last)),
+                ("count", Json::Count(stretch.count())),
+                ("part", Json::Text(deepest.part.to_string())),
+                ("fixture", text(&touched.fixture)),
+                (
+                    "deepest",
+                    Json::Fields(vec![
+                        ("step", Json::Count(deepest.step)),
+                        ("depth", Json::Number(deepest.depth)),
+                        ("at", place(&deepest.at)),
+                    ]),
+                ),
+                ("said", text(&touched.said)),
+            ])
+        });
+        let stands = |on: &StandsChecked| {
+            let (kind, leave, dia, reach) = match on.stands.why {
+                WhyLeft::NoRun => ("no_run", None, None, None),
+                WhyLeft::Leave { leave, .. } => ("leave", Some(leave), None, None),
+                WhyLeft::Corner { dia, .. } => ("corner", None, Some(dia), None),
+                WhyLeft::Beyond { reach, .. } => ("beyond", None, None, Some(reach)),
+                WhyLeft::NotKnown => ("not_known", None, None, None),
+            };
+            Json::Fields(vec![
+                ("at", place(&on.stands.at)),
+                ("surface", name(&on.surface)),
+                ("thickness", Json::Number(on.stands.thickness)),
+                ("least", Json::Number(on.stands.least)),
+                (
+                    "why",
+                    Json::Fields(vec![
+                        ("kind", text(kind)),
+                        ("line", count(on.line)),
+                        ("leave", number(leave)),
+                        ("dia", number(dia)),
+                        ("reach", number(reach)),
+                    ]),
+                ),
+                ("said", text(&on.said)),
+            ])
+        };
         let warnings = self.warned.iter().map(|warned| {
             Json::Fields(vec![
                 ("kind", text(warned.kind)),
@@ -378,6 +538,10 @@ impl Checked {
                 ),
                 ("unprobed", Json::Count(left.unprobed)),
                 ("said", Json::Text(left.to_string())),
+                (
+                    "stands",
+                    Json::List(self.stands.iter().flatten().map(stands).collect()),
+                ),
             ])
         });
         let worst = |worst: &Option<bedev_verify::Worst>| {
@@ -403,20 +567,43 @@ impl Checked {
                     ("said", Json::Text(found.to_string())),
                 ])
             });
+            let stretch = |stretch: &AirStretch| {
+                let mut fields = vec![
+                    ("first", Json::Count(stretch.first)),
+                    ("last", Json::Count(stretch.last)),
+                ];
+                fields.extend(travel(&stretch.travel));
+                Json::Fields(fields)
+            };
             let air = run.air.as_ref().map_or(Json::Null, |found| {
-                let longest = found.longest.as_ref().map_or(Json::Null, |longest| {
-                    let mut fields = vec![
-                        ("first", Json::Count(longest.first)),
-                        ("last", Json::Count(longest.last)),
-                    ];
-                    fields.extend(travel(&longest.travel));
-                    Json::Fields(fields)
+                let stretches = run.stretches.as_ref().map_or(Json::Null, |stretches| {
+                    Json::List(stretches.iter().map(stretch).collect())
                 });
                 Json::Fields(vec![
                     ("cuts", Json::Fields(travel(&found.cuts))),
                     ("air", Json::Fields(travel(&found.air))),
-                    ("longest", longest),
+                    (
+                        "longest",
+                        found.longest.as_ref().map_or(Json::Null, stretch),
+                    ),
                     ("said", Json::Text(found.to_string())),
+                    ("stretches", stretches),
+                ])
+            });
+            let time = run.time.as_ref().map_or(Json::Null, |run| {
+                let (change, changing) = match run.time.tool_change {
+                    ToolChange::Kept => ("kept", Some(0.0)),
+                    ToolChange::Changed(minutes) => ("changed", minutes),
+                };
+                Json::Fields(vec![
+                    ("known", Json::Number(run.time.known())),
+                    ("cutting", Json::Number(run.time.cutting)),
+                    ("rapid", number(run.time.repositioning)),
+                    ("turn_before", number(run.turn_before)),
+                    ("turn_after", number(run.turn_after)),
+                    ("tool_change", text(change)),
+                    ("tool_changing", number(changing)),
+                    ("untimed", Json::Count(run.time.untimed)),
                 ])
             });
             Json::Fields(vec![
@@ -427,6 +614,7 @@ impl Checked {
                 ("tool", text(&run.tool)),
                 ("engagement", engagement),
                 ("air", air),
+                ("time", time),
             ])
         });
         let setups = self.setups.iter().map(|setup| {
@@ -460,6 +648,7 @@ impl Checked {
                 ]),
             ),
             ("findings", Json::List(findings.collect())),
+            ("touch_stretches", Json::List(touch_stretches.collect())),
             ("warnings", Json::List(warnings.collect())),
             ("leftover", leftover),
             ("air_held_to", text(AIR_HELD_TO)),
@@ -482,6 +671,8 @@ pub fn time_said(time: &Time) -> String {
 pub enum Json {
     Null,
     Count(usize),
+    /// Written `true` or `false`.
+    Flag(bool),
     /// Written snapped. One that is no number is written `null`.
     Number(f64),
     Text(String),
@@ -507,6 +698,7 @@ impl Json {
         match self {
             Json::Null => text.push_str("null"),
             Json::Count(count) => text.push_str(&count.to_string()),
+            Json::Flag(flag) => text.push_str(if *flag { "true" } else { "false" }),
             Json::Number(number) => {
                 let number = snap(*number);
                 if !number.is_finite() {
@@ -579,12 +771,13 @@ mod tests {
             ("a", Json::List(vec![Json::Count(3), Json::Null])),
             ("none", Json::List(Vec::new())),
             ("zero", Json::Number(-0.0)),
+            ("flag", Json::Flag(true)),
             ("no number", Json::Number(f64::NAN)),
             ("said", Json::Text("a \"b\" c\\d\n\u{1}".to_string())),
         ]);
         assert_eq!(
             json.text(),
-            "{\n  \"b\": 0.3,\n  \"a\": [\n    3,\n    null\n  ],\n  \"none\": [],\n  \"zero\": 0,\n  \"no number\": null,\n  \"said\": \"a \\\"b\\\" c\\\\d\\n\\u0001\"\n}\n"
+            "{\n  \"b\": 0.3,\n  \"a\": [\n    3,\n    null\n  ],\n  \"none\": [],\n  \"zero\": 0,\n  \"flag\": true,\n  \"no number\": null,\n  \"said\": \"a \\\"b\\\" c\\\\d\\n\\u0001\"\n}\n"
         );
         // What a snap rounds to nothing has no sign either.
         assert_eq!(Json::Number(-1e-12).text(), "0\n");
