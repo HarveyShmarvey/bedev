@@ -18,10 +18,14 @@
 //! A machine whose programs can be timed whole says how fast each joint
 //! moves when the tool does not cut, in lines that begin `rapid_rate`, and
 //! how long a tool change takes, in the line `tool_change_time`.
+//!
+//! A machine whose programs may hold comments says how one is written in
+//! the lines that begin `comment`.
 
+use crate::header::fingerprint;
 use bedev_machine::{
-    ArcPlane, Arcs, Brake, Carried, Centre, Joint, Machine, MachineError, Turning, Unit, Words,
-    Writes,
+    ArcPlane, Arcs, Brake, Carried, Centre, Comment, Joint, Machine, MachineError, Turning, Unit,
+    Words, Writes,
 };
 use bedev_math::{P3, V3};
 
@@ -57,6 +61,9 @@ fn once(slot: &mut Option<String>, s: &Statement, way: &'static str) -> Result<(
     }
     Ok(())
 }
+
+/// What stands in a machine's `comment` line for what a comment says.
+const COMMENT_BLANK: &str = "{text}";
 
 /// One line of a program, in quotes.
 fn program_line(
@@ -263,6 +270,8 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let mut rates: Vec<(usize, (String, f64))> = Vec::new();
     let mut rapid_rates: Vec<(usize, (String, f64))> = Vec::new();
     let mut tool_change_time = None;
+    let mut comment: Option<(usize, [String; 2])> = None;
+    let (mut longest, mut capitals, mut marks) = (None, None, None);
     for mut s in statements(text)? {
         let twice = |s: &Statement| fail(s.line, Fault::Twice(s.word.clone()));
         match s.word.as_str() {
@@ -375,6 +384,45 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 }
             }
             "arc_plane" => planes.push((s.line, arc_plane(&mut s)?)),
+            "comment" => {
+                // What stands before and after the one blank.
+                let ends = quoted(&s.rest)
+                    .filter(|_| s.body.is_none())
+                    .and_then(|line| line.split_once(COMMENT_BLANK))
+                    .filter(|(_, closes)| !closes.contains(COMMENT_BLANK));
+                let Some((opens, closes)) = ends else {
+                    return fail(s.line, Fault::Written("comment \"({text})\""));
+                };
+                let ends = [opens.to_string(), closes.to_string()];
+                if comment.replace((s.line, ends)).is_some() {
+                    return twice(&s);
+                }
+            }
+            "comment_longest" => {
+                const WAY: &str = "comment_longest 60";
+                let Some(count) = places(&s.rest).filter(|_| s.body.is_none()) else {
+                    return fail(s.line, Fault::Written(WAY));
+                };
+                if longest.replace((s.line, count)).is_some() {
+                    return twice(&s);
+                }
+            }
+            "comment_capitals" => {
+                const WAY: &str = "comment_capitals yes or comment_capitals no";
+                once(&mut capitals, &s, WAY)?;
+                if !matches!(s.rest.as_str(), "yes" | "no") {
+                    return fail(s.line, Fault::Written(WAY));
+                }
+            }
+            "comment_marks" => {
+                let Some(text) = quoted(&s.rest).filter(|_| s.body.is_none()) else {
+                    return fail(s.line, Fault::Written("comment_marks \". - _\""));
+                };
+                let found: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+                if marks.replace(found).is_some() {
+                    return twice(&s);
+                }
+            }
             other => return fail(s.line, Fault::Line(other.to_string())),
         }
     }
@@ -475,7 +523,23 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     };
     let rapid_lines: Vec<usize> = rapid_rates.iter().map(|(line, _)| *line).collect();
     let tool_change_line = tool_change_time.map_or(last, |(line, _)| line);
+    // A file that says anything of comments says how one is written.
+    let comment_line = comment.as_ref().map_or(last, |(line, _)| *line);
+    let comment = match comment {
+        Some((_, [opens, closes])) => Some(Comment {
+            opens,
+            closes,
+            longest: longest.map(|(_, count)| count),
+            capitals: capitals.as_deref() == Some("yes"),
+            marks,
+        }),
+        None if longest.is_some() || capitals.is_some() || marks.is_some() => {
+            return Err(lacks("comment"))
+        }
+        None => None,
+    };
     let machine = Machine {
+        fingerprint: Some(fingerprint(text)),
         joints: joints.into_iter().map(|(_, joint)| joint).collect(),
         spindle: spindle.ok_or_else(|| lacks("spindle"))?,
         words: Words {
@@ -499,6 +563,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             turning,
             rapid_rates: rapid_rates.into_iter().map(|(_, rate)| rate).collect(),
             tool_change_time: tool_change_time.map(|(_, seconds)| seconds),
+            comment,
         },
     };
     if let Err(e) = machine.check() {
@@ -529,6 +594,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 .rposition(|(w, _)| w == word)
                 .map_or(last, |at| end_lines[at]),
             MachineError::ArcWithin => within_line,
+            MachineError::Comment => longest.map_or(comment_line, |(line, _)| line),
             MachineError::TurnWithin => turn_within_line,
             MachineError::TurnRate(word) => machine
                 .words
@@ -1322,5 +1388,97 @@ tool_change_time 6.5
                 Fault::Machine(MachineError::LineMoves("G00 A0".to_string()))
             ))
         );
+    }
+
+    #[test]
+    fn how_a_comment_is_written_is_read_or_refused_with_its_line() {
+        // A machine that says nothing of comments writes none.
+        let plain = machine(MILL).expect("read");
+        assert_eq!(plain.words.comment, None);
+        let said = |lines: &str| machine(&format!("{MILL}{lines}\n"));
+        let m = said("comment \"({text})\"").expect("read");
+        assert_eq!(
+            m.words.comment,
+            Some(Comment {
+                opens: "(".to_string(),
+                closes: ")".to_string(),
+                longest: None,
+                capitals: false,
+                marks: None,
+            })
+        );
+        let m = said(
+            "comment \"; {text}\"\ncomment_longest 40\ncomment_capitals yes\ncomment_marks \". - _ #\"",
+        )
+        .expect("read");
+        assert_eq!(
+            m.words.comment,
+            Some(Comment {
+                opens: "; ".to_string(),
+                closes: String::new(),
+                longest: Some(40),
+                capitals: true,
+                marks: Some(".-_#".to_string()),
+            })
+        );
+        let at = |lines: &str| said(lines).err().map(|e| (e.line, e.fault));
+        let way = Fault::Written("comment \"({text})\"");
+        for unread in [
+            "comment text",
+            "comment \"()\"",
+            "comment \"({text}{text})\"",
+            "comment \"({says})\"",
+        ] {
+            assert_eq!(at(unread), Some((25, way.clone())), "{unread}");
+        }
+        assert_eq!(
+            at("comment \"({text})\"\ncomment \"[{text}]\""),
+            Some((26, Fault::Twice("comment".to_string())))
+        );
+        assert_eq!(
+            at("comment \"({text})\"\ncomment_capitals maybe"),
+            Some((
+                26,
+                Fault::Written("comment_capitals yes or comment_capitals no")
+            ))
+        );
+        assert_eq!(
+            at("comment \"({text})\"\ncomment_longest many"),
+            Some((26, Fault::Written("comment_longest 60")))
+        );
+        // How long, in capitals or with which marks is said of a comment
+        // that is said.
+        for alone in [
+            "comment_longest 40",
+            "comment_capitals yes",
+            "comment_marks \".\"",
+        ] {
+            assert_eq!(at(alone), Some((25, Fault::Lacks("comment"))), "{alone}");
+        }
+        // Nothing begins it, or its longest line has no room.
+        let unsound = Fault::Machine(MachineError::Comment);
+        assert_eq!(at("comment \"{text})\""), Some((25, unsound.clone())));
+        assert_eq!(
+            at("comment \"({text})\"\ncomment_longest 2"),
+            Some((26, unsound))
+        );
+        // A line the program holds would be left out as a comment.
+        assert_eq!(
+            at("comment \"({text})\"\nstart \"(BY HAND)\""),
+            Some((
+                26,
+                Fault::Machine(MachineError::CommentLine("(BY HAND)".to_string()))
+            ))
+        );
+    }
+
+    #[test]
+    fn a_machine_keeps_the_fingerprint_of_its_text_however_its_lines_end() {
+        let m = machine(MILL).expect("read");
+        assert_eq!(m.fingerprint, Some(fingerprint(MILL)));
+        let ended = machine(&MILL.replace('\n', "\r\n")).expect("read");
+        assert_eq!(ended.fingerprint, m.fingerprint);
+        let other = machine(&MILL.replace("max=500", "max=600")).expect("read");
+        assert_ne!(other.fingerprint, m.fingerprint);
     }
 }

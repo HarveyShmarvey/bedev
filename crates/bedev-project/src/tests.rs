@@ -5,6 +5,7 @@ mod edges;
 mod edits;
 mod facts;
 mod foot;
+mod header;
 mod islands;
 mod round;
 mod ruled;
@@ -87,7 +88,9 @@ fn mill() -> Machine {
             turning: None,
             rapid_rates: Vec::new(),
             tool_change_time: None,
+            comment: None,
         },
+        fingerprint: None,
     }
 }
 
@@ -115,6 +118,7 @@ fn a_project_is_read_into_what_it_says() {
             sits: P3::new(1.0, 2.0, 3.0),
             turned: None,
             once: Once::default(),
+            header: true,
         }]
     );
     // Directions of any length are a frame of unit ones.

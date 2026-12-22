@@ -908,6 +908,14 @@ mod tests {
         );
     }
 
+    /// A program without its comments, which the cases' machines write in
+    /// round brackets.
+    fn bare(text: &str) -> String {
+        let comment = |line: &&str| line.starts_with('(') && line.ends_with(')');
+        let kept = text.lines().filter(|line| !comment(line));
+        kept.map(|line| format!("{line}\n")).collect()
+    }
+
     /// A program read back, held against the steps it was written from:
     /// how many of its moves are arcs.
     fn read_back(case: &Case, text: &str) -> usize {
@@ -958,7 +966,7 @@ mod tests {
         );
         // Three levels, and one arc all the way round at each.
         assert_eq!(short.lines().filter(|l| l.starts_with("G02 ")).count(), 3);
-        assert!(short.lines().count() < 30, "{short}");
+        assert!(bare(&short).lines().count() < 30, "{short}");
         assert!(long.lines().count() > 1000);
         assert!(!long.contains("G02") && !long.contains("G03"));
         assert_eq!(read_back(arcs, &short), 3);
@@ -1088,12 +1096,14 @@ mod tests {
         }
         // On a machine that states no unit the same project is written
         // in millimetres, as the millimetre case is.
+        // What each says it was written from is its own.
+        let lines = |program: Result<String, ProgramError>| program.map(|text| bare(&text));
         let plain = inch.project.program(&mm.machine, &inch.planned);
-        assert_eq!(plain, mm.program());
+        assert_eq!(lines(plain), lines(mm.program()));
         // And the millimetre project, on the machine that takes either,
         // is written in millimetres with the word that says so.
         let either = mm.project.program(&inch.machine, &mm.planned);
-        assert_eq!(either, mm.program());
+        assert_eq!(lines(either), lines(mm.program()));
     }
 
     #[test]

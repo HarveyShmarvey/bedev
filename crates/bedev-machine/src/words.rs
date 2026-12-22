@@ -141,6 +141,115 @@ pub struct Words {
     /// The seconds a tool change takes. `None` on a machine whose file
     /// does not say, and then how long one takes is not known.
     pub tool_change_time: Option<f64>,
+    /// How a line the control does not act on is written. `None` on a
+    /// machine that states no way, and then no program of it holds one.
+    pub comment: Option<Comment>,
+}
+
+/// How a comment is written: a line of a program that the control does
+/// not act on, which says something to whoever reads the program.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comment {
+    /// What the line begins with, before what the comment says.
+    pub opens: String,
+    /// What the line ends with, after what the comment says. May be
+    /// nothing.
+    pub closes: String,
+    /// The most characters one line holds, what it begins and ends with
+    /// counted. `None` where a line may be of any length.
+    pub longest: Option<usize>,
+    /// Whether every letter is written as a capital.
+    pub capitals: bool,
+    /// The characters a comment may hold besides letters, digits and the
+    /// space. `None` where it may hold every character that is printed
+    /// and is of ASCII.
+    pub marks: Option<String>,
+}
+
+impl Comment {
+    /// Whether a mark is one of those the line begins or ends with: a
+    /// comment never holds one, since the control would read it as the
+    /// comment's own.
+    fn own(&self, c: char) -> bool {
+        !c.is_ascii_alphanumeric()
+            && c != ' '
+            && (self.opens.contains(c) || self.closes.contains(c))
+    }
+
+    /// One character as a comment holds it: a letter as a capital where
+    /// only capitals are written, and a space for a character the
+    /// comment may not hold.
+    fn held(&self, c: char) -> char {
+        let c = if self.capitals {
+            c.to_ascii_uppercase()
+        } else {
+            c
+        };
+        let marked = match &self.marks {
+            Some(marks) => marks.contains(c),
+            None => c.is_ascii_graphic(),
+        };
+        if c == ' ' || c.is_ascii_alphanumeric() || (marked && !self.own(c)) {
+            c
+        } else {
+            ' '
+        }
+    }
+
+    /// How many characters of what a comment says one line has room
+    /// for. `None` where a line may be of any length.
+    fn room(&self) -> Option<usize> {
+        let framed = self.opens.chars().count() + self.closes.chars().count();
+        self.longest.map(|longest| longest.saturating_sub(framed))
+    }
+
+    /// The lines that say `text` as a comment. Nothing of the text is
+    /// left out but the space a line is broken at and the spaces a line
+    /// would end with: a character the comment may not hold is written
+    /// as a space, a letter as a capital where only capitals are
+    /// written, and a text longer than one line has room for goes on in
+    /// the next line, broken at a space where there is one.
+    pub fn lines(&self, text: &str) -> Vec<String> {
+        let mut rest: Vec<char> = text.chars().map(|c| self.held(c)).collect();
+        let framed = |said: &[char]| {
+            let said: String = said.iter().collect();
+            format!("{}{}{}", self.opens, said.trim_end(), self.closes)
+        };
+        let mut out = Vec::new();
+        // No room at all is refused when the machine is checked.
+        let room = self.room().map(|room| room.max(1));
+        while let Some(room) = room.filter(|room| rest.len() > *room) {
+            // The last space the line has room for, or that stands
+            // right after what it has room for.
+            let (ends, next) = match rest[..=room].iter().rposition(|c| *c == ' ') {
+                Some(space) if space > 0 => (space, space + 1),
+                _ => (room, room),
+            };
+            out.push(framed(&rest[..ends]));
+            rest.drain(..next);
+        }
+        out.push(framed(&rest));
+        out
+    }
+
+    /// Whether a line of a program is a comment.
+    pub fn is(&self, line: &str) -> bool {
+        line.len() >= self.opens.len() + self.closes.len()
+            && line.starts_with(&self.opens)
+            && line.ends_with(&self.closes)
+    }
+
+    /// Whether comments can be written this way and told from every
+    /// other line: something that is not a space begins one, neither end
+    /// holds a line's end or a brace, and a line has room for what one
+    /// says.
+    pub(crate) fn sound(&self) -> bool {
+        let plain = |text: &str| !text.contains(['\n', '\r', '{', '}']);
+        !self.opens.trim().is_empty()
+            && plain(&self.opens)
+            && plain(&self.closes)
+            && self.room().is_none_or(|room| room > 0)
+    }
 }
 
 /// How a machine is given a move along a path during which a joint that
@@ -447,6 +556,9 @@ impl Words {
             }
         }
         self.check_units()?;
+        if self.comment.as_ref().is_some_and(|c| !c.sound()) {
+            return Err(MachineError::Comment);
+        }
         // Where the unit's word goes holds a word when a program is
         // written, so the line is judged with one there.
         let filled: Vec<String> = match self.writes.first() {
@@ -472,6 +584,11 @@ impl Words {
             for line in lines {
                 if self.moves(line) {
                     return Err(MachineError::LineMoves(line.clone()));
+                }
+                // A comment is left out when a program is read, so no
+                // line the program must hold may be one.
+                if self.comment.as_ref().is_some_and(|c| c.is(line)) {
+                    return Err(MachineError::CommentLine(line.clone()));
                 }
                 let pieces = pieces(line).ok_or_else(|| MachineError::Blank(line.clone()))?;
                 for piece in pieces {

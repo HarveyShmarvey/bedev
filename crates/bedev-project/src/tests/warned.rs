@@ -139,7 +139,14 @@ fn what_a_program_is_warned_of_changes_none_of_its_text() {
     let plain = written(&bevel("100 170 -50", ""), &machine);
     let long = written(&bevel("100 170 -50", ", gauge_len=120"), &machine);
     assert_ne!(plain.warnings, long.warnings);
-    assert_eq!(plain.text, long.text);
+    // What each says of itself in comments is its own: the tool's
+    // `gauge_len`, and the fingerprint of a text that states it.
+    let lines = |text: &str| -> Vec<String> {
+        let kept = text.lines().filter(|line| !line.starts_with('('));
+        kept.map(str::to_string).collect()
+    };
+    assert_ne!(plain.text, long.text);
+    assert_eq!(lines(&plain.text), lines(&long.text));
 }
 
 #[test]

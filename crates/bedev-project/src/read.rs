@@ -11,7 +11,7 @@ use bedev_surface::{
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
 use crate::given::{has_arc, may_point, steps_over, within, APART, PECKED, TURNED};
-use crate::takes::{chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, ONCES, SIDES};
+use crate::takes::{chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES};
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::{
     wrong_kind, Bounded, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed,
@@ -393,6 +393,14 @@ impl Reading {
                 return fail(at, Fault::Value("once"));
             }
         }
+        // A setup's program has a header unless the setup turns it off.
+        let header = match body.take("header") {
+            Some((at, said)) => match chosen(&HEADERS, said) {
+                Some(header) => header,
+                None => return fail(at, Fault::Value("header")),
+            },
+            None => true,
+        };
         body.done(false)?;
         self.setups.push(Setup {
             name,
@@ -400,6 +408,7 @@ impl Reading {
             sits: P3::new(x, y, z),
             turned,
             once,
+            header,
         });
         Ok(())
     }
@@ -1217,6 +1226,8 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
         return fail(end, Fault::Lacks("stock"));
     };
     Ok(Project {
+        file: None,
+        fingerprint: crate::header::fingerprint(text),
         units,
         machine: reading.machine,
         stock,

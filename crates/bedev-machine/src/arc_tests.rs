@@ -98,7 +98,9 @@ fn written(machine: &Machine, run: Run) -> String {
     let text = emit(machine, &[run]).expect("written");
     assert_eq!(emit(machine, &[run]).as_ref(), Ok(&text));
     let values = solve(machine, &[run]).expect("solved");
-    let stands = write(machine, &[run], &values).stands.remove(0);
+    let stands = write(machine, &[run], &values, &crate::Says::default())
+        .stands
+        .remove(0);
     let section = read(machine, &text).expect("read").remove(0);
     assert_eq!(stands.len(), section.moves.len());
     let within = machine.words.arcs.as_ref().map_or(0.0, |a| a.within);

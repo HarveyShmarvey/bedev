@@ -58,7 +58,10 @@ to one side: it may depend on any core crate and nothing depends on it.
   reads its own output back through forward kinematics and compares. Nothing
   upstream is ever corrected in emit. Where the machine's words have an arc,
   the chords that lie on one are written as that arc, which is read back
-  and held against the poses it stands for.
+  and held against the poses it stands for. What a program says of itself
+  is comments, which `bedev-project` words (`header.rs`) and the machine's
+  data says how to write: they change no other line, and are left out
+  when the program is read back.
 - **Stock is a distance field.** The display mesh is extracted from it and
   is never the source of truth.
 - **A check says how finely it looked.** The stock's cells say where a

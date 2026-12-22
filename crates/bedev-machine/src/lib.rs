@@ -53,10 +53,11 @@ use bedev_path::Pose;
 
 pub use arcs::Arc;
 pub use program::{
-    emit, emit_lines, emit_lines_in, emit_reached_in, read, Differs, EmitError, Emitted, Fault,
-    Lines, Move, Once, PathTime, Reached, ReadError, Run, Section, Time, ToolChange,
+    emit, emit_lines, emit_lines_in, emit_reached_in, emit_said_in, read, Differs, EmitError,
+    Emitted, Fault, Lines, Move, Once, PathTime, Reached, ReadError, Run, Says, Section, Time,
+    ToolChange,
 };
-pub use words::{ArcPlane, Arcs, Brake, Centre, Held, Turning, Unit, Words, Writes};
+pub use words::{ArcPlane, Arcs, Brake, Centre, Comment, Held, Turning, Unit, Words, Writes};
 
 /// How far a direction may be from unit length, and two directions from
 /// the same.
@@ -162,6 +163,10 @@ pub struct Machine {
     /// The unit direction from the tool's tip toward the spindle.
     pub spindle: V3,
     pub words: Words,
+    /// The fingerprint of the text the machine was read from, which a
+    /// program says so that it can be traced to that text. `None` for a
+    /// machine that was not read from a text.
+    pub fingerprint: Option<u64>,
 }
 
 /// Why a machine's data does not describe a machine this crate can write
@@ -247,6 +252,12 @@ pub enum MachineError {
     /// The time a tool change takes is not a number of seconds, nothing
     /// or more.
     ToolChangeTime,
+    /// The way a comment is written cannot be written with or told from
+    /// another line.
+    Comment,
+    /// This line of the table is written as a comment is, and would be
+    /// left out when a program is read.
+    CommentLine(String),
 }
 
 impl fmt::Display for MachineError {
@@ -331,6 +342,14 @@ impl fmt::Display for MachineError {
             MachineError::TurnWithin => write!(
                 f,
                 "how far the tip may stray while the part turns must be a length above nothing"
+            ),
+            MachineError::Comment => write!(
+                f,
+                "a comment must begin with something that is not a space, hold no brace at either end, and have room for at least one character in its longest line"
+            ),
+            MachineError::CommentLine(line) => write!(
+                f,
+                "the line `{line}` is written as a comment is, and a comment is left out when a program is read"
             ),
             MachineError::TurnRate(word) => write!(
                 f,
@@ -571,6 +590,7 @@ impl Machine {
             joints: joints.collect(),
             spindle: self.spindle,
             words,
+            fingerprint: self.fingerprint,
         }
     }
 
@@ -963,6 +983,7 @@ pub(crate) mod tests {
             turning: None,
             rapid_rates: Vec::new(),
             tool_change_time: None,
+            comment: None,
         }
     }
 
@@ -1012,6 +1033,7 @@ pub(crate) mod tests {
             ],
             spindle: V3::Z,
             words: words(),
+            fingerprint: None,
         }
     }
 
@@ -1030,6 +1052,7 @@ pub(crate) mod tests {
             ],
             spindle,
             words: words(),
+            fingerprint: None,
         }
     }
 

@@ -150,7 +150,8 @@ fn each_program_written_is_said_how_long_it_takes_and_is_the_same_program() {
         "{time}"
     );
     // With its rates and a tool change's time, the whole is said, and
-    // not one byte of the program is another.
+    // not one byte of the program is another, but for the fingerprint
+    // of the machine's file, whose text is another.
     let machine = dir.join("mill.machine");
     let mut text = std::fs::read_to_string(&machine).expect("the machine");
     text.push_str(
@@ -159,7 +160,17 @@ fn each_program_written_is_said_how_long_it_takes_and_is_the_same_program() {
     std::fs::write(&machine, text).expect("written");
     let timed = emit(&dir, &["--setup", "Top"]);
     assert_eq!(timed.status.code(), Some(0), "{}", said(&timed));
-    assert!(timed.stdout == plain.stdout);
+    let but_machine = |out: &Output| -> Vec<String> {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let kept = text.lines().filter(|l| !l.starts_with("(MACHINE "));
+        kept.map(str::to_string).collect()
+    };
+    assert!(timed.stdout != plain.stdout);
+    assert_eq!(but_machine(&timed), but_machine(&plain));
+    assert_eq!(
+        but_machine(&plain).len() + 1,
+        String::from_utf8_lossy(&plain.stdout).lines().count()
+    );
     let [whole] = &times(&timed)[..] else {
         panic!("{}", said(&timed));
     };
@@ -265,5 +276,56 @@ fn programs_are_written_to_a_folder_all_or_none() {
     let out = emit(&dir, &["--out", to]);
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
     assert_eq!(held(&nc), ["plate.Again.nc"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_program_says_what_it_was_written_from_or_emit_says_that_it_cannot() {
+    let dir = folder("header", DRILLED);
+    let out = emit(&dir, &["--setup", "Top"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let text = String::from_utf8(out.stdout.clone()).expect("a program");
+    let comments: Vec<&str> = text.lines().filter(|l| l.starts_with('(')).collect();
+    // The files are said by their names, without the folder they are
+    // in, and the machine writes its comments in capitals.
+    assert!(comments[1].starts_with("(PROJECT PLATE.PART "), "{text}");
+    assert!(comments[2].starts_with("(MACHINE MILL.MACHINE "), "{text}");
+    assert_eq!(
+        comments[3..],
+        [
+            "(SETUP TOP, 1 RUN, MM)",
+            "(OFFSETS G54)",
+            "(T3 DRILL DIA=4)",
+            "(RUN 1 DRILL H1 H2 T3)"
+        ]
+    );
+    assert!(!said(&out).contains("`comment`"), "{}", said(&out));
+    // The same project is the same bytes again.
+    assert!(emit(&dir, &["--setup", "Top"]).stdout == out.stdout);
+    // A machine that states no comment writes the program without one,
+    // and it is said that the program does not say its source.
+    let machine = std::fs::read_to_string(MACHINE).expect("the machine");
+    let silent: String = machine
+        .lines()
+        .filter(|line| !line.starts_with("comment"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_ne!(silent, machine.replace("\r\n", "\n"));
+    std::fs::write(dir.join("mill.machine"), silent).expect("the machine");
+    let plain = emit(&dir, &["--setup", "Top"]);
+    assert_eq!(plain.status.code(), Some(0), "{}", said(&plain));
+    assert!(
+        said(&plain).contains(
+            "mill.machine: the machine does not state `comment`, so no program says what it was written from"
+        ),
+        "{}",
+        said(&plain)
+    );
+    let bare: String = text
+        .lines()
+        .filter(|l| !l.starts_with('('))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(String::from_utf8_lossy(&plain.stdout), bare);
     let _ = std::fs::remove_dir_all(&dir);
 }

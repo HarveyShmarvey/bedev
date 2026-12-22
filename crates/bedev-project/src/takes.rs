@@ -43,6 +43,10 @@ pub(crate) enum Said {
 /// between, and what each says once.
 pub(crate) const ONCES: [(&str, Said); 2] = [("tool", Said::Tool), ("offset", Said::Offset)];
 
+/// The words a setup's `header` holds, and whether each says its program
+/// has one.
+pub(crate) const HEADERS: [(&str, bool); 2] = [("on", true), ("off", false)];
+
 /// The words of a table of words and what each stands for.
 const fn words<T, const N: usize>(table: &[(&'static str, T); N]) -> [&'static str; N] {
     let mut out = [""; N];
@@ -59,6 +63,7 @@ const SIDE_WORDS: [&str; 2] = words(&SIDES);
 const COOLANT_WORDS: [&str; 2] = words(&COOLANTS);
 const ENTRY_WORDS: [&str; 3] = words(&ENTRIES);
 const ONCE_WORDS: [&str; 2] = words(&ONCES);
+const HEADER_WORDS: [&str; 2] = words(&HEADERS);
 
 /// What a word of a table stands for, if it is one of its words.
 pub(crate) fn chosen<T: Copy>(table: &[(&str, T)], word: &str) -> Option<T> {
@@ -218,7 +223,12 @@ pub const TAKES: [Takes; 22] = [
         ["angle", "gauge_dia", "gauge_z", "tip_dia"],
         ["angle_error"]
     ),
-    takes(Line::Setup, None, &["offset", "sits"], &["x", "z", "once"]),
+    takes(
+        Line::Setup,
+        None,
+        &["offset", "sits"],
+        &["x", "z", "once", "header"],
+    ),
     takes(Line::Frame, None, &["origin", "normal", "u"], &[]),
     Takes {
         rows: true,
@@ -346,6 +356,7 @@ impl Takes {
             (Line::Tool, "flute_count") => Holds::Count,
             (Line::Setup, "offset") => Holds::Offset,
             (Line::Setup, "once") => Holds::Words(&ONCE_WORDS),
+            (Line::Setup, "header") => Holds::Words(&HEADER_WORDS),
             (Line::Setup | Line::Frame, _) => Holds::Triple,
             (Line::Curve, "frame") => names(Line::Frame, &[], false),
             (Line::Curve, "centre") => Holds::Pair,
