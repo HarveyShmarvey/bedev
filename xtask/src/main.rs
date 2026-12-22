@@ -5,7 +5,10 @@
 
 use std::collections::BTreeSet;
 use std::io::Write;
-use std::process::{Command, ExitCode, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 /// Crates whose own source behaves differently per platform. A direct change
 /// to one of these is what earns a Windows CI run.
@@ -280,6 +283,9 @@ fn plan(base: &str) -> Result<(), String> {
 /// the case has a program for more than one setup. The names and the
 /// programs are the same bytes on every platform, so two platforms'
 /// output can be compared whole.
+///
+/// The cases are written side by side, as many at once as the computer
+/// has cores, and printed in name order when all are written.
 fn programs() -> Result<(), String> {
     let mut names: Vec<String> = std::fs::read_dir(CASES)
         .map_err(|e| format!("cannot list {CASES}: {e}"))?
@@ -290,55 +296,136 @@ fn programs() -> Result<(), String> {
     if names.is_empty() {
         return Err(format!("no .part file in {CASES}"));
     }
-    for name in names {
-        let file = format!("{CASES}/{name}");
-        let stem = name.strip_suffix(".part").unwrap_or(&name);
-        let dir = format!("{WRITTEN}/{stem}");
-        match std::fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("cannot empty {dir}: {e}"));
-            }
-            _ => {}
+    let writer = writer()?;
+    let next = AtomicUsize::new(0);
+    let written: Vec<OnceLock<Result<Written, String>>> =
+        names.iter().map(|_| OnceLock::new()).collect();
+    let at_once = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 0..at_once.min(names.len()) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(name) = names.get(i) else { break };
+                // Each index is taken once, so each cell is set once.
+                let _ = written[i].set(write_case(&writer, name));
+            });
         }
-        // Each program is written to a file of its own, and the files'
-        // names are printed in the order of the setups.
-        let out = Command::new("cargo")
-            .args(["run", "--quiet", "--release", "-p", "bedev-cli", "--"])
-            .args(["emit", &file, "--out", &dir])
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(|e| format!("cannot start cargo: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("no program for {file}"));
-        }
-        let listed = String::from_utf8(out.stdout)
-            .map_err(|e| format!("the programs of {file} are not named in UTF-8: {e}"))?;
-        let files: Vec<&str> = listed.lines().collect();
-        if files.is_empty() {
-            return Err(format!("no program for {file}"));
-        }
-        let mut stdout = std::io::stdout().lock();
-        for written in &files {
-            let text = std::fs::read(written).map_err(|e| format!("cannot read {written}: {e}"))?;
-            let head = if files.len() == 1 {
-                format!("== {name}\n")
-            } else {
-                // `<stem>.<setup>.nc`, in the folder.
-                let setup = std::path::Path::new(written)
-                    .file_name()
-                    .and_then(|f| f.to_str())
-                    .and_then(|f| f.strip_prefix(&format!("{stem}.")))
-                    .and_then(|f| f.strip_suffix(".nc"))
-                    .ok_or_else(|| format!("{written} is not named for a setup of {file}"))?;
-                format!("== {name} {setup}\n")
-            };
-            stdout
-                .write_all(head.as_bytes())
-                .and_then(|()| stdout.write_all(&text))
-                .map_err(|e| format!("cannot print {written}: {e}"))?;
-        }
+    });
+    let mut stdout = std::io::stdout().lock();
+    for (name, cell) in names.iter().zip(written) {
+        let case = cell
+            .into_inner()
+            .ok_or_else(|| format!("{name} was not written"))??;
+        eprint!("{}", case.said);
+        stdout
+            .write_all(&case.printed)
+            .map_err(|e| format!("cannot print the programs of {name}: {e}"))?;
     }
     Ok(())
+}
+
+/// What writing one case gave.
+struct Written {
+    /// Its programs, each under the line that names it.
+    printed: Vec<u8>,
+    /// What the command that wrote them warned of.
+    said: String,
+}
+
+/// Write the programs of the case in the file `name`, with the command at
+/// `writer`. A command that fails is named with how it ended and all it
+/// said.
+fn write_case(writer: &Path, name: &str) -> Result<Written, String> {
+    let file = format!("{CASES}/{name}");
+    let stem = name.strip_suffix(".part").unwrap_or(name);
+    let dir = format!("{WRITTEN}/{stem}");
+    match std::fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("cannot empty {dir}: {e}"));
+        }
+        _ => {}
+    }
+    // Each program is written to a file of its own, and the files'
+    // names are printed in the order of the setups.
+    let out = Command::new(writer)
+        .args(["emit", &file, "--out", &dir])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot start {}: {e}", writer.display()))?;
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    if !out.status.success() {
+        return Err(format!(
+            "no program for {file}: {} ended with {}, and said:\n{}",
+            writer.display(),
+            ended(out.status),
+            if said.trim().is_empty() {
+                "(nothing)"
+            } else {
+                said.trim_end()
+            }
+        ));
+    }
+    let listed = String::from_utf8(out.stdout)
+        .map_err(|e| format!("the programs of {file} are not named in UTF-8: {e}"))?;
+    let files: Vec<&str> = listed.lines().collect();
+    if files.is_empty() {
+        return Err(format!(
+            "no program for {file}: {} named none",
+            writer.display()
+        ));
+    }
+    let mut printed = Vec::new();
+    for written in &files {
+        let text = std::fs::read(written).map_err(|e| format!("cannot read {written}: {e}"))?;
+        let head = if files.len() == 1 {
+            format!("== {name}\n")
+        } else {
+            // `<stem>.<setup>.nc`, in the folder.
+            let setup = Path::new(written)
+                .file_name()
+                .and_then(|f| f.to_str())
+                .and_then(|f| f.strip_prefix(&format!("{stem}.")))
+                .and_then(|f| f.strip_suffix(".nc"))
+                .ok_or_else(|| format!("{written} is not named for a setup of {file}"))?;
+            format!("== {name} {setup}\n")
+        };
+        printed.extend_from_slice(head.as_bytes());
+        printed.extend_from_slice(&text);
+    }
+    Ok(Written { printed, said })
+}
+
+/// Build the command that writes programs, once, and say where it is.
+/// It is built beside this one: both are in the folder cargo builds into.
+fn writer() -> Result<PathBuf, String> {
+    let mut build = Command::new("cargo");
+    build.args(["build", "--quiet", "--release", "-p", "bedev-cli"]);
+    // Nothing the build says may reach what is printed.
+    build.stdout(Stdio::null());
+    run(build)?;
+    let name = format!("bedev{}", std::env::consts::EXE_SUFFIX);
+    let built = std::env::current_exe()
+        .ok()
+        .and_then(|me| Some(me.parent()?.parent()?.join("release").join(&name)))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("target/release").join(&name));
+    if built.is_file() {
+        Ok(built)
+    } else {
+        Err(format!(
+            "built bedev-cli, and {} is not there",
+            built.display()
+        ))
+    }
+}
+
+/// How a command ended, as the platform numbers it: Windows names what
+/// stopped a command with a number that only reads in hex.
+fn ended(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) if cfg!(windows) => format!("exit status {:#010x}", code as u32),
+        _ => status.to_string(),
+    }
 }
 
 fn layers() -> Result<(), String> {
