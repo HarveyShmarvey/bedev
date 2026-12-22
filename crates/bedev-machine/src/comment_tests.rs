@@ -4,7 +4,9 @@ use bedev_math::P3;
 use bedev_path::{Contact, Motion, Path, SetupId, Step, ToolId};
 
 use crate::tests::upright;
-use crate::{emit_reached_in, emit_said_in, read, Comment, Emitted, Fault, Machine, MachineError};
+use crate::{
+    emit_reached_in, emit_said_in, read, read_lines, Comment, Emitted, Fault, Machine, MachineError,
+};
 use crate::{Once, Run, Says, Unit, Writes};
 
 /// A comment in round brackets, of any length, that holds anything.
@@ -318,4 +320,47 @@ fn a_line_at_fault_is_named_by_its_place_among_them_all() {
     let error = read(&machine, &cut).expect_err("ends early");
     assert_eq!(error.line, held + 1);
     assert_eq!(error.fault, Fault::Ends("G53 G00 Z0".to_string()));
+}
+
+#[test]
+fn a_program_read_says_where_each_section_and_each_move_stands() {
+    let machine = commenting(brackets());
+    let (a, b) = (path(0, 7), path(1, 8));
+    let with = said(
+        &machine,
+        &[run(&a), run(&b)],
+        &["by hand"],
+        &["first", "second"],
+    );
+    let (sections, stand) = read_lines(&machine, &with.text).expect("read");
+    assert_eq!(Ok(sections.clone()), read(&machine, &with.text));
+    assert_eq!(stand.len(), sections.len());
+    let lines: Vec<&str> = with.text.lines().collect();
+    let comment = machine.words.comment.as_ref().expect("a comment");
+    let mut after = 0;
+    for (section, stands) in sections.iter().zip(&stand) {
+        // A section's lines follow the one before's, and none is a
+        // comment at either end.
+        assert!(after < stands.first && stands.first < stands.last);
+        assert!(!comment.is(lines[stands.first - 1]));
+        assert!(!comment.is(lines[stands.last - 1]));
+        assert_eq!(lines[stands.last - 1], machine.words.stop.last().unwrap());
+        // Each move has its own line here, in order, within the section.
+        assert_eq!(stands.moves.len(), section.moves.len());
+        assert!(stands.moves.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(stands
+            .moves
+            .iter()
+            .all(|at| stands.first < *at && *at < stands.last));
+        after = stands.last;
+    }
+    // The first section's last move is the line that lifts the tool.
+    let lift = stand[0].moves[3];
+    assert!(lines[lift - 1].contains("Z5"), "{}", lines[lift - 1]);
+    // What says a section stands before the lines that ready its tool:
+    // after the line that stops the program for the part to be moved.
+    assert_eq!(comment.says(lines[stand[0].first - 2]), Some("first"));
+    assert_eq!(lines[stand[1].first - 1], "M00");
+    assert_eq!(comment.says(lines[stand[1].first]), Some("second"));
+    assert_eq!(comment.says(lines[stand[0].first - 1]), None);
 }

@@ -129,31 +129,56 @@ fn part(minutes: Option<f64>) -> String {
     minutes.map_or("not known".to_string(), clock)
 }
 
-/// How long a program takes, as it is said: what is known of it and
-/// what that leaves out, then each part of it.
-impl fmt::Display for Time {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Time {
+    /// What is known of the time, and what that leaves out: the first
+    /// piece of the sentence a time says itself in.
+    pub fn whole_said(&self) -> String {
         let known = clock(self.known());
-        let whole = match (self.repositioning, self.tool_changing) {
+        match (self.repositioning, self.tool_changing) {
             (Some(_), Some(_)) => known,
             (None, None) => format!("{known}, cutting only"),
             (None, Some(_)) => format!("{known}, less rapid"),
             (Some(_), None) => format!("{known}, less tool changes"),
-        };
+        }
+    }
+
+    /// Each part of the time: the second piece of the sentence.
+    pub fn parts_said(&self) -> String {
         let changes = match self.tool_changes {
             1 => "1 tool change".to_string(),
             n => format!("{n} tool changes"),
         };
+        format!(
+            "cutting {}, rapid {}, {changes} {}",
+            clock(self.cutting),
+            part(self.repositioning),
+            part(self.tool_changing),
+        )
+    }
+
+    /// The moves that are counted and not timed: the last piece of the
+    /// sentence.
+    pub fn untimed_said(&self) -> String {
         let moves = match self.untimed {
             1 => "1 move".to_string(),
             n => format!("{n} moves"),
         };
+        format!("{moves} from where the machine's own lines leave the tool not timed")
+    }
+}
+
+/// How long a program takes, as it is said: what is known of it and
+/// what that leaves out, then each part of it, then what is not timed.
+/// The three pieces are [`Time::whole_said`], [`Time::parts_said`] and
+/// [`Time::untimed_said`], joined with `: ` and `; `.
+impl fmt::Display for Time {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{whole}: cutting {}, rapid {}, {changes} {}; {moves} from where the machine's own lines leave the tool not timed",
-            clock(self.cutting),
-            part(self.repositioning),
-            part(self.tool_changing),
+            "{}: {}; {}",
+            self.whole_said(),
+            self.parts_said(),
+            self.untimed_said()
         )
     }
 }

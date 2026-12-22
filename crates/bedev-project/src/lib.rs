@@ -13,6 +13,7 @@
 //! Only what something can plan is read. Every other word is refused with
 //! the line it stands on.
 
+mod compare;
 mod edit;
 mod facts;
 mod fineness;
@@ -44,7 +45,7 @@ pub use bedev_machine::{
     clock, JointValue, LeftOut, Lines, Moved, Once, PathTime, Reached, StepJoints, StepTime,
     StepTimes, Time, ToolChange, Unit,
 };
-use bedev_math::{Portable as _, P3, V3};
+use bedev_math::{Portable as _, Said, P3, V3};
 use bedev_ops::{
     bore, bore_sound, drill, drill_sound, edge, edge_sound, face, face_less_air, face_sound,
     face_trimmed, pocket_entered, pocket_less_air, pocket_sound, pocket_trimmed, side_less_air,
@@ -63,6 +64,10 @@ use bedev_surface::{
 pub use bedev_surface::{Break, Edge, ToolSide};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
+pub use compare::{
+    compare, Changed, CompareError, Compared, FeedsDiffer, How, MovesDiffer, Place, RunCompared,
+    Which,
+};
 pub use edit::{
     insert_after, insert_before, insert_field, insert_row, is_row, is_value, move_after,
     move_before, remove_field, remove_row, remove_setup, remove_statement, set, set_fields,
@@ -1442,7 +1447,7 @@ impl fmt::Display for Why {
             } => write!(
                 f,
                 "the gap between the walls and `{bound}` is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
-                at.x, at.y, at.z
+                Said(at.x), Said(at.y), Said(at.z)
             ),
             Why::NotReached { setup, target } => write!(
                 f,
@@ -1451,7 +1456,7 @@ impl fmt::Display for Why {
             Why::FixtureInPart { fixture, depth, at } => write!(
                 f,
                 "fixture `{fixture}` is {depth:.3} mm inside the finished part at ({:.3}, {:.3}, {:.3}): what holds the part stands outside it",
-                at.x, at.y, at.z
+                Said(at.x), Said(at.y), Said(at.z)
             ),
             Why::FixtureInBlank {
                 fixture,
@@ -1461,7 +1466,7 @@ impl fmt::Display for Why {
             } => write!(
                 f,
                 "fixture `{fixture}` is {depth:.3} mm inside the blank at ({:.3}, {:.3}, {:.3}), and setup `{setup}` begins with the blank: what holds the part stands outside it",
-                at.x, at.y, at.z
+                Said(at.x), Said(at.y), Said(at.z)
             ),
         }
     }

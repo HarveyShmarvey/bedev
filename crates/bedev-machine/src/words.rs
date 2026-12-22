@@ -1,7 +1,5 @@
 //! The table of words a machine's control reads.
 
-use bedev_math::snap;
-
 use crate::cycles::Cycles;
 use crate::MachineError;
 
@@ -330,6 +328,13 @@ impl Comment {
         line.len() >= self.opens.len() + self.closes.len()
             && line.starts_with(&self.opens)
             && line.ends_with(&self.closes)
+    }
+
+    /// What a line of a program says as a comment, without what the line
+    /// begins and ends with. `None` for a line that is no comment.
+    pub fn says<'a>(&self, line: &'a str) -> Option<&'a str> {
+        self.is(line)
+            .then(|| &line[self.opens.len()..line.len() - self.closes.len()])
     }
 
     /// Whether comments can be written this way and told from every
@@ -857,11 +862,7 @@ impl Words {
 /// A number as it is written with so many decimal places: snapped, then
 /// cut to them. Nothing is never written with a sign.
 pub(crate) fn with_places(places: usize, v: f64) -> String {
-    let text = format!("{:.*}", places, snap(v));
-    match text.strip_prefix('-') {
-        Some(digits) if digits.chars().all(|c| c == '0' || c == '.') => digits.to_string(),
-        _ => text,
-    }
+    bedev_math::said(v, places)
 }
 
 /// Half of the least step a number written with so many decimal places

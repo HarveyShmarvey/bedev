@@ -1,6 +1,7 @@
 //! The `bedev` binary. Run it as `cargo bedev <command>`.
 
 mod check;
+mod compare;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -23,6 +24,10 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "emit",
         "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, `--sheet` gives each setup's sheet, what is read at the machine before its program is run, in the program's place or with `--out` beside it as <project>.<setup>.sheet.txt, `--report` says how much of the tool each run puts in the cut and how much of its cutting meets no material, and `--with-findings` writes the programs though a run cuts into the finished part, repositions through material, touches it above the flutes or touches a fixture",
+    ),
+    (
+        "compare",
+        "two programs of one setup and their machine -> how the new one differs from the old, run by run: which runs are the same, changed and how, added, removed or moved, and what differs outside the runs. `--machine FILE` names the machine both were written for",
     ),
     (
         "propose",
@@ -804,6 +809,23 @@ fn main() -> ExitCode {
                 return ExitCode::from(FOUND);
             }
             ExitCode::SUCCESS
+        }
+        Some("compare") => {
+            let words: Vec<String> = std::env::args().skip(2).collect();
+            let Some(asked) = compare::words(&words) else {
+                eprintln!("{}", compare::USAGE);
+                return ExitCode::from(2);
+            };
+            match compare::compare(&asked) {
+                Ok(text) => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("bedev compare: {why}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Some("import") => {
             let words: Vec<String> = std::env::args().skip(2).collect();

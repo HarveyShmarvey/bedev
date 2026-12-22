@@ -47,7 +47,7 @@ pub use leftover::{leftover, Leftover, Standing};
 use std::collections::BTreeMap;
 use std::fmt;
 
-use bedev_math::{P3, V3};
+use bedev_math::{Said, P3, V3};
 use bedev_path::{Motion, Path, Step};
 use bedev_stock::{Stock, StockError};
 use bedev_tool::Silhouette;
@@ -91,7 +91,7 @@ pub enum Finding {
 
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let place = |p: &P3| format!("({:.3}, {:.3}, {:.3})", p.x, p.y, p.z);
+        let place = |p: &P3| format!("({:.3}, {:.3}, {:.3})", Said(p.x), Said(p.y), Said(p.z));
         match self {
             Finding::Gouge { step, at, depth } => write!(
                 f,
@@ -449,6 +449,19 @@ mod tests {
                 ],
             }
         }
+    }
+
+    #[test]
+    fn a_finding_never_says_a_coordinate_is_negative_nothing() {
+        let finding = Finding::Gouge {
+            step: 3,
+            at: P3::new(-0.0, -4.0, -0.0001),
+            depth: 0.25,
+        };
+        assert_eq!(
+            finding.to_string(),
+            "step 3 cuts 0.250 mm into the finished part at (0.000, -4.000, 0.000)"
+        );
     }
 
     #[test]

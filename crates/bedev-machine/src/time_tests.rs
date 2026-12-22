@@ -430,3 +430,44 @@ fn a_rate_is_stated_for_every_joint_once_and_above_nothing_or_for_none() {
         assert_eq!(timed(bad), Err(MachineError::ToolChangeTime));
     }
 }
+
+#[test]
+fn a_time_says_its_three_pieces_and_their_join_is_the_whole_sentence() {
+    let minutes = [None, Some(1.25)];
+    for repositioning in minutes {
+        for tool_changing in minutes {
+            for count in [0, 1, 2] {
+                let time = Time {
+                    cutting: 4.0,
+                    repositioning,
+                    tool_changes: count,
+                    tool_changing,
+                    untimed: count,
+                };
+                let joined = format!(
+                    "{}: {}; {}",
+                    time.whole_said(),
+                    time.parts_said(),
+                    time.untimed_said()
+                );
+                assert_eq!(joined, time.to_string());
+            }
+        }
+    }
+    let time = Time {
+        cutting: 4.0,
+        repositioning: None,
+        tool_changes: 1,
+        tool_changing: Some(0.5),
+        untimed: 1,
+    };
+    assert_eq!(time.whole_said(), "4:30.0, less rapid");
+    assert_eq!(
+        time.parts_said(),
+        "cutting 4:00.0, rapid not known, 1 tool change 0:30.0"
+    );
+    assert_eq!(
+        time.untimed_said(),
+        "1 move from where the machine's own lines leave the tool not timed"
+    );
+}

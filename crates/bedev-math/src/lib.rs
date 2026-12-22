@@ -121,6 +121,29 @@ pub fn snap(v: f64) -> f64 {
     (v * 1e9).round() / 1e9
 }
 
+/// A number as it is said with so many decimal places, to a person or to
+/// a machine: snapped, then cut to them. Nothing is never said with a
+/// sign, whichever side of it the number was on before it was cut.
+pub fn said(v: f64, places: usize) -> String {
+    let text = format!("{:.*}", places, snap(v));
+    match text.strip_prefix('-') {
+        Some(digits) if digits.chars().all(|c| c == '0' || c == '.') => digits.to_string(),
+        _ => text,
+    }
+}
+
+/// A number in a sentence, said as [`said`] says it with the decimal
+/// places the sentence asks for, as in `{:.3}`, and with three where it
+/// asks for none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Said(pub f64);
+
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&said(self.0, f.precision().unwrap_or(3)))
+    }
+}
+
 /// A point in a setup frame, millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct P3 {
@@ -233,6 +256,32 @@ mod tests {
         assert_eq!(snap(above), exact);
         assert_eq!(snap(below), exact);
         assert_eq!(format!("{:.3}", snap(above)), format!("{:.3}", snap(below)));
+    }
+
+    #[test]
+    fn a_number_said_is_never_negative_nothing() {
+        assert_eq!(said(-0.0, 3), "0.000");
+        assert_eq!(said(-0.0004, 3), "0.000");
+        assert_eq!(said(-1e-12, 3), "0.000");
+        assert_eq!(said(-0.4, 0), "0");
+        assert_eq!(said(-0.0005, 3), "-0.001");
+        assert_eq!(said(-4.0, 3), "-4.000");
+        assert_eq!(said(0.0004, 3), "0.000");
+        // Said in a sentence, with the decimals the sentence asks for.
+        assert_eq!(
+            format!("({:.3}, {:.3}, {:.1})", Said(-0.0), Said(-4.0), Said(-0.04)),
+            "(0.000, -4.000, 0.0)"
+        );
+        assert_eq!(format!("{}", Said(-0.00001)), "0.000");
+    }
+
+    #[test]
+    fn a_number_said_is_snapped_before_its_decimals_are_cut() {
+        let exact = -0.5625_f64;
+        let above = f64::from_bits(exact.to_bits() - 1);
+        let below = f64::from_bits(exact.to_bits() + 1);
+        assert_eq!(said(above, 3), said(below, 3));
+        assert_eq!(said(1.0005, 2), format!("{:.2}", snap(1.0005)));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! What holds the part in a setup: solids a tool must not touch, which
 //! nothing cuts.
 
-use bedev_math::{P3, V3};
+use bedev_math::{Said, P3, V3};
 use bedev_stock::{Blank, Inside};
 use bedev_verify::{Solid, Touch, TouchStretch, Touched};
 
@@ -143,9 +143,9 @@ impl Project {
                 touch.part,
                 touch.depth,
                 fixture.name,
-                touch.at.x,
-                touch.at.y,
-                touch.at.z
+                Said(touch.at.x),
+                Said(touch.at.y),
+                Said(touch.at.z)
             ),
             None => touch.to_string(),
         }

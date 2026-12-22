@@ -88,7 +88,9 @@ impl fmt::Display for Warning {
                 write!(
                     f,
                     "line {line}: the run takes {word} to {to:.3} {unit} as the machine counts it, {:.3} {unit} past its limit of {limit:.3}, if setup `{setup}` sits where it says and the limit is the machine's own",
-                    (to - limit).abs()
+                    bedev_math::Said((to - limit).abs()),
+                    to = bedev_math::Said(*to),
+                    limit = bedev_math::Said(*limit),
                 )
             }
             Warning::Unjudged { setup, word, tools } => {
