@@ -66,7 +66,7 @@ that, in one level.
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. An `Endmill` may have `corner_radius` as well, the radius of the round between its flat end and its side, which leaves some of the end flat. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. |
 | `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the cone, from where the cone stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the arc, from where the arc stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
-| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned. |
+| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, and `once=`, which says what its program does not say again for each run. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
 | `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
@@ -808,6 +808,37 @@ moves the part.
 A setup hides nothing. What holds the part, a vice or clamps, is not
 said, so no path is kept clear of it and no check finds a tool that
 meets it.
+
+## What a program says once
+
+```
+setup Top(offset=G54, sits=0 0 0, once=tool offset)
+```
+
+Every run's lines begin with the machine's `ready` lines: the tool is
+put in the spindle, the work offset chosen and the spindle started,
+whatever the run before had. A setup that says nothing more has all of
+them written for each of its runs.
+
+`once` names what the setup's program says once and not again while it
+stays the same, one or both of these words with a space between them:
+
+| Word | What is left out of a run's lines |
+|---|---|
+| `tool` | The `ready` lines that hold `{tool}` and no other blank, where the run's tool is the tool of the run before it: the tool change and the tool's length. |
+| `offset` | The `ready` line that holds `{offset}` and no other blank, where the run before it was at the same work offset. |
+
+A line is left out only where it would be written exactly as it was for
+the run before. A run with another tool has every line that names its
+tool, and so has the next run that goes back to the first tool. Nothing
+is left out of a setup's first run, nor of the first run after the part
+is moved in the one program the window shows.
+
+Whatever `once` says, every run is still ended with the machine's `stop`
+lines: its spindle and coolant are stopped and the tool is taken clear
+before the next run, and the spindle and coolant are started again for
+that run. The program reads back to the same poses with `once` or
+without.
 
 ## Starting from a model
 

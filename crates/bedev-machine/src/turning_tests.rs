@@ -8,7 +8,7 @@ use crate::program::{check, reach, stands};
 use crate::tests::upright;
 use crate::{
     emit, emit_lines_in, read, Brake, Carried, Differs, EmitError, Held, Joint, Machine,
-    MachineError, Move, Run, Turning, Unit, Writes,
+    MachineError, Move, Once, Run, Turning, Unit, Writes,
 };
 
 /// Where the setup's origin is: 20 above where the two lines meet.
@@ -104,6 +104,7 @@ fn run(path: &Path) -> Run<'_> {
         origin: SITS,
         cutting: Some(0.0),
         gauge: None,
+        once: Once::default(),
     }
 }
 
@@ -403,6 +404,7 @@ fn a_move_that_does_not_cut_and_turns_the_part_is_fed_as_the_path_cuts() {
     let unknown = Run {
         cutting: None,
         gauge: None,
+        once: Once::default(),
         ..run(&path)
     };
     assert_eq!(
@@ -477,6 +479,7 @@ fn flutes_stray(machine: &Machine, path: &Path, text: &str, cutting: f64, up: f6
     let runs = [Run {
         cutting: Some(cutting),
         gauge: None,
+        once: Once::default(),
         ..run(path)
     }];
     let read = moves(machine, text);
@@ -535,6 +538,7 @@ fn every_point_of_the_flutes_keeps_near_where_the_path_means_it() {
     let flutes = Run {
         cutting: Some(FLUTES),
         gauge: None,
+        once: Once::default(),
         ..run(&path)
     };
     let text = emit(&machine, &[flutes]).expect("written");
@@ -574,6 +578,7 @@ fn every_point_of_the_flutes_keeps_near_where_the_path_means_it() {
             &[Run {
                 cutting: Some(cutting),
                 gauge: None,
+                once: Once::default(),
                 ..run(&path)
             }],
         )

@@ -389,3 +389,54 @@ fn a_run_is_not_kept_when_its_setup_is_another_or_holds_the_part_another_way() {
     assert_eq!(same(&FLIPPED.replace("offset=G54", "offset=G56")), 0);
     assert_eq!(same(&FLIPPED.replace("setup=Back", "setup=Top")), 1);
 }
+
+#[test]
+fn a_setup_says_what_its_program_says_once() {
+    use crate::Once;
+    // Two runs in one setup with one tool.
+    let run = "run Pocket(setup=Top, tool=T5, floor=Pit, stepover=3.0, direction=climb, \
+               entry=plunge, stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)\n";
+    let head = FLIPPED.split("run Pocket").next().expect("a head");
+    let twice = format!("{head}{run}{run}");
+    let with = |once: &str| twice.replacen("sits=0 0 0)", &format!("sits=0 0 0{once})"), 1);
+    let said = |once: &str| {
+        Project::read(&with(once))
+            .map(|project| (project.setups[0].once, project.setups[1].once))
+            .map_err(|e| (e.line, e.fault))
+    };
+    let tool = Once {
+        tool: true,
+        offset: false,
+    };
+    let nothing = Once::default();
+    assert_eq!(said(""), Ok((nothing, nothing)));
+    assert_eq!(said(", once=tool"), Ok((tool, nothing)));
+    assert_eq!(said(", once=offset tool"), Ok((Once::ALL, nothing)));
+    for wrong in ["", "tool tool", "spindle", "tool retract", "on"] {
+        let read = said(&format!(", once={wrong}"));
+        assert_eq!(read, Err((5, Fault::Value("once"))), "{wrong}");
+    }
+    let mill = mill();
+    let program = |once: &str| {
+        let project = Project::read(&with(once)).expect("read");
+        let planned = project.plan().expect("planned");
+        project.program(&mill, &planned).expect("written")
+    };
+    let count = |text: &str, line: &str| text.lines().filter(|l| *l == line).count();
+    // A setup that does not say so has everything said again for each
+    // run.
+    let whole = program("");
+    assert_eq!((count(&whole, "T5 M06"), count(&whole, "G54")), (2, 2));
+    let once = program(", once=tool");
+    assert_eq!((count(&once, "T5 M06"), count(&once, "G54")), (1, 2));
+    let both = program(", once=tool offset");
+    assert_eq!((count(&both, "T5 M06"), count(&both, "G54")), (1, 1));
+    // The spindle is started for each run, and the tool is taken clear
+    // between them.
+    assert_eq!(count(&both, "S3000 M03"), count(&whole, "S3000 M03"));
+    assert_eq!(count(&both, "G53 G00 Z0"), count(&whole, "G53 G00 Z0"));
+    // Each reads back to the same tools, work offsets and moves.
+    let read = |text: &str| bedev_machine::read(&mill, text).expect("read back");
+    assert_eq!(read(&both), read(&whole));
+    assert_eq!(read(&once), read(&whole));
+}
