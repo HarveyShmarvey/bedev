@@ -2128,3 +2128,49 @@ fn a_part_and_what_checking_said_of_it_are_freed_off_the_thread_that_draws() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+fn bare_startup_collapses_properties_without_showing_look_and_reopens_on_planned_reload() {
+    let mut bare = Arc::try_unwrap(fake_part("a.part", 0)).expect("unique Arc");
+    bare.bare = true;
+    bare.runs = 2;
+    let mut window = opened(Show::Part(Arc::new(bare)));
+    assert_eq!(window.chosen, None);
+    assert!(window.properties_auto_hidden);
+    assert!(!panes::is_shown(&window.panes, Kind::Properties));
+    assert!(!panes::is_shown(&window.panes, Kind::Look));
+    assert!(panes::is_shown(&window.panes, Kind::Outline));
+
+    // When background planning finishes, the last run is chosen and Properties
+    // opens automatically.
+    window.update(Message::Reloaded(fake_part("a.part", 2)));
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert!(!window.properties_auto_hidden);
+    assert!(panes::is_shown(&window.panes, Kind::Properties));
+    assert!(!panes::is_shown(&window.panes, Kind::Look));
+
+    // Clearing selection collapses Properties cleanly without exposing Look.
+    window.update(Message::ClearChoice);
+    assert!(window.properties_auto_hidden);
+    assert!(!panes::is_shown(&window.panes, Kind::Properties));
+    assert!(!panes::is_shown(&window.panes, Kind::Look));
+}
+
+#[test]
+fn zero_run_project_omits_left_standing_row_under_outline() {
+    let part = fake_part("a.part", 0);
+    let mut window = opened(Show::Part(part.clone()));
+    window.update(Message::Checked(Arc::new(Checked {
+        of: part,
+        runs: Vec::new(),
+        leftover: Some(bedev_verify::Leftover {
+            cells: 12,
+            volume: 666.5,
+            deepest: None,
+            places: Vec::new(),
+            unprobed: 0,
+        }),
+        failed: None,
+    })));
+    assert_eq!(window.under_outline(), vec![Under::Adding]);
+}

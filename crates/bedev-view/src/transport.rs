@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, slider, space, text};
+use iced::widget::{button, column, container, row, slider, text};
 use iced::{Center, Element, Fill, Font};
 
 use crate::ladder::{self, Ladder};
@@ -169,24 +169,22 @@ impl Window {
         // The step the tool is at or has last passed, counted from one,
         // the time gone of the run's whole time, and the live tool pose.
         let steps = head.of.path.steps.len();
-        let pose = head
-            .of
-            .pose(head.at)
-            .map(|pose| format!("    {}", play::pose_readout(pose)))
-            .unwrap_or_default();
-        let said = format!(
-            "step {} of {}    {} of {}{pose}",
+        let step_said = format!(
+            "step {}/{}",
             report::step(head.at.floor() as usize).min(steps),
             steps,
+        );
+        let clock_said = format!(
+            "{}/{}",
             play::clock(head.of.seconds(head.at)),
             play::clock(whole),
         );
         // While the ladder is being made the stock may stand behind the
         // tool, and the transport says so.
         let making = match self.ladder() {
-            Some(ladder) if ladder.failed.is_some() => "the stock could not be cut through",
-            Some(ladder) if ladder.left > 0 => "cutting the stock\u{2026}",
-            _ => "",
+            Some(ladder) if ladder.failed.is_some() => Some("the stock could not be cut through"),
+            Some(ladder) if ladder.left > 0 => Some("cutting the stock\u{2026}"),
+            _ => None,
         };
         let quiet = |said: String| {
             text(said)
@@ -195,9 +193,17 @@ impl Window {
                 .color(palette.quiet)
                 .wrapping(Wrapping::None)
         };
+        let mut readout = row![quiet(step_said), quiet(clock_said)].spacing(10);
+        if let Some(pose) = head.of.pose(head.at) {
+            let (tip, axis) = play::pose_readout(pose);
+            readout = readout.push(quiet(tip)).push(quiet(axis));
+        }
+        if let Some(making) = making {
+            readout = readout.push(quiet(making.to_string()));
+        }
         let strip = column![
             row![keys, bar, speed].spacing(8).align_y(Center),
-            row![quiet(said), space::horizontal(), quiet(making.to_string())].spacing(8),
+            readout.wrap().vertical_spacing(2),
         ]
         .spacing(3);
         Some(

@@ -18,7 +18,7 @@ use bedev_import::{
 use iced::advanced::widget::operation::focusable::focus;
 use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, shader, stack, text, text_input};
+use iced::widget::{button, column, container, opaque, row, shader, stack, text, text_input};
 use iced::{Bottom, Center, Element, Fill, Font, Left};
 
 use crate::file::{FileError, Want};
@@ -431,11 +431,11 @@ pub fn scene(importing: &Importing, palette: Palette) -> Option<Element<'_, Mess
     let name = name.unwrap_or(importing.step.as_os_str()).to_string_lossy();
     let reading = format!("reading {name}\u{2026}");
     let card = |inside: Element<'static, Message>, bottom: bool| {
-        container(
+        container(opaque(
             container(inside)
                 .padding([4, 8])
                 .style(move |_| palette.card()),
-        )
+        ))
         .padding(10)
         .width(Fill)
         .height(Fill)

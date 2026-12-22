@@ -674,12 +674,7 @@ impl Window {
         let materials = library.map(materials).unwrap_or_default();
         let asking = matches!(proposing.state, State::Asked { .. });
         if !materials.is_empty() {
-            let mut chips = row![text("material")
-                .color(palette.quiet)
-                .width(crate::properties::NAMES)
-                .wrapping(Wrapping::None)]
-            .spacing(4)
-            .align_y(Center);
+            let mut chips = row![].spacing(4);
             let offered = std::iter::once(None).chain(materials.into_iter().map(Some));
             for material in offered {
                 let on = material == proposing.material;
@@ -692,7 +687,16 @@ impl Window {
                         .style(move |_, status| palette.switch(on, status)),
                 );
             }
-            rows = rows.push(chips);
+            rows = rows.push(
+                row![
+                    text("material")
+                        .color(palette.quiet)
+                        .width(crate::properties::NAMES)
+                        .wrapping(Wrapping::None),
+                    chips.wrap().vertical_spacing(4),
+                ]
+                .spacing(crate::properties::BESIDE),
+            );
         }
         let mut can_apply = None;
         match &proposing.state {

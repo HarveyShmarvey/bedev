@@ -700,12 +700,19 @@ impl Palette {
     }
 
     /// The top bar when custom borderless chrome is active: flush edge-to-edge
-    /// under the native DWM rounded corners.
+    /// under the native DWM rounded corners. Drawn fully opaque so DWM's own
+    /// non-client caption glyphs underneath DirectComposition cannot bleed
+    /// through while the rest of the window keeps its glass backdrop.
     pub fn chrome_bar(&self) -> container::Style {
+        let ground = Color {
+            a: 1.0,
+            ..self.pane
+        };
+        let edge = mix(ground, self.edge, self.edge.a);
         container::Style {
-            background: Some(self.pane.into()),
+            background: Some(ground.into()),
             text_color: Some(self.quiet),
-            border: iced::border::rounded(0).color(self.edge).width(1),
+            border: iced::border::rounded(0).color(edge).width(1),
             ..container::Style::default()
         }
     }
@@ -1057,5 +1064,33 @@ mod tests {
         own.set(Role::Fault, None);
         assert_eq!(Palette::of(theme, &own).fault, plain.fault);
         assert_eq!(own.iter().count(), 3);
+    }
+
+    #[test]
+    fn custom_chrome_bar_is_always_opaque_to_occlude_dwm_caption_glyphs() {
+        let mut own = Own::default();
+        own.set(Role::Pane, Hex::read("#10203080"));
+        own.set(Role::Edge, Hex::read("#ffffff20"));
+        for theme in &THEMES {
+            for palette in [
+                Palette::of(theme, &Own::default()),
+                Palette::of(theme, &own),
+            ] {
+                let style = palette.chrome_bar();
+                let Some(iced::Background::Color(bg)) = style.background else {
+                    panic!("chrome_bar must have a solid colour background");
+                };
+                assert_eq!(
+                    bg.a, 1.0,
+                    "{} chrome_bar background must be opaque",
+                    theme.name
+                );
+                assert_eq!(
+                    style.border.color.a, 1.0,
+                    "{} chrome_bar border must be opaque",
+                    theme.name
+                );
+            }
+        }
     }
 }

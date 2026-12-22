@@ -181,8 +181,9 @@ fn tabs(kinds: &[Kind]) -> Arrangement {
 
 impl Arrangement {
     /// The panes as a window opens with them when nothing is remembered.
-    /// On a project: the outline on the left, with the properties under it
-    /// and the look behind them; the 3D view in the middle; and on the
+    /// On a project: the outline on the left with the look behind it, and
+    /// the properties alone under them so auto-collapsing properties gives
+    /// the outline the full column; the 3D view in the middle; and on the
     /// right the text over the program, with the report behind that. With
     /// no project there is nothing for the others to show, and only the
     /// outline, the look and the 3D view are opened.
@@ -192,8 +193,8 @@ impl Arrangement {
                 split(
                     Axis::Horizontal,
                     OVER_PROPERTIES,
-                    tabs(&[Kind::Outline]),
-                    tabs(&[Kind::Properties, Kind::Look]),
+                    tabs(&[Kind::Outline, Kind::Look]),
+                    tabs(&[Kind::Properties]),
                 ),
                 split(
                     Axis::Vertical,
@@ -501,11 +502,12 @@ mod tests {
         every.sort_by_key(|kind| kind.word());
         assert_eq!(all(&state), every);
         assert_eq!(state.len(), 5);
-        // The look is behind the properties.
+        // The look is behind the outline so auto-collapsing properties
+        // gives the outline the full left column.
         let pane = holding(&state, Kind::Look);
         assert_eq!(
             kinds(&state, pane),
-            (vec![Kind::Properties, Kind::Look], Kind::Properties)
+            (vec![Kind::Outline, Kind::Look], Kind::Outline)
         );
 
         let none = Arrangement::first(false).state();
@@ -535,10 +537,10 @@ mod tests {
                     Kind::Text,
                     Kind::Program,
                     Kind::Report,
-                    Kind::Properties,
+                    Kind::Outline,
                     Kind::Look
                 ],
-                Kind::Properties
+                Kind::Outline
             )
         );
         assert_eq!(all(&state), all(&Arrangement::first(true).state()));
@@ -578,7 +580,7 @@ mod tests {
         assert!(!show(&mut state, pane, 2));
         assert_eq!(kinds(&state, pane).1, Kind::Look);
         assert!(show(&mut state, pane, 0));
-        assert_eq!(kinds(&state, pane).1, Kind::Properties);
+        assert_eq!(kinds(&state, pane).1, Kind::Outline);
 
         // A kind of pane is brought to the front wherever it is a tab.
         assert!(front(&mut state, Kind::Report));
@@ -595,10 +597,7 @@ mod tests {
         show(&mut state, pane, 1);
         let new = split_out(&mut state, pane).expect("the pane has two tabs");
         assert_eq!(state.len(), 6);
-        assert_eq!(
-            kinds(&state, pane),
-            (vec![Kind::Properties], Kind::Properties)
-        );
+        assert_eq!(kinds(&state, pane), (vec![Kind::Outline], Kind::Outline));
         assert_eq!(kinds(&state, new), (vec![Kind::Look], Kind::Look));
         assert_eq!(all(&state), all(&Arrangement::first(true).state()));
 
@@ -612,7 +611,7 @@ mod tests {
         show(&mut state, pane, 0);
         let new = split_out(&mut state, pane).expect("the pane has two tabs");
         assert_eq!(kinds(&state, pane), (vec![Kind::Look], Kind::Look));
-        assert_eq!(kinds(&state, new).1, Kind::Properties);
+        assert_eq!(kinds(&state, new).1, Kind::Outline);
     }
 
     #[test]

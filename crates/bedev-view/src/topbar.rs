@@ -208,7 +208,13 @@ impl Window {
             });
             let front = container(space::horizontal().width(7).height(7)).style(move |_| {
                 container::Style {
-                    background: Some(palette.pane.into()),
+                    background: Some(
+                        iced::Color {
+                            a: 1.0,
+                            ..palette.pane
+                        }
+                        .into(),
+                    ),
                     border: iced::border::rounded(1).color(line_color).width(1),
                     ..container::Style::default()
                 }
