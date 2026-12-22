@@ -97,10 +97,81 @@ impl<'a> Nearby<'a> {
     }
 }
 
+/// How many points one thread is given at a time of the many asked at
+/// once.
+const SHARE: usize = 4096;
+
+impl Project {
+    /// How far each of many points stands off the finished part: what
+    /// [`Project::finished`] says of each, to the bit, in their order.
+    /// `at` says where each thing given is, as the vertices a stock is
+    /// drawn with are.
+    ///
+    /// They are asked side by side, a share at a time, and near each
+    /// only the surfaces that may decide there are measured: so a
+    /// stock's every vertex costs a fraction of asking them one by one.
+    pub fn finished_each<T: Sync>(&self, of: &[T], at: impl Fn(&T) -> P3 + Sync) -> Vec<f64> {
+        let nearby = Nearby::new(self);
+        let shares = bedev_stock::side_by_side(of.len().div_ceil(SHARE), |share| {
+            let from = share * SHARE;
+            let share = &of[from..of.len().min(from + SHARE)];
+            let off = |thing: &T| nearby.finished(at(thing));
+            share.iter().map(off).collect::<Vec<f64>>()
+        });
+        shares.into_iter().flatten().collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::texts;
+
+    /// The vertices a stock's surface is drawn with, as single numbers.
+    fn drawn(stock: &bedev_stock::Stock) -> Vec<[f32; 3]> {
+        let surface = stock.surface();
+        let single = |p: &P3| [p.x as f32, p.y as f32, p.z as f32];
+        surface.verts.iter().map(single).collect()
+    }
+
+    fn point(v: &[f32; 3]) -> P3 {
+        P3::new(v[0].into(), v[1].into(), v[2].into())
+    }
+
+    #[test]
+    fn many_points_asked_at_once_are_each_what_one_asked_alone_is() {
+        for text in texts().into_iter().take(12) {
+            let project = Project::read(&text).expect("reads");
+            let Ok(blank) = project.stock() else { continue };
+            let vertices = drawn(&blank);
+            assert!(!vertices.is_empty());
+            let at_once = project.finished_each(&vertices, point);
+            assert_eq!(at_once.len(), vertices.len());
+            for (vertex, off) in vertices.iter().zip(at_once) {
+                let alone = project.finished(point(vertex));
+                assert_eq!(off.to_bits(), alone.to_bits(), "{vertex:?} of\n{text}");
+            }
+        }
+        // Nothing asked, nothing said.
+        let project = Project::read(&texts()[0]).expect("reads");
+        assert!(project.finished_each(&[] as &[[f32; 3]], point).is_empty());
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_vertices_of_a_cut_stock_are_asked_at_once_as_they_are_alone() {
+        let text = include_str!("../../bedev-oracle/cases/disc_ribs.part");
+        let project = Project::read(text).expect("reads");
+        let planned = project.plan().expect("plans");
+        let vertices = drawn(&planned.last().expect("a run").after);
+        let at_once = project.finished_each(&vertices, point);
+        let alone: Vec<f64> = vertices
+            .iter()
+            .map(|v| project.finished(point(v)))
+            .collect();
+        let bits = |all: &[f64]| all.iter().map(|d| d.to_bits()).collect::<Vec<u64>>();
+        assert_eq!(bits(&at_once), bits(&alone));
+    }
 
     #[test]
     fn a_point_is_as_far_from_the_part_as_every_surface_says_it_is() {

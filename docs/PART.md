@@ -1338,8 +1338,15 @@ in, and the command ends with status 3. `--with-findings` writes the
 programs all the same, and the findings are still said. A tool that does
 not state its shank or its holder is warned of once, with the tool's
 line: what that part might touch is not judged. One more warning says how
-much is left standing that the finished part does not keep, and where it
-is thickest. Each setup's program is warned of where it rests on the
+much is left standing that the finished part does not keep, and one for
+each place found says how thick it stands there, which surface it stands
+on, and why it was left where the text says: no run is pointed at the
+surface, the last run pointed at it states that much stock to leave, or
+that run's tool does not fit the corner. How thick is measured along
+the surface's normal, as 5 mm standing on a face is 5 mm however near
+its edge the place is. In a corner, and wherever what stands along the
+normal is nearer another surface, it is the least distance from the
+place to air. What stands thinner than 0.01 mm is not counted. Each setup's program is warned of where it rests on the
 setup's place on the machine: a run that turns the part in a setup that
 says `sits=0 0 0`, which is what is written where the place is not known,
 a joint taken past a limit, and a slide not judged because a tool states

@@ -1,0 +1,379 @@
+//! What is left standing, a place at a time: which surface of the project
+//! it stands on, how thick it stands there along that surface's own
+//! normal, and why it was left, where the project's text can say.
+
+use std::fmt;
+
+use bedev_math::{Portable as _, P3, V3};
+use bedev_stock::Stock;
+use bedev_surface::{Outline, ToolSide};
+use bedev_verify::Standing;
+
+use crate::{Cut, Project, Report, Surface, SurfaceKind};
+
+/// How much thicker than a run's stock to leave what stands may be and
+/// still be what the run left, in tolerances: what its chords and the
+/// measuring put in.
+const LEAVE_SLACK: f64 = 2.0;
+
+/// The fewest places along a surface's normal at which what stands there
+/// is asked which surface it is nearest.
+const MEASURE_LOOKS: usize = 16;
+
+/// How many times a tool's centre is moved off what it may not cut, to
+/// find where it would stand to cut a place.
+const FIT_MOVES: usize = 4;
+
+/// Why something is left standing on a surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WhyLeft {
+    /// No run is pointed at the surface.
+    NoRun,
+    /// The last run pointed at the surface states stock to leave, and
+    /// air is no farther from the place than that. `run` is its place among the project's
+    /// runs and `leave` what it states, in millimetres.
+    Leave { run: usize, leave: f64 },
+    /// The tool of the last run pointed at the surface, `dia` across,
+    /// cannot stand where it would cut the place without cutting the
+    /// surface elsewhere: the place is in a corner narrower than the
+    /// tool.
+    Corner { run: usize, dia: f64 },
+    /// A run is pointed at the surface, and the text does not say why
+    /// it left this.
+    NotKnown,
+}
+
+/// Says why, of a surface already named: a run is said as the last
+/// pointed at it. [`Project::why_said`] says the run by its line.
+impl fmt::Display for WhyLeft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WhyLeft::NoRun => write!(f, "no run is pointed at it"),
+            WhyLeft::Leave { leave, .. } => {
+                write!(f, "the last run pointed at it leaves {leave:.3} mm")
+            }
+            WhyLeft::Corner { dia, .. } => write!(
+                f,
+                "the tool of the last run pointed at it is {dia:.3} mm across and does not fit the corner"
+            ),
+            WhyLeft::NotKnown => write!(f, "why is not known"),
+        }
+    }
+}
+
+/// A place where material stands on the finished part, with the surface
+/// of the project it stands on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stands {
+    /// A point of the finished part's surface, to the tolerance.
+    pub at: P3,
+    /// The surface it is on, by its place among the project's, as
+    /// [`Project::surface_at`] says it to within a cell. None on a face
+    /// of the blank that no surface cuts.
+    pub surface: Option<usize>,
+    /// How far material stands from the point along the surface's normal
+    /// there, into the space on the tool's side, in millimetres, where
+    /// all of that is nearer this surface than another and no nearer
+    /// another part of this one. Otherwise, and on no surface, `least`.
+    pub thickness: f64,
+    /// The least distance from the point to air, in millimetres: no more
+    /// than `thickness`.
+    pub least: f64,
+    /// Why it was left. On no surface, not known.
+    pub why: WhyLeft,
+}
+
+impl Surface {
+    /// The direction out of the part into the space on the tool's side
+    /// of the surface, at a point on the edge of that space: on a region
+    /// its axis, on walls square to them. It is the way the distance to
+    /// that space falls fastest, read over `h` either side of the point.
+    /// None where the distance does not change.
+    pub fn normal_at(&self, p: P3, h: f64) -> Option<V3> {
+        let slope =
+            |d: V3| self.distance_tool_side(p + d * h) - self.distance_tool_side(p + d * -h);
+        (-V3::new(slope(V3::X), slope(V3::Y), slope(V3::Z))).unit()
+    }
+
+    /// How far a point in the space on the tool's side of the surface is
+    /// from the surface itself: over a region, its height; beside walls,
+    /// how far it is from them across their loop's plane. The ends of the
+    /// space, where it meets another surface's or the air, are no part
+    /// of the surface. None for a point outside that space.
+    fn off(&self, p: P3) -> Option<f64> {
+        let edge = self.distance_tool_side(p);
+        if edge >= 0.0 {
+            return None;
+        }
+        match &self.kind {
+            SurfaceKind::Region(region) => Some(region.locate(p).1.abs()),
+            SurfaceKind::Extrude(walls) => self.inside(walls.locate(p).0).map(|d| d.max(0.0)),
+            SurfaceKind::Ruled(_) => Some(-edge),
+        }
+    }
+
+    /// How far inside the space on the tool's side of the surface a
+    /// point of the plane its loop is drawn in lies, measured in that
+    /// plane: negative outside it. None for ruled walls, whose loop
+    /// changes with the height.
+    fn inside(&self, uv: [f64; 2]) -> Option<f64> {
+        let out = |loops: &mut dyn Iterator<Item = &Outline>| {
+            loops.fold(f64::INFINITY, |least, standing| {
+                least.min(-standing.depth(uv))
+            })
+        };
+        match &self.kind {
+            SurfaceKind::Region(region) => Some(
+                region
+                    .true_outline()
+                    .depth(uv)
+                    .min(out(&mut region.true_islands().iter())),
+            ),
+            SurfaceKind::Extrude(walls) => {
+                let own = match walls.tool_side() {
+                    ToolSide::Inside => walls.true_outline().depth(uv),
+                    ToolSide::Outside => -walls.true_outline().depth(uv),
+                };
+                let within = walls.within().map_or(f64::INFINITY, |w| w.depth(uv));
+                Some(own.min(within).min(out(&mut walls.less().iter())))
+            }
+            SurfaceKind::Ruled(_) => None,
+        }
+    }
+
+    /// Where a point lies in the plane the surface's loop is drawn in.
+    fn across(&self, p: P3) -> Option<[f64; 2]> {
+        match &self.kind {
+            SurfaceKind::Region(region) => Some(region.locate(p).0),
+            SurfaceKind::Extrude(walls) => Some(walls.locate(p).0),
+            SurfaceKind::Ruled(_) => None,
+        }
+    }
+
+    /// Whether a round tool of a radius, standing along the surface's
+    /// axis, can cut a point of the surface without its centre coming
+    /// nearer than its radius to the edge of the space on the tool's
+    /// side. The centre is moved from the point straight off the nearest
+    /// edge until it is a radius inside, and the tool fits where that
+    /// leaves the point under it. None where the surface cannot say.
+    fn fits(&self, at: P3, radius: f64, slack: f64) -> Option<bool> {
+        let uv = self.across(at)?;
+        let h = 1e-6 * radius.max(1.0);
+        let mut centre = uv;
+        for _ in 0..FIT_MOVES {
+            let depth = self.inside(centre)?;
+            if depth >= radius - slack {
+                break;
+            }
+            let slope = |du: f64, dv: f64| -> Option<f64> {
+                Some(
+                    self.inside([centre[0] + du, centre[1] + dv])?
+                        - self.inside([centre[0] - du, centre[1] - dv])?,
+                )
+            };
+            let (gu, gv) = (slope(h, 0.0)?, slope(0.0, h)?);
+            let steep = gu.phypot(gv);
+            if steep.is_nan() || steep <= 0.0 {
+                return None;
+            }
+            let go = (radius - depth) / steep;
+            centre = [centre[0] + gu * go, centre[1] + gv * go];
+        }
+        let off = (centre[0] - uv[0]).phypot(centre[1] - uv[1]);
+        Some(self.inside(centre)? >= radius - slack && off <= radius + slack)
+    }
+}
+
+impl Project {
+    /// The surface a place of the finished part lies on, by its place
+    /// among the project's surfaces: the one the place is nearest, the
+    /// first of them where several are as near. A place is as far from
+    /// walls as from the edge of the space on the tool's side of them,
+    /// and from a region as from the edge of its space or from its plane,
+    /// whichever is farther: so a place on walls that stand on a region
+    /// is on the walls. Where no surface is within `within`, the one
+    /// whose space the place is nearest the edge of, which for a region
+    /// with no walls stated is the side of the space over it. None when
+    /// that too is farther than `within`, as a place on a face of the
+    /// blank that no surface cuts is.
+    pub fn surface_at(&self, at: P3, within: f64) -> Option<usize> {
+        self.surface_near(at, within).map(|(surface, _)| surface)
+    }
+
+    /// The surface [`Project::surface_at`] gives, and whether the place
+    /// is on the surface itself, and not only on the edge of its space.
+    fn surface_near(&self, at: P3, within: f64) -> Option<(usize, bool)> {
+        let edge = |surface: &Surface| surface.distance_tool_side(at).abs();
+        let off = |surface: &Surface| match &surface.kind {
+            SurfaceKind::Region(region) => edge(surface).max(region.locate(at).1.abs()),
+            SurfaceKind::Extrude(_) | SurfaceKind::Ruled(_) => edge(surface),
+        };
+        let nearest = |off: &dyn Fn(&Surface) -> f64| {
+            let offs = self.surfaces.iter().map(off).enumerate();
+            offs.min_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|nearest| nearest.1 <= within)
+                .map(|nearest| nearest.0)
+        };
+        let on = nearest(&off).map(|surface| (surface, true));
+        on.or_else(|| nearest(&edge).map(|surface| (surface, false)))
+    }
+
+    /// How thick material stands in `stock` at a place of leftover on a
+    /// surface, by its place among the project's: how far it goes on
+    /// along the surface's normal there, to within a tenth of
+    /// `tolerance`, where all of that is nearer this surface than any
+    /// other and no nearer another part of this one. Where it is not, as
+    /// in a corner, or low on walls whose floor has material on it, or
+    /// where the place is on the side of a region's space and not on the
+    /// region, what stands is not this surface's alone to measure, and
+    /// the place's least distance to air is given.
+    pub(crate) fn thickness_on(
+        &self,
+        surface: usize,
+        stock: &Stock,
+        place: &Standing,
+        tolerance: f64,
+    ) -> f64 {
+        let cell = stock.cell();
+        let on = self.surface_near(place.at, cell.max(tolerance));
+        if on != Some((surface, true)) {
+            return place.thickness;
+        }
+        let Some(normal) = self.surfaces[surface].normal_at(place.at, cell * 1e-3) else {
+            return place.thickness;
+        };
+        let fine = 0.1 * tolerance;
+        let along = stock.stands_along(place.at, normal, fine);
+        // Looked at as often along the way as the stock has cells there,
+        // and no less than a few times.
+        let looks = ((along / cell) as usize).clamp(MEASURE_LOOKS, 16 * MEASURE_LOOKS);
+        let own = (1..=looks).all(|n| {
+            let t = along * n as f64 / looks as f64;
+            let q = place.at + normal * t;
+            let offs = self.surfaces.iter().filter_map(|other| other.off(q));
+            offs.fold(f64::INFINITY, f64::min) >= t - fine.max(1e-6 * t)
+        });
+        if own {
+            along.max(place.thickness)
+        } else {
+            place.thickness
+        }
+    }
+
+    /// The last run pointed at a surface, by its place among the runs:
+    /// one that names it, or one that goes down the circle walls are
+    /// made from.
+    fn last_run_at(&self, surface: usize) -> Option<usize> {
+        let s = self.surfaces.get(surface)?;
+        let walls = matches!(s.kind, SurfaceKind::Extrude(_));
+        self.runs.iter().rposition(|run| {
+            run.cut.surface() == Some(surface) || (walls && run.cut.holes().contains(&s.curve))
+        })
+    }
+
+    /// Why something stands at a place on a surface, `least` from air.
+    fn why_left(&self, surface: usize, at: P3, least: f64, tolerance: f64) -> WhyLeft {
+        let Some(at_run) = self.last_run_at(surface) else {
+            return WhyLeft::NoRun;
+        };
+        let run = &self.runs[at_run];
+        if let Some(leave) = run.how.leave.filter(|&leave| leave > 0.0) {
+            if least <= leave + LEAVE_SLACK * tolerance {
+                return WhyLeft::Leave { run: at_run, leave };
+            }
+        }
+        // Only a tool that goes round the surface with its axis along
+        // the surface's is asked whether it fits: one that faces it goes
+        // out over its edges.
+        let round = matches!(run.cut, Cut::Pocket { .. } | Cut::Side { .. });
+        let dia = self.tools[run.tool].tool.dia;
+        let fits = round
+            .then(|| self.surfaces[surface].fits(at, 0.5 * dia, tolerance))
+            .flatten();
+        match fits {
+            Some(false) => WhyLeft::Corner { run: at_run, dia },
+            _ => WhyLeft::NotKnown,
+        }
+    }
+
+    /// What stands at a place of leftover, as [`bedev_verify::leftover`]
+    /// found it in `stock`: the surface it is on, to within a cell of the
+    /// stock, how thick it stands along that surface's normal where that
+    /// is the surface's to measure, and why it was left.
+    pub fn stands(&self, stock: &Stock, place: &Standing, tolerance: f64) -> Stands {
+        let surface = self.surface_at(place.at, stock.cell().max(tolerance));
+        let thickness = surface.map_or(place.thickness, |s| {
+            self.thickness_on(s, stock, place, tolerance)
+        });
+        Stands {
+            at: place.at,
+            surface,
+            thickness,
+            least: place.thickness,
+            why: surface.map_or(WhyLeft::NotKnown, |s| {
+                self.why_left(s, place.at, place.thickness, tolerance)
+            }),
+        }
+    }
+
+    /// Why something was left, as [`WhyLeft`] says it, with the run by
+    /// the line it begins on.
+    pub fn why_said(&self, why: &WhyLeft) -> String {
+        let line = |run: usize| self.runs.get(run).map(|run| run.line);
+        match *why {
+            WhyLeft::Leave { run, leave } => match line(run) {
+                Some(line) => format!("the run at line {line} leaves {leave:.3} mm"),
+                None => why.to_string(),
+            },
+            WhyLeft::Corner { run, dia } => match line(run) {
+                Some(line) => format!(
+                    "the tool of the run at line {line} is {dia:.3} mm across and does not fit the corner"
+                ),
+                None => why.to_string(),
+            },
+            WhyLeft::NoRun | WhyLeft::NotKnown => why.to_string(),
+        }
+    }
+
+    /// What a place of leftover says, with its surface by its name: how
+    /// thick it stands along the surface's normal, where, and why. A
+    /// place on no surface is said as [`Standing`] says it, by its least
+    /// distance to air.
+    pub fn stands_said(&self, stands: &Stands) -> String {
+        let at = stands.at;
+        match stands.surface.and_then(|s| self.surfaces.get(s)) {
+            Some(surface) => format!(
+                "{:.3} mm stands on `{}` at ({:.3}, {:.3}, {:.3}): {}",
+                stands.thickness,
+                surface.name,
+                at.x,
+                at.y,
+                at.z,
+                self.why_said(&stands.why)
+            ),
+            None => Standing {
+                at,
+                thickness: stands.least,
+            }
+            .to_string(),
+        }
+    }
+
+    /// What a report says is left standing, a line each: how much, and
+    /// whether it may be thicker where it was not measured, and then each
+    /// place as [`Project::stands_said`] says it, the thickest by its
+    /// least distance to air first. Nothing where nothing is left, or
+    /// the leftover was not asked for.
+    pub fn left_said(&self, report: &Report) -> Vec<String> {
+        let Some(left) = report.leftover.as_ref().filter(|left| left.cells > 0) else {
+            return Vec::new();
+        };
+        // The thickest place is said with the places, by its surface.
+        let mut much = left.clone();
+        much.deepest = None;
+        let mut said = vec![much.to_string()];
+        let stands = report.stands.iter().flatten();
+        said.extend(stands.map(|stands| self.stands_said(stands)));
+        said
+    }
+}
