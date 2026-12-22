@@ -2039,6 +2039,10 @@ impl file::Ask for Somewhere {
     fn place(&mut self, _: &str, _: &str, _: Option<&Path>, _: &str) -> Option<PathBuf> {
         self.0.take()
     }
+
+    fn folder(&mut self, _: &str, _: Option<&Path>) -> Option<PathBuf> {
+        self.0.take()
+    }
 }
 
 #[test]
@@ -2072,7 +2076,7 @@ fn saving_writes_each_setups_program_as_the_project_writes_it_on_a_machine_with_
     window.update(Message::ConfirmSaveProgram);
     let want = window.take_want().expect("the programs are to be written");
 
-    let mut ask = Somewhere(Some(dir.join("side_slot_setups.nc")));
+    let mut ask = Somewhere(Some(dir.clone()));
     let came = file::carry_out(want, &mut ask, &dir, &mut |_| {}).unwrap();
     let Some(file::Came::Wrote(files)) = came else {
         panic!("{came:?}");
