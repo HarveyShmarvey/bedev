@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bedev_import::{Allowance, AllowanceError, Asking, OptionError, Options};
-use bedev_project::{Checks, Library, Line, Project, Scope};
+use bedev_project::{Checks, Library, Line, Project, Scope, Time};
 use bedev_verify::BodyPart;
 
 const COMMANDS: &[(&str, &str)] = &[
@@ -35,12 +35,14 @@ const COMMANDS: &[(&str, &str)] = &[
 const FOUND: u8 = 3;
 
 /// What `emit` gives: the program of each setup asked for with the
-/// setup's name, the files they are to be written to when a folder was
-/// named, how finely the check looked, what checking found that no
-/// program is written with unless it is asked for, what it warns of
-/// besides, and how much of the tool each run put in the cut.
+/// setup's name, how long each takes, the files they are to be written
+/// to when a folder was named, how finely the check looked, what
+/// checking found that no program is written with unless it is asked
+/// for, what it warns of besides, and how much of the tool each run put
+/// in the cut.
 struct Emitted {
     programs: Vec<(String, String)>,
+    times: Vec<String>,
     files: Option<Vec<PathBuf>>,
     checked: String,
     findings: Vec<String>,
@@ -258,6 +260,39 @@ fn listed(words: &[String]) -> String {
     }
 }
 
+/// Minutes as they are said: minutes, seconds and tenths of a second.
+fn clock(minutes: f64) -> String {
+    let tenths = (minutes.max(0.0) * 600.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// How long a program takes, as it is said: what is known of it and
+/// what that leaves out, then each part of it.
+fn time_said(time: &Time) -> String {
+    let known = clock(time.known());
+    let whole = match (time.repositioning, time.tool_changing) {
+        (Some(_), Some(_)) => known,
+        (None, None) => format!("{known}, cutting only"),
+        (None, Some(_)) => format!("{known}, less rapid"),
+        (Some(_), None) => format!("{known}, less tool changes"),
+    };
+    let part = |minutes: Option<f64>| minutes.map_or("not known".to_string(), clock);
+    let changes = match time.tool_changes {
+        1 => "1 tool change".to_string(),
+        n => format!("{n} tool changes"),
+    };
+    let moves = match time.untimed {
+        1 => "1 move".to_string(),
+        n => format!("{n} moves"),
+    };
+    format!(
+        "{whole}: cutting {}, rapid {}, {changes} {}; {moves} from where the machine's own lines leave the tool not timed",
+        clock(time.cutting),
+        part(time.repositioning),
+        part(time.tool_changing),
+    )
+}
+
 /// Reads a project and the machine it names, plans and checks every run,
 /// and gives the programs asked for with what the check found. What is
 /// asked for that the project's text already refuses, a setup with no
@@ -339,6 +374,15 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
             warnings.push(format!("{at}: {warning}"));
         }
     }
+    let asked_for = |p: &&bedev_project::Program| wanted.contains(&&project.setups[p.setup].name);
+    let times = written
+        .iter()
+        .filter(asked_for)
+        .map(|p| {
+            let setup = &project.setups[p.setup].name;
+            format!("{at}: setup `{setup}`: {}", time_said(&p.time()))
+        })
+        .collect();
     let programs = written
         .into_iter()
         .map(|p| (project.setups[p.setup].name.clone(), p.text))
@@ -346,6 +390,7 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         .collect();
     Ok(Emitted {
         programs,
+        times,
         files,
         checked: format!("{at}: {}", report.fineness),
         findings,
@@ -607,6 +652,9 @@ fn main() -> ExitCode {
                     "bedev emit: {at}: {found}, so no program is written; `--with-findings` writes it all the same"
                 );
                 return ExitCode::from(FOUND);
+            }
+            for time in &emitted.times {
+                eprintln!("time: {time}");
             }
             let Some(files) = &emitted.files else {
                 for (_, text) in &emitted.programs {

@@ -126,6 +126,72 @@ fn a_program_with_nothing_found_is_written() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The lines of what `emit` said that say how long a program takes.
+fn times(out: &Output) -> Vec<String> {
+    let said = said(out);
+    let times = said.lines().filter(|line| line.starts_with("time: "));
+    times.map(str::to_string).collect()
+}
+
+#[test]
+fn each_program_written_is_said_how_long_it_takes_and_is_the_same_program() {
+    let dir = folder("timed", DRILLED);
+    // The machine states no rate: the time is the cutting alone, and
+    // says so.
+    let plain = emit(&dir, &["--setup", "Top"]);
+    assert_eq!(plain.status.code(), Some(0), "{}", said(&plain));
+    let [time] = &times(&plain)[..] else {
+        panic!("{}", said(&plain));
+    };
+    assert!(time.contains("plate.part: setup `Top`: "), "{time}");
+    assert!(time.contains(", cutting only: cutting "), "{time}");
+    assert!(
+        time.contains(", rapid not known, 1 tool change not known; "),
+        "{time}"
+    );
+    // With its rates and a tool change's time, the whole is said, and
+    // not one byte of the program is another.
+    let machine = dir.join("mill.machine");
+    let mut text = std::fs::read_to_string(&machine).expect("the machine");
+    text.push_str(
+        "rapid_rate X 30000\nrapid_rate Y 30000\nrapid_rate Z 20000\ntool_change_time 6\n",
+    );
+    std::fs::write(&machine, text).expect("written");
+    let timed = emit(&dir, &["--setup", "Top"]);
+    assert_eq!(timed.status.code(), Some(0), "{}", said(&timed));
+    assert!(timed.stdout == plain.stdout);
+    let [whole] = &times(&timed)[..] else {
+        panic!("{}", said(&timed));
+    };
+    assert!(!whole.contains("not known"), "{whole}");
+    assert!(!whole.contains("only"), "{whole}");
+    assert!(whole.contains(", 1 tool change 0:06.0; "), "{whole}");
+    // The cutting is said the same either way.
+    let cutting = |line: &str| {
+        let from = line.find(": cutting ").expect("cutting");
+        line[from..].split(',').next().map(str::to_string)
+    };
+    assert_eq!(cutting(whole), cutting(time));
+    // Written to a folder, each setup's is said.
+    let nc = dir.join("nc");
+    let both = emit(&dir, &["--out", nc.to_str().expect("a path")]);
+    assert_eq!(both.status.code(), Some(0), "{}", said(&both));
+    let times = times(&both);
+    assert_eq!(times.len(), 2, "{}", said(&both));
+    assert!(times[0].contains("setup `Top`"), "{}", times[0]);
+    assert!(times[1].contains("setup `Again`"), "{}", times[1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_time_is_said_of_a_program_that_is_not_written() {
+    let dir = folder("untimed", &DRILLED.replace(WALLS, ""));
+    let out = emit(&dir, &["--setup", "Top"]);
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert_eq!(times(&out), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_setup_with_no_runs_is_refused_before_any_run_is_planned() {
     // No run of this project can be planned, and what is asked for is

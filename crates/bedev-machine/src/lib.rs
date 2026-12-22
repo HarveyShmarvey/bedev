@@ -19,6 +19,11 @@
 //! lines as keep the tool, from its tip up to where it stops cutting,
 //! near where the path means it between its poses, each fed in inverse
 //! time.
+//!
+//! A program is given with how long each of its paths takes, a
+//! [`PathTime`], from the moves it is written with and the rates the
+//! machine states. What the machine does not state is not known, and no
+//! rate is assumed.
 
 mod arcs;
 #[cfg(test)]
@@ -30,6 +35,8 @@ mod program;
 mod reach_tests;
 #[cfg(test)]
 mod setup_tests;
+#[cfg(test)]
+mod time_tests;
 #[cfg(test)]
 mod turn_tests;
 mod turning;
@@ -47,7 +54,7 @@ use bedev_path::Pose;
 pub use arcs::Arc;
 pub use program::{
     emit, emit_lines, emit_lines_in, emit_reached_in, read, Differs, EmitError, Emitted, Fault,
-    Lines, Move, Once, Reached, ReadError, Run, Section,
+    Lines, Move, Once, PathTime, Reached, ReadError, Run, Section, Time, ToolChange,
 };
 pub use words::{ArcPlane, Arcs, Brake, Centre, Held, Turning, Unit, Words, Writes};
 
@@ -233,6 +240,13 @@ pub enum MachineError {
     /// A most rate is stated for the joint of this word, and it is no
     /// joint that turns, is stated twice, or is not above nothing.
     TurnRate(String),
+    /// A rapid rate is stated for this word, and it is no joint, is
+    /// stated twice or is not above nothing; or rates are stated and the
+    /// joint of this word has none.
+    RapidRate(String),
+    /// The time a tool change takes is not a number of seconds, nothing
+    /// or more.
+    ToolChangeTime,
 }
 
 impl fmt::Display for MachineError {
@@ -321,6 +335,14 @@ impl fmt::Display for MachineError {
             MachineError::TurnRate(word) => write!(
                 f,
                 "a most rate is stated once for a joint that turns, in degrees a minute above nothing, and {word} is not so"
+            ),
+            MachineError::RapidRate(word) => write!(
+                f,
+                "a rapid rate is stated once for each joint, above nothing, or for none, and {word} is not so"
+            ),
+            MachineError::ToolChangeTime => write!(
+                f,
+                "the time a tool change takes must be seconds, nothing or more"
             ),
         }
     }
@@ -462,6 +484,25 @@ impl Machine {
                 return Err(MachineError::TurnRate(word.clone()));
             }
         }
+        let rapids = &self.words.rapid_rates;
+        for (i, (word, rate)) in rapids.iter().enumerate() {
+            let joint = self.joints.iter().any(|j| j.word() == word);
+            let twice = rapids[..i].iter().any(|(w, _)| w == word);
+            if !joint || twice || !(rate.is_finite() && *rate > 0.0) {
+                return Err(MachineError::RapidRate(word.clone()));
+            }
+        }
+        if !rapids.is_empty() {
+            let rated = |j: &&Joint| rapids.iter().any(|(w, _)| w == j.word());
+            if let Some(without) = self.joints.iter().find(|j| !rated(j)) {
+                return Err(MachineError::RapidRate(without.word().to_string()));
+            }
+        }
+        if let Some(seconds) = self.words.tool_change_time {
+            if !(seconds.is_finite() && seconds >= 0.0) {
+                return Err(MachineError::ToolChangeTime);
+            }
+        }
         let words: Vec<&str> = self.joints.iter().map(Joint::word).collect();
         let slides: Vec<&str> = self
             .joints
@@ -521,6 +562,11 @@ impl Machine {
         if let Some(turning) = &mut words.turning {
             turning.within /= per;
         }
+        for (word, rate) in &mut words.rapid_rates {
+            if self.joints.iter().any(|j| !j.turns() && j.word() == word) {
+                *rate /= per;
+            }
+        }
         Machine {
             joints: joints.collect(),
             spindle: self.spindle,
@@ -546,6 +592,18 @@ impl Machine {
             })
             .collect();
         Some(format!("{}{at}", words.rapid))
+    }
+
+    /// How fast each joint moves in a move that does not cut, in the
+    /// joints' order: a slide's in the unit of the machine's lengths a
+    /// minute, and that of a joint that turns in degrees a minute. `None`
+    /// on a machine that does not say.
+    pub(crate) fn rapid_rates(&self) -> Option<Vec<f64>> {
+        let rate = |joint: &Joint| {
+            let stated = self.words.rapid_rates.iter();
+            stated.clone().find(|(w, _)| w == joint.word()).map(|r| r.1)
+        };
+        self.joints.iter().map(rate).collect()
     }
 
     /// The brakes the machine states, each with which of its joints it
@@ -903,6 +961,8 @@ pub(crate) mod tests {
             brakes: Vec::new(),
             arcs: None,
             turning: None,
+            rapid_rates: Vec::new(),
+            tool_change_time: None,
         }
     }
 

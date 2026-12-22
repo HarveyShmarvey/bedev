@@ -132,6 +132,15 @@ pub struct Words {
     /// that turns. `None` on a machine that is given none, whose paths
     /// each hold one axis.
     pub turning: Option<Turning>,
+    /// How fast each joint moves in a move that does not cut, each with
+    /// the joint's word: millimetres a minute for a slide and degrees a
+    /// minute for a joint that turns. One for every joint, or none on a
+    /// machine whose file does not say, and then how long such a move
+    /// takes is not known.
+    pub rapid_rates: Vec<(String, f64)>,
+    /// The seconds a tool change takes. `None` on a machine whose file
+    /// does not say, and then how long one takes is not known.
+    pub tool_change_time: Option<f64>,
 }
 
 /// How a machine is given a move along a path during which a joint that

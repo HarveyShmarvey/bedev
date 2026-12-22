@@ -11,6 +11,11 @@ use crate::words::{pieces, Blank, Piece};
 use crate::words::{Held, Unit, Writes};
 use crate::{scaled, Machine, MachineError, DIR_EPS};
 
+#[path = "time.rs"]
+mod time;
+
+pub use time::{PathTime, Time, ToolChange};
+
 /// Slack for arithmetic when a written number is compared with the one it
 /// was written from.
 const SLACK: f64 = 1e-6;
@@ -112,6 +117,8 @@ pub struct Emitted {
     /// its setup's origin is said to be, which the caller knows the
     /// worth of.
     pub reached: Vec<Vec<Reached>>,
+    /// How long each path takes, one for each path in their order.
+    pub times: Vec<PathTime>,
 }
 
 /// The lines of a program that one path wrote, counted from one: from
@@ -1902,6 +1909,7 @@ fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<Emitted, EmitError> {
     let values = solve(machine, runs)?;
     check_travel(machine, runs, &values)?;
     let reached = reached(machine, runs, &values);
+    let times = time::times(machine, runs, &values);
     let Written {
         text,
         lines: wrote,
@@ -1928,6 +1936,7 @@ fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<Emitted, EmitError> {
         text,
         lines: wrote,
         reached,
+        times,
     })
 }
 

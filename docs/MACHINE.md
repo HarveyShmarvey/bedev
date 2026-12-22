@@ -76,6 +76,8 @@ end "%"
 | `inverse_time Word`, `per_minute Word` | The words, each a line of its own, after which a feed is the inverse of the minutes a move takes, and after which it is a length a minute again. Once each. See below. |
 | `turn_within mm` | How far any point of the tool that cuts may stray from where the path means it while the part turns. Once. |
 | `turn_rate Word degrees` | The most degrees a minute the joint that turns which the word names is turned at while the tool moves along a path. Once for a joint, or left out. |
+| `rapid_rate Word rate` | How fast the joint the word names moves in a move that does not cut: millimetres a minute for a slide, degrees a minute for a joint that turns. Once for every joint, or for none. See below. |
+| `tool_change_time seconds` | The seconds a tool change takes. Once, or left out. See below. |
 
 A line of a program is written once for each line, in the order the
 program has them. What is in the quotes is written as it stands. Where
@@ -396,6 +398,64 @@ feed the time the move takes.
 Checking follows the path as it means the tool to move, not the lines
 a control makes of it, so what it sees is the move written to within
 `turn_within`.
+
+## How long a program takes
+
+```
+rapid_rate X 30000
+rapid_rate Y 30000
+rapid_rate Z 20000
+rapid_rate A 9000
+tool_change_time 6
+```
+
+No program changes with these lines. They say only how long one takes,
+which `cargo bedev emit` says of each setup's program:
+
+```
+time: plate.part: setup `Top`: 4:12.6: cutting 3:41.0, rapid 0:19.6, 2 tool changes 0:12.0; 5 moves from where the machine's own lines leave the tool not timed
+```
+
+- **A move that cuts** takes its length at its feed, and one fed in
+  inverse time the minutes its line says. Every machine's file says
+  enough for these.
+- **A move that does not cut** takes as long as the joint that takes
+  longest, each going as far as the line takes it at its `rapid_rate`. A
+  move that does not cut and is fed, as one that turns the part within a
+  path is, takes what its line says, and is counted with these: with no
+  `rapid_rate` it is left out with them.
+- **A tool change** takes `tool_change_time`. One is counted before the
+  first run of a program, since what is in the spindle when a program
+  begins is not known, and before each run whose tool is another than
+  the run before it had. A run with the same tool is counted none,
+  whether or not its lines say the tool again.
+
+A file that states no `rapid_rate` leaves the moves that do not cut not
+known, and one that states no `tool_change_time` the tool changes. No rate
+is assumed: the time is then said as what is known of it, and says so.
+
+```
+time: plate.part: setup `Top`: 3:41.0, cutting only: cutting 3:41.0, rapid not known, 2 tool changes not known; 5 moves from where the machine's own lines leave the tool not timed
+```
+
+What is never in the time, since no line of the file says it:
+
+- **How long a joint takes to come to its rate and to rest.** Every move
+  is timed as if made at its rate from end to end, so a program of many
+  short moves takes longer than is said.
+- **The machine's own lines**: those that start the spindle, turn the
+  coolant on, clamp a brake and take the tool clear.
+- **The moves from where those lines leave the tool.** The lines are
+  written as they stand, so where the tool is after them is not known.
+  The moves that bring it from there to a run's first pose are counted
+  and not timed: the move across, the move to the pose, and before the
+  first run of a program the turn of the part. A turn before a later
+  run starts where the run before left the joint, and is timed, and so
+  is the turn `end_at` writes.
+
+An arc is timed as the chords it is written for, which are within
+`arc_within` of it, and every move by its numbers before they are rounded
+to the program's decimal places.
 
 ## A joint's limits
 

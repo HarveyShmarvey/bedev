@@ -10,6 +10,7 @@ mod round;
 mod ruled;
 mod setups;
 mod sound;
+mod timed;
 mod under;
 mod units;
 mod warned;
@@ -84,6 +85,8 @@ fn mill() -> Machine {
             brakes: Vec::new(),
             arcs: None,
             turning: None,
+            rapid_rates: Vec::new(),
+            tool_change_time: None,
         },
     }
 }
