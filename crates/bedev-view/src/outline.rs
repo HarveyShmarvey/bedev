@@ -40,7 +40,7 @@ impl Group {
         match line {
             Line::Units | Line::Machine | Line::Stock => Group::Machine,
             Line::Tool => Group::Tools,
-            Line::Setup => Group::Setups,
+            Line::Setup | Line::Fixture => Group::Setups,
             Line::Surface => Group::Surfaces,
             Line::Run => Group::Runs,
             Line::Frame | Line::Curve => Group::Geometry,
@@ -183,6 +183,7 @@ pub fn word(line: Line) -> &'static str {
         Line::Stock => "stock",
         Line::Tool => "tool",
         Line::Setup => "setup",
+        Line::Fixture => "fixture",
         Line::Frame => "frame",
         Line::Curve => "curve",
         Line::Surface => "surface",
