@@ -99,6 +99,11 @@
 //! and the slot of `profile_pocket` twice as deep, come down to by a ramp
 //! and stopped short of its floor and its walls.
 //!
+//! `profile_boss_stretches` is no project of the previous engine's: a
+//! boss at one end of a block as wide as it is, in a setup that says
+//! `skip=stretches`. Material stands beside one of its walls only, and
+//! the pass round it leaves out most of the way along the other three.
+//!
 //! `profile_wear` is no project of the previous engine's: a boss gone
 //! round outside its walls and a window in it inside them, on a machine
 //! that states words for wear compensation, which the pass at each's
@@ -270,7 +275,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 19] = [
+pub const OWN: [&str; 20] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
@@ -282,6 +287,7 @@ pub const OWN: [&str; 19] = [
     "pocket_foot",
     "profile_boss_arcs",
     "profile_boss_passes",
+    "profile_boss_stretches",
     "profile_pocket_ramp",
     "profile_wear",
     "round_pocket",
@@ -393,6 +399,10 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         ),
         "profile_boss_lead" => (include_str!("../cases/profile_boss_lead.part"), machine()),
         "profile_boss_passes" => (include_str!("../cases/profile_boss_passes.part"), machine()),
+        "profile_boss_stretches" => (
+            include_str!("../cases/profile_boss_stretches.part"),
+            machine(),
+        ),
         "profile_pocket" => (include_str!("../cases/profile_pocket.part"), machine()),
         "profile_pocket_arc" => (include_str!("../cases/profile_pocket_arc.part"), machine()),
         "profile_pocket_clear" => (
@@ -1369,6 +1379,61 @@ mod tests {
             }
         }
         assert_eq!(downs, 2, "one for each level");
+        let text = case.program().expect("written");
+        bedev_machine::read(&case.machine, &text).expect("read back");
+    }
+
+    #[test]
+    fn the_boss_at_a_blocks_end_is_gone_round_where_material_stands_and_lifted_over_the_rest() {
+        let case = planned("profile_boss_stretches");
+        let project = &case.project;
+        assert!(project.setups[0].trims_air);
+        // The same boss with every stretch of its pass cut.
+        let text = include_str!("../cases/profile_boss_stretches.part");
+        let whole = Case::of(&text.replace(", skip=stretches", ""), machine()).expect("plans");
+        assert!(!whole.project.setups[0].skips_air);
+        let all = bedev_project::Checks::ALL;
+        let (now, then) = (
+            project.report(&case.planned, all, 0.01).expect("checked"),
+            whole
+                .project
+                .report(&whole.planned, all, 0.01)
+                .expect("checked"),
+        );
+        // Nothing is gouged, touched or left standing either way, and
+        // the tool is no deeper or wider in the cut.
+        for report in [&now, &then] {
+            let run = &report.runs[0];
+            assert_eq!(run.findings.as_deref(), Some(&[][..]));
+            assert!(run.body.as_ref().expect("the body").touches.is_empty());
+            assert_eq!(report.leftover.as_ref().expect("the leftover").cells, 0);
+        }
+        let most = |report: &bedev_project::Report| {
+            let engaged = report.runs[0].engagement.expect("engaged");
+            let amount = |worst: Option<bedev_verify::Worst>| worst.map_or(0.0, |w| w.amount);
+            (amount(engaged.axial), amount(engaged.radial))
+        };
+        assert_eq!(most(&now), most(&then));
+        // As much of the cutting meets material, in two thirds of the
+        // time at the feeds.
+        let (now, then) = (now.air.expect("air")[0], then.air.expect("air")[0]);
+        let met = |air: &bedev_verify::Air| air.cuts.length - air.air.length;
+        assert!((met(&now) - met(&then)).abs() < 0.02 * met(&then));
+        assert!(
+            now.cuts.minutes < 0.67 * then.cuts.minutes,
+            "{now:?} {then:?}"
+        );
+        // The tool lifts and comes down again once more at each of the
+        // two levels, and the program reads back.
+        let lifts = |case: &Case| {
+            let steps = &case.planned[0].path.steps;
+            let down = |pair: &&[bedev_path::Step]| {
+                pair[0].motion == bedev_path::Motion::Reposition
+                    && pair[1].motion != bedev_path::Motion::Reposition
+            };
+            steps.windows(2).filter(down).count()
+        };
+        assert_eq!((lifts(case), lifts(&whole)), (4, 2));
         let text = case.program().expect("written");
         bedev_machine::read(&case.machine, &text).expect("read back");
     }

@@ -173,7 +173,7 @@ fn a_level_left_out_takes_its_wear_compensation_with_it_and_the_rest_keep_their_
         let (setup, id) = ids();
         let tool = endmill(6.0);
         let chord = Some(CHORD);
-        let (path, levels, _) = side_in_levels(
+        let (path, levels, _, _) = side_in_levels(
             &walls,
             &tool,
             &stock,

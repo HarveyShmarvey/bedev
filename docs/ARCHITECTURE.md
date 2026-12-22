@@ -120,8 +120,12 @@ none of the window's graphics.
   says which steps of a path meet material, to a tolerance, and with
   `skip=air` on its setup a `Face`, `Pocket` or `Side` run is given
   without the passes none of whose steps do (`air.rs` of `bedev-ops`).
-  Nothing is trimmed inside a pass and no pose is put in. A setup that
-  does not say it has every pass, so its program is what it was.
+  Nothing is trimmed inside a pass and no pose is put in. With
+  `skip=stretches` the steps inside a pass that meet none are left out
+  as well, where that is quicker: every pose kept is one the pass had,
+  and a pose put in is one of them moved up the tool's axis to the
+  height the pass travels at. A setup that says neither has every pass,
+  so its program is what it was.
 - **OpenCascade stays in the sidecar.** A Python process that exchanges
   files. No kernel type crosses into Rust.
 - **The window holds no state.** It reads and writes the same project files

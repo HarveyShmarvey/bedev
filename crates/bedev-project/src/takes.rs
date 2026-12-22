@@ -48,8 +48,18 @@ pub(crate) const ONCES: [(&str, Said); 2] = [("tool", Said::Tool), ("offset", Sa
 /// has one.
 pub(crate) const HEADERS: [(&str, bool); 2] = [("on", true), ("off", false)];
 
+/// How much of what meets no material a setup's runs leave out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Skips {
+    /// Each pass that meets none.
+    Passes,
+    /// Each such pass, and the stretches inside a pass that meet none.
+    Stretches,
+}
+
 /// The words a setup's `skip` holds: what its runs leave out.
-pub(crate) const SKIPS: [(&str, ()); 1] = [("air", ())];
+pub(crate) const SKIPS: [(&str, Skips); 2] =
+    [("air", Skips::Passes), ("stretches", Skips::Stretches)];
 
 /// The words a run's `wear` holds, and whether each says the run is cut
 /// with wear compensation.
@@ -72,7 +82,7 @@ const COOLANT_WORDS: [&str; 2] = words(&COOLANTS);
 const ENTRY_WORDS: [&str; 3] = words(&ENTRIES);
 const ONCE_WORDS: [&str; 2] = words(&ONCES);
 const HEADER_WORDS: [&str; 2] = words(&HEADERS);
-const SKIP_WORDS: [&str; 1] = words(&SKIPS);
+const SKIP_WORDS: [&str; 2] = words(&SKIPS);
 const WEAR_WORDS: [&str; 2] = words(&WEARS);
 
 /// What a word of a table stands for, if it is one of its words.

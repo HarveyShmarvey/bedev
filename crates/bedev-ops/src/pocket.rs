@@ -5,7 +5,7 @@ use bedev_stock::Stock;
 use bedev_surface::{Outline, Region};
 use bedev_tool::Tool;
 
-use crate::air::less_air;
+use crate::air::{less_air, trimmed};
 use crate::curved::{depth_within, offset_within};
 use crate::entry::{Descent, Entry};
 use crate::open::opened;
@@ -306,6 +306,41 @@ pub fn pocket_less_air(
     let (path, passes) =
         pocket_in_passes(flat, tool, stock, how, direction, chord, entry, setup, id)?;
     Ok(less_air(stock, tool, path, &passes, tolerance))
+}
+
+/// The path [`pocket_less_air`] gives, without the stretches inside a
+/// pass that meet no material either: where the loops would go on in air
+/// for longer than lifting, going over and coming down again takes, the
+/// tool lifts along its axis from a pose of the pass, goes at its travel
+/// height and comes down its axis onto a later pose of it, at the plunge
+/// feed. Beside each stretch that cuts, the tool's radius of the way in
+/// air is kept. Every pose kept is one [`pocket_entered`] gives, and a
+/// move put in that would meet material is not put in: the tool comes
+/// straight down only where it stood in air.
+#[allow(clippy::too_many_arguments)]
+pub fn pocket_trimmed(
+    flat: &Region,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Cutting,
+    direction: Direction,
+    chord: Option<f64>,
+    entry: Entry,
+    setup: SetupId,
+    id: ToolId,
+    tolerance: f64,
+) -> Result<Path, OpsError> {
+    let (path, passes) =
+        pocket_in_passes(flat, tool, stock, how, direction, chord, entry, setup, id)?;
+    Ok(trimmed(
+        stock,
+        tool,
+        path,
+        &passes,
+        &[],
+        tolerance,
+        how.plunge,
+    ))
 }
 
 /// The path [`pocket_entered`] gives, and the step each of its passes

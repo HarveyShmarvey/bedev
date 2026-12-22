@@ -46,6 +46,9 @@ pub struct SheetSetup {
     /// Whether the setup's runs leave out their passes that meet no
     /// material.
     pub skips_air: bool,
+    /// Whether they leave out the stretches inside a pass that meet
+    /// none as well.
+    pub trims_air: bool,
 }
 
 /// A tool a setup's program uses, as its sheet says it. Each length is
@@ -297,6 +300,7 @@ impl Project {
                 axis,
                 once: setup.once,
                 skips_air: setup.skips_air,
+                trims_air: setup.trims_air,
             },
             blank: self.stock.clone(),
             fixtures: setup.fixtures.clone(),
@@ -492,7 +496,9 @@ impl Sheet {
             ),
         ]);
         rows.push(vec![cell("says once"), cell(once)]);
-        if setup.skips_air {
+        if setup.trims_air {
+            rows.push(vec![cell("skips"), cell("air, and stretches of a pass")]);
+        } else if setup.skips_air {
             rows.push(vec![cell("skips"), cell("air")]);
         }
         table(&mut out, &rows, &[]);

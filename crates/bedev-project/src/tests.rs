@@ -130,6 +130,7 @@ fn a_project_is_read_into_what_it_says() {
             once: Once::default(),
             header: true,
             skips_air: false,
+            trims_air: false,
             fixtures: Vec::new(),
         }]
     );

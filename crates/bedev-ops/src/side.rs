@@ -7,7 +7,7 @@ use bedev_stock::Stock;
 use bedev_surface::{Extrude, Outline, Piece, ToolSide};
 use bedev_tool::{Kind, Tool};
 
-use crate::air::{kept_of, less_air};
+use crate::air::{kept_of, less_air, trimmed};
 use crate::curved::{clear_between, offset};
 use crate::entry::{in_air, Descent, Entry};
 use crate::outline::{deepest, from_nearest, grid, off_edge};
@@ -521,7 +521,7 @@ pub fn side_passes(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let (path, _, _) = side_in_levels(
+    let (path, _, _, _) = side_in_levels(
         walls, tool, stock, how, more, chord, lead, direction, setup, id,
     )?;
     Ok(path)
@@ -549,10 +549,42 @@ pub fn side_less_air(
     id: ToolId,
     tolerance: f64,
 ) -> Result<Path, OpsError> {
-    let (path, levels, _) = side_in_levels(
+    let (path, levels, _, _) = side_in_levels(
         walls, tool, stock, how, more, chord, lead, direction, setup, id,
     )?;
     Ok(less_air(stock, tool, path, &levels, tolerance))
+}
+
+/// The path [`side_less_air`] gives, without the stretches inside a
+/// level that meet no material either: where the tool would go round in
+/// air for longer than lifting, going over and coming down again takes,
+/// it lifts along its axis from a pose of the level, goes at its travel
+/// height and comes down its axis onto a later pose of it, at the plunge
+/// feed. Beside each stretch that cuts, the tool's radius of the way
+/// round in air is kept. Every pose kept is one [`side_passes`] gives,
+/// and a move put in that would meet material is not put in. A spring
+/// pass is gone round whole: it is there for what the tool left by
+/// bending, which the stock does not show.
+#[allow(clippy::too_many_arguments)]
+pub fn side_trimmed(
+    walls: &Extrude,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Pass,
+    more: &Siding,
+    chord: Option<f64>,
+    lead: Option<f64>,
+    direction: Direction,
+    setup: SetupId,
+    id: ToolId,
+    tolerance: f64,
+) -> Result<Path, OpsError> {
+    let (path, levels, _, sprung) = side_in_levels(
+        walls, tool, stock, how, more, chord, lead, direction, setup, id,
+    )?;
+    Ok(trimmed(
+        stock, tool, path, &levels, &sprung, tolerance, how.plunge,
+    ))
 }
 
 /// A path that cuts a loop's walls as [`side_passes`] does, pose for
@@ -586,7 +618,7 @@ pub fn side_worn(
     id: ToolId,
 ) -> Result<(Path, Vec<Wear>), OpsError> {
     worn_sound(walls, tool, how, more, chord, lead)?;
-    let (path, _, at_walls) = side_in_levels(
+    let (path, _, at_walls, _) = side_in_levels(
         walls, tool, stock, how, more, chord, lead, direction, setup, id,
     )?;
     let worn = worn_at(walls, &path, &at_walls)?;
@@ -613,7 +645,7 @@ pub fn side_worn_less_air(
     tolerance: f64,
 ) -> Result<(Path, Vec<Wear>), OpsError> {
     worn_sound(walls, tool, how, more, chord, lead)?;
-    let (path, levels, at_walls) = side_in_levels(
+    let (path, levels, at_walls, _) = side_in_levels(
         walls, tool, stock, how, more, chord, lead, direction, setup, id,
     )?;
     let worn = worn_at(walls, &path, &at_walls)?;
@@ -701,14 +733,16 @@ fn away(walls: &Extrude, path: &Path, on: usize) -> Option<Shifted> {
     })
 }
 
-/// A path in levels: the path, the step each level begins at, and the
-/// two steps the pass at the walls stands between at each level.
-type InLevels = (Path, Vec<usize>, Vec<(usize, usize)>);
+/// A path in levels: the path, the step each level begins at, the two
+/// steps the pass at the walls stands between at each level, and each
+/// spring pass, from its first step to past its last.
+type InLevels = (Path, Vec<usize>, Vec<(usize, usize)>, Vec<(usize, usize)>);
 
 /// The path [`side_passes`] gives, the step each of its levels begins
 /// at, and the steps the pass at the walls stands between at each level
 /// where the tool is led: the step whose move brings the tool to that
-/// pass's start, and the step whose move leads it out.
+/// pass's start, and the step whose move leads it out. With them, the
+/// steps of each spring pass.
 #[allow(clippy::too_many_arguments)]
 fn side_in_levels(
     walls: &Extrude,
@@ -867,6 +901,7 @@ fn side_in_levels(
     let mut top = low + stands;
     let mut begun = Vec::new();
     let mut at_walls = Vec::new();
+    let mut sprung = Vec::new();
     for above in levels {
         let height = low + above;
         begun.push(path.steps.len());
@@ -897,9 +932,13 @@ fn side_in_levels(
                 arrives = path.steps.len() - 1;
             }
             let times = if k == 0 { 1 + spring } else { 1 };
-            for _ in 0..times {
+            for time in 0..times {
+                let first = path.steps.len();
                 for &corner in round[1..].iter().chain(&round[..1]) {
                     path.cut(corner, height, Contact::Flank, how.feed);
+                }
+                if time > 0 {
+                    sprung.push((first, path.steps.len()));
                 }
             }
         }
@@ -915,7 +954,7 @@ fn side_in_levels(
         tool: id,
         steps: path.steps,
     };
-    Ok((path, begun, at_walls))
+    Ok((path, begun, at_walls, sprung))
 }
 
 /// What [`side_passes`] refuses before it goes round the walls or looks
