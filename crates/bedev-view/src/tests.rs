@@ -1505,7 +1505,7 @@ fn add_run_for_surface_or_circle_seeds_target_field() {
     window.update(Message::Add(adding::Act::Abandon));
     assert!(window.adding.is_none());
 
-    // Circle jumps straight into Drill filling with `holes` pre-filled.
+    // Circle begins a run on its hole, of a kind that may cut in one.
     window.update(Message::Add(adding::Act::RunFor {
         target: "H1".to_string(),
         line: Line::Curve,
@@ -2260,11 +2260,12 @@ fn a_hole_chooses_the_holes_like_it_and_several_holes_say_what_they_share() {
         line,
         kind,
         given,
-        run: None,
+        run: Some(run),
     }) = properties::drill_these(&every, window.entries())
     else {
         panic!("holes are drilled together");
     };
+    assert_eq!(run.kind, Some("Drill"));
     assert_eq!(target, "H1 H2 H3 H4");
     assert_eq!((line, kind.as_str()), (Line::Curve, "Circle"));
     assert_eq!(given, [("setup", "Top".to_string())]);
@@ -2354,13 +2355,16 @@ fn the_strip_over_the_3d_view_offers_the_runs_the_project_says_may_cut_what_is_c
     assert!(window.actions().is_none());
     window.update(Message::Add(adding::Act::Abandon));
 
-    // A hole is offered a drill; walls the runs that cut walls.
+    // A hole is offered each kind of run that may cut in a circle, a drill
+    // among them; walls the runs that cut walls.
     let h1 = named(&window, "H1");
     window.update(Message::Choose(h1));
-    assert_eq!(
-        offered(&window),
-        Some(("H1".to_string(), vec!["+ Drill".to_string()]))
-    );
+    let kinds: Vec<String> = adding::runs_for(Line::Curve, "Circle")
+        .iter()
+        .filter_map(|takes| takes.kind.map(actions::begin))
+        .collect();
+    assert!(kinds.contains(&"+ Drill".to_string()));
+    assert_eq!(offered(&window), Some(("H1".to_string(), kinds)));
     window.update(Message::Choose(named(&window, "Through1")));
     let (_, walls) = offered(&window).unwrap();
     assert!(!walls.is_empty() && !walls.contains(&"+ Drill".to_string()));

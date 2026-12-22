@@ -439,7 +439,9 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
     assert_eq!(form.typed(Part::Field("setup")), Some(""));
     assert_eq!(form.typed(Part::Field("tool")), Some(""));
 
-    // Circle jumps straight into Drill with `holes=H1` pre-filled.
+    // Circle narrows to the kinds that may cut in one, or goes straight to
+    // the form when that is one kind; Drill fills `holes=H1` and nothing
+    // else.
     act(&mut bench, Act::Abandon);
     act(
         &mut bench,
@@ -451,8 +453,18 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
             run: None,
         },
     );
+    let may = runs_for(Line::Curve, "Circle");
+    let drill = crate::properties::drill().expect("a Drill may cut in a Circle");
+    assert!(may.contains(&drill));
+    if let Stage::Choosing { kinds, .. } = &bench.window.adding.as_ref().unwrap().stage {
+        assert!(may.len() > 1);
+        assert_eq!(kinds, &may);
+        act(&mut bench, Act::Kind(drill));
+    } else {
+        assert_eq!(may, [drill]);
+    }
     let Stage::Filling(form) = &bench.window.adding.as_ref().unwrap().stage else {
-        panic!("expected direct Filling for Circle");
+        panic!("expected Filling for Circle");
     };
     assert_eq!(form.takes.kind, Some("Drill"));
     assert_eq!(form.typed(Part::Field("holes")), Some("H1"));
@@ -486,7 +498,7 @@ fn a_run_of_a_kind_named_is_filled_in_at_once_with_what_it_is_begun_with() {
 
     // A kind that may not cut in it begins nothing.
     act(&mut bench, Act::Abandon);
-    let drill = runs_for(Line::Curve, "Circle")[0];
+    let drill = crate::properties::drill().unwrap();
     act(
         &mut bench,
         Act::RunFor {
