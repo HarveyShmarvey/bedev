@@ -813,6 +813,70 @@ fn a_ladder_is_handed_to_the_graphics_card_as_it_is_made() {
     assert_eq!((window.handed(), window.ladders.len()), (2, 1));
 }
 
+/// Lets frames come to a window until the stock of the stage it shows
+/// is coloured and among its shapes.
+fn coloured(window: &mut Window) {
+    for _ in 0..2000 {
+        window.colour();
+        if window.tinted.is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the stock was not coloured");
+}
+
+#[test]
+fn the_stock_is_coloured_while_the_leftover_is_shown_and_stands_before_the_ladder() {
+    let mut part = unshared(playable("a.part", 2));
+    for stage in part.stages.iter_mut().skip(1) {
+        stage.drawn = vec![(0, part::Paint::Stock)];
+    }
+    let part = Arc::new(part);
+    let mut window = opened(Show::Part(part.clone()));
+    // Until it is switched on nothing is coloured.
+    window.colour();
+    assert!(window.leftover.is_none() && window.shapes.is_none());
+    assert!(window.legend().is_none());
+
+    // Switched on, the stock of the stage shown is coloured off this
+    // thread and stands after the part's shapes. It is not remembered.
+    window.update(Message::View(views::Act::Layer(views::Layer::Leftover)));
+    assert!(window.shown_layers().leftover && !window.changed);
+    assert!(!remembered::write(&window.remembered()).contains("leftover"));
+    coloured(&mut window);
+    assert!(window.legend().is_some());
+    let shapes = window.shapes.clone().expect("the stock coloured is held");
+    assert_eq!(shapes.0.len(), part.shapes.0.len() + 1);
+    let made = window.coloured().expect("it is the stage's").clone();
+    assert!(Arc::ptr_eq(&shapes.0[1], &made.shape));
+    assert_eq!(made.shape.vertices, part.shapes.0[0].vertices);
+    // With nothing new, the shapes are the ones they were.
+    window.colour();
+    assert!(Arc::ptr_eq(&shapes, window.shapes.as_ref().unwrap()));
+
+    // The blocks of the run's ladder stand after it.
+    window.update(Message::Play(play::Act::Seek(5.0)));
+    window.update(rung(&window, 1.0, 0, 3));
+    window.played(0.0);
+    assert_eq!(window.handed(), 1);
+    let shapes = window.shapes.clone().unwrap();
+    assert_eq!(shapes.0.len(), part.shapes.0.len() + 2);
+    assert!(Arc::ptr_eq(&shapes.0[1], &made.shape));
+
+    // Another stage's stock is not this one's: it is coloured anew.
+    window.update(Message::Choose(2));
+    assert!(window.coloured().is_none() && window.tinted.is_none());
+    coloured(&mut window);
+    assert!(!Arc::ptr_eq(window.coloured().unwrap(), &made));
+
+    // Switched off, it goes.
+    window.update(Message::View(views::Act::Layer(views::Layer::Leftover)));
+    window.colour();
+    assert!(window.leftover.is_none() && window.tinted.is_none());
+    assert!(window.shapes.is_none() && window.legend().is_none());
+}
+
 #[test]
 fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     let first = playable("a.part", 2);

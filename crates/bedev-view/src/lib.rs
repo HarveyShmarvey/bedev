@@ -19,6 +19,7 @@ mod hint;
 mod host;
 mod import;
 mod ladder;
+mod leftover;
 mod library;
 mod lines;
 mod listing;
@@ -244,6 +245,11 @@ struct Window {
     /// ladder that are handed to the graphics card. Nothing while the
     /// part's shapes are all there is to draw from.
     shapes: Option<Arc<Shapes>>,
+    /// The stock of a stage being coloured by how far it stands off the
+    /// finished part, or coloured, while the leftover is shown.
+    leftover: Option<leftover::Colouring>,
+    /// The stock coloured that stands among `shapes`, when one does.
+    tinted: Option<Arc<leftover::Coloured>>,
     /// A ladder that has yet to be asked for.
     asked: Option<ladder::Job>,
     /// The pane that was last pressed, if one has been.
@@ -476,6 +482,8 @@ impl Window {
             speed: play::FIRST_SPEED,
             ladders: Vec::new(),
             shapes: None,
+            leftover: None,
+            tinted: None,
             asked: None,
             pressed: None,
             checked: None,
@@ -632,7 +640,11 @@ impl Window {
     fn remembered(&self) -> Remembered {
         Remembered {
             look: self.look.clone(),
-            layers: self.layers,
+            // Whether the stock is coloured is not remembered.
+            layers: views::Layers {
+                leftover: false,
+                ..self.layers
+            },
             nudge: self.nudge,
             saved_views: self.saved_views.clone(),
             hidden: self.hidden,
@@ -923,6 +935,7 @@ impl Window {
                 self.last = now;
                 let seconds = f64::from(waited) / 1000.0;
                 self.played(seconds);
+                self.colour();
                 self.glided(seconds.min(LONGEST) as f32);
                 self.followed(seconds.min(LONGEST) as f32);
                 self.counting.frames += 1;

@@ -95,6 +95,8 @@ impl Window {
             .into_iter()
             .for_each(Ladder::let_go);
         away(self.shapes.take());
+        self.tinted = None;
+        away(self.leftover.take());
         self.asked = None;
         away(self.checked.take());
         self.marked = None;
@@ -133,6 +135,8 @@ impl Window {
                 .into_iter()
                 .for_each(Ladder::let_go);
             away(self.shapes.take());
+            self.tinted = None;
+            away(self.leftover.take());
             self.asked = None;
             away(self.checked.take());
             self.marked = None;

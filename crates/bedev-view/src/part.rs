@@ -17,6 +17,7 @@ use crate::facts;
 use crate::ladder::Ladder;
 use crate::lines::Numbered;
 use crate::outline::{self, Entry};
+use crate::leftover::{Band, Coloured};
 use crate::palette::{floats, Palette};
 use crate::play::{Played, Playhead};
 use crate::program::{self, NoProgram, Program};
@@ -51,6 +52,8 @@ pub enum Paint {
     Envelope,
     /// Machine zero origin and linear axis stroke lines.
     MachineZero,
+    /// The stock where it stands this far off the finished part.
+    Off(Band),
 }
 
 /// How much a frame, a curve or a surface is attended to.
@@ -85,6 +88,7 @@ impl Paint {
             | Paint::Finished
             | Paint::Faces(_)
             | Paint::Tool(_)
+            | Paint::Off(_)
             | Paint::Drawn(Regard::Idle) => 1.0,
         }
     }
@@ -117,6 +121,7 @@ impl Paint {
             Paint::Rotary(false) => palette.drawn_chosen.scale_alpha(0.55),
             Paint::Envelope => palette.quiet.scale_alpha(0.38),
             Paint::MachineZero => palette.accent,
+            Paint::Off(band) => palette.off(band),
         })
     }
 }
@@ -1060,8 +1065,13 @@ impl Camera {
 pub struct Showing<'a, Message> {
     pub part: &'a Part,
     /// The part's shapes, and after them the blocks of `ladder` that are
-    /// handed to the graphics card.
+    /// handed to the graphics card. With the stage's stock coloured, its
+    /// shape stands between them.
     pub shapes: &'a Arc<Shapes>,
+    /// The stock coloured by how far it stands off the finished part
+    /// whose shape is among `shapes`, when one is, and whether it is the
+    /// stock of this stage: one that is not is not drawn.
+    pub leftover: Option<(&'a Coloured, bool)>,
     /// Which of the part's stages.
     pub stage: usize,
     /// Where along the stage's run the view is looking.
@@ -1176,6 +1186,35 @@ impl<Message> Showing<'_, Message> {
         }
     }
 
+    /// Where among the shapes the first block of the ladder is: after
+    /// the part's, and the stock coloured when it is among them.
+    fn blocks_from(&self) -> usize {
+        self.part.shapes.0.len() + usize::from(self.leftover.is_some())
+    }
+
+    /// A stage's stock, whole, as a frame shows it: coloured by how far
+    /// it stands off the finished part when it is, a band at a time, and
+    /// otherwise its shape in the stock's colour.
+    fn whole(&self, shape: usize, drawn: &mut Vec<Drawn>) {
+        let Some((coloured, true)) = self.leftover else {
+            drawn.push(self.one(shape, self.stock()));
+            return;
+        };
+        let shape = self.part.shapes.0.len();
+        for band in Band::ALL {
+            // What is at size is the stock still, seen through while the
+            // finished part is shown inside it.
+            let paint = match band {
+                Band::AtSize => self.stock(),
+                band => Paint::Off(band),
+            };
+            drawn.extend(coloured.of(band).map(|some| Drawn {
+                some: Some(some),
+                ..self.one(shape, paint)
+            }));
+        }
+    }
+
     /// A shape of a stage as a frame shows it, all of it and where it is.
     fn one(&self, shape: usize, paint: Paint) -> Drawn {
         Drawn {
@@ -1213,7 +1252,7 @@ impl<Message> Showing<'_, Message> {
                 Paint::Cuts => done.cuts,
                 Paint::Repositions => done.repositions,
                 Paint::Stock if head.ended() => {
-                    drawn.push(self.one(shape, self.stock()));
+                    self.whole(shape, drawn);
                     continue;
                 }
                 // The stock is the last rung at or before the playhead,
@@ -1223,11 +1262,11 @@ impl<Message> Showing<'_, Message> {
                     let rung = self
                         .ladder
                         .filter(|ladder| Arc::ptr_eq(&ladder.of, &head.of));
-                    let held = self.shapes.0.len().saturating_sub(self.part.shapes.0.len());
+                    let held = self.shapes.0.len().saturating_sub(self.blocks_from());
                     match rung.and_then(|ladder| ladder.shown(head.at, held)) {
                         Some(rung) => {
                             blocks = Some(Blocks {
-                                first: self.part.shapes.0.len(),
+                                first: self.blocks_from(),
                                 shown: rung.blocks.clone(),
                                 colour: self.stock().colour(&self.palette),
                                 after: drawn.len(),
@@ -1516,11 +1555,12 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
                         Paint::Cuts | Paint::Repositions => self.layers.path,
                         _ => true,
                     });
-                    let stock = self.stock();
-                    drawn.extend(whole.map(|(shape, paint)| match paint {
-                        Paint::Stock => self.one(*shape, stock),
-                        _ => self.one(*shape, *paint),
-                    }));
+                    for (shape, paint) in whole {
+                        match paint {
+                            Paint::Stock => self.whole(*shape, &mut drawn),
+                            _ => drawn.push(self.one(*shape, *paint)),
+                        }
+                    }
                 }
             }
         }
@@ -1904,10 +1944,20 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
     /// What a frame draws of a part, its layers as a project with or
     /// without runs shows them.
     fn frame(part: &Part, layers: Layers) -> Vec<Drawn> {
-        let shapes = part.shapes.clone();
+        frame_with(part, layers, &part.shapes, None)
+    }
+
+    /// As [`frame`], drawn from `shapes`, a stock coloured among them.
+    fn frame_with(
+        part: &Part,
+        layers: Layers,
+        shapes: &Arc<Shapes>,
+        leftover: Option<(&Coloured, bool)>,
+    ) -> Vec<Drawn> {
         let showing: Showing<'_, ()> = Showing {
             part,
-            shapes: &shapes,
+            shapes,
+            leftover,
             stage: 0,
             head: None,
             ladder: None,
@@ -1971,6 +2021,54 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
         alone.toggle(Layer::Stock, false);
         let drawn = frame(&finished, alone);
         assert_eq!((cover(&drawn, at), cover(&drawn, 0)), (Some(1.0), None));
+    }
+
+    #[test]
+    fn the_stock_coloured_is_drawn_a_band_at_a_time_in_the_place_of_the_stock() {
+        use crate::leftover::{coloured, Limits, Thick};
+        let project = Project::read(TEXT).unwrap();
+        let blank = project.stock().unwrap();
+        let part = Part::bare("a.part".to_string(), TEXT, &project, Some(&blank));
+        // The blank stands 2 mm over the one surface, and nowhere else
+        // off the finished part.
+        let limits = Limits {
+            at_size: 0.5,
+            thicker: [1.0, 3.0],
+        };
+        let made = coloured(&part.shapes.0[0], limits, &|p| project.finished(p));
+        let left = made.of(Band::Left(Thick::Thicker)).expect("the top stands");
+        let at_size = made.of(Band::AtSize).expect("the sides are at size");
+        assert!(made.of(Band::Gouged).is_none());
+        assert!(made.of(Band::Left(Thick::Thickest)).is_none());
+        let high = |corner: u32| made.shape.vertices[corner as usize][2];
+        let top = &made.shape.indices[left[0] as usize..left[1] as usize];
+        assert!(top.iter().all(|corner| high(*corner) > -1.0));
+
+        let mut shapes = part.shapes.0.clone();
+        shapes.push(made.shape.clone());
+        let (among, shapes) = (shapes.len() - 1, Arc::new(Shapes(shapes)));
+        let layers = Layers::default();
+        let drawn = frame_with(&part, layers, &shapes, Some((&made, true)));
+        // The stock's own shape is not drawn, and each band that has
+        // triangles is, once, in its own colour.
+        assert!(drawn.iter().all(|d| d.shape != 0));
+        let bands: Vec<&Drawn> = drawn.iter().filter(|d| d.shape == among).collect();
+        let some: Vec<_> = bands.iter().map(|d| d.some).collect();
+        assert!(some.contains(&Some(left)) && some.contains(&Some(at_size)));
+        let colours: Vec<_> = bands.iter().map(|d| d.colour).collect();
+        assert!(colours.iter().all(|c| c[3] == 1.0));
+        let palette = Palette::default();
+        assert!(colours.contains(&Paint::Stock.colour(&palette)));
+        assert!(colours.contains(&Paint::Off(Band::Left(Thick::Thicker)).colour(&palette)));
+        // The stock coloured of another stage is not drawn, and with the
+        // stock hidden neither is.
+        let drawn = frame_with(&part, layers, &shapes, Some((&made, false)));
+        assert!(drawn.iter().any(|d| d.shape == 0));
+        assert!(drawn.iter().all(|d| d.shape != among));
+        let mut hidden = layers;
+        hidden.toggle(Layer::Stock, false);
+        let drawn = frame_with(&part, hidden, &shapes, Some((&made, true)));
+        assert!(drawn.iter().all(|d| d.shape != 0 && d.shape != among));
     }
 
     #[test]

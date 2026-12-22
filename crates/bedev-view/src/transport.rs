@@ -33,20 +33,27 @@ impl Window {
     /// How many of the shown ladder's blocks are handed to the graphics
     /// card.
     pub(crate) fn handed(&self) -> usize {
+        let before = usize::from(self.tinted.is_some());
         match (&self.shapes, self.part()) {
-            (Some(shapes), Some(part)) => shapes.0.len().saturating_sub(part.shapes.0.len()),
+            (Some(shapes), Some(part)) => {
+                let held = shapes.0.len().saturating_sub(part.shapes.0.len());
+                held.saturating_sub(before)
+            }
             _ => 0,
         }
     }
 
-    /// Hands the graphics card the part's shapes and the first `held`
-    /// blocks of the shown run's ladder.
+    /// Hands the graphics card the part's shapes, then the shown stage's
+    /// stock coloured, when it is, and then the first `held` blocks of
+    /// the shown run's ladder.
     pub(crate) fn hand(&mut self, held: usize) {
         let blocks = self.ladder().map_or(&[][..], |ladder| &ladder.blocks);
         let blocks = &blocks[..held.min(blocks.len())];
+        let tinted = self.coloured().cloned();
         let shapes = match self.part() {
-            Some(part) if !blocks.is_empty() => {
-                let all = part.shapes.0.iter().chain(blocks).cloned();
+            Some(part) if !blocks.is_empty() || tinted.is_some() => {
+                let tinted = tinted.iter().map(|coloured| &coloured.shape);
+                let all = part.shapes.0.iter().chain(tinted).chain(blocks).cloned();
                 Some(Arc::new(Shapes(all.collect())))
             }
             _ => None,
@@ -54,6 +61,7 @@ impl Window {
         if let Some(gone) = std::mem::replace(&mut self.shapes, shapes) {
             crate::away::away(gone);
         }
+        self.tinted = tinted.filter(|_| self.shapes.is_some());
     }
 
     /// Looks at the stage's run from its end, as it was left, which is
