@@ -416,7 +416,8 @@ neither reads what is remembered nor writes it.
   (`Library::add_preset`), for the library's tool where it keeps the
   run's and otherwise for its kind of tool. The library's file is
   written whole off the thread that draws, only while it holds what the
-  window read, and made, from `EMPTY_LIBRARY`, where there is none yet.
+  window read, and made, as `Library::empty` gives it in the project's
+  unit, where there is none yet.
   A library that does not read, or is written in another unit, says why
   where it is used, quietly, and holds nothing else up.
 - **What a field holds is the reader's to say.** The fields of each kind,
@@ -706,7 +707,8 @@ neither reads what is remembered nor writes it.
   and `remove_statement` put a whole statement in and take one out, and
   `move_before` and `move_after` move one statement's lines. Each takes
   the project's text and gives the new text, the rest of it byte for
-  byte, or refuses a change whose result does not read.
+  byte but for an old word, which is written as the word that took its
+  place, or refuses a change whose result does not read.
   `Proposal::applied` puts proposed tools and runs in as one change. The library's
   text, to its file: `Library::add_tool` and `Library::add_preset` give
   its new text in the same way.
@@ -715,6 +717,14 @@ neither reads what is remembered nor writes it.
 
 A project is a `.part` file. `docs/PART.md` says what one holds. It names
 its machine's `.machine` file, which `docs/MACHINE.md` describes.
+
+Each text may say its version, in a `version` line, and one that says
+none is of the first. A text of a later version than a build reads is
+refused whole (`Fault::Newer`). A word given a new name is still read
+under its old one: each format keeps its old words in one table, `OLD`
+in `read.rs`, `machine.rs` and `library.rs`, and the statements are cut
+with the old words read as the new (`text.rs`) before anything is
+understood, so nothing else knows a word was ever another.
 
 A library is the user's own text of machines, tools and presets, kept
 beside the window's settings. `docs/LIBRARY.md` says what one holds. A

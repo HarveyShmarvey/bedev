@@ -1,0 +1,10 @@
+version 1
+# A library with two lines that do not read among those that do.
+units mm
+
+tool T5 Endmill(dia=10, flute_len=22)
+tool T6 Endmill(dia=6, dai=2)
+
+preset Clear Pocket(tool=Endmill, stepover=4, stepdown=5, direction=climb, entry=plunge,
+                    feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+preset Quick Pocket(tool=Endmill, stepover=4, feed=fast)
