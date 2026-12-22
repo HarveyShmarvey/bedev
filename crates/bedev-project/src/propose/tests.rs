@@ -565,6 +565,7 @@ fn a_run_whose_tool_goes_into_material_above_its_flutes_is_not_proposed() {
             assert_eq!(tried.why.part, bedev_verify::BodyPart::Shank);
             assert_eq!(tried.why.into, bedev_verify::Touched::Stock);
             assert!(tried.why.depth > TOLERANCE, "{tried:?}");
+            assert!(!tried.why.flutes_reach);
         }
         other => panic!("{other:?}"),
     }
@@ -590,6 +591,144 @@ fn a_run_whose_tool_goes_into_material_above_its_flutes_is_not_proposed() {
         let body = said.body.as_ref().unwrap();
         assert!(body.touches.is_empty(), "{}: {body:?}", run.text);
     }
+}
+
+/// A block 10 high in a blank that stands 2 over it and 3 past it all
+/// round: its top, and walls round it whose high edge is rounded to 1.
+const ROUNDED: &str = "\
+units mm
+stock Box(w=66, l=46, h=12, x=-3, y=-3, z=12)
+setup Top(offset=G54, sits=0 0 0)
+
+frame Base(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Base
+    0 0
+    60 0
+    60 40
+    0 40
+)
+surface Walls Extrude(loop=Rim, low=0, high=10, side=outside, round=1)
+
+frame Over(origin=0 0 10, normal=0 0 1, u=1 0 0)
+curve Past Loop(frame=Over
+    -4 -4
+    64 -4
+    64 44
+    -4 44
+)
+surface Top Region(loop=Past)
+";
+
+#[test]
+fn an_edge_whose_tool_goes_into_what_stands_over_it_is_not_proposed() {
+    let library = format!(
+        "{LIBRARY}\
+tool T5 CornerRounder(radius=1, effective_dia=4, gauge_z=2, dia=6, pilot=3.9)
+preset Break Edge(direction=climb, chord=0.005, feed=400, plunge=150, lift=5, spindle=6000, coolant=on)
+"
+    );
+    // Asked for the walls alone, nothing takes the 2 of blank over the
+    // block, and the tool that rounds the edge would go round with its
+    // shank in it.
+    let walls = asked(Scope::Named(vec!["Walls".to_string()]));
+    let proposal = proposed_with(ROUNDED, &library, &walls).unwrap();
+    assert_eq!(tool_of(&proposal, "Side", "Walls"), "T1");
+    assert!(
+        proposal.runs.iter().all(|r| r.kind != "Edge"),
+        "{}",
+        proposal.text()
+    );
+    let touches = proposal
+        .skipped
+        .iter()
+        .find_map(|s| match &s.why {
+            Skip::Refused(Refusal::Touches(tried)) if s.name == "Walls" => Some(tried),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{}", proposal.text()));
+    assert_eq!(
+        (touches.run, touches.tool.as_str(), touches.preset.as_str()),
+        ("Edge", "T5", "Break")
+    );
+    assert_eq!(touches.why.part, bedev_verify::BodyPart::Shank);
+    assert_eq!(touches.why.into, bedev_verify::Touched::Stock);
+    assert!(touches.why.flutes_reach);
+    assert!(touches.why.depth > TOLERANCE, "{touches:?}");
+    // It is not said of flutes that they do not reach.
+    let said = Skip::Refused(Refusal::Touches(touches.clone())).to_string();
+    assert!(
+        said.starts_with(
+            "it cannot be cut as an `Edge` run with the library's T5 and preset Break: the tool's shank goes "
+        ) && said.ends_with(" mm into the stock"),
+        "{said}"
+    );
+    // Asked for all of it, the block is faced first and the same edge
+    // is rounded.
+    let proposal = proposed(ROUNDED, &library);
+    assert_eq!(tool_of(&proposal, "Face", "Top"), "T1");
+    assert_eq!(tool_of(&proposal, "Edge", "Walls"), "T5");
+    let project = Project::read(&proposal.applied(ROUNDED).unwrap()).unwrap();
+    let planned = project.plan().unwrap();
+    let report = project.report(&planned, Checks::ALL, TOLERANCE).unwrap();
+    for (run, said) in proposal.runs.iter().zip(&report.runs) {
+        let body = said.body.as_ref().unwrap();
+        assert!(body.touches.is_empty(), "{}: {body:?}", run.text);
+    }
+}
+
+#[test]
+fn a_tool_that_stays_over_the_blank_above_its_flutes_is_not_followed() {
+    use bedev_path::{Motion, Pose, SetupId, Step, ToolId};
+    let project = Project::read(PART).unwrap();
+    let path = |tips: &[(f64, f64, f64)], axis: bedev_math::V3| Path {
+        setup: SetupId(0),
+        tool: ToolId(1),
+        steps: tips
+            .iter()
+            .map(|&(x, y, z)| Step {
+                pose: Pose {
+                    tip: P3::new(x, y, z),
+                    axis,
+                },
+                motion: Motion::Reposition,
+            })
+            .collect(),
+    };
+    let up = bedev_math::V3::new(0.0, 0.0, 1.0);
+    let flutes = |long: f64| Tool {
+        flute_len: Some(long),
+        ..Tool::new(Kind::Endmill, 8.0)
+    };
+    // The blank's top is at 12: flutes 6 long with their tip at 6 end
+    // there, and with it at 5 they end 1 under it.
+    let level = path(&[(5.0, 5.0, 20.0), (5.0, 5.0, 6.0), (30.0, 5.0, 6.0)], up);
+    let deeper = path(&[(5.0, 5.0, 20.0), (5.0, 5.0, 5.0)], up);
+    assert!(stays_over(&project.stock, &flutes(6.0), &level));
+    assert!(!stays_over(&project.stock, &flutes(6.0), &deeper));
+    assert!(stays_over(&project.stock, &flutes(7.0), &deeper));
+    // A tool that states nothing above its flutes has nothing to follow.
+    assert!(stays_over(
+        &project.stock,
+        &Tool::new(Kind::Endmill, 8.0),
+        &deeper
+    ));
+    // A neck begins where the flutes end, however far up the shank is.
+    let necked = Tool {
+        neck_dia: Some(4.0),
+        neck_len: Some(40.0),
+        ..flutes(3.0)
+    };
+    assert!(!stays_over(&project.stock, &necked, &level));
+    // Lying over, the tool is measured along its own axis: the blank is
+    // 60 long, and its far end is its top.
+    let along = bedev_math::V3::new(1.0, 0.0, 0.0);
+    let side = path(&[(70.0, 5.0, 6.0), (54.0, 5.0, 6.0)], along);
+    assert!(stays_over(&project.stock, &flutes(6.0), &side));
+    assert!(!stays_over(&project.stock, &flutes(5.0), &side));
+    // A tool that turns as it goes is followed.
+    let mut turning = path(&[(5.0, 5.0, 20.0), (5.0, 5.0, 19.0)], up);
+    turning.steps[1].pose.axis = along;
+    assert!(!stays_over(&project.stock, &flutes(6.0), &turning));
 }
 
 #[test]

@@ -1,8 +1,7 @@
 //! Runs proposed from a library for the surfaces every carried model is
 //! imported as: what is proposed reads, plans, gouges nothing and takes
-//! no tool with flutes too short into anything above them, every
-//! surface is cut by a run or left out with why, and the same model gives
-//! the same text.
+//! no tool into anything above its flutes, every surface is cut by a run
+//! or left out with why, and the same model gives the same text.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -65,9 +64,8 @@ fn proposed(name: &str, text: &str, scope: Scope) -> Proposal {
 }
 
 /// The proposal for one carried model, put into its text, and checked:
-/// it reads, plans and gouges nothing, no tool whose flutes do not reach
-/// goes into anything above them, and every surface is cut by a run or
-/// left out.
+/// it reads, plans and gouges nothing, no tool goes into anything above
+/// its flutes, and every surface is cut by a run or left out.
 fn holds(name: &str, text: &str) {
     let proposal = proposed(name, text, Scope::Project);
     let written = proposal
@@ -99,27 +97,10 @@ fn holds(name: &str, text: &str) {
     for (run, said) in proposal.runs.iter().zip(&report.runs) {
         let found = said.findings.as_ref().unwrap();
         assert!(found.is_empty(), "{name}: {}: {found:?}", run.text);
-    }
-    // A pocket or walls cut with flutes that do not reach as far below
-    // the blank's top as they go is proposed only where the tool above
-    // its flutes goes into nothing.
-    let (path, library) = kept();
-    let mill = machine(&read(&library.machines[0].path(&path))).unwrap();
-    for (run, said) in project.runs.iter().zip(&report.runs) {
-        let tool = &project.tools[run.tool];
-        let short = ["Pocket", "Side"].contains(&run.cut.word())
-            && run.cut.surface().is_some_and(|surface| {
-                let facts = project.surface_facts(surface, Some(&mill)).unwrap();
-                let reach = tool.tool.flute_len.unwrap_or(0.0) + tool.tool.neck_len.unwrap_or(0.0);
-                reach < facts.heights.below_top - 0.001
-            });
+        // The neck, the shank and the holder of every run's tool, as far
+        // as the tool states them, go into nothing.
         let body = said.body.as_ref().unwrap();
-        assert!(
-            !short || body.touches.is_empty(),
-            "{name}: the `{}` run on line {}: {body:?}",
-            run.cut.word(),
-            run.line
-        );
+        assert!(body.touches.is_empty(), "{name}: {}: {body:?}", run.text);
     }
 }
 

@@ -175,9 +175,13 @@ fact of the project or a value of a preset. None is made up.
   or the planner refuses is proposed with the next tool that fits, and
   with none left it is left out with the refusal of the first tool it was
   tried with: the one that would have been proposed. A narrower tool is
-  as often refused only because a preset's values do not suit it. Where a
-  tool was refused for what it touches above its flutes, that is said
-  first: its run was planned, the nearest to being proposed.
+  as often refused only because a preset's values do not suit it.
+- **Followed above the flutes.** Every run proposed is followed, as soon
+  as it is planned, with what its tool has above its flutes, against the
+  stock the runs before it leave. One whose neck, shank or holder goes
+  into material is refused like one the planner refuses, and the next
+  tool is tried. Where a tool was refused for what it touches, that is
+  said first: its run was planned, the nearest to being proposed.
 
 What is left out, and why:
 
@@ -198,4 +202,4 @@ What is left out, and why:
 | `no preset is for a ... run with ...` | No preset fits the run, its tool and the material. Where presets for other materials would, it names them. |
 | `preset ... gives a ... run no ...` | The preset gives no value for a field the run needs. A roughing preset that does leaves the finishing run out too. |
 | `the text refuses it as ...`, `it cannot be planned as ...` | It is refused with every tool that fits. What follows is the run that was tried, by its kind, its tool and its preset, and why it was refused; a tool said to be the library's goes by the library's name for it. |
-| `it cannot be cut as ...` | It is planned only with tools whose flutes do not reach as far down as it goes, and the tool above its flutes goes into material. What follows is the run that was tried, the part of the tool, how deep it goes and into what. |
+| `it cannot be cut as ...` | It is planned, and the tool above its flutes goes into material with every tool tried. What follows is the run that was tried, whether its flutes do not reach as far down as it goes, the part of the tool, how deep it goes and into what. |
