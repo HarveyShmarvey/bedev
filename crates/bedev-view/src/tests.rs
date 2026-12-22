@@ -961,6 +961,7 @@ fn the_part_is_its_to_do_list_only_while_it_is_switched_to_and_one_switch_from_t
         failed: None,
         fineness: None,
         air: None,
+        stands: None,
         sheets: None,
     })));
     window.list();
@@ -1093,6 +1094,7 @@ fn checked(of: &Arc<Part>, runs: Vec<bedev_project::RunReport>) -> Message {
         failed: None,
         fineness: None,
         air: None,
+        stands: None,
         sheets: None,
     }))
 }
@@ -1830,6 +1832,7 @@ fn verify_badge_reports_checking_clean_and_findings() {
         failed: None,
         fineness: None,
         air: None,
+        stands: None,
         sheets: None,
     });
     window.update(Message::Checked(clean));
@@ -1858,6 +1861,7 @@ fn verify_badge_reports_checking_clean_and_findings() {
         failed: None,
         fineness: None,
         air: None,
+        stands: None,
         sheets: None,
     });
     window.update(Message::Checked(dirty));
@@ -1898,6 +1902,7 @@ fn how_finely_a_check_looked_is_said_wherever_what_it_found_is() {
             failed: None,
             fineness,
             air: None,
+            stands: None,
             sheets: None,
         })
     };
@@ -2041,6 +2046,7 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
         failed: None,
         fineness: None,
         air: None,
+        stands: None,
         sheets: None,
     });
     window.update(Message::Checked(clean));
@@ -2073,6 +2079,7 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
         failed: None,
         fineness: None,
         air: None,
+        stands: None,
         sheets: None,
     });
     window.update(Message::Checked(dirty));
@@ -2230,6 +2237,7 @@ fn the_sheet_pane_waits_for_checking_and_then_shows_and_saves_the_sheet_of_the_s
             failed: None,
             fineness: None,
             air: None,
+            stands: None,
             sheets,
         })
     };
@@ -2740,6 +2748,7 @@ fn what_puts_a_statement_in_stays_at_the_outlines_foot_as_checking_comes_and_goe
             failed: None,
             fineness: None,
             air: None,
+            stands: None,
             sheets: None,
         }))
     };
@@ -2826,6 +2835,7 @@ fn zero_run_project_omits_left_standing_row_under_outline() {
         failed: None,
         fineness: None,
         air: None,
+        stands: None,
         sheets: None,
     })));
     assert_eq!(window.under_outline(), vec![Under::Adding]);

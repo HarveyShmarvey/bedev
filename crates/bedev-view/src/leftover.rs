@@ -142,21 +142,18 @@ impl Coloured {
     }
 }
 
+/// Where a vertex a shape is drawn with is.
+pub fn point(vertex: &[f32; 6]) -> P3 {
+    P3::new(vertex[0].into(), vertex[1].into(), vertex[2].into())
+}
+
 /// The surface of a stock, `stock`, with its triangles in the order of
-/// their bands. `off` says how far a point stands off the finished part,
-/// more than nought outside it. A triangle is of the band its three
-/// corners stand in between them.
-pub fn coloured(stock: &Shape, limits: Limits, off: &(dyn Fn(P3) -> f64 + Sync)) -> Coloured {
-    // The vertices are asked a share at a time, side by side.
-    let shares = bedev_stock::most_threads().max(1);
-    let each = stock.vertices.len().div_ceil(shares).max(1);
-    let asked = bedev_stock::side_by_side(stock.vertices.chunks(each).len(), |share| {
-        let vertices = &stock.vertices[share * each..];
-        let vertices = &vertices[..each.min(vertices.len())];
-        let stands = |v: &[f32; 6]| off(P3::new(v[0].into(), v[1].into(), v[2].into()));
-        vertices.iter().map(stands).collect::<Vec<f64>>()
-    });
-    let stands: Vec<f64> = asked.into_iter().flatten().collect();
+/// their bands. `off` says how far each of many vertices stands off the
+/// finished part, in their order, more than nought outside it: all of the
+/// stock's are asked at once. A triangle is of the band its three corners
+/// stand in between them.
+pub fn coloured(stock: &Shape, limits: Limits, off: &dyn Fn(&[[f32; 6]]) -> Vec<f64>) -> Coloured {
+    let stands = off(&stock.vertices);
     let band = |triangle: &[u32; 3]| {
         let sum: f64 = triangle
             .iter()
@@ -213,7 +210,12 @@ impl Colouring {
         let limits = Limits::of(project.fineness(0.0).ok()?.cell);
         let making = std::thread::Builder::new()
             .name("bedev colours".to_string())
-            .spawn(move || caught(|| coloured(&stock, limits, &|p| project.finished(p))));
+            .spawn(move || {
+                caught(|| {
+                    let off = |vertices: &[[f32; 6]]| project.finished_each(vertices, point);
+                    coloured(&stock, limits, &off)
+                })
+            });
         Some(Colouring {
             of,
             making: making.ok(),
@@ -385,7 +387,9 @@ mod tests {
     fn every_triangle_is_kept_and_stands_among_those_of_its_band() {
         let stock = strip();
         // The finished part is everything under z = 0.
-        let made = coloured(&stock, Limits::of(1.0), &|p| p.z);
+        let made = coloured(&stock, Limits::of(1.0), &|all| {
+            all.iter().map(|v| point(v).z).collect()
+        });
         assert_eq!(made.shape.vertices, stock.vertices);
         assert_eq!(made.from, [0, 3, 6, 9, 12, 15]);
         let high = |band: Band| {
@@ -440,7 +444,9 @@ mod tests {
             vertices: Vec::new(),
             indices: Vec::new(),
         };
-        let made = coloured(&none, Limits::of(1.0), &|p| p.z);
+        let made = coloured(&none, Limits::of(1.0), &|all| {
+            all.iter().map(|v| point(v).z).collect()
+        });
         assert_eq!(made.from, [0; 6]);
         assert!(Band::ALL.iter().all(|band| made.of(*band).is_none()));
     }

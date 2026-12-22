@@ -2270,7 +2270,8 @@ fixture Jaw Box(setup=Top, w=150, l=30, h=40, x=-25, y=-30, z=-48)
             at_size: 0.5,
             thicker: [1.0, 3.0],
         };
-        let made = coloured(&part.shapes.0[0], limits, &|p| project.finished(p));
+        let off = |all: &[[f32; 6]]| project.finished_each(all, crate::leftover::point);
+        let made = coloured(&part.shapes.0[0], limits, &off);
         let left = made.of(Band::Left(Thick::Thicker)).expect("the top stands");
         let at_size = made.of(Band::AtSize).expect("the sides are at size");
         assert!(made.of(Band::Gouged).is_none());
@@ -2345,7 +2346,11 @@ fixture Jaw Box(setup=Top, w=150, l=30, h=40, x=-25, y=-30, z=-48)
         let listed = |done: Done| {
             let mut of = vec![None; part.outline.len()];
             of[item.statement] = Some((done, None));
-            Todo { of, measured: true }
+            Todo {
+                places: vec![None; of.len()],
+                of,
+                measured: true,
+            }
         };
         let frame = |todo: Option<&Todo>, faced: Option<&Faced>, chosen: Option<usize>| {
             let showing: Showing<'_, ()> = Showing {

@@ -103,9 +103,18 @@ impl Window {
             ([one], Some(todo)) if !said.contains(facts::NO_SETUP) => todo.why(*one),
             _ => None,
         };
-        let said = match why {
-            Some(why) => format!("{said}: {why}"),
-            None => said,
+        // Said of a place, it is pressed to mark the place.
+        let place = match (&chosen[..], self.todo()) {
+            ([one], Some(todo)) if why.is_some() => todo.place(*one).map(|at| (*one, at)),
+            _ => None,
+        };
+        let (said, pressed) = match (why, place) {
+            (Some(why), Some((statement, at))) => (
+                format!("{said}:"),
+                Some((why.to_string(), Message::Surface(statement, Some(at)))),
+            ),
+            (Some(why), None) => (format!("{said}: {why}"), None),
+            (None, _) => (said, None),
         };
         // What no setup reaches is said to be so, with nothing to press.
         let unreached = chosen.len() == 1
@@ -126,6 +135,14 @@ impl Window {
         let mut strip = row![small(said).color(palette.quiet)]
             .spacing(6)
             .align_y(Center);
+        if let Some((why, mark)) = pressed {
+            strip = strip.push(
+                button(small(why))
+                    .on_press(mark)
+                    .padding([1, 7])
+                    .style(move |_, status| palette.place(false, status)),
+            );
+        }
         for (said, act) in runs {
             strip = strip.push(
                 button(small(said))

@@ -417,7 +417,13 @@ impl Loaded {
         let planned = Arc::new(Vec::new());
         let key = finishing(&project, text);
         let mut loaded = Self {
-            sheet: Sheet::of(part.clone(), project.clone(), planned.clone(), Vec::new(), Vec::new()),
+            sheet: Sheet::of(
+                part.clone(),
+                project.clone(),
+                planned.clone(),
+                Vec::new(),
+                Vec::new(),
+            ),
             name,
             project,
             blank,
@@ -690,7 +696,11 @@ impl Loaded {
         reports.resize_with(planned.len(), RunReport::default);
         // How much of their cutting meets no material is kept for the
         // runs that start from the stock they did.
-        let mut air = self.sheet.checked().air.map_or_else(Vec::new, |air| air.to_vec());
+        let mut air = self
+            .sheet
+            .checked()
+            .air
+            .map_or_else(Vec::new, |air| air.to_vec());
         air.truncate(kept);
         let machine = machine_stamp(&self.name, &project);
         let prior = Prior {

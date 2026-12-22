@@ -4,7 +4,7 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use bedev_project::{Checks, Fineness, Planned, Project, Report, RunReport};
+use bedev_project::{Checks, Fineness, Planned, Project, Report, RunReport, Stands};
 use bedev_verify::{AirStretches, BodyChecked, Engagement, Leftover, VerifyError};
 
 use crate::caught::{caught, Panicked};
@@ -60,7 +60,7 @@ impl std::error::Error for Unmeasured {}
 /// What a piece said once it was measured.
 enum Said {
     Run(usize, RunReport),
-    Leftover(Option<Leftover>),
+    Leftover(Option<Leftover>, Option<Vec<Stands>>),
     Air(Vec<AirStretches>),
 }
 
@@ -70,6 +70,9 @@ struct Known {
     of: Arc<Part>,
     runs: Vec<RunReport>,
     leftover: Option<Leftover>,
+    /// Each place the leftover lists, with the surface it stands on and
+    /// why it was left, as the core says it.
+    stands: Option<Vec<Stands>>,
     /// How much of each run's cutting meets no material, and every
     /// stretch of it.
     air: Option<Arc<Vec<AirStretches>>>,
@@ -135,6 +138,7 @@ impl Sheet {
                 of,
                 runs,
                 leftover: None,
+                stands: None,
                 air: None,
                 kept_air: air,
                 sheets: None,
@@ -152,6 +156,7 @@ impl Sheet {
             of: known.of.clone(),
             runs: known.runs.clone(),
             leftover: known.leftover.clone(),
+            stands: known.stands.clone(),
             air: known.air.clone(),
             sheets: known.sheets.clone(),
             failed: known.failed.clone(),
@@ -193,7 +198,7 @@ impl Sheet {
             fineness: known.fineness?,
             runs: known.runs.clone(),
             leftover: known.leftover.clone(),
-            stands: None,
+            stands: known.stands.clone(),
             air: Some(known.air.as_ref()?.iter().map(|run| run.air).collect()),
         };
         let sheets = self.project.sheets(machine, &program.written, &report);
@@ -231,7 +236,8 @@ impl Sheet {
                 let report =
                     self.project
                         .report_from(&self.planned, Vec::new(), asked, TOLERANCE)?;
-                return Ok((Said::Leftover(report.leftover), Some(report.fineness)));
+                let said = Said::Leftover(report.leftover, report.stands);
+                return Ok((said, Some(report.fineness)));
             }
             Piece::Findings(run) => {
                 asked.findings = true;
@@ -298,7 +304,7 @@ impl Sheet {
             }
         };
         match said {
-            Said::Leftover(left) => known.leftover = left,
+            Said::Leftover(left, stands) => (known.leftover, known.stands) = (left, stands),
             Said::Air(air) => known.air = Some(Arc::new(air)),
             Said::Run(run, said) => {
                 let run = &mut known.runs[run];
