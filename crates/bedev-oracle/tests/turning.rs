@@ -5,7 +5,7 @@
 //! `cargo test -p bedev-oracle --test turning -- --nocapture` prints the
 //! program.
 
-use bedev_machine::{emit, read, Run};
+use bedev_machine::{emit, read, Once, Run};
 use bedev_math::{Portable, P3, V3};
 use bedev_oracle::cases::trunnion_machine;
 use bedev_path::{Contact, Motion, Path, Pose, SetupId, Step, ToolId};
@@ -89,6 +89,7 @@ fn a_wall_cut_with_the_tools_side_turns_the_trunnion_as_it_cuts() {
         origin: P3::new(0.0, 0.0, -330.0),
         cutting: Some(FLUTES),
         gauge: None,
+        once: Once::default(),
     };
     let text = emit(&machine, &[run]).expect("written");
     println!("{text}");

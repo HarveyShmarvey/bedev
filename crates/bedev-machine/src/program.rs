@@ -42,6 +42,49 @@ pub struct Run<'a> {
     /// `None` where the tool does not state it, and then where the path
     /// takes a slide that moves the tool along the spindle is not known.
     pub gauge: Option<f64>,
+    /// What the lines that ready the path's tool leave out where they
+    /// would say what the path before it said.
+    pub once: Once,
+}
+
+/// What the lines that ready a tool say once and not again: a path whose
+/// lines would say the same as those of the path before it, in the same
+/// setup, leaves them out. A line is left out only whole, and only where
+/// each blank it holds is one of these and is filled as it was for the
+/// path before. A line with no blank, or with the spindle's speed, is
+/// always written, and so is every line that stops a tool and takes it
+/// clear. Nothing is left out of the first path of a program or of the
+/// first after the part is moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Once {
+    /// The lines whose blanks are the tool's number.
+    pub tool: bool,
+    /// The lines whose blank is the work offset.
+    pub offset: bool,
+}
+
+impl Once {
+    /// Everything that may be said once.
+    pub const ALL: Once = Once {
+        tool: true,
+        offset: true,
+    };
+
+    /// Whether a line that readies a tool may be left out: whether it
+    /// holds a blank and every blank it holds is said once.
+    fn leaves(self, line: &str) -> bool {
+        let mut blanks = 0;
+        // The table was checked, so every line cuts into pieces.
+        for piece in pieces(line).unwrap_or_default() {
+            match piece {
+                Piece::Text(_) => {}
+                Piece::Blank(Blank::Tool) if self.tool => blanks += 1,
+                Piece::Blank(Blank::Offset) if self.offset => blanks += 1,
+                Piece::Blank(_) => return false,
+            }
+        }
+        blanks > 0
+    }
 }
 
 /// Where one path takes one joint, as the machine counts it.
@@ -846,8 +889,16 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Written {
         // with are written once, and are both paths'.
         let skip = if path > 0 && !moved { shared } else { 0 };
         let first = last + 1 - skip;
+        // A line that would say what the path before said, where the
+        // part has not been moved since, is left out if the path says
+        // such lines once.
+        let before = path.checked_sub(1).filter(|_| !moved).map(|b| &runs[b]);
         for text in &words.ready[skip..] {
-            line(&fill(machine, text, run));
+            let filled = fill(machine, text, run);
+            let said = before.is_some_and(|before| fill(machine, text, before) == filled);
+            if !(said && run.once.leaves(text)) {
+                line(&filled);
+            }
         }
         if run.coolant {
             for text in &words.coolant {
@@ -1086,6 +1137,36 @@ struct Readied {
     offset: Option<usize>,
 }
 
+impl Readied {
+    /// Takes what a line that was left out would have said: what the
+    /// section before said in each of its blanks.
+    fn carry(&mut self, due: &str, before: &Section) -> Result<(), Fault> {
+        for piece in pieces(due).unwrap_or_default() {
+            let Piece::Blank(blank) = piece else {
+                continue;
+            };
+            let differs = match blank {
+                Blank::Tool => {
+                    let tool = before.tool.0;
+                    self.tool.replace(tool).is_some_and(|t| t != tool)
+                }
+                Blank::Speed => {
+                    let speed = before.speed;
+                    self.speed.replace(speed).is_some_and(|s| s != speed)
+                }
+                Blank::Offset => {
+                    let offset = before.offset;
+                    self.offset.replace(offset).is_some_and(|o| o != offset)
+                }
+            };
+            if differs {
+                return Err(Fault::Filled(blank.name()));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Reads one line that readies a tool against the line of the table it
 /// should be, and takes what its blanks hold.
 fn read_ready(machine: &Machine, due: &str, line: &str, said: &mut Readied) -> Result<(), Fault> {
@@ -1250,7 +1331,9 @@ fn read_move(
 /// says: for each tool readied, the moves made with it, as joint values.
 ///
 /// It reads what [`emit`] writes and nothing more: the table's lines in
-/// their order, and between them lines that move.
+/// their order, and between them lines that move. A line that readies a
+/// tool may be missing where [`Once`] lets a path leave it out, and what
+/// it would have said is then what the path before said.
 ///
 /// A program of a machine that states the units its programs may be
 /// written in is read in the unit whose word its first lines hold, and
@@ -1267,11 +1350,11 @@ pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
         start.iter().all(|due| lines.next() == Some(due.as_str()))
     };
     let Some(writes) = words.writes.iter().find(begins).or(words.writes.first()) else {
-        return read_plain(machine, text);
+        return read_plain(machine, text, &|_| Once::ALL);
     };
     let per = writes.unit.mm();
     let measured = machine.in_unit(writes);
-    let mut sections = read_plain(&measured, text)?;
+    let mut sections = read_plain(&measured, text, &|_| Once::ALL)?;
     for m in sections.iter_mut().flat_map(|s| &mut s.moves) {
         for (value, joint) in m.values.iter_mut().zip(&machine.joints) {
             if !joint.turns() {
@@ -1288,8 +1371,14 @@ pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
     Ok(sections)
 }
 
-/// Reads a program of a machine that states no units.
-fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
+/// Reads a program of a machine that states no units. `once` says, for
+/// each section by its place, what its lines that ready a tool may leave
+/// out.
+pub(crate) fn read_plain(
+    machine: &Machine,
+    text: &str,
+    once: &dyn Fn(usize) -> Once,
+) -> Result<Vec<Section>, ReadError> {
     machine.check().map_err(|e| ReadError {
         line: 1,
         fault: Fault::Machine(e),
@@ -1369,7 +1458,18 @@ fn read_plain(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> 
             shared
         };
         let mut said = Readied::default();
+        let before = sections.last().filter(|_| !moved);
+        let once = once(sections.len());
         for due in &words.ready[skip..] {
+            // A line that may be left out and is not there was left out.
+            if let Some(before) = before.filter(|_| once.leaves(due)) {
+                let mut alone = Readied::default();
+                let reads = |line: &&str| read_ready(machine, due, line, &mut alone).is_ok();
+                if !lines.get(n).is_some_and(reads) {
+                    said.carry(due, before).map_err(|fault| fail(n, fault))?;
+                    continue;
+                }
+            }
             let line = lines
                 .get(n)
                 .ok_or_else(|| fail(n, Fault::Ends(due.clone())))?;
@@ -1807,7 +1907,8 @@ fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<Emitted, EmitError> {
         lines: wrote,
         stands,
     } = write(machine, runs, &values);
-    let sections = read_plain(machine, &text).map_err(EmitError::Unreadable)?;
+    let allowed = |path: usize| runs.get(path).map_or(Once::default(), |run| run.once);
+    let sections = read_plain(machine, &text, &allowed).map_err(EmitError::Unreadable)?;
     if sections.len() != runs.len() {
         return Err(EmitError::ReadBack {
             path: sections.len().min(runs.len()),
@@ -1898,6 +1999,7 @@ mod tests {
             origin: P3::ORIGIN,
             cutting: Some(0.0),
             gauge: None,
+            once: Once::default(),
         }
     }
 
@@ -2079,6 +2181,7 @@ M30
             origin: SITS,
             cutting: Some(0.0),
             gauge: None,
+            once: Once::default(),
             ..run(path)
         }
     }
@@ -2361,9 +2464,11 @@ M30
             fault(&text.replace("M05\n", "")),
             Some((17, Fault::Expected("M05".to_string())))
         );
+        // What does not end is read as another path, whose first lines
+        // that may not be left out are missing.
         assert_eq!(
             fault(text.strip_suffix("%\n").expect("ends so")),
-            Some((19, Fault::Expected("M06 T{tool}".to_string())))
+            Some((19, Fault::Expected("M03 S{speed}".to_string())))
         );
         let mut broken = upright();
         broken.words.offsets.clear();

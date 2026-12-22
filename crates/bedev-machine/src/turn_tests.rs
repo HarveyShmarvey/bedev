@@ -5,7 +5,7 @@ use bedev_math::{Portable, P3, V3};
 use bedev_path::{Contact, Motion, Path, Pose, SetupId, Step, ToolId};
 
 use crate::tests::{tilting, upright, SITS};
-use crate::{emit, read, Carried, EmitError, Joint, Machine, MachineError, Run};
+use crate::{emit, read, Carried, EmitError, Joint, Machine, MachineError, Once, Run};
 
 fn turn(word: &str, carries: Carried, axis: V3, through: P3, min: f64, max: f64) -> Joint {
     Joint::Rotary {
@@ -364,6 +364,7 @@ fn run(path: &Path) -> Run<'_> {
         origin: SITS,
         cutting: Some(0.0),
         gauge: None,
+        once: Once::default(),
     }
 }
 

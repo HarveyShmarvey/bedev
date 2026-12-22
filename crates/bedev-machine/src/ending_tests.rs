@@ -4,7 +4,7 @@
 use bedev_path::{Contact, Motion, Path, SetupId, Step, ToolId};
 
 use crate::tests::{tilting, upright, SITS};
-use crate::{emit, emit_lines, read, Machine, MachineError, Run};
+use crate::{emit, emit_lines, read, Machine, MachineError, Once, Run};
 
 /// The tilting mill, whose programs end with its table at 0.
 fn ending() -> Machine {
@@ -46,6 +46,7 @@ fn run(path: &Path) -> Run<'_> {
         origin: SITS,
         cutting: Some(0.0),
         gauge: None,
+        once: Once::default(),
     }
 }
 
