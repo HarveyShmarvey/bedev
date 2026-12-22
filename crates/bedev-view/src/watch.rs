@@ -132,6 +132,33 @@ pub(crate) enum Update {
     Proposed(u64, crate::proposing::Came),
 }
 
+impl Update {
+    /// What kind of update this is, in a word, as the timing says it.
+    pub(crate) fn word(&self) -> &'static str {
+        match self {
+            Update::Part(_) => "part",
+            Update::Fault(_) => "fault",
+            Update::Planning(_) => "planning",
+            Update::Checked(_) => "checked",
+            Update::Finished(_) => "finished",
+            Update::Done(_) => "done",
+            Update::Made(_) => "made",
+            Update::Of(_, update) => update.word(),
+            Update::Filing(_) => "filing",
+            Update::Opened(_) => "opened",
+            Update::Picked(_) => "picked",
+            Update::Wrote(_) => "wrote",
+            Update::Machines(_) => "machines",
+            Update::Copied(_) => "copied",
+            Update::Unopened(_) => "unopened",
+            Update::Looked(..) => "looked",
+            Update::Kept(_) => "kept",
+            Update::Shelved(_) => "shelved",
+            Update::Proposed(..) => "proposed",
+        }
+    }
+}
+
 /// How far planning the runs of a text has come.
 #[derive(Debug, Clone)]
 pub(crate) struct Planning {

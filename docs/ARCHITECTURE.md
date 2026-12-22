@@ -79,6 +79,17 @@ to one side: it may depend on any core crate and nothing depends on it.
   surface and hands Iced each frame to lay the widgets out and draw them.
   Iced's own event loop is not used, because it cannot make a window whose
   see-through surface a screen capture shows as the screen does.
+- **What the thread that draws lets go of is freed elsewhere.** A part,
+  what checking said of it, the blocks of a ladder, and the shapes and
+  room the graphics card held of them are handed, as the window lets go
+  of them, to a thread of their own (`away.rs`), which keeps each a
+  moment, so that its copy is the last, and then frees it: freeing a
+  part takes longer than a frame may.
+- **A frame says where its time went.** With `BEDEV_TIMING` set, each
+  wait between two frames longer than the milliseconds it holds, or 12,
+  is printed with how long each part of the frame before it took, the 3D
+  view's share of rendering, and what the window was handed between the
+  two (`timing.rs`).
 - **Widgets are Iced's.** Panes, lists and text are Iced widgets built in
   `Window::view` from the window's own values, and they answer with
   messages that `Window::update` takes.

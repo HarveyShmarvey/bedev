@@ -25,6 +25,7 @@ use crate::file::{self, Came, Dialogs};
 use crate::ladder::Maker;
 use crate::library;
 use crate::remembered::{Remembered, Saver};
+use crate::timing::{Part, Timing};
 use crate::watch::{Faulted, Source, Update, Watching};
 use crate::write::Writer;
 use crate::{glass, Message, Pace, Show, Window, SIZE, WORDS};
@@ -89,6 +90,8 @@ struct Standing {
     /// True once the room the glyphs are drawn from has been made large.
     grown: bool,
     window: Window,
+    /// Where the time of the frames goes, while the environment asks.
+    timing: Option<Timing>,
 }
 
 /// The size, in physical pixels, of the letter that makes the room the
@@ -288,6 +291,7 @@ fn stand(
         zones,
         grown: false,
         window,
+        timing: Timing::asked(),
     };
     // A grid of panes keeps what its panes hold only from the second time
     // it is built. The widgets are built once here, so that what the first
@@ -315,10 +319,14 @@ impl Standing {
     /// Lays the widgets out, tells them what happened, draws them and
     /// presents the frame.
     fn frame(&mut self) -> Result<(), HostError> {
+        if let Some(timing) = &mut self.timing {
+            timing.begin();
+        }
         let now = Instant::now();
         self.window.set_maximized(self.shown.is_maximized());
         self.window.set_max_hovered(self.zones.max_hovered());
         self.window.update(Message::Frame(now));
+        lap(&mut self.timing, Part::Tick);
         self.events
             .push(Event::Window(iced::window::Event::RedrawRequested(now)));
 
@@ -339,6 +347,7 @@ impl Standing {
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
+        lap(&mut self.timing, Part::Build);
         for mut operation in operations {
             interface.operate(&self.renderer, operation.as_mut());
         }
@@ -353,6 +362,7 @@ impl Standing {
         // what happened, for a key goes to whatever had the keyboard.
         let mut typing = Typing::default();
         interface.operate(&self.renderer, &mut typing);
+        lap(&mut self.timing, Part::Operate);
         let (state, statuses) = interface.update(
             &self.events,
             self.cursor,
@@ -360,6 +370,7 @@ impl Standing {
             &mut self.clipboard,
             &mut messages,
         );
+        lap(&mut self.timing, Part::Widgets);
         // A key is the window's own to answer, after the widgets.
         for (event, status) in self.events.iter().zip(&statuses) {
             if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event {
@@ -399,10 +410,12 @@ impl Standing {
             self.grown = true;
         }
         self.cache = interface.into_cache();
+        lap(&mut self.timing, Part::Draw);
         self.window.places = places;
         for message in messages {
             self.window.update(message);
         }
+        lap(&mut self.timing, Part::Messages);
         let next_chrome = chrome_key(&self.window);
         if next_chrome != self.chrome {
             self.chrome = next_chrome;
@@ -419,13 +432,23 @@ impl Standing {
             }
             Err(e) => return Err(HostError::Frame(e)),
         };
+        lap(&mut self.timing, Part::Acquire);
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.renderer
             .present(Some(palette.behind), self.drawn.format, &view, &viewport);
+        lap(&mut self.timing, Part::Render);
         frame.present();
+        lap(&mut self.timing, Part::Present);
         Ok(())
+    }
+}
+
+/// The part of the frame being timed is over, if one is.
+fn lap(timing: &mut Option<Timing>, part: Part) {
+    if let Some(timing) = timing {
+        timing.lap(part);
     }
 }
 
@@ -568,7 +591,11 @@ impl ApplicationHandler<Update> for Host {
                     }
                 }
                 standing.shown.set_visible(true);
-                standing.window.count_from(Instant::now());
+                let now = Instant::now();
+                standing.window.count_from(now);
+                if let Some(timing) = &mut standing.timing {
+                    timing.count_from(now);
+                }
                 standing.shown.request_redraw();
                 self.standing = Some(standing);
             }
@@ -583,7 +610,8 @@ impl ApplicationHandler<Update> for Host {
         // What is of a project no longer shown is nothing to the window.
         let event = match event {
             Update::Of(count, event) if count == self.count => *event,
-            Update::Of(..) => return,
+            // It may hold a whole part, let go of off this thread.
+            Update::Of(..) => return crate::away::away(event),
             event => event,
         };
         if let Update::Opened(opened) = event {
@@ -610,6 +638,8 @@ impl ApplicationHandler<Update> for Host {
             }
             return;
         };
+        let began = standing.timing.is_some().then(Instant::now);
+        let what = event.word();
         match event {
             // Both were taken in above.
             Update::Of(..) | Update::Opened(_) => {}
@@ -638,6 +668,9 @@ impl ApplicationHandler<Update> for Host {
                 standing.window.update(Message::Proposed(serial, came));
             }
         }
+        if let (Some(timing), Some(began)) = (&mut standing.timing, began) {
+            timing.handed(what, began.elapsed());
+        }
         standing.shown.request_redraw();
     }
 
@@ -651,11 +684,15 @@ impl ApplicationHandler<Update> for Host {
                 return;
             }
             WindowEvent::Resized(size) => {
+                let began = standing.timing.is_some().then(Instant::now);
                 standing.drawn.width = size.width.max(1);
                 standing.drawn.height = size.height.max(1);
                 standing
                     .surface
                     .configure(&standing.device, &standing.drawn);
+                if let (Some(timing), Some(began)) = (&mut standing.timing, began) {
+                    timing.handed("resized", began.elapsed());
+                }
             }
             WindowEvent::ModifiersChanged(modifiers) => standing.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
@@ -713,6 +750,9 @@ impl ApplicationHandler<Update> for Host {
                 // The view turns without being asked, so every frame asks
                 // for the next.
                 standing.shown.request_redraw();
+                if let Some(timing) = &mut standing.timing {
+                    timing.end();
+                }
                 return;
             }
             _ => {}

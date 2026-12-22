@@ -259,6 +259,12 @@ impl Ladder {
         }
     }
 
+    /// Lets go of the ladder: no more of it is made from now on, and its
+    /// blocks are freed off this thread.
+    pub fn let_go(mut self) {
+        crate::away::away(std::mem::take(&mut self.blocks));
+    }
+
     /// What asks for the ladder's rungs to be made.
     pub fn job(&self) -> Job {
         Job {

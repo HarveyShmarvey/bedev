@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use bedev_project::Line;
 
+use crate::away::away;
+use crate::ladder::Ladder;
 use crate::panes::{Arrangement, Kind};
 use crate::part::Part;
 use crate::play::Playhead;
@@ -80,11 +82,15 @@ impl Window {
         self.retarget = None;
         self.toast = None;
         self.head = Self::head_of(&part, self.stage);
-        self.show = Show::Part(part);
-        self.ladders.clear();
-        self.shapes = None;
+        // What was shown is let go of off this thread, for freeing it takes
+        // longer than a frame may.
+        away(std::mem::replace(&mut self.show, Show::Part(part)));
+        std::mem::take(&mut self.ladders)
+            .into_iter()
+            .for_each(Ladder::let_go);
+        away(self.shapes.take());
         self.asked = None;
-        self.checked = None;
+        away(self.checked.take());
         self.marked = None;
         self.fault = None;
         self.planning = None;
@@ -111,13 +117,15 @@ impl Window {
     /// Shows the part of a text that reads, with nothing planned.
     pub(crate) fn bare(&mut self, part: Arc<Part>) {
         if matches!(self.show, Show::Part(_)) {
-            self.show = Show::Part(part);
+            away(std::mem::replace(&mut self.show, Show::Part(part)));
             self.stage = 0;
             self.head = None;
-            self.ladders.clear();
-            self.shapes = None;
+            std::mem::take(&mut self.ladders)
+                .into_iter()
+                .for_each(Ladder::let_go);
+            away(self.shapes.take());
             self.asked = None;
-            self.checked = None;
+            away(self.checked.take());
             self.marked = None;
         }
     }
@@ -169,12 +177,16 @@ impl Window {
                 (None, Some(played)) => Some(Playhead::at_end(played.clone())),
                 (_, None) => None,
             };
-            self.ladders.retain(|ladder| {
-                let mut runs = part.stages.iter().filter_map(|s| s.played.as_ref());
-                runs.any(|played| Arc::ptr_eq(played, &ladder.of))
-            });
+            let (kept, gone) = std::mem::take(&mut self.ladders)
+                .into_iter()
+                .partition(|ladder| {
+                    let mut runs = part.stages.iter().filter_map(|s| s.played.as_ref());
+                    runs.any(|played| Arc::ptr_eq(played, &ladder.of))
+                });
+            self.ladders = kept;
+            gone.into_iter().for_each(Ladder::let_go);
             let held = self.handed();
-            self.show = Show::Part(part);
+            away(std::mem::replace(&mut self.show, Show::Part(part)));
             self.hand(held);
             // A playhead that stays where it was, on a run whose
             // stock is no longer what it was, has no ladder yet.
@@ -188,12 +200,14 @@ impl Window {
     /// one shown is nothing.
     pub(crate) fn finished(&mut self, part: Arc<Part>) {
         let Show::Part(shown) = &self.show else {
-            return;
+            return away(part);
         };
         if part.finishes(shown) {
             let held = self.handed();
-            self.show = Show::Part(part);
+            away(std::mem::replace(&mut self.show, Show::Part(part)));
             self.hand(held);
+        } else {
+            away(part);
         }
     }
 
