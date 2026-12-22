@@ -16,6 +16,7 @@ mod ruled;
 mod setups;
 mod sheet;
 mod sound;
+mod standing;
 mod timed;
 mod under;
 mod units;

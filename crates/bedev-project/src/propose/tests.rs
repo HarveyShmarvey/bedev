@@ -912,6 +912,12 @@ fn what_a_pocket_leaves_standing_over_its_floor_is_said_under_its_run() {
     assert!((deepest.thickness - 4.0).abs() < 0.5, "{deepest}");
     assert!(deepest.at.x > 45.0 && deepest.at.x < 55.0, "{deepest}");
     assert!(deepest.at.y > 17.0 && deepest.at.y < 23.0, "{deepest}");
+    // How thick is said along the floor's normal: the arm's whole depth,
+    // and never less than the least distance to air, which the place
+    // listed keeps.
+    let least = standing.places[0];
+    assert_eq!(least.at, deepest.at);
+    assert!(deepest.thickness >= least.thickness && (deepest.thickness - 4.0).abs() < 0.01);
     // The comment stands right under the run's line.
     let said = noted.text();
     let lines: Vec<&str> = said.lines().collect();

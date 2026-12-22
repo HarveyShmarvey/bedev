@@ -176,14 +176,15 @@ impl Checked {
                 ),
             });
         }
-        // Only what is left standing is warned of.
-        if let Some(left) = report.leftover.as_ref().filter(|left| left.cells > 0) {
+        // Only what is left standing is warned of: how much, and then
+        // each place found, a line each.
+        for said in project.left_said(report) {
             warned.push(Warned {
                 kind: "leftover",
                 line: None,
                 setup: None,
                 of_machine: false,
-                said: left.to_string(),
+                said,
             });
         }
         // What rests on where each setup is on the machine.

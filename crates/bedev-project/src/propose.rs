@@ -136,12 +136,18 @@ pub struct Left {
     /// against that surface alone: its volume, and the thickest place
     /// found. Something always stands: a run that leaves nothing has no
     /// note.
+    ///
+    /// `deepest` says how thick that place stands as a report says it
+    /// of a place on the surface: along the surface's normal where that
+    /// is the surface's to measure, and otherwise by its least distance
+    /// to air. The one place listed, the same place, keeps the least
+    /// distance.
     pub standing: Leftover,
 }
 
 /// Says what a run leaves standing over its surface: the volume, the
-/// thickest place found, and whether it may be thicker where it was not
-/// measured.
+/// thickest place found and how thick it stands there along the surface's
+/// normal, and whether it may be thicker where it was not measured.
 impl fmt::Display for Left {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -788,8 +794,8 @@ pub fn propose_noted(
         }
     }
     let measured = side_by_side(asked_of.len(), |n| {
-        let (_, surface, stock) = asked_of[n];
-        let surface = &project.surfaces[surface];
+        let (_, at, stock) = asked_of[n];
+        let surface = &project.surfaces[at];
         // The blank less the space on the tool's side of this surface
         // alone: what stands in that space is all that is left over.
         let kept = |p: P3| {
@@ -798,7 +804,11 @@ pub fn propose_noted(
                 .distance(p)
                 .max(-surface.distance_tool_side(p))
         };
-        leftover(&kept, stock, TOLERANCE, 1)
+        let mut standing = leftover(&kept, stock, TOLERANCE, 1)?;
+        if let Some(deepest) = &mut standing.deepest {
+            deepest.thickness = project.thickness_on(at, stock, deepest, TOLERANCE);
+        }
+        Ok(standing)
     });
     let mut left = Vec::new();
     for ((run, surface, _), standing) in asked_of.iter().zip(measured) {

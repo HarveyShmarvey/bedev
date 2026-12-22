@@ -177,6 +177,7 @@ impl Sheet {
             fineness: known.fineness?,
             runs: known.runs.clone(),
             leftover: known.leftover.clone(),
+            stands: None,
             air: Some(known.air.clone()?),
         };
         let sheets = self.project.sheets(machine, &program.written, &report);
