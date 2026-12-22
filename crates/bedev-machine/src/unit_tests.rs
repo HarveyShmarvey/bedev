@@ -57,6 +57,7 @@ fn run(path: &Path, origin: P3) -> Run<'_> {
         offset: 0,
         origin,
         cutting: Some(0.0),
+        gauge: None,
     }
 }
 

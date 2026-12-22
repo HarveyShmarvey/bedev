@@ -53,7 +53,7 @@ end "%"
 |---|---|
 | `units mm` | The units of every length in the file. Once, and only `mm` is read. |
 | `spindle x y z` | The direction from the tool's tip toward the spindle, in the machine's frame. Any length. Once. |
-| `joint Word Linear(carries=, direction=, min=, max=)` | A slide: the word the control knows it by, whether it moves the `tool` or the `part`, the way it moves, of any length, and the least and greatest values it reaches. |
+| `joint Word Linear(carries=, direction=, min=, max=)` | A slide: the word the control knows it by, whether it moves the `tool` or the `part`, the way it moves, of any length, and the least and greatest values it reaches, as the machine counts them. |
 | `joint Word Rotary(carries=, axis=, through=, min=, max=)` | A joint that turns: the line it turns about, as a direction and a point on it where it is with every joint at nothing, and its limits in degrees. |
 | `decimals n` | How many decimal places every number is written with, but a speed or a feed whose own are stated. Once, on a machine with no `writes` line, and not on one with any. |
 | `speed_decimals n`, `feed_decimals n` | How many decimal places a spindle's speed, and a feed, are written with: `speed_decimals 0` writes `S6000`. Each once or left out, which is `decimals`, on a machine with no `writes` line, and not on one with any. |
@@ -386,6 +386,43 @@ feed the time the move takes.
 Checking follows the path as it means the tool to move, not the lines
 a control makes of it, so what it sees is the move written to within
 `turn_within`.
+
+## A joint's limits
+
+A joint's `min` and `max` are its values as the machine counts them. A
+program writes a slide's values from a work offset, so the two are not
+the same numbers. The machine's frame is the one the slides are counted
+in: with every slide at nothing, the spindle's gauge line, which a
+tool's `gauge_len` is measured to, is at its origin. A setup's `sits`
+and a joint's `through` are points of that frame. A joint that turns has
+one value, the same in a program and on the machine.
+
+A program is held to the limits in two ways.
+
+- **What fits nowhere is refused.** Where the values a setup's program
+  writes for a joint spread farther than from its `min` to its `max`, no
+  program is written, wherever the setup is.
+- **Where it goes is warned of.** Every value a setup's program writes
+  for a slide is taken to the machine's count by where the setup `sits`
+  and, for a slide that moves the tool along the spindle, by the tool's
+  `gauge_len`. A joint taken below its `min` or above its `max` is
+  warned of, with the line of the run that takes it farthest, where it
+  is taken and how far past the limit that is. The program is still
+  written: the warning is true only if the setup sits where it says and
+  the limits are the machine's own.
+- **What cannot be said is not judged.** A tool with no `gauge_len`
+  leaves the slides that move the tool along the spindle unjudged in
+  its setup, and a warning names the slide and the tools. The other
+  slides are judged.
+
+The lines of the table are written as they stand and are not judged,
+and neither is the turn `end_at` writes, whose value is held to its
+joint's limits when the file is read.
+
+A run that turns the part is right only if `through` and its setup's
+`sits` are true, since they say where the part is from the line it turns
+about. A setup that says `sits=0 0 0`, as an import writes it, with a
+run that takes a joint that turns away from nothing, is warned of.
 
 ## What can be written for
 

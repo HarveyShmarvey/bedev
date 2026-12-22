@@ -103,6 +103,7 @@ fn run(path: &Path) -> Run<'_> {
         offset: 0,
         origin: SITS,
         cutting: Some(0.0),
+        gauge: None,
     }
 }
 
@@ -401,6 +402,7 @@ fn a_move_that_does_not_cut_and_turns_the_part_is_fed_as_the_path_cuts() {
     // A tool whose cutting length is not known cannot be held to it.
     let unknown = Run {
         cutting: None,
+        gauge: None,
         ..run(&path)
     };
     assert_eq!(
@@ -474,6 +476,7 @@ fn round_the_corner() -> Path {
 fn flutes_stray(machine: &Machine, path: &Path, text: &str, cutting: f64, up: f64) -> f64 {
     let runs = [Run {
         cutting: Some(cutting),
+        gauge: None,
         ..run(path)
     }];
     let read = moves(machine, text);
@@ -531,6 +534,7 @@ fn every_point_of_the_flutes_keeps_near_where_the_path_means_it() {
     let path = round_the_corner();
     let flutes = Run {
         cutting: Some(FLUTES),
+        gauge: None,
         ..run(&path)
     };
     let text = emit(&machine, &[flutes]).expect("written");
@@ -569,6 +573,7 @@ fn every_point_of_the_flutes_keeps_near_where_the_path_means_it() {
             &machine,
             &[Run {
                 cutting: Some(cutting),
+                gauge: None,
                 ..run(&path)
             }],
         )

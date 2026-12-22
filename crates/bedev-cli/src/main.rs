@@ -330,9 +330,16 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
     if let Some(left) = report.leftover.as_ref().filter(|left| left.cells > 0) {
         warnings.push(format!("{at}: {left}"));
     }
-    let programs = project
+    let written = project
         .programs(&machine, &planned)
-        .map_err(|e| format!("{at}: {e}"))?
+        .map_err(|e| format!("{at}: {e}"))?;
+    // What rests on where each setup is on the machine.
+    for program in &written {
+        for warning in &program.warnings {
+            warnings.push(format!("{at}: {warning}"));
+        }
+    }
+    let programs = written
         .into_iter()
         .map(|p| (project.setups[p.setup].name.clone(), p.text))
         .filter(|(name, _)| wanted.contains(&name))

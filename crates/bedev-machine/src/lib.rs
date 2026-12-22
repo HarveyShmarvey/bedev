@@ -25,6 +25,8 @@ mod arcs;
 mod ending_tests;
 mod program;
 #[cfg(test)]
+mod reach_tests;
+#[cfg(test)]
 mod setup_tests;
 #[cfg(test)]
 mod turn_tests;
@@ -42,8 +44,8 @@ use bedev_path::Pose;
 
 pub use arcs::Arc;
 pub use program::{
-    emit, emit_lines, emit_lines_in, read, Differs, EmitError, Fault, Lines, Move, ReadError, Run,
-    Section,
+    emit, emit_lines, emit_lines_in, emit_reached_in, read, Differs, EmitError, Emitted, Fault,
+    Lines, Move, Reached, ReadError, Run, Section,
 };
 pub use words::{ArcPlane, Arcs, Brake, Centre, Held, Turning, Unit, Words, Writes};
 
@@ -795,6 +797,46 @@ impl Machine {
         let best = vec![one, two];
         let others = found.into_iter().filter(|way| *way != best);
         std::iter::once(best.clone()).chain(others).collect()
+    }
+
+    /// How far each joint's value as the machine counts it lies from
+    /// its value in a program, in the joints' order, for a setup whose
+    /// origin is at `origin` in the machine's frame and a tool whose tip
+    /// is `gauge` from the spindle's gauge line.
+    ///
+    /// The machine's frame is the one the slides' own values are counted
+    /// in: with every slide at nothing the spindle's gauge line is at
+    /// its origin. A program's values put the tip at the setup's origin
+    /// when they are nothing, so the two differ by where that origin is
+    /// and, along the spindle, by the tool's length. A joint that turns
+    /// has one value. `None` for a slide that moves the tool along the
+    /// spindle at all where the tool's length is not known.
+    pub(crate) fn past_offset(&self, origin: P3, gauge: Option<f64>) -> Vec<Option<f64>> {
+        let c = self.tip_moves();
+        let spread = self.spread();
+        let shares = |v: V3| {
+            [
+                v.dot(c[1].cross(c[2])) / spread,
+                v.dot(c[2].cross(c[0])) / spread,
+                v.dot(c[0].cross(c[1])) / spread,
+            ]
+        };
+        let (placed, along) = (shares(origin - P3::ORIGIN), shares(self.spindle));
+        let mut slide = 0..3;
+        self.joints
+            .iter()
+            .map(|joint| {
+                if joint.turns() {
+                    return Some(0.0);
+                }
+                let k = slide.next().unwrap_or(0);
+                if along[k].abs() <= DIR_EPS {
+                    Some(placed[k])
+                } else {
+                    gauge.map(|gauge| placed[k] + gauge * along[k])
+                }
+            })
+            .collect()
     }
 
     /// Which joints move the tip along the spindle's direction and no
