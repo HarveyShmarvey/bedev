@@ -105,9 +105,12 @@ impl Bench {
     }
 
     /// A window like [`Bench::open`]'s, whose statements are told what
-    /// is known of them on a machine of three slides.
+    /// is known of them on a machine of three slides, whose file stands
+    /// beside the project's as `mill.machine`.
     pub fn on_mill(name: &str, text: &str) -> Self {
         let mut bench = Self::open(name, text);
+        let machine = bench.dir.join("mill.machine");
+        std::fs::write(machine, crate::facts::tests::MILL).unwrap();
         let mut part = Arc::try_unwrap(part_of(text)).expect("the part is held once");
         part.outline = crate::facts::tests::told_on_mill(text);
         bench.window = Window::new(Show::Part(Arc::new(part)), Remembered::default());
@@ -488,9 +491,15 @@ fn undo_is_refused_when_the_file_is_not_what_the_window_wrote() {
 #[test]
 fn a_text_that_reads_and_is_not_planned_shows_its_statements_to_be_changed() {
     let mut bench = Bench::open("unplanned", &two());
-    bench.set("stepover", "40");
+    // A tool too wide for the pocket is found by planning alone, so it is
+    // written.
+    let (tool, pocket) = (2, FIRST_RUN + 1);
+    bench.window.update(Message::Choose(tool));
+    bench.set("dia", "70");
     assert!(bench.work());
     let wide = bench.disk();
+    assert_ne!(wide, two());
+    bench.window.update(Message::Choose(pocket));
 
     // The watcher reads the text and cannot plan it.
     let planned = match &bench.window.show {
@@ -511,14 +520,16 @@ fn a_text_that_reads_and_is_not_planned_shows_its_statements_to_be_changed() {
     bench.window.update(Message::Choose(FIRST_RUN + 1));
 
     // The value is changed again from what the new text says.
-    bench.act(Act::Open(Spot::Field("stepover".to_string())));
-    assert_eq!(bench.typed(), Some(("40", None)));
-    bench.act(Act::Typed("5".to_string()));
+    bench.window.update(Message::Choose(tool));
+    bench.act(Act::Open(Spot::Field("dia".to_string())));
+    assert_eq!(bench.typed(), Some(("70", None)));
+    bench.act(Act::Typed("8".to_string()));
     bench.act(Act::Commit);
     assert!(bench.work());
-    assert_eq!(bench.disk(), wide.replace("stepover=40", "stepover=5"));
+    assert_eq!(bench.disk(), wide.replace("dia=70", "dia=8"));
     bench.reload();
     assert!(bench.window.unplanned.is_none());
+    bench.window.update(Message::Choose(pocket));
     assert_eq!(bench.label(), Some("stage 2"));
 
     // Both changes are gone back from, through the text never planned.
@@ -536,7 +547,7 @@ fn a_text_that_reads_and_is_not_planned_shows_its_statements_to_be_changed() {
 #[test]
 fn a_text_that_does_not_read_shows_the_last_planned_statements_again() {
     let mut bench = Bench::open("unread", &three());
-    bench.set("stepover", "40");
+    bench.set("stepover", "3.5");
     assert!(bench.work());
     // Unplanned, the text has its first run moved to the end.
     let moved = [HEAD, CLEAR, AGAIN, SKIM].concat();
@@ -1517,28 +1528,105 @@ fn a_setup_typed_that_does_not_reach_is_refused_under_the_field_and_nothing_is_w
         bench.act(Act::Open(Spot::Field("setup".to_string())));
         bench.act(Act::Typed(setup.to_string()));
         bench.act(Act::Commit);
-        bench.window.take_job()
+        bench.work()
     };
-    // The run pointed at the top is not put in the setup turned over.
-    assert!(typed(&mut bench, runs[0], "Under").is_none());
+    // The run pointed at the top is not put in the setup turned over: the
+    // core refuses the text before it is written, in its own words.
+    assert!(typed(&mut bench, runs[0], "Under"));
+    assert_eq!(bench.disk(), UNDERSIDE);
     let editing = bench.window.edits.editing.as_ref().expect("still typed");
     assert_eq!(editing.typed, "Under");
     assert_eq!(
         editing.refused.as_deref(),
-        Some("run Face Deck: setup `Under` does not reach what the run is pointed at")
+        Some(
+            "run Face Deck: setup `Under` does not reach `Deck`: the machine cannot hold the tool along its axis there"
+        )
     );
     assert!(bench.window.edits.refused);
-    // Typed over, it is said no longer, and a setup that reaches is
-    // written.
+    assert!(!bench.window.edits.can_undo());
+    // Typed over, it is said no longer.
     bench.act(Act::Typed("Top".to_string()));
     let editing = bench.window.edits.editing.as_ref().expect("still typed");
     assert!(editing.refused.is_none());
     bench.act(Act::Abandon);
     // The run that is in a setup that does not reach is put in the one
-    // that does.
-    let job = typed(&mut bench, runs[1], "Under").expect("it is asked for");
-    assert!(job
-        .text()
-        .unwrap()
-        .contains("setup=Under, tool=T1, on=Belly"));
+    // that does, though the text before it was one the core refuses.
+    assert!(typed(&mut bench, runs[1], "Under"));
+    assert!(bench.disk().contains("setup=Under, tool=T1, on=Belly"));
+    assert!(bench.window.edits.editing.is_none());
+}
+
+#[test]
+fn a_value_planning_would_refuse_is_refused_under_it_and_never_written() {
+    use crate::facts::tests::UNDERSIDE;
+    let mut bench = Bench::on_mill("unsound", UNDERSIDE);
+    let deck = outline::nth(bench.window.entries(), Line::Run, 0).unwrap();
+    bench.window.update(Message::Choose(deck));
+    bench.set("feed", "-5");
+    assert!(bench.work());
+    assert_eq!(bench.disk(), UNDERSIDE);
+    let (typed, why) = bench.typed().expect("still typed");
+    assert_eq!(typed, "-5");
+    let why = why.expect("why");
+    assert!(why.starts_with("run Face Deck: "), "{why}");
+    assert!(!why.contains("line "), "{why}");
+    // What stands in the file already, a run its setup does not reach,
+    // does not stop another value being written.
+    bench.act(Act::Typed("700".to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    assert!(bench.disk().contains("feed=700"));
+
+    // A change to a tool that stops a run that uses it is refused by the
+    // run's name, where the tool's value is typed.
+    bench.reload();
+    let tool = outline::nth(bench.window.entries(), Line::Tool, 0).unwrap();
+    bench.window.update(Message::Choose(tool));
+    let held = bench.disk();
+    bench.set("dia", "5");
+    assert!(bench.work());
+    assert_eq!(bench.disk(), held);
+    let (_, why) = bench.typed().expect("still typed");
+    assert!(why.expect("why").starts_with("run Face Deck: "), "{why:?}");
+}
+
+#[test]
+fn a_runs_tool_is_offered_those_it_may_take_and_one_typed_that_it_may_not_is_refused() {
+    use crate::adding::tests::DRILLED;
+    let mut bench = Bench::open("fitting", DRILLED);
+    let run = outline::nth(bench.window.entries(), Line::Run, 0).unwrap();
+    bench.window.update(Message::Choose(run));
+    bench.act(Act::Open(Spot::Field("tool".to_string())));
+    let editing = bench.window.edits.editing.as_ref().expect("typed over");
+    let offered = editing.offered[0].as_ref().expect("tools are offered");
+    let names: Vec<&str> = offered.offers.iter().map(|o| o.text.as_str()).collect();
+    assert_eq!(names, ["T3"]);
+    // The 6 mm drill typed all the same is refused before it is written,
+    // in the core's words.
+    bench.act(Act::Typed("T4".to_string()));
+    bench.act(Act::Commit);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), DRILLED);
+    let (_, why) = bench.typed().expect("still typed");
+    let why = why.expect("why");
+    assert!(
+        why.starts_with("run Drill H1 H2 H3 H4: `H1` is 3."),
+        "{why}"
+    );
+    assert!(
+        why.contains(" mm across and `T4` is 6 mm: a drill makes"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_machine_named_is_written_though_it_does_not_reach_a_run_that_stands() {
+    use crate::facts::tests::UNDERSIDE;
+    let bare = UNDERSIDE.replace("machine \"mill.machine\"\n", "");
+    assert_ne!(bare, UNDERSIDE);
+    let mut bench = Bench::on_mill("names-machine", &bare);
+    bench.window.update(Message::Choose(0));
+    bench.whole("machine \"mill.machine\"");
+    assert!(bench.work());
+    assert_eq!(bench.disk(), UNDERSIDE);
 }

@@ -16,7 +16,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use bedev_project::{EditError, Fault, Holds, Library, Line, Names, Project, Takes, TAKES};
+use bedev_project::{EditError, Fault, Holds, Library, Line, Names, Project, Takes, Why, TAKES};
 use iced::advanced::widget::operation::{focusable::focus, text_input::select_all, Focusable};
 use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::{key::Named, Key, Modifiers};
@@ -180,6 +180,25 @@ struct Taking {
     /// The statement each of the library's tools would be given as, in
     /// its order, or why none can be.
     given: Result<Vec<String>, String>,
+    /// The run the tools were asked for, when they were asked for while
+    /// one was chosen or being filled in with what it is pointed at said.
+    run: Option<Pointed>,
+    /// Why that run may not take each of the library's tools, in its
+    /// order, in the core's words: nothing for one it may take, and for
+    /// every one while no run is asked for.
+    unfit: Vec<Option<String>>,
+}
+
+/// A run tools are asked for: its kind, and what it is pointed at as its
+/// target field names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pointed {
+    kind: &'static str,
+    line: Line,
+    targets: String,
+    /// The run's kind of line's word and what the outline calls it, for
+    /// one that is the project's.
+    named: Option<String>,
 }
 
 /// What stands round the statement being put in: the project's
@@ -272,6 +291,19 @@ pub enum Act {
     Preset(usize),
     /// Put in the library's machine at this place.
     Machine(usize),
+}
+
+/// How what is offered for a run's field was narrowed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Narrowed {
+    /// For setups, narrowed to those that reach what the run is pointed
+    /// at: whether there were setups and none reaches. Nothing for
+    /// anything else offered.
+    pub reach: Option<bool>,
+    /// For tools, narrowed to those the run may take: why it may not
+    /// take the first, where there were tools and it may take none.
+    /// Nothing for anything else offered.
+    pub fit: Option<Option<String>>,
 }
 
 /// Something offered for a part: what it fills in, and what stands beside
@@ -395,31 +427,66 @@ pub(crate) fn reached_offers(
     (offers, Some(none))
 }
 
-/// Why a run is not put in the setup `typed` in a field that holds
-/// `holds` of a statement of the kind `takes`: the setup is one of the
-/// project's, and is known not to reach what the run is pointed at, which
-/// `says` gives. Nothing for any other field, for a name that is no
-/// setup's, which the project's text refuses in its own words, and where
-/// which setups reach is not known.
-pub(crate) fn unreaching(
+/// Where each statement of the kind of line `line` named in `targets`
+/// stands among the project's of that kind. Nothing where nothing is
+/// named there or something named is not the project's.
+fn pointed(project: &Project, line: Line, targets: &str) -> Option<Vec<usize>> {
+    let place = |name: &str| match line {
+        Line::Surface => project.surfaces.iter().position(|s| s.name == name),
+        Line::Curve => project.curves.iter().position(|c| c.name == name),
+        _ => None,
+    };
+    let places: Option<Vec<usize>> = targets.split_whitespace().map(place).collect();
+    places.filter(|places| !places.is_empty())
+}
+
+/// Of `offers` for a field that holds `holds` of a statement of the kind
+/// `takes`, those to offer: for a run's field that names its tool, only
+/// the tools the core says a run of its kind may take for what it is
+/// pointed at ([`Project::tools_for`]), where the project is read and
+/// what `says` the run is pointed at is the project's, and for any other
+/// field all of them. With them, for offers that were so narrowed, why
+/// the first of the tools may not be taken, in the core's words, where
+/// there were tools and the run may take none; nothing for the rest.
+pub(crate) fn fitting_offers(
     takes: &Takes,
     holds: Holds,
-    typed: &str,
-    entries: &[Entry],
+    offers: Vec<Offer>,
+    project: Option<&Project>,
     says: &dyn Fn(&str) -> Option<String>,
-) -> Option<String> {
-    let names_setup = matches!(holds, Holds::Names(names) if names.line == Line::Setup);
-    let (field, names) = takes.target().filter(|_| names_setup)?;
-    let reach = reaching(entries, names.line, &says(field)?)?;
-    let typed = typed.trim();
-    let setup = |e: &Entry| e.placed.line == Line::Setup && e.placed.name.as_deref() == Some(typed);
-    if reach.contains(&typed) || !entries.iter().any(setup) {
-        return None;
+) -> (Vec<Offer>, Option<Option<String>>) {
+    let names_tool = matches!(holds, Holds::Names(names) if names.line == Line::Tool);
+    let asked = || {
+        let (field, names) = takes.target().filter(|_| names_tool)?;
+        let (kind, project) = (takes.kind?, project?);
+        let target = pointed(project, names.line, &says(field)?)?;
+        let fit = project.tools_for(kind, &target).ok()?;
+        Some((kind, project, target, fit))
+    };
+    let Some((kind, project, target, fit)) = asked() else {
+        return (offers, None);
+    };
+    let fits = |name: &str| fit.iter().any(|&tool| project.tools[tool].name == name);
+    let (kept, unfit): (Vec<Offer>, Vec<Offer>) =
+        offers.into_iter().partition(|offer| fits(&offer.text));
+    let why = unfit.first().filter(|_| kept.is_empty()).and_then(|first| {
+        let tool = project.tools.iter().find(|tool| tool.name == first.text)?;
+        let refused = project.tool_fits(kind, &target, tool).err()?;
+        Some(refused.to_string())
+    });
+    (kept, Some(why))
+}
+
+/// The field of a run that what it is refused for is about, where that is
+/// one field: its setup for one that does not reach what the run is
+/// pointed at, and its tool for a drill that is not of its hole's
+/// diameter.
+pub(crate) fn field_of(why: &Why) -> Option<&'static str> {
+    match why {
+        Why::NotReached { .. } => Some("setup"),
+        Why::Diameter { .. } => Some("tool"),
+        _ => None,
     }
-    Some(match reach.is_empty() {
-        true => crate::facts::NO_SETUP_FOR_RUN.to_string(),
-        false => crate::facts::setup_does_not_reach(typed),
-    })
 }
 
 /// True when what [`offers_for`] offers for a field that holds `holds` are
@@ -812,7 +879,7 @@ impl Form {
     /// What is offered for a part: as [`offers_for`] says for a field, the
     /// machines' files for a machine, and for a field to bring in, the
     /// fields.
-    fn offers(&self, part: Part, entries: &[Entry]) -> Vec<Offer> {
+    fn offers(&self, part: Part, entries: &[Entry], project: Option<&Project>) -> Vec<Offer> {
         if part == Part::More {
             return self.may().map(Offer::plain).collect();
         }
@@ -820,34 +887,31 @@ impl Form {
             let files = self.files.iter().flatten();
             return files.map(|file| Offer::plain(file)).collect();
         }
-        self.reached(part, entries).0
+        self.narrowed(part, entries, project).0
     }
 
-    /// What is offered for a part that is a field, as [`offers_for`] and
-    /// [`reached_offers`] say, and whether setups were to be offered and
-    /// none reaches what the run is pointed at.
-    fn reached(&self, part: Part, entries: &[Entry]) -> (Vec<Offer>, Option<bool>) {
+    /// What is offered for a part that is a field, as [`offers_for`],
+    /// [`reached_offers`] and [`fitting_offers`] say, and how it was
+    /// narrowed: whether setups were to be offered and none reaches what
+    /// the run is pointed at, and for tools why the run may take none.
+    fn narrowed(
+        &self,
+        part: Part,
+        entries: &[Entry],
+        project: Option<&Project>,
+    ) -> (Vec<Offer>, Narrowed) {
         let field = match part {
             Part::Field(name) => self.field(name),
             _ => None,
         };
         let Some(field) = field else {
-            return (Vec::new(), None);
+            return (Vec::new(), Narrowed::default());
         };
         let offers = offers_for(self.takes, field.name, field.holds, entries, &self.offsets);
         let says = |name: &str| self.field(name).map(|field| field.typed.clone());
-        reached_offers(self.takes, field.holds, offers, entries, &says)
-    }
-
-    /// The first field that puts the run in a setup that does not reach
-    /// what it is pointed at, and why that is refused, as [`unreaching`]
-    /// says.
-    fn unreaching(&self, entries: &[Entry]) -> Option<(Part, String)> {
-        let says = |name: &str| self.field(name).map(|field| field.typed.clone());
-        self.fields.iter().find_map(|field| {
-            let why = unreaching(self.takes, field.holds, &field.typed, entries, &says)?;
-            Some((Part::Field(field.name), why))
-        })
+        let (offers, reach) = reached_offers(self.takes, field.holds, offers, entries, &says);
+        let (offers, fit) = fitting_offers(self.takes, field.holds, offers, project, &says);
+        (offers, Narrowed { reach, fit })
     }
 
     /// Keeps one empty row at the end of the rows.
@@ -1046,6 +1110,10 @@ impl Adding {
         let part = match (&mut self.stage, refused) {
             (Stage::Choosing { .. }, _) => Some(Part::Whole),
             (Stage::Filling(form), Refused::Edit(EditError::Read(e))) => form.place(&e.fault),
+            (Stage::Filling(form), Refused::Unsound { fault, .. }) => {
+                let field = field_of(&fault.why).and_then(|name| form.field(name));
+                field.map(|field| Part::Field(field.name))
+            }
             (Stage::Filling(_) | Stage::Kept(_), _) => None,
         };
         self.refuse_at(part, said(refused));
@@ -1152,7 +1220,7 @@ impl Adding {
 
     /// Goes to the next of the kinds, or fills in what is offered next
     /// after what is typed; or the one before it.
-    fn offer(&mut self, on: bool, entries: &[Entry]) {
+    fn offer(&mut self, on: bool, entries: &[Entry], project: Option<&Project>) {
         let part = self.at;
         let form = match &mut self.stage {
             Stage::Choosing { kinds, at, .. } => {
@@ -1170,7 +1238,7 @@ impl Adding {
             Stage::Kept(_) => return,
         };
         let typed = form.typed(part).unwrap_or_default();
-        let offers = form.offers(part, entries);
+        let offers = form.offers(part, entries, project);
         if let Some(now) = stepped(typed, &offers, form.several(part), on) {
             self.typed(part, now);
             self.give(part, false);
@@ -1203,12 +1271,12 @@ impl Adding {
 
     /// Takes what is offered at a part into it, or out of it again when it
     /// may hold several and this is one of them.
-    fn take(&mut self, part: Part, offer: String, entries: &[Entry]) {
+    fn take(&mut self, part: Part, offer: String, entries: &[Entry], project: Option<&Project>) {
         let Stage::Filling(form) = &self.stage else {
             return;
         };
         let several = form.several(part);
-        let offers = form.offers(part, entries);
+        let offers = form.offers(part, entries, project);
         let now = taken(
             form.typed(part).unwrap_or_default(),
             &offer,
@@ -1225,7 +1293,7 @@ impl Adding {
         let Stage::Filling(form) = &mut self.stage else {
             return;
         };
-        let offers = form.offers(Part::More, entries);
+        let offers = form.offers(Part::More, entries, None);
         let found = match &narrowed(&offers, name)[..] {
             [only] => Some(only.text.clone()),
             several => several
@@ -1270,11 +1338,13 @@ impl Adding {
     }
 
     /// Chooses tools of the library to put in, in the place of whatever
-    /// was being said.
-    fn keep(&mut self) {
+    /// was being said, for `run` when they are asked for one.
+    fn keep(&mut self, run: Option<Pointed>) {
         self.stage = Stage::Kept(Taking {
             chosen: Vec::new(),
             given: Ok(Vec::new()),
+            run,
+            unfit: Vec::new(),
         });
         self.seed = None;
         self.lacking.clear();
@@ -1386,8 +1456,9 @@ impl Window {
         if matches!(act, Act::Kept) {
             if self.part().is_some() {
                 let mut adding = self.adding.take();
+                let run = self.tools_for(adding.as_ref());
                 let adding = adding.get_or_insert_with(|| Adding::begin(self.entries()));
-                adding.keep();
+                adding.keep(run);
                 self.edits.editing = None;
                 self.retarget = None;
                 self.adding = Some(adding.clone());
@@ -1420,6 +1491,7 @@ impl Window {
                         None => taking.chosen.push(at),
                     }
                     taking.given = self.given_tools(&taking.chosen);
+                    taking.unfit = self.unfit_tools(taking);
                     adding.refused = None;
                 }
             }
@@ -1432,7 +1504,7 @@ impl Window {
             Act::Abandon => return,
             Act::Kind(takes) => adding.fill(takes, self.entries()),
             Act::Typed(part, typed) => adding.typed(part, typed),
-            Act::Take(part, offer) => adding.take(part, offer, self.entries()),
+            Act::Take(part, offer) => adding.take(part, offer, self.entries(), self.project()),
             Act::Bring(name) => adding.bring(name, self.entries()),
             Act::Drop(name) => adding.take_away(name),
             Act::Choose => {
@@ -1451,7 +1523,7 @@ impl Window {
                 };
                 adding.give(parts[next], true);
             }
-            Act::Offer { on } => adding.offer(on, self.entries()),
+            Act::Offer { on } => adding.offer(on, self.entries(), self.project()),
             Act::Enter(part) => self.enter(part, &mut adding),
             Act::Put => self.put(&mut adding),
         }
@@ -1515,9 +1587,70 @@ impl Window {
             return;
         };
         let given = self.given_tools(&taking.chosen);
+        let unfit = self.unfit_tools(&Taking {
+            given: given.clone(),
+            ..taking.clone()
+        });
         if let Some(Stage::Kept(taking)) = self.adding.as_mut().map(|adding| &mut adding.stage) {
             taking.given = given;
+            taking.unfit = unfit;
         }
+    }
+
+    /// The run the library's tools are asked for when they are opened:
+    /// the one being filled in, or else the one chosen, where what it is
+    /// pointed at is said.
+    fn tools_for(&self, adding: Option<&Adding>) -> Option<Pointed> {
+        type Says<'s> = &'s dyn Fn(&str) -> Option<String>;
+        let of = |takes: &Takes, says: Says, named: Option<String>| {
+            let (field, names) = takes.target()?;
+            let targets = says(field).filter(|said| !said.trim().is_empty())?;
+            Some(Pointed {
+                kind: takes.kind?,
+                line: names.line,
+                targets,
+                named,
+            })
+        };
+        if let Some(Stage::Filling(form)) = adding.map(|adding| &adding.stage) {
+            let says = |name: &str| Some(form.field(name)?.typed.clone());
+            return of(form.takes, &says, None);
+        }
+        let entry = self.entry()?;
+        let placed = &entry.placed;
+        let says = |name: &str| {
+            let field = placed.fields.iter().find(|field| field.name == name)?;
+            Some(field.value.text.clone())
+        };
+        let named = entry.label.as_ref();
+        let named = named.map(|label| format!("{} {label}", placed.line.word()));
+        of(crate::edit::takes(placed)?, &says, named)
+    }
+
+    /// Why the run the library's tools are asked for may not take each,
+    /// as [`Project::tool_fits`] says of it under the name the project
+    /// would give it, said of the run by what the outline calls it where
+    /// it is the project's: nothing for one it may take, and for every one
+    /// where no run is asked for or what it is pointed at is not the
+    /// project's.
+    fn unfit_tools(&self, taking: &Taking) -> Vec<Option<String>> {
+        let asked = || {
+            let (run, given) = (taking.run.as_ref()?, taking.given.as_ref().ok()?);
+            let (library, project) = (self.kept.as_ref()?.library()?, self.project()?);
+            let target = pointed(project, run.line, &run.targets)?;
+            let unfit = library.tools.iter().zip(given).map(|(tool, given)| {
+                let mut named = tool.tool.clone();
+                named.name = library::given_name(given).to_string();
+                let why = project.tool_fits(run.kind, &target, &named).err()?;
+                // Said of the run, as what is refused under a value is.
+                Some(match &run.named {
+                    Some(run) => format!("{run}: {why}"),
+                    None => why.to_string(),
+                })
+            });
+            Some(unfit.collect())
+        };
+        asked().unwrap_or_default()
     }
 
     /// The fields the library's preset at `at` gives, or why it gives
@@ -1581,16 +1714,6 @@ impl Window {
     fn put(&mut self, adding: &mut Adding) {
         if matches!(adding.stage, Stage::Kept(_)) {
             return self.put_kept(adding);
-        }
-        // A run is not put in a setup that does not reach what it is
-        // pointed at.
-        let unreaching = match &adding.stage {
-            Stage::Filling(form) => form.unreaching(self.entries()),
-            Stage::Choosing { .. } | Stage::Kept(_) => None,
-        };
-        if let Some((part, why)) = unreaching {
-            adding.refuse_at(Some(part), why);
-            return;
         }
         let Some(new) = adding.made() else {
             return;
@@ -1847,7 +1970,7 @@ fn filling<'a>(
             _ => {}
         }
         let offered = (adding.at == part)
-            .then(|| offered(form, part, entries, palette))
+            .then(|| offered(form, part, entries, around.project, palette))
             .flatten();
         let what = column![line, column![].push(why).push(offered).spacing(4)].spacing(3);
         let line = named(name, what.into(), narrow, palette);
@@ -2031,6 +2154,15 @@ fn keeping<'a>(
                             .clip(true),
                     );
                 }
+                // A tool the run asked for may not take says why under
+                // what it is, and may be put in all the same.
+                let unfit = taking.unfit.get(at).and_then(Option::as_ref);
+                let line: Element<'a, Message> = match unfit {
+                    Some(why) => column![line, quiet(why.clone()).size(STATUS)]
+                        .spacing(2)
+                        .into(),
+                    None => line.into(),
+                };
                 rows = rows.push(
                     button(line)
                         .on_press(Message::Add(Act::Pick(at)))
@@ -2054,16 +2186,22 @@ fn offered<'a>(
     form: &'a Form,
     part: Part,
     entries: &'a [Entry],
+    project: Option<&Project>,
     palette: Palette,
 ) -> Option<Element<'a, Message>> {
-    let offers = form.offers(part, entries);
+    let (narrowed, how) = form.narrowed(part, entries, project);
+    let offers = match part {
+        Part::Field(_) => narrowed,
+        _ => form.offers(part, entries, project),
+    };
     let field = match part {
         Part::Field(name) => form.field(name),
         _ => None,
     };
     let chooses = (part == Part::Value && form.names_file()).then_some(Message::Add(Act::Choose));
     let offering = Offering {
-        reach: form.reached(part, entries).1,
+        reach: how.reach,
+        fit: how.fit,
         offers: &offers,
         typed: form.typed(part).unwrap_or_default(),
         several: form.several(part),
@@ -2100,6 +2238,10 @@ pub(crate) struct Offering<'o, 't> {
     /// is pointed at: whether there were setups and none reaches, which
     /// is said. Nothing for anything else offered.
     pub reach: Option<bool>,
+    /// For tools offered to a run, narrowed to those it may take: why it
+    /// may not take the first, where there were tools and it may take
+    /// none, which is said. Nothing for anything else offered.
+    pub fit: Option<Option<String>>,
 }
 
 impl Offering<'_, '_> {
@@ -2117,6 +2259,10 @@ impl Offering<'_, '_> {
         if self.reach == Some(true) {
             return Some(quiet(crate::facts::NO_SETUP_FOR_RUN.to_string()).into());
         }
+        if let Some(Some(why)) = &self.fit {
+            let why = quiet(why.clone()).wrapping(Wrapping::WordOrGlyph);
+            return Some(why.into());
+        }
         if self.offers.is_empty() && self.chooses.is_none() {
             let names = self.names?;
             // One kind is worth naming, and all there are is not.
@@ -2133,9 +2279,9 @@ impl Offering<'_, '_> {
             (several && named.any(|named| named == offer.text)) || typed.trim() == offer.text
         };
         let mut shown = narrowed(self.offers, word);
-        // A setup typed that does not reach is none of those offered, and
-        // all that do are.
-        if shown.is_empty() && self.reach.is_some() {
+        // A setup typed that does not reach, or a tool the run may not
+        // take, is none of those offered, and all that are, are.
+        if shown.is_empty() && (self.reach.is_some() || self.fit.is_some()) {
             shown = self.offers.iter().collect();
         }
         if shown.is_empty() && self.chooses.is_none() {
@@ -2171,4 +2317,4 @@ impl Offering<'_, '_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

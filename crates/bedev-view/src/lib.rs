@@ -1000,24 +1000,20 @@ impl Window {
     /// after the last run, once that is known and when anything is. It is
     /// pressed to bring the report to the front.
     fn left(&self) -> Option<Element<'_, Message>> {
-        if self.part()?.runs == 0 {
+        // A project with a run its setup does not reach is refused, and
+        // why stands here in its place.
+        if self.part()?.runs == 0 || self.unreached().is_some() {
             return None;
         }
         let palette = self.palette;
         let left = self.checked()?.leftover.as_ref().filter(|l| l.cells > 0)?;
-        let mut line = row![
+        let line = row![
             text("left standing")
                 .color(palette.quiet)
                 .wrapping(Wrapping::None),
             text(report::volume(left)).wrapping(Wrapping::None),
         ]
         .spacing(8);
-        // What is left is measured as if every run were cut, and a run
-        // its setup does not reach cannot be written.
-        if self.unreached_runs() {
-            let said = text(facts::LEFT_COUNTS).size(STATUS).color(palette.fault);
-            line = line.push(said.wrapping(Wrapping::None));
-        }
         Some(
             button(line)
                 .on_press(Message::Front(Kind::Report))
@@ -1040,21 +1036,36 @@ impl Window {
         let stale = self.stale(Kind::Report).is_some();
         let checked = if stale { self.found() } else { self.checked() };
         let report = report::view(checked, &self.unsaid, self.marked, !stale, self.palette);
-        if !self.unreached_runs() {
+        // A project with a run its setup does not reach is refused before
+        // anything of it is planned or measured: the core's refusal
+        // stands over what was said of the part before.
+        let Some(refused) = self.unreached() else {
             return report;
-        }
-        let said = text(facts::LEFT_COUNTS)
+        };
+        let said = text(refused)
             .color(self.palette.fault)
             .wrapping(Wrapping::WordOrGlyph);
         column![said, report].spacing(8).into()
     }
 
-    /// True while a run of the project is in a setup that does not reach
-    /// what it is pointed at.
-    fn unreached_runs(&self) -> bool {
-        let runs = self.entries().iter();
-        runs.into_iter()
-            .any(|entry| entry.told.reached == Some(false))
+    /// Why the text the file holds is refused, when it is because a run
+    /// of it is in a setup that does not reach what it is pointed at: the
+    /// core's refusal, said of the run by what the outline calls it.
+    pub(crate) fn unreached(&self) -> Option<String> {
+        let watch::LoadError::Plan(fault) = self.fault.as_deref()? else {
+            return None;
+        };
+        if !matches!(fault.why, bedev_project::Why::NotReached { .. }) {
+            return None;
+        }
+        let run = self.entries().iter().find(|entry| {
+            let placed = &entry.placed;
+            placed.line == Line::Run && (placed.first..=placed.last).contains(&fault.line)
+        });
+        Some(match run {
+            Some(run) => edit::named(fault, run),
+            None => fault.to_string(),
+        })
     }
 
     /// The slim telemetry strip along the window's bottom: active file work,

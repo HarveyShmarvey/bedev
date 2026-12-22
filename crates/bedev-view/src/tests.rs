@@ -1182,6 +1182,7 @@ frame Floor(origin=0 0 -5, normal=0 0 1, u=1 0 0)
 surface Pit Region(loop=Outer)
 run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=plunge, stepdown=5,
        feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+tool T2 Endmill(dia=70.0)
 ";
 
 /// A window on [`TEXT`], its statements as the outline lists them.
@@ -1210,12 +1211,17 @@ fn unplanned_fault(text: &str) -> watch::Faulted {
 }
 
 #[test]
-fn a_value_that_stops_its_run_being_planned_is_refused_under_it_and_put_back() {
+fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
     let mut window = on_text();
-    let face = 1;
-    window.update(Message::Choose(face));
+    let runs = |window: &Window| {
+        let entries = window.entries().iter().enumerate();
+        let runs = entries.filter(|(_, e)| e.placed.line == Line::Run);
+        runs.map(|(at, _)| at).collect::<Vec<usize>>()
+    };
+    let pocket = runs(&window)[1];
+    window.update(Message::Choose(pocket));
     let typed = |window: &mut Window, value: &str| {
-        let spot = edit::Spot::Field("feed".to_string());
+        let spot = edit::Spot::Field("tool".to_string());
         window.update(Message::Edit(edit::Act::Open(spot)));
         window.update(Message::Edit(edit::Act::Typed(value.to_string())));
         window.update(Message::Edit(edit::Act::Commit));
@@ -1228,8 +1234,11 @@ fn a_value_that_stops_its_run_being_planned_is_refused_under_it_and_put_back() {
         window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
         text
     };
-    let wrote = typed(&mut window, "-5");
-    assert!(wrote.contains("feed=-5"));
+    // A tool too wide to go round inside the pocket is one the core
+    // passes before planning, so the text is written.
+    let wrote = typed(&mut window, "T2");
+    assert!(wrote.contains("tool=T2, floor=Pit"));
+    assert!(bedev_project::sound(&wrote, None).is_ok());
     assert!(window.edits.editing.is_none());
     assert!(window.edits.can_undo());
 
@@ -1237,10 +1246,10 @@ fn a_value_that_stops_its_run_being_planned_is_refused_under_it_and_put_back() {
     // run's name, and the text before is asked to be put back.
     window.faulted(unplanned_fault(&wrote));
     let editing = window.edits.editing.as_ref().expect("typed over again");
-    assert_eq!(editing.spot, edit::Spot::Field("feed".to_string()));
-    assert_eq!(editing.typed, "-5");
+    assert_eq!(editing.spot, edit::Spot::Field("tool".to_string()));
+    assert_eq!(editing.typed, "T2");
     let why = editing.refused.as_deref().expect("why");
-    assert!(why.starts_with("run Face Deck: "), "{why}");
+    assert!(why.starts_with("run Pocket Pit: "), "{why}");
     assert!(!why.contains("line "), "{why}");
     assert!(!window.under_outline().contains(&Under::Fault));
     let job = window.take_job().expect("the text before is put back");
@@ -1256,7 +1265,7 @@ fn a_value_that_stops_its_run_being_planned_is_refused_under_it_and_put_back() {
     window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
     // The change that was refused is not one to go back from.
     assert!(!window.edits.can_undo());
-    assert_eq!(window.chosen, Some(face));
+    assert_eq!(window.chosen, Some(pocket));
 
     // What the text itself refuses is said the same way, and nothing is
     // written.
@@ -1271,13 +1280,13 @@ fn a_value_that_stops_its_run_being_planned_is_refused_under_it_and_put_back() {
     window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
     let editing = window.edits.editing.as_ref().expect("still typed over");
     let why = editing.refused.as_deref().expect("why");
-    assert!(why.starts_with("run Face Deck: "), "{why}");
+    assert!(why.starts_with("run Pocket Pit: "), "{why}");
     assert!(!why.contains("line "), "{why}");
 
     // A text that cannot be put back leaves the fault the file's.
     let mut window = on_text();
-    window.update(Message::Choose(face));
-    let wrote = typed(&mut window, "-5");
+    window.update(Message::Choose(pocket));
+    let wrote = typed(&mut window, "T2");
     window.faulted(unplanned_fault(&wrote));
     let job = window.take_job().expect("the text before is put back");
     let done = edit::Done {
@@ -2444,4 +2453,38 @@ fn zero_run_project_omits_left_standing_row_under_outline() {
         fineness: None,
     })));
     assert_eq!(window.under_outline(), vec![Under::Adding]);
+}
+
+#[test]
+fn a_project_refused_for_a_run_not_reached_says_the_cores_refusal_by_the_runs_name() {
+    use crate::facts::tests::{told_on_mill, MILL, UNDERSIDE};
+
+    let project = Project::read(UNDERSIDE).unwrap();
+    let machine = bedev_project::machine(MILL).unwrap();
+    let why = project.reached(&machine).expect_err("a run is not reached");
+    let mut window = opened(Show::Part(fake_part("a.part", 2)));
+    assert_eq!(window.unreached(), None);
+    window.faulted(watch::Faulted {
+        why: Arc::new(LoadError::Plan(why)),
+        unread: None,
+        read: Some(Arc::new(Unplanned {
+            text: Numbered::of(UNDERSIDE.to_string()),
+            project: Arc::new(project),
+            outline: told_on_mill(UNDERSIDE),
+        })),
+        bare: None,
+    });
+    assert_eq!(
+        window.unreached().as_deref(),
+        Some(
+            "run Face Belly: setup `Top` does not reach `Belly`: the machine cannot hold the tool along its axis there"
+        )
+    );
+    // Nothing is said to be left standing of a project that is refused.
+    assert!(window.left().is_none());
+    // A fault of any other kind is the file's, and said as one.
+    window.faulted(unplanned_fault(
+        &TEXT.replace("tool=T1, floor=Pit", "tool=T2, floor=Pit"),
+    ));
+    assert_eq!(window.unreached(), None);
 }

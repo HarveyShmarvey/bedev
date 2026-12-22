@@ -1,7 +1,8 @@
 //! Changing the project from the window: a value written anew, a field, a
 //! row or a statement put in or taken out, a run moved. A change is asked
-//! of the project's text off the thread that draws, written to the
-//! project's file, and shown when the file is read again. What the window
+//! of the project's text off the thread that draws, asked whether planning
+//! would refuse what it makes, written to the project's file if not, and
+//! shown when the file is read again. What the window
 //! keeps is its own: what is half typed, and the texts it wrote over, to
 //! go back to.
 //!
@@ -16,7 +17,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use bedev_project::{EditError, Holds, Library, Line, Names, Placed, Project, Takes, TAKES};
+use bedev_project::{
+    EditError, Holds, Library, Line, Names, Placed, PlanError, Project, Takes, TAKES,
+};
 use iced::advanced::widget::operation::Focusable;
 use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::{key::Named, Key, Modifiers};
@@ -216,9 +219,9 @@ pub enum Change {
     Redo(Step),
     /// Runs proposed, and the tools they use, put in as one change.
     Propose(crate::proposing::Applied),
-    /// The text the window wrote over with a change whose run could not
-    /// be planned, put back: the change is refused, and neither undone
-    /// nor to be redone.
+    /// The text the window wrote over with a change whose run planning
+    /// alone found it could not plan, put back: the change is refused,
+    /// and neither undone nor to be redone.
     PutBack(Step),
 }
 
@@ -237,6 +240,11 @@ pub enum Refused {
     Edit(EditError),
     /// The text has no statement at a place the change names.
     NoStatement,
+    /// The text the change makes reads, and a run of it would not be
+    /// planned, or is in a setup that does not reach what it is pointed
+    /// at, as the text before was not. Holds the core's refusal, and the
+    /// same said of the run by what the outline calls it.
+    Unsound { fault: PlanError, said: String },
     /// The file no longer holds the text the change was made to.
     Changed,
     /// The file could not be read or written.
@@ -251,6 +259,7 @@ impl fmt::Display for Refused {
         match self {
             Refused::Edit(e) => write!(f, "{e}"),
             Refused::NoStatement => write!(f, "the project has no such statement"),
+            Refused::Unsound { said, .. } => write!(f, "{said}"),
             Refused::Changed => write!(f, "the file has changed since it was read"),
             Refused::File(e) => write!(f, "the file was not written: {e}"),
             Refused::Panicked(e) => write!(f, "{e}"),
@@ -269,6 +278,13 @@ pub struct Done {
 }
 
 impl Change {
+    /// True for a change whose text is asked, before it is written,
+    /// whether planning would refuse it: every one but those that put
+    /// back a text the file has held.
+    pub fn asked(&self) -> bool {
+        !matches!(self, Change::Undo(_) | Change::Redo(_) | Change::PutBack(_))
+    }
+
     /// Where what the change puts in was typed, when it was typed.
     fn typed_at(&self) -> Option<Spot> {
         match self {
@@ -405,6 +421,9 @@ pub struct Offered {
     /// For setups offered to a run, whether there were setups and none
     /// reaches what it is pointed at, as [`adding::reached_offers`] says.
     pub reach: Option<bool>,
+    /// For tools offered to a run, why it may take none of them, as
+    /// [`adding::fitting_offers`] says.
+    pub fit: Option<Option<String>>,
 }
 
 impl Offered {
@@ -418,6 +437,7 @@ impl Offered {
             names: self.names,
             chooses: self.chooses.then_some(Message::Edit(Act::Choose)),
             reach: self.reach,
+            fit: self.fit.clone(),
         }
     }
 }
@@ -558,7 +578,9 @@ pub struct Edits {
     pub putting_back: bool,
 }
 
-/// A change the window wrote whose run has yet to be planned.
+/// A change the window wrote whose run has yet to be planned. What is
+/// refused before the stock is looked at was refused before it was
+/// written, so what is found here is what only planning finds.
 #[derive(Debug)]
 struct Tried {
     /// The text the change made, which the file was written with.
@@ -944,6 +966,8 @@ impl Window {
         let placed = &self.entry()?.placed;
         let says = |field: &str| has(placed, field).map(str::to_string);
         let (offers, reach) = adding::reached_offers(takes, holds, offers, self.entries(), &says);
+        // And the tools it may take for what it is pointed at.
+        let (offers, fit) = adding::fitting_offers(takes, holds, offers, self.project(), &says);
         Some(Offered {
             offers,
             several: names.is_some_and(|names| names.several),
@@ -951,6 +975,7 @@ impl Window {
             names,
             chooses: false,
             reach,
+            fit,
         })
     }
 
@@ -984,6 +1009,7 @@ impl Window {
             names: None,
             chooses: true,
             reach: None,
+            fit: None,
         }
     }
 
@@ -1153,39 +1179,8 @@ impl Window {
             self.edits.editing = None;
             return;
         }
-        // A run is not put in a setup that does not reach what it is
-        // pointed at.
-        let unreaching = fields.iter().find_map(|(name, typed)| {
-            let why = self.unreaching(name, typed.as_deref()?)?;
-            Some((*name, why))
-        });
-        if let Some((name, why)) = unreaching {
-            if let Some(editing) = &mut self.edits.editing {
-                editing.refused = Some(why);
-                editing.refused_at = Some(name);
-            }
-            self.edits.refused = true;
-            return;
-        }
         let change = Change::SetFields { statement, fields };
         self.ask(self.held().map(str::to_string), change);
-    }
-
-    /// Why the chosen run is not put in the setup `typed` at its field
-    /// `name`, as [`adding::unreaching`] says, said of the run. Nothing
-    /// where what is typed is what the run says already: it is marked,
-    /// and stays.
-    fn unreaching(&self, name: &str, typed: &str) -> Option<String> {
-        let entry = self.entry()?;
-        let placed = &entry.placed;
-        let takes = takes(placed)?;
-        let holds = takes.holds(name)?;
-        if has(placed, name) == Some(typed.trim()) {
-            return None;
-        }
-        let says = |field: &str| has(placed, field).map(str::to_string);
-        let why = adding::unreaching(takes, holds, typed, self.entries(), &says)?;
-        Some(stated(entry, &why))
     }
 
     /// Asks for what is typed to be written, as the spot it is typed at
@@ -1214,20 +1209,9 @@ impl Window {
         if widened {
             return;
         }
-        // A run is not put in a setup that does not reach what it is
-        // pointed at: it is refused under the field, and nothing is
-        // written.
-        let unreaching = changed.and_then(|(name, value)| self.unreaching(name.trim(), value));
         let Some(editing) = &mut self.edits.editing else {
             return;
         };
-        if let Some(why) = unreaching {
-            editing.refused = Some(why);
-            editing.given = false;
-            editing.focused.store(true, Ordering::Relaxed);
-            self.edits.refused = true;
-            return;
-        }
         let (spot, typed) = (editing.spot.clone(), editing.typed.clone());
         // Something new with nothing typed is nothing new.
         if spot.puts_in() && typed.trim().is_empty() {
@@ -1480,11 +1464,15 @@ impl Window {
                     Some(editing) => {
                         let fault = match refused {
                             Refused::Edit(EditError::Read(e)) => e.fault.field(),
+                            Refused::Unsound { fault, .. } => adding::field_of(&fault.why),
                             _ => None,
                         };
                         let names = editing.names().iter();
                         editing.refused_at = names.copied().find(|name| Some(*name) == fault);
                         editing.refused = Some(why);
+                        // The keyboard stays with what is to be typed over.
+                        editing.given = false;
+                        editing.focused.store(true, Ordering::Relaxed);
                     }
                     None => match change.taken_at() {
                         Some(spot) => self.edits.kept = Some((spot, why)),
@@ -1675,7 +1663,7 @@ impl Window {
 
 /// Why a run could not be planned, said of the run by what the outline
 /// calls it and not by the line it stands on.
-pub(crate) fn named(fault: &bedev_project::PlanError, run: &Entry) -> String {
+pub(crate) fn named(fault: &PlanError, run: &Entry) -> String {
     let said = fault.to_string();
     let line = format!("line {}: ", fault.line);
     stated(run, said.strip_prefix(&line).unwrap_or(&said))
