@@ -1374,6 +1374,15 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         assert!(loaded.measure());
         let one = loaded.checked();
         assert!(one.runs[0].findings.is_some() && one.runs[1].findings.is_none());
+        // With the first of it comes how finely it looked, which is how
+        // finely the project says its checking looks.
+        assert!(first.fineness.is_none());
+        let project = Project::read(TWO_RUNS).unwrap();
+        assert_eq!(
+            one.fineness,
+            project.fineness(crate::measure::TOLERANCE).ok()
+        );
+        assert!(one.fineness.is_some());
         assert!(loaded.measure());
         assert!(loaded.checked().leftover.is_none());
         assert!(loaded.measure());

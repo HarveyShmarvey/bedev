@@ -4,7 +4,7 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use bedev_project::{Checks, Planned, Project, RunReport};
+use bedev_project::{Checks, Fineness, Planned, Project, RunReport};
 use bedev_verify::{BodyChecked, Engagement, Leftover, VerifyError};
 
 use crate::caught::{caught, Panicked};
@@ -65,6 +65,8 @@ struct Known {
     of: Arc<Part>,
     runs: Vec<RunReport>,
     leftover: Option<Leftover>,
+    /// How finely the pieces measured so far looked.
+    fineness: Option<Fineness>,
     failed: Option<Unmeasured>,
     /// The pieces nobody has begun to measure, the first to be measured
     /// last.
@@ -113,6 +115,7 @@ impl Sheet {
                 of,
                 runs,
                 leftover: None,
+                fineness: None,
                 failed: None,
                 left,
             }),
@@ -127,6 +130,7 @@ impl Sheet {
             runs: known.runs.clone(),
             leftover: known.leftover.clone(),
             failed: known.failed.clone(),
+            fineness: known.fineness,
         }
     }
 
@@ -145,7 +149,8 @@ impl Sheet {
         }
     }
 
-    fn made(&self, piece: Piece) -> Result<Said, VerifyError> {
+    /// What a piece says, and how finely the report it is of looked.
+    fn made(&self, piece: Piece) -> Result<(Said, Fineness), VerifyError> {
         #[cfg(test)]
         tests::trip(&self.project);
         let mut asked = Checks::NONE;
@@ -155,7 +160,7 @@ impl Sheet {
                 let report =
                     self.project
                         .report_from(&self.planned, Vec::new(), asked, TOLERANCE)?;
-                return Ok(Said::Leftover(report.leftover));
+                return Ok((Said::Leftover(report.leftover), report.fineness));
             }
             Piece::Findings(run) => {
                 asked.findings = true;
@@ -189,8 +194,9 @@ impl Sheet {
         let report = self
             .project
             .report_from(upto, vec![stands; run], asked, TOLERANCE)?;
+        let fineness = report.fineness;
         let said = report.runs.into_iter().nth(run).unwrap_or_default();
-        Ok(Said::Run(run, said))
+        Ok((Said::Run(run, said), fineness))
     }
 
     /// Measures the next piece. True when something was measured, or
@@ -205,10 +211,19 @@ impl Sheet {
             Err(panicked) => Err(Unmeasured::Panicked(panicked)),
         };
         let mut known = held(&self.known);
-        match made {
-            Err(why) => known.failed = Some(why),
-            Ok(Said::Leftover(left)) => known.leftover = left,
-            Ok(Said::Run(run, said)) => {
+        let said = match made {
+            Err(why) => {
+                known.failed = Some(why);
+                return true;
+            }
+            Ok((said, fineness)) => {
+                known.fineness = Some(fineness);
+                said
+            }
+        };
+        match said {
+            Said::Leftover(left) => known.leftover = left,
+            Said::Run(run, said) => {
                 let run = &mut known.runs[run];
                 run.findings = said.findings.or(run.findings.take());
                 run.engagement = said.engagement.or(run.engagement.take());

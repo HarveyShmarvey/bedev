@@ -182,7 +182,10 @@ neither reads what is remembered nor writes it.
   the section's head how many of them are cut. A run in a setup that
   does not reach what it is pointed at cannot be written: its row says
   `not reached`, it is not counted among the runs that cut, and what is
-  left standing, which is measured as if it were cut, says so.
+  left standing, which is measured as if it were cut, says so. A run is
+  not put in such a setup from the window: one typed at a run's `setup`,
+  or filled in for a run to add, is refused under the field and nothing
+  is written.
 - **What is known of a statement is told beside it.** Where the outline
   is made, off the thread that draws, `facts.rs` tells each statement
   what `Project::surface_facts`, `Project::hole_facts` and
@@ -230,7 +233,8 @@ neither reads what is remembered nor writes it.
   written before `apply`, which puts in the runs kept and only the tools
   they use (`Proposal::applied`) as one change, undone as any other, and
   the watcher reads, plans and checks it as any save. Each run's tool is
-  found off the thread that draws, by putting the run in alone. A
+  the one the proposal says it is cut with (`ProposedRun::tool`), and why
+  something was left out is the core's sentence for it. A
   proposal for a text the file no longer holds says so and offers
   `propose again`. What is proposed is how the window looks at a change
   it may make: Escape or `cancel` drops it, and none of it is
@@ -429,7 +433,12 @@ neither reads what is remembered nor writes it.
   program line each path step wrote (`Lines::steps`). Clicking a G-code
   move or arc line snaps the 3D playhead to that step, and playback
   highlights and follows the active G-code line. A project with no
-  program still shows, with the reason in the program's pane. The watcher
+  program still shows, with the reason in the program's pane. What the
+  core warns of a setup's program (`Program::warnings`) stands over it
+  in the core's words, the loudest first: a turned part whose place is
+  not said as a fault is, a joint past a limit plainly, and what was not
+  judged small and quiet. One that names a run is pressed to choose it.
+  The watcher
   looks at the machine's file as it looks at the project's, and when it
   changes, is made or goes, the program is written again for the same
   part. The program's pane writes it to a file where the person says
@@ -447,7 +456,9 @@ neither reads what is remembered nor writes it.
   text leaves as they were is kept and comes with the new part. A run's
   row in the outline counts what was found on it, the properties of a run
   say all of it, and the report pane and a row at the outline's foot say
-  what is left standing. That row stands over `add`, `duplicate` and
+  what is left standing. How finely the check looked (`Report::fineness`)
+  comes with the first piece: the report pane says it first, and the
+  badge says it under the pointer once it says what was found. That row stands over `add`, `duplicate` and
   `propose runs…`, which stand last in the outline's pane, so that they
   keep their place as it and what else is said there come and go.
 - **A place is marked.** What checking found at a point is pressed to be
