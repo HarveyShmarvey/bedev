@@ -6,6 +6,7 @@ use bedev_math::P3;
 use bedev_path::{Dwell, Motion, Path, Pose, ToolId};
 
 use crate::arcs::{strays, Arc, Chain, Round};
+use crate::cycles::Said;
 use crate::turning::{follow, minutes, sweep};
 use crate::words::{pieces, Blank, Piece};
 use crate::words::{Held, Unit, Writes};
@@ -224,6 +225,9 @@ pub struct Move {
     /// Whether the feed of a move that cuts is in inverse time: the
     /// inverse of the minutes the move takes, not a length a minute.
     pub inverse: bool,
+    /// The seconds the tool waits once the move is made. `None` where
+    /// it does not wait.
+    pub dwell: Option<f64>,
 }
 
 /// What a program says between readying a tool and stopping it.
@@ -282,6 +286,12 @@ pub enum Fault {
     /// An arc gives a value to a joint that stays where it is as the
     /// tool goes round.
     ArcMoves(String),
+    /// A line of a cycle, the line that ends one or a wait stands where
+    /// it cannot: a cycle where the tool is not where its hole is come
+    /// down to from, or while feeds are in inverse time; a move or a
+    /// wait before a cycle is ended; an end with no cycle to end; a wait
+    /// before any move or after another.
+    Cycle,
 }
 
 impl fmt::Display for ReadError {
@@ -312,6 +322,10 @@ impl fmt::Display for ReadError {
             Fault::ArcMoves(word) => write!(
                 f,
                 "`{word}` moves a joint that stays where it is through an arc"
+            ),
+            Fault::Cycle => write!(
+                f,
+                "a cycle, its end or a wait stands where the lines before it leave no place for it"
             ),
         }
     }
@@ -355,6 +369,9 @@ pub enum Differs {
     /// On the way to a step the joints that turn leap from one way of
     /// reaching the tool's axis to another, and do not follow it.
     Leaps { step: usize },
+    /// The tool waits after a step's move and the path does not at that
+    /// step, or the other way round, or not as long.
+    Dwell { step: usize },
 }
 
 /// Why no program was written.
@@ -439,7 +456,8 @@ pub enum EmitError {
         has: f64,
     },
     /// A path has the tool wait at a step, and the machine's words have
-    /// no way to write a wait.
+    /// no way to write that wait: no line for one, and no cycle whose
+    /// steps the wait's hole is.
     NoDwell {
         path: usize,
     },
@@ -450,8 +468,9 @@ pub enum EmitError {
         step: usize,
     },
     /// A path is cut with a tap, and the machine's words have no cycle
-    /// that taps: written as plain moves the spindle would not turn
-    /// back on the way out, and the tap would break.
+    /// that taps, or a cut of the path is no step of one: written as
+    /// plain moves the spindle would not turn back on the way out, and
+    /// the tap would break.
     NoTapping {
         path: usize,
     },
@@ -525,7 +544,7 @@ impl fmt::Display for EmitError {
             ),
             EmitError::NoDwell { path } => write!(
                 f,
-                "path {path} has the tool wait, and the machine has no word for a wait"
+                "path {path} has the tool wait, and the machine states no line a wait is written with"
             ),
             EmitError::Dwell { path, step } => write!(
                 f,
@@ -555,6 +574,7 @@ impl fmt::Display for EmitError {
                         write!(f, "step {step} is {by:.6} mm from its move")
                     }
                     Differs::Feed { step } => write!(f, "step {step} has another feed"),
+                    Differs::Dwell { step } => write!(f, "step {step} has another wait"),
                     Differs::Arc { step, by } => {
                         write!(f, "step {step} is {by:.6} mm from its arc")
                     }
@@ -944,6 +964,9 @@ struct Written {
     lines: Vec<Lines>,
     stands: Vec<Vec<usize>>,
     left_out: Vec<LeftOut>,
+    /// The first thing a path needs said that the machine's words cannot
+    /// say. The text is then no program of the paths.
+    unsaid: Option<EmitError>,
 }
 
 /// Writes the program.
@@ -958,6 +981,8 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
     let mut all_left: Vec<LeftOut> = Vec::with_capacity(runs.len());
     // Whether any line of the program is fed in inverse time.
     let mut any_inverse = false;
+    let mut unsaid: Option<EmitError> = None;
+    let cancel = words.cycles.as_ref().map(|c| c.cancel.as_str());
     let mut line = |text: &str| {
         out.push_str(text);
         out.push('\n');
@@ -1106,8 +1131,41 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
         let mut step_lines = Vec::with_capacity(steps.len());
         // The plane the lines of this path have chosen.
         let mut chosen = None;
+        // Whether the line last written is of a cycle that is not ended.
+        let mut cycling = false;
+        // The line a step's wait is written with, after the step's own.
+        // A wait no line says is kept as what the words cannot say.
+        let wait_after = |step: usize, unsaid: &mut Option<EmitError>| {
+            let wait = run.dwells.iter().find(|d| d.step == step)?;
+            let said = machine.wait_line(wait.seconds);
+            if said.is_none() {
+                unsaid.get_or_insert(EmitError::NoDwell { path });
+            }
+            said
+        };
         let mut step = 0;
         while step < steps.len() {
+            // The steps from this one that are one hole are one line of a
+            // cycle the machine states.
+            if let Some(hole) = machine.hole_at(run, values, on_way, step) {
+                if std::mem::take(&mut inverse) {
+                    line(per_minute.unwrap_or_default());
+                }
+                let at = line(&hole.text);
+                cycling = true;
+                fed.clear();
+                stands.extend(std::iter::repeat_n(1, hole.steps));
+                step_lines.extend(std::iter::repeat_n(at, hole.steps));
+                step += hole.steps;
+                continue;
+            }
+            if std::mem::take(&mut cycling) {
+                line(cancel.unwrap_or_default());
+            }
+            // A cut of a tap that is no step of a cycle cannot be said.
+            if run.pitch.is_some() && feeds[step].is_some() {
+                unsaid.get_or_insert(EmitError::NoTapping { path });
+            }
             // The steps after the one before this that cut at this one's
             // feed may be an arc from where that one ended.
             let fit = match (&words.arcs, &feeds[step]) {
@@ -1156,6 +1214,9 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
                     stands.push(count);
                     step_lines.extend(std::iter::repeat_n(at, count));
                     step = piece.last + 1;
+                    if let Some(wait) = wait_after(piece.last, &mut unsaid) {
+                        line(&wait);
+                    }
                 }
                 continue;
             }
@@ -1203,7 +1264,13 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
                 from = Some(to);
             }
             step_lines.push(at);
+            if let Some(wait) = wait_after(step, &mut unsaid) {
+                line(&wait);
+            }
             step += 1;
+        }
+        if cycling {
+            line(cancel.unwrap_or_default());
         }
         if std::mem::take(&mut inverse) {
             line(per_minute.unwrap_or_default());
@@ -1253,12 +1320,13 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
         lines: wrote,
         stands: all_stand,
         left_out: all_left,
+        unsaid,
     }
 }
 
 /// A number as this crate writes one: digits, a point and digits, with a
 /// sign before them or none.
-fn number(text: &str) -> Option<f64> {
+pub(crate) fn number(text: &str) -> Option<f64> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let plain = !digits.is_empty()
         && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
@@ -1467,6 +1535,7 @@ fn read_move(
         arc,
         held: Vec::new(),
         inverse: cuts && inverse,
+        dwell: None,
     }))
 }
 
@@ -1642,11 +1711,50 @@ pub(crate) fn read_plain(
         let mut fed = None;
         let mut moves = Vec::new();
         let mut chosen = None;
+        // Whether the line last read is of a cycle that is not ended.
+        let mut cycling = false;
         loop {
             if let Some((j, tell, count)) = told(n) {
                 held[j] = tell;
                 n += count;
                 continue;
+            }
+            // A wait, a hole of a cycle or the end of one.
+            if let Some(said) = lines.get(n).and_then(|line| machine.said(line)) {
+                let out_of_place = || fail(n, Fault::Cycle);
+                match said {
+                    Said::Wait(seconds) => {
+                        let last = moves.last_mut().filter(|m: &&mut Move| m.dwell.is_none());
+                        match last.filter(|_| !cycling) {
+                            Some(last) => last.dwell = Some(seconds),
+                            None => return Err(out_of_place()),
+                        }
+                    }
+                    Said::Cancel => {
+                        if !std::mem::take(&mut cycling) {
+                            return Err(out_of_place());
+                        }
+                    }
+                    Said::Hole(hole) => {
+                        let from: Option<Vec<f64>> = at.iter().copied().collect();
+                        let from = from.ok_or_else(|| fail(n, Fault::CutFromNowhere))?;
+                        let made = machine.hole_moves(&hole, &from).filter(|_| !inverse);
+                        let made = made.ok_or_else(out_of_place)?;
+                        if let Some(last) = made.last() {
+                            at = last.values.iter().copied().map(Some).collect();
+                        }
+                        moves.extend(made.into_iter().map(|m| Move {
+                            held: held.clone(),
+                            ..m
+                        }));
+                        cycling = true;
+                    }
+                }
+                n += 1;
+                continue;
+            }
+            if cycling {
+                return Err(fail(n, Fault::Cycle));
             }
             let Some(line) = lines.get(n).filter(|l| words.moves(l)) else {
                 break;
@@ -1778,6 +1886,17 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
             .any(|w| w.feed.is_some() != cuts)
         {
             return Some(Differs::Motion { step });
+        }
+        // The tool waits after the move as long as the path does at the
+        // step the move ends at, and nowhere the path does not.
+        let waits = |at: usize| run.dwells.iter().find(|d| d.step == at).map(|d| d.seconds);
+        let waited = match (waits(last), m.dwell) {
+            (None, None) => true,
+            (Some(wait), Some(read)) => near_by(wait, read, machine.wait_within()),
+            _ => false,
+        };
+        if !waited || (step..last).any(|within| waits(within).is_some()) {
+            return Some(Differs::Dwell { step: last });
         }
         let s = &steps[last];
         let read = machine.pose(&m.values, run.origin);
@@ -2055,20 +2174,6 @@ fn in_unit(path: &Path, per: f64) -> Path {
     measured
 }
 
-/// Refuses a path the machine's words cannot say: no machine has a word
-/// for a wait, or a cycle that taps.
-fn worded(runs: &[Run]) -> Result<(), EmitError> {
-    for (path, run) in runs.iter().enumerate() {
-        if !run.dwells.is_empty() {
-            return Err(EmitError::NoDwell { path });
-        }
-        if run.pitch.is_some() {
-            return Err(EmitError::NoTapping { path });
-        }
-    }
-    Ok(())
-}
-
 /// Writes the program of a machine that states no units, in the unit its
 /// lengths and the paths are in.
 fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, EmitError> {
@@ -2077,7 +2182,6 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         return Err(EmitError::Nothing);
     }
     let values = solve(machine, runs)?;
-    worded(runs)?;
     check_travel(machine, runs, &values)?;
     let reached = reached(machine, runs, &values);
     let times = time::times(machine, runs, &values);
@@ -2086,7 +2190,11 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         lines: wrote,
         stands,
         left_out,
+        unsaid,
     } = write(machine, runs, &values, says);
+    if let Some(unsaid) = unsaid {
+        return Err(unsaid);
+    }
     let allowed = |path: usize| runs.get(path).map_or(Once::default(), |run| run.once);
     let sections = read_plain(machine, &text, &allowed).map_err(EmitError::Unreadable)?;
     if sections.len() != runs.len() {

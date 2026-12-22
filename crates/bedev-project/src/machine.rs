@@ -21,11 +21,15 @@
 //!
 //! A machine whose programs may hold comments says how one is written in
 //! the lines that begin `comment`.
+//!
+//! A machine that can be told to wait says how in the line `dwell`, and
+//! one with cycles of its own that go down a hole states each in a line
+//! that begins `cycle_`.
 
 use crate::header::fingerprint;
 use bedev_machine::{
-    ArcPlane, Arcs, Brake, Carried, Centre, Comment, Joint, Machine, MachineError, Turning, Unit,
-    Words, Writes,
+    ArcPlane, Arcs, Brake, Carried, Centre, Comment, Cycles, Joint, Machine, MachineError, Turning,
+    Unit, Words, Writes,
 };
 use bedev_math::{P3, V3};
 
@@ -78,6 +82,22 @@ fn program_line(
         }
         _ => fail(s.line, Fault::Written(way)),
     }
+}
+
+/// A statement that is one word and one line of a program in quotes,
+/// kept once with the line it is written on.
+fn once_line(
+    slot: &mut Option<(usize, String)>,
+    s: &Statement,
+    way: &'static str,
+) -> Result<(), ProjectError> {
+    let Some(text) = quoted(&s.rest).filter(|_| s.body.is_none()) else {
+        return fail(s.line, Fault::Written(way));
+    };
+    if slot.replace((s.line, text.to_string())).is_some() {
+        return fail(s.line, Fault::Twice(s.word.clone()));
+    }
+    Ok(())
 }
 
 fn joint(s: &mut Statement) -> Result<Joint, ProjectError> {
@@ -272,6 +292,9 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let mut tool_change_time = None;
     let mut comment: Option<(usize, [String; 2])> = None;
     let (mut longest, mut capitals, mut marks) = (None, None, None);
+    let mut dwell = None;
+    let (mut cycle_drill, mut cycle_dwell, mut cycle_tap, mut cycle_cancel) =
+        (None, None, None, None);
     for mut s in statements(text)? {
         let twice = |s: &Statement| fail(s.line, Fault::Twice(s.word.clone()));
         match s.word.as_str() {
@@ -344,6 +367,23 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 rapid_rates.push((s.line, word_number(&s, "rapid_rate Word 30000")?));
             }
             "tool_change_time" => once_number(&mut tool_change_time, &s, "tool_change_time 6")?,
+            "dwell" => once_line(&mut dwell, &s, "dwell \"G04 P{seconds}\"")?,
+            "cycle_drill" => once_line(
+                &mut cycle_drill,
+                &s,
+                "cycle_drill \"G81 {hole} Z{bottom} R{clear} F{feed}\"",
+            )?,
+            "cycle_dwell" => once_line(
+                &mut cycle_dwell,
+                &s,
+                "cycle_dwell \"G82 {hole} Z{bottom} R{clear} P{seconds} F{feed}\"",
+            )?,
+            "cycle_tap" => once_line(
+                &mut cycle_tap,
+                &s,
+                "cycle_tap \"G84 {hole} Z{bottom} R{clear} F{feed}\"",
+            )?,
+            "cycle_cancel" => once_line(&mut cycle_cancel, &s, "cycle_cancel \"G80\"")?,
             "clamp" | "release" => {
                 let clamps = s.word == "clamp";
                 let way = if clamps {
@@ -538,6 +578,24 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
         }
         None => None,
     };
+    // A file that states a cycle states the line that ends one.
+    let cycle_lines: Vec<(usize, String)> = [&cycle_drill, &cycle_dwell, &cycle_tap, &cycle_cancel]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    let line_of = |slot: Option<(usize, String)>| slot.map(|(_, line)| line);
+    let cycles = match cycle_cancel {
+        Some((_, cancel)) => Some(Cycles {
+            drill: line_of(cycle_drill),
+            dwell: line_of(cycle_dwell),
+            tap: line_of(cycle_tap),
+            cancel,
+        }),
+        None if !cycle_lines.is_empty() => return Err(lacks("cycle_cancel")),
+        None => None,
+    };
+    let dwell_line = dwell.as_ref().map_or(last, |(line, _)| *line);
     let machine = Machine {
         fingerprint: Some(fingerprint(text)),
         joints: joints.into_iter().map(|(_, joint)| joint).collect(),
@@ -564,6 +622,8 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             rapid_rates: rapid_rates.into_iter().map(|(_, rate)| rate).collect(),
             tool_change_time: tool_change_time.map(|(_, seconds)| seconds),
             comment,
+            dwell: line_of(dwell),
+            cycles,
         },
     };
     if let Err(e) = machine.check() {
@@ -611,6 +671,12 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 .rposition(|(w, _)| w == word)
                 .map_or(last, |at| rapid_lines[at]),
             MachineError::ToolChangeTime => tool_change_line,
+            MachineError::Dwell => dwell_line,
+            MachineError::Cycle(text) => cycle_lines
+                .iter()
+                .find(|(_, line)| line == text || line.starts_with(text.as_str()))
+                .map_or(last, |(line, _)| *line),
+            MachineError::CycleSlide => cycle_lines.first().map_or(last, |(line, _)| *line),
             MachineError::ArcLargest => largest_line,
             MachineError::ArcPlane(a, b) => planes
                 .enumerate()
@@ -748,6 +814,81 @@ turn_rate A 3600
 
     /// The lines that say how fast a machine's joints move when the
     /// tool does not cut, and how long it takes to change a tool.
+    const CYCLED: &str = "\
+dwell \"G04 P{seconds}\"
+cycle_drill \"G81 {hole} Z{bottom} R{clear} F{feed}\"
+cycle_dwell \"G82 {hole} Z{bottom} R{clear} P{milliseconds} F{feed}\"
+cycle_tap \"G84 {hole} Z{bottom} R{clear} F{feed}\"
+cycle_cancel \"G80\"
+";
+
+    fn cycled_fault(from: &str, to: &str) -> Option<(usize, Fault)> {
+        assert!(CYCLED.contains(from), "{from}");
+        machine(&format!("{MILL}{}", CYCLED.replacen(from, to, 1)))
+            .err()
+            .map(|e| (e.line, e.fault))
+    }
+
+    #[test]
+    fn a_machine_that_states_a_wait_and_its_cycles_is_read_with_them() {
+        let m = machine(&format!("{MILL}{CYCLED}")).expect("read");
+        assert_eq!(m.words.dwell.as_deref(), Some("G04 P{seconds}"));
+        let cycles = m.words.cycles.expect("cycles");
+        assert_eq!(
+            cycles.drill.as_deref(),
+            Some("G81 {hole} Z{bottom} R{clear} F{feed}")
+        );
+        assert!(cycles
+            .dwell
+            .is_some_and(|line| line.contains("P{milliseconds}")));
+        assert!(cycles.tap.is_some_and(|line| line.starts_with("G84 ")));
+        assert_eq!(cycles.cancel, "G80");
+        // A machine may state none of it, or some.
+        let plain = machine(MILL).expect("read");
+        assert_eq!((plain.words.dwell, plain.words.cycles), (None, None));
+        let some = CYCLED
+            .replace("cycle_dwell", "# cycle_dwell")
+            .replace("dwell \"G04", "# \"G04");
+        let some = machine(&format!("{MILL}{some}")).expect("read").words;
+        let cycles = some.cycles.expect("cycles");
+        assert_eq!((some.dwell, cycles.dwell), (None, None));
+        assert!(cycles.drill.is_some() && cycles.tap.is_some());
+    }
+
+    #[test]
+    fn a_wait_or_a_cycle_that_is_not_written_right_is_refused_on_its_line() {
+        let first = MILL.lines().count() + 1;
+        let lacks = |word: &'static str| Fault::Lacks(word);
+        // A cycle with no line that ends one.
+        let last = first + 3;
+        assert_eq!(
+            cycled_fault("cycle_cancel \"G80\"\n", ""),
+            Some((last, lacks("cycle_cancel")))
+        );
+        assert_eq!(
+            cycled_fault("cycle_tap \"G84", "cycle_drill \"G84"),
+            Some((first + 3, Fault::Twice("cycle_drill".to_string())))
+        );
+        assert!(matches!(
+            cycled_fault("cycle_cancel \"G80\"", "cycle_cancel G80"),
+            Some((line, Fault::Written(_))) if line == first + 4
+        ));
+        // A line that lacks a blank, on its own line, and a wait that
+        // says how long in no way.
+        let short = "G81 {hole} Z{bottom} F{feed}";
+        assert_eq!(
+            cycled_fault("G81 {hole} Z{bottom} R{clear} F{feed}", short),
+            Some((
+                first + 1,
+                Fault::Machine(MachineError::Cycle(short.to_string()))
+            ))
+        );
+        assert_eq!(
+            cycled_fault("G04 P{seconds}", "G04 P{time}"),
+            Some((first, Fault::Machine(MachineError::Dwell)))
+        );
+    }
+
     const TIMED: &str = "\
 rapid_rate X 30000
 rapid_rate Y 30000

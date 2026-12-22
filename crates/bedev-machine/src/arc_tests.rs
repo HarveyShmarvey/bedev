@@ -593,6 +593,7 @@ fn a_machine_that_needs_no_line_to_choose_its_one_plane_writes_none() {
 fn a_move_is_followed_from_its_start_to_its_end() {
     let machine = arc_mill();
     let arc = Move {
+        dwell: None,
         values: vec![40.0, 50.0, -2.0],
         feed: Some(800.0),
         arc: Some(Arc {

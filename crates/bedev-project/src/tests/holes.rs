@@ -406,12 +406,24 @@ fn until_the_chamfer_is_spotted_and_the_hole_reamed_what_stands_is_said() {
     );
 }
 
+/// The tilting mill without its cycles and its line for a wait.
+fn by_moves() -> Machine {
+    let mut mill = tilting_mill();
+    (mill.words.cycles, mill.words.dwell) = (None, None);
+    mill
+}
+
+/// The text with the reamer waiting at its depth.
+fn waited() -> String {
+    HOLES.replace("depth=12.5", "depth=12.5, dwell=0.25")
+}
+
 #[test]
-fn a_tap_and_a_wait_are_not_written_as_plain_moves_and_the_rest_is() {
-    let mill = tilting_mill();
+fn a_tap_and_a_wait_are_refused_by_a_machine_that_states_no_words_for_them() {
+    let mill = by_moves();
     let project = Project::read(HOLES).expect("read");
     let planned = project.plan().expect("planned");
-    // The tap is the sixth run, and no machine states a cycle that taps.
+    // The tap is the sixth run.
     assert_eq!(
         project.program(&mill, &planned),
         Err(ProgramError::Emit(EmitError::NoTapping { path: 5 }))
@@ -420,27 +432,8 @@ fn a_tap_and_a_wait_are_not_written_as_plain_moves_and_the_rest_is() {
         project.programs(&mill, &planned),
         Err(ProgramError::Emit(EmitError::NoTapping { path: 5 }))
     ));
-    // Without the tap the program is written and reads back to the poses.
-    let untapped = HOLES.replace(
-        "run Tap(setup=Top, tool=T4, holes=Thread, depth=11, lift=5, spindle=400,\n        coolant=on)\n",
-        "",
-    );
-    let project = Project::read(&untapped).expect("read");
-    let planned = project.plan().expect("planned");
-    let program = project.program(&mill, &planned).expect("written");
-    let sections = bedev_machine::read(&mill, &program).expect("read");
-    assert_eq!(sections.len(), 5);
-    for (section, cut) in sections.iter().zip(&planned) {
-        assert_eq!(section.moves.len(), cut.path.steps.len());
-        for (m, s) in section.moves.iter().zip(&cut.path.steps) {
-            let pose = mill.pose(&m.values, project.setups[0].sits);
-            assert!((pose.tip - s.pose.tip).length() < 2e-3);
-        }
-    }
-    // A wait is where the tool is deepest, and no machine has a word
-    // for one yet.
-    let waited = untapped.replace("depth=12.5", "depth=12.5, dwell=0.25");
-    let project = Project::read(&waited).expect("read");
+    // A wait is where the tool is deepest.
+    let project = Project::read(&waited()).expect("read");
     let planned = project.plan().expect("planned");
     assert_eq!(
         planned[4].dwells,
@@ -453,6 +446,104 @@ fn a_tap_and_a_wait_are_not_written_as_plain_moves_and_the_rest_is() {
         project.program(&mill, &planned),
         Err(ProgramError::Emit(EmitError::NoDwell { path: 4 }))
     );
+}
+
+#[test]
+fn holes_are_written_as_the_machines_cycles_and_read_back_to_their_poses() {
+    let mill = tilting_mill();
+    let long_hand = by_moves();
+    for text in [
+        waited(),
+        leaning().replace("depth=12.5", "depth=12.5, dwell=0.25"),
+    ] {
+        let project = Project::read(&text).expect("read").from_file("holes.part");
+        let planned = project.plan().expect("planned");
+        let (program, lines) = project.program_lines(&mill, &planned).expect("written");
+        let count = |word: &str| program.lines().filter(|l| l.starts_with(word)).count();
+        // Two spots of two holes and one, two holes drilled and one
+        // tapped: each hole a line. The reamer is fed out, which is no
+        // cycle of this machine, and waits on a line of its own.
+        assert_eq!(count("G98 G81 "), 5, "{program}");
+        assert_eq!(count("G98 G84 "), 1);
+        assert_eq!(count("G80"), 5);
+        assert_eq!(count("G04 P0.250"), 1);
+        assert_eq!(count("G01 "), 2);
+        // The tap is fed its pitch for each turn: 1 mm for each of 400.
+        let tap = program.lines().find(|l| l.starts_with("G98 G84 "));
+        assert!(tap.is_some_and(|l| l.ends_with(" F400.000")), "{tap:?}");
+        // A program's first comments say a tap's thread with its width.
+        assert!(
+            program.contains("(T4 TAP DIA=6 PITCH=1 HOLE_DIA=5)"),
+            "{program}"
+        );
+        // Every step has a line, a hole's steps its cycle's.
+        for (cut, lines) in planned.iter().zip(&lines) {
+            assert_eq!(lines.steps.len(), cut.path.steps.len());
+            assert!(lines.steps.windows(2).all(|pair| pair[0] <= pair[1]));
+        }
+        let tapped = &lines[5].steps;
+        assert_eq!(tapped[1], tapped[2]);
+        assert!(program
+            .lines()
+            .nth(tapped[1] - 1)
+            .is_some_and(|l| l.starts_with("G98 G84 ")));
+        // Read, the program is the paths' poses, their feeds and the
+        // wait, whichever way the holes stand.
+        let sections = bedev_machine::read(&mill, &program).expect("read");
+        assert_eq!(sections.len(), 6);
+        for (section, cut) in sections.iter().zip(&planned) {
+            assert_eq!(section.moves.len(), cut.path.steps.len());
+            for (at, (m, s)) in section.moves.iter().zip(&cut.path.steps).enumerate() {
+                let pose = mill.pose(&m.values, project.setups[0].sits);
+                assert!((pose.tip - s.pose.tip).length() < 2e-3, "{text}");
+                assert!((pose.axis - s.pose.axis).length() < 1e-5);
+                let feed = match s.motion {
+                    Motion::Cut { feed, .. } => Some(feed),
+                    Motion::Reposition => None,
+                };
+                assert_eq!(m.feed, feed);
+                let wait = cut.dwells.iter().find(|d| d.step == at).map(|d| d.seconds);
+                assert_eq!(m.dwell, wait);
+            }
+        }
+        // The runs take as long whichever way they are written: the
+        // times are the paths'.
+        let tap = "run Tap(setup=Top, tool=T4, holes=Thread, depth=11, lift=5, spindle=400,\n        coolant=on)\n";
+        assert!(text.contains(tap));
+        let untapped = Project::read(&text.replace(tap, "")).expect("read");
+        let runs = untapped.plan().expect("planned");
+        let cycles = untapped.programs(&mill, &runs).expect("written");
+        let moves = untapped
+            .programs(&long_hand_with_wait(&long_hand), &runs)
+            .expect("written");
+        assert_eq!(cycles[0].time(), moves[0].time());
+        assert!(moves[0].text.lines().all(|l| !l.starts_with("G98")));
+        // A setup's sheet says a tap's thread beside its width.
+        let all = project.programs(&mill, &planned).expect("written");
+        let report = project
+            .report(&planned, Checks::ALL, 0.01)
+            .expect("reported");
+        let sheets = project.sheets(&mill, &all, &report).expect("sheets");
+        let sheet = sheets[0].text();
+        let row = |tool: &str| {
+            let line = sheet.lines().find(|l| l.starts_with(tool)).expect("a tool");
+            line.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            row("tool  kind")[..5],
+            ["tool", "kind", "dia", "pitch", "hole_dia"]
+        );
+        assert_eq!(row("T4 ")[..5], ["T4", "Tap", "6", "1", "5"]);
+    }
+}
+
+/// A machine with no cycle and a line for a wait.
+fn long_hand_with_wait(mill: &Machine) -> Machine {
+    let mut mill = mill.clone();
+    mill.words.dwell = Some("G04 P{seconds}".to_string());
+    mill
 }
 
 #[test]
