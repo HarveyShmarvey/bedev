@@ -225,47 +225,53 @@ fn a_proposal_for_a_text_the_file_no_longer_holds_is_not_applied() {
 }
 
 #[test]
-fn every_reason_something_is_left_out_is_said_in_plain_words() {
-    use bedev_project::Break;
-    let reasons = [
-        Skip::Cut,
-        Skip::NoSetup,
-        Skip::NoTool("Endmill"),
-        Skip::Corner { radius: 1.5 },
-        Skip::Corner { radius: 0.0 },
-        Skip::TooDeep { depth: 32.25 },
-        Skip::NoDrill { dia: 3.4 },
-        Skip::NoWalls,
-        Skip::Overhung,
-        Skip::FootRound { radius: 1.0 },
-        Skip::NoBreakTool(Break::Round(1.0)),
-        Skip::NoPreset {
-            run: "Pocket",
-            tool: "T5".to_string(),
-            materials: vec!["6061".to_string()],
-        },
-        Skip::PresetLacks {
-            run: "Face",
-            preset: "Facing".to_string(),
-            fields: vec!["stepover", "feed"],
-        },
-        Skip::NothingStands,
-        Skip::Gap { gap: 11.0 },
-    ];
-    for skip in &reasons {
-        let said = why(skip);
-        assert!(!said.is_empty() && !said.contains('`'), "{said}");
-    }
+fn why_something_is_left_out_is_said_as_the_core_says_it() {
+    use bedev_project::{Refusal, Tried, Why};
+    // A hole no drill is long enough for is said of drills.
     assert_eq!(
         why(&Skip::TooDeep { depth: 32.25 }),
-        "no tool that fits it has flutes 32.25 long, as deep as it goes"
+        "no drill that fits it has flutes 32.25 long, as deep as it and its point go"
     );
-    assert!(why(&reasons[11]).ends_with("there are for 6061"));
-    assert!(why(&reasons[12]).ends_with("no stepover and feed"));
+    // A run that was tried is said as what was tried, in one sentence.
+    let stock = bedev_stock::StockError::NoVolume;
+    let tried = Tried {
+        run: "Face",
+        tool: "T9".to_string(),
+        library: true,
+        preset: "Facing".to_string(),
+        why: Why::Stock(stock.clone()),
+    };
     assert_eq!(
-        why(&reasons[14]),
-        "every tool that would cut it is wider than the gap of 11 between its loops"
+        why(&Skip::Refused(Refusal::Plan(tried))),
+        format!(
+            "it cannot be planned as a `Face` run with the library's T9 and preset Facing: {stock}"
+        )
     );
+    let gap = Skip::Gap { gap: 11.0 };
+    assert_eq!(why(&gap), gap.to_string());
+}
+
+#[test]
+fn a_proposed_run_needs_the_tool_to_add_that_is_given_the_name_it_is_cut_with() {
+    let run = |tool: &str| ProposedRun {
+        setup: "Top".to_string(),
+        kind: "Drill",
+        tool: tool.to_string(),
+        preset: "Drilling".to_string(),
+        surfaces: Vec::new(),
+        text: format!("run Drill(setup=Top, tool={tool})"),
+    };
+    let proposal = Proposal {
+        tools: vec![
+            "tool T1 Drill(dia=5, point=118, flute_len=30)".to_string(),
+            "tool T14 Drill(dia=10, point=118, flute_len=45)".to_string(),
+        ],
+        // The second is cut with a tool of the project's own, whose name
+        // one to add begins.
+        runs: vec![run("T14"), run("T140"), run("T1")],
+        skipped: Vec::new(),
+    };
+    assert_eq!(uses(&proposal), vec![vec![1], vec![], vec![0]]);
 }
 
 #[test]

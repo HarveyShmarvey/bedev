@@ -395,6 +395,33 @@ pub(crate) fn reached_offers(
     (offers, Some(none))
 }
 
+/// Why a run is not put in the setup `typed` in a field that holds
+/// `holds` of a statement of the kind `takes`: the setup is one of the
+/// project's, and is known not to reach what the run is pointed at, which
+/// `says` gives. Nothing for any other field, for a name that is no
+/// setup's, which the project's text refuses in its own words, and where
+/// which setups reach is not known.
+pub(crate) fn unreaching(
+    takes: &Takes,
+    holds: Holds,
+    typed: &str,
+    entries: &[Entry],
+    says: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let names_setup = matches!(holds, Holds::Names(names) if names.line == Line::Setup);
+    let (field, names) = takes.target().filter(|_| names_setup)?;
+    let reach = reaching(entries, names.line, &says(field)?)?;
+    let typed = typed.trim();
+    let setup = |e: &Entry| e.placed.line == Line::Setup && e.placed.name.as_deref() == Some(typed);
+    if reach.contains(&typed) || !entries.iter().any(setup) {
+        return None;
+    }
+    Some(match reach.is_empty() {
+        true => crate::facts::NO_SETUP_FOR_RUN.to_string(),
+        false => crate::facts::setup_does_not_reach(typed),
+    })
+}
+
 /// True when what [`offers_for`] offers for a field that holds `holds` are
 /// the values other statements have, and are said to be `used`.
 pub(crate) fn said_used(holds: Holds, offsets: &[String]) -> bool {
@@ -810,6 +837,17 @@ impl Form {
         let offers = offers_for(self.takes, field.name, field.holds, entries, &self.offsets);
         let says = |name: &str| self.field(name).map(|field| field.typed.clone());
         reached_offers(self.takes, field.holds, offers, entries, &says)
+    }
+
+    /// The first field that puts the run in a setup that does not reach
+    /// what it is pointed at, and why that is refused, as [`unreaching`]
+    /// says.
+    fn unreaching(&self, entries: &[Entry]) -> Option<(Part, String)> {
+        let says = |name: &str| self.field(name).map(|field| field.typed.clone());
+        self.fields.iter().find_map(|field| {
+            let why = unreaching(self.takes, field.holds, &field.typed, entries, &says)?;
+            Some((Part::Field(field.name), why))
+        })
     }
 
     /// Keeps one empty row at the end of the rows.
@@ -1543,6 +1581,16 @@ impl Window {
     fn put(&mut self, adding: &mut Adding) {
         if matches!(adding.stage, Stage::Kept(_)) {
             return self.put_kept(adding);
+        }
+        // A run is not put in a setup that does not reach what it is
+        // pointed at.
+        let unreaching = match &adding.stage {
+            Stage::Filling(form) => form.unreaching(self.entries()),
+            Stage::Choosing { .. } | Stage::Kept(_) => None,
+        };
+        if let Some((part, why)) = unreaching {
+            adding.refuse_at(Some(part), why);
+            return;
         }
         let Some(new) = adding.made() else {
             return;

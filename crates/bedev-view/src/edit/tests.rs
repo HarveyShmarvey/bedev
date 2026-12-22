@@ -104,6 +104,16 @@ impl Bench {
         }
     }
 
+    /// A window like [`Bench::open`]'s, whose statements are told what
+    /// is known of them on a machine of three slides.
+    pub fn on_mill(name: &str, text: &str) -> Self {
+        let mut bench = Self::open(name, text);
+        let mut part = Arc::try_unwrap(part_of(text)).expect("the part is held once");
+        part.outline = crate::facts::tests::told_on_mill(text);
+        bench.window = Window::new(Show::Part(Arc::new(part)), Remembered::default());
+        bench
+    }
+
     fn act(&mut self, act: Act) {
         self.window.update(Message::Edit(act));
     }
@@ -1493,4 +1503,42 @@ fn a_value_offered_something_stays_open_when_it_loses_the_keyboard() {
     assert!(bench.typed().is_some());
     bench.act(Act::Take("conventional".to_string()));
     assert!(bench.work());
+}
+
+#[test]
+fn a_setup_typed_that_does_not_reach_is_refused_under_the_field_and_nothing_is_written() {
+    use crate::facts::tests::UNDERSIDE;
+    let mut bench = Bench::on_mill("unreaching", UNDERSIDE);
+    let runs: Vec<usize> = (0..2)
+        .map(|nth| outline::nth(bench.window.entries(), Line::Run, nth).unwrap())
+        .collect();
+    let typed = |bench: &mut Bench, run: usize, setup: &str| {
+        bench.window.update(Message::Choose(run));
+        bench.act(Act::Open(Spot::Field("setup".to_string())));
+        bench.act(Act::Typed(setup.to_string()));
+        bench.act(Act::Commit);
+        bench.window.take_job()
+    };
+    // The run pointed at the top is not put in the setup turned over.
+    assert!(typed(&mut bench, runs[0], "Under").is_none());
+    let editing = bench.window.edits.editing.as_ref().expect("still typed");
+    assert_eq!(editing.typed, "Under");
+    assert_eq!(
+        editing.refused.as_deref(),
+        Some("run Face Deck: setup `Under` does not reach what the run is pointed at")
+    );
+    assert!(bench.window.edits.refused);
+    // Typed over, it is said no longer, and a setup that reaches is
+    // written.
+    bench.act(Act::Typed("Top".to_string()));
+    let editing = bench.window.edits.editing.as_ref().expect("still typed");
+    assert!(editing.refused.is_none());
+    bench.act(Act::Abandon);
+    // The run that is in a setup that does not reach is put in the one
+    // that does.
+    let job = typed(&mut bench, runs[1], "Under").expect("it is asked for");
+    assert!(job
+        .text()
+        .unwrap()
+        .contains("setup=Under, tool=T1, on=Belly"));
 }

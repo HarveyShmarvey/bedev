@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, responsive, row, space, stack, text};
+use iced::widget::{button, container, responsive, row, space, stack, text, tooltip};
 use iced::{Center, Element, Fill, Font};
 
 use bedev_project::Line;
@@ -46,6 +46,15 @@ impl Window {
             return Some(("clean".to_string(), false, true));
         }
         Some((found.phrases("leftover").join(" \u{b7} "), true, false))
+    }
+
+    /// How finely the check the badge speaks of looked. Nothing where the
+    /// badge says nothing checking found.
+    pub(crate) fn how_fine(&self) -> Option<String> {
+        let (_, _, clean) = self.verify_badge()?;
+        let checked = self.checked()?;
+        let found = matches!(checked.tally(), Tally::Done(found) if clean || !found.clean());
+        checked.how_fine().filter(|_| found)
     }
 
     /// The slim bar along the window's top: project file crumb, file actions,
@@ -160,18 +169,30 @@ impl Window {
                         palette.quiet
                     })
                     .wrapping(Wrapping::None);
-                right = right.push(
-                    button(label)
-                        .on_press(Message::Front(Kind::Report))
-                        .padding([1, 8])
-                        .style(move |_, status| {
-                            if clean {
-                                palette.switch(true, status)
-                            } else {
-                                palette.small(true, status)
-                            }
-                        }),
-                );
+                let badge = button(label)
+                    .on_press(Message::Front(Kind::Report))
+                    .padding([1, 8])
+                    .style(move |_, status| {
+                        if clean {
+                            palette.switch(true, status)
+                        } else {
+                            palette.small(true, status)
+                        }
+                    });
+                // Under the pointer it says how finely the check looked.
+                right = right.push(match self.how_fine() {
+                    Some(looked) => Element::from(
+                        tooltip(
+                            badge,
+                            container(text(looked).size(STATUS).wrapping(Wrapping::None))
+                                .padding([3, 8])
+                                .style(move |_| palette.tooltip()),
+                            tooltip::Position::Bottom,
+                        )
+                        .gap(4),
+                    ),
+                    None => badge.into(),
+                });
             }
         }
         if self.custom_chrome {

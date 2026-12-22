@@ -332,6 +332,7 @@ fn programmed(name: &str, runs: usize) -> Arc<Part> {
                 held: 0..runs,
                 text: Numbered::default(),
                 runs: wrote.collect(),
+                warnings: Vec::new(),
             }],
         }),
         ..unshared(fake_part(name, runs))
@@ -900,6 +901,7 @@ fn checked(of: &Arc<Part>, runs: Vec<bedev_project::RunReport>) -> Message {
         runs,
         leftover: None,
         failed: None,
+        fineness: None,
     }))
 }
 
@@ -1622,6 +1624,7 @@ fn verify_badge_reports_checking_clean_and_findings() {
             unprobed: 0,
         }),
         failed: None,
+        fineness: None,
     });
     window.update(Message::Checked(clean));
     assert_eq!(
@@ -1647,12 +1650,99 @@ fn verify_badge_reports_checking_clean_and_findings() {
             unprobed: 0,
         }),
         failed: None,
+        fineness: None,
     });
     window.update(Message::Checked(dirty));
     assert_eq!(
         window.verify_badge(),
         Some(("1 finding \u{b7} leftover".to_string(), true, false))
     );
+}
+
+#[test]
+fn how_finely_a_check_looked_is_said_wherever_what_it_found_is() {
+    let mut window = opened(Show::Part(fake_part("a.part", 1)));
+    let part = shown(&window).clone();
+    let fineness = bedev_project::Fineness {
+        cell: 0.390625,
+        tolerance: bedev_project::TOLERANCE,
+    };
+    let said = "checked: cells of 0.391 mm, tolerance 0.01 mm";
+    assert!(said.ends_with(&fineness.to_string()));
+    let checked = |findings: Option<Vec<Finding>>, fineness| {
+        Arc::new(Checked {
+            of: part.clone(),
+            runs: vec![bedev_project::RunReport {
+                findings,
+                engagement: None,
+                body: Some(bedev_verify::BodyChecked {
+                    touches: Vec::new(),
+                    unjudged: Vec::new(),
+                }),
+            }],
+            leftover: Some(bedev_verify::Leftover {
+                cells: 0,
+                volume: 0.0,
+                deepest: None,
+                places: Vec::new(),
+                unprobed: 0,
+            }),
+            failed: None,
+            fineness,
+        })
+    };
+    // While it is still checking the badge says nothing found, and so
+    // not how finely; the report pane says it of what is known so far.
+    let running = checked(None, Some(fineness));
+    assert_eq!(running.how_fine().as_deref(), Some(said));
+    window.update(Message::Checked(running));
+    assert_eq!(window.how_fine(), None);
+    // Clean or not, the badge says how finely the check looked.
+    window.update(Message::Checked(checked(Some(Vec::new()), Some(fineness))));
+    assert_eq!(window.verify_badge().map(|badge| badge.2), Some(true));
+    assert_eq!(window.how_fine().as_deref(), Some(said));
+    let grew = vec![Finding::Grew { at: P3::ORIGIN }];
+    window.update(Message::Checked(checked(Some(grew), Some(fineness))));
+    assert_eq!(window.verify_badge().map(|badge| badge.1), Some(true));
+    assert_eq!(window.how_fine().as_deref(), Some(said));
+    // Nothing is said of a check that did not say.
+    window.update(Message::Checked(checked(Some(Vec::new()), None)));
+    assert_eq!(window.how_fine(), None);
+}
+
+/// A part like [`programmed`]'s whose program is warned of these.
+fn warned(runs: usize, warnings: Vec<bedev_project::Warning>) -> Arc<Part> {
+    let mut part = unshared(programmed("a.part", runs));
+    if let Ok(program) = &mut part.program {
+        program.setups[0].warnings = warnings;
+    }
+    Arc::new(part)
+}
+
+#[test]
+fn a_warning_that_names_a_run_is_pressed_to_choose_it() {
+    use bedev_project::Warning;
+    // The second run of the part stands on lines 7 and 8 of its text.
+    let sits = Warning::Sits {
+        line: 8,
+        setup: "Top".to_string(),
+        joints: vec!["A".to_string()],
+    };
+    let unjudged = Warning::Unjudged {
+        setup: "Top".to_string(),
+        word: "Z".to_string(),
+        tools: vec!["T1".to_string()],
+    };
+    let mut window = opened(Show::Part(warned(2, vec![sits.clone(), unjudged.clone()])));
+    let run = outline::nth(window.entries(), Line::Run, 1).unwrap();
+    let placed = &window.entries()[run].placed;
+    assert!(placed.first <= 8 && 8 <= placed.last, "{placed:?}");
+    assert_eq!(window.shown_program().unwrap().warnings.len(), 2);
+    assert_eq!(program::run_line(&sits), Some(8));
+    assert_eq!(program::run_line(&unjudged), None);
+    window.update(Message::ClearChoice);
+    window.update(Message::Line(8));
+    assert_eq!(window.chosen, Some(run));
 }
 
 #[test]
@@ -1738,6 +1828,7 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
             unprobed: 0,
         }),
         failed: None,
+        fineness: None,
     });
     window.update(Message::Checked(clean));
     window.update(Message::SaveProgram);
@@ -1767,6 +1858,7 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
             unprobed: 0,
         }),
         failed: None,
+        fineness: None,
     });
     window.update(Message::Checked(dirty));
     window.update(Message::SaveProgram);
@@ -1797,6 +1889,7 @@ fn two_setups() -> Arc<Part> {
             held,
             text: Numbered::default(),
             runs: runs.collect(),
+            warnings: Vec::new(),
         }
     };
     let mut part = unshared(fake_part("a.part", 3));
@@ -2264,6 +2357,7 @@ fn what_puts_a_statement_in_stays_at_the_outlines_foot_as_checking_comes_and_goe
                 unprobed: 0,
             }),
             failed: None,
+            fineness: None,
         }))
     };
     window.update(left(4));
@@ -2347,6 +2441,7 @@ fn zero_run_project_omits_left_standing_row_under_outline() {
             unprobed: 0,
         }),
         failed: None,
+        fineness: None,
     })));
     assert_eq!(window.under_outline(), vec![Under::Adding]);
 }
