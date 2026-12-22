@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bedev_machine::Machine;
-use bedev_project::{Lines, PathTime, Planned, ProgramError, Project, ProjectError, Time, Warning};
+use bedev_project::{
+    Lines, PathTime, Planned, ProgramError, Project, ProjectError, StepJoints, StepTimes, Time,
+    Warning,
+};
 
 use crate::lines::Numbered;
 
@@ -42,6 +45,16 @@ pub struct SetupProgram {
     /// How long each run it holds takes, as the core says, one for each
     /// in `held`.
     pub times: Vec<PathTime>,
+    /// How long each step of each run it holds takes, as the core says,
+    /// one for each in `held`: what a run is played by.
+    pub step_times: Vec<StepTimes>,
+    /// Where each step of each run it holds takes each of the machine's
+    /// joints, as the program writes it, one for each in `held`.
+    pub joints: Vec<StepJoints>,
+    /// How many letters the longest thing the core says of the joints
+    /// that turn anywhere along each run it holds has, one for each in
+    /// `held`: nothing on a machine with no joint that turns.
+    pub turned_room: Vec<usize>,
     /// Which of the project's tools each run it holds is cut with, one
     /// for each in `held`.
     pub tools: Vec<usize>,
@@ -140,6 +153,13 @@ pub fn load_machine(file: &Path, project: &Project) -> Result<Machine, NoProgram
     bedev_project::machine(&text).map_err(|e| NoProgram::Reads(beside, e))
 }
 
+/// How many letters the longest thing the core says of the joints that
+/// turn anywhere along a run has.
+fn turned_room(joints: &StepJoints) -> usize {
+    let said = (0..joints.steps()).map(|step| joints.turned_at(step).chars().count());
+    said.max().unwrap_or(0)
+}
+
 impl Program {
     /// Writes a project's programs for an already-loaded `machine`, as
     /// [`Project::programs`] gives them.
@@ -169,6 +189,9 @@ impl Program {
                     .collect(),
                 held: program.runs,
                 times: program.times,
+                step_times: program.step_times,
+                turned_room: program.joints.iter().map(turned_room).collect(),
+                joints: program.joints,
                 versions: program.versions,
             }
         });
@@ -188,6 +211,31 @@ impl Program {
     /// How long a run takes, as the core says, if a program holds it.
     pub fn time_of(&self, run: usize) -> Option<&PathTime> {
         self.of_run(run)?.time_of(run)
+    }
+
+    /// How long each step of a run takes, as the core says, if a program
+    /// holds it.
+    pub fn step_times_of(&self, run: usize) -> Option<&StepTimes> {
+        let program = self.of_run(run)?;
+        program.step_times.get(run - program.held.start)
+    }
+
+    /// Where each step of a run takes each of the machine's joints, if a
+    /// program holds it.
+    pub fn joints_of(&self, run: usize) -> Option<&StepJoints> {
+        let program = self.of_run(run)?;
+        program.joints.get(run - program.held.start)
+    }
+
+    /// What the core says the joints that turn are at a step of a run,
+    /// as a line of the program says them, and how many letters the
+    /// longest it says of them anywhere along the run has. Nothing on a
+    /// machine with no joint that turns.
+    pub fn turned_at(&self, run: usize, step: usize) -> Option<(String, usize)> {
+        let program = self.of_run(run)?;
+        let room = *program.turned_room.get(run - program.held.start)?;
+        let said = self.joints_of(run)?.turned_at(step);
+        (room > 0).then_some((said, room))
     }
 
     /// The program of a setup, if it has runs.
@@ -300,6 +348,18 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
         assert!(matches!(last, Warning::Unjudged { .. }), "{kept:?}");
         assert_eq!((voice(last), run_line(last)), (Voice::Quiet, None));
         assert!(kept.is_sorted_by_key(voice));
+        // The joints that turn are said at each step in the core's
+        // words, in room the longest of them along the run has.
+        let joints = &core[0].joints[0];
+        let room = program.turned_at(0, 0).unwrap().1;
+        let said = (0..joints.steps()).map(|step| program.turned_at(0, step).unwrap());
+        let said: Vec<(String, usize)> = said.collect();
+        for (step, (said, at)) in said.iter().enumerate() {
+            assert_eq!((said, *at), (&joints.turned_at(step), room));
+            assert!(!said.is_empty() && said.chars().count() <= room, "{said}");
+        }
+        assert!(said.iter().any(|(said, _)| said.chars().count() == room));
+        assert!(program.turned_at(1, 0).is_none());
     }
 
     #[test]
@@ -340,6 +400,17 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
         }
         // One time a run, and their sum is the program's.
         assert_eq!(top.times.len(), top.held.len());
+        // Each run's steps' times and joints are the core's, one a step.
+        for run in top.held.clone() {
+            let steps = project.plan().unwrap()[run].path.steps.len();
+            assert_eq!(program.step_times_of(run).unwrap().steps.len(), steps);
+            assert_eq!(program.joints_of(run).unwrap().steps(), steps);
+            let time = program.time_of(run).unwrap();
+            assert_eq!(program.step_times_of(run).unwrap().cutting(), time.cutting);
+        }
+        assert!(program.step_times_of(top.held.end).is_none());
+        // A machine with no joint that turns has none to say.
+        assert!(program.turned_at(0, 0).is_none());
         assert_eq!(top.tools, [project.runs[0].tool, project.runs[1].tool]);
         assert_eq!(top.time(), bedev_project::Time::of(&top.times));
 
@@ -396,6 +467,9 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
             ],
             warnings: Vec::new(),
             times: Vec::new(),
+            step_times: Vec::new(),
+            joints: Vec::new(),
+            turned_room: Vec::new(),
             tools: Vec::new(),
             versions: true,
         };
@@ -436,6 +510,9 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
                     runs: Vec::new(),
                     warnings: Vec::new(),
                     times: Vec::new(),
+                    step_times: Vec::new(),
+                    joints: Vec::new(),
+                    turned_room: Vec::new(),
                     tools: Vec::new(),
                     versions: true,
                 },

@@ -70,7 +70,7 @@ impl Window {
     /// What was chosen, played, changed and found is of the project that
     /// is gone, and goes with it; how the window is looked at stays.
     pub(crate) fn opened(&mut self, part: Arc<Part>, path: PathBuf, unsaid: &[String]) {
-        println!("opened: {}", part.name);
+        crate::printed::print(format!("opened: {}", part.name));
         // A window that was on no project takes the panes of one that is.
         if matches!(self.show, Show::Solids(_)) {
             let arrangement = self.arranged.take();
@@ -158,7 +158,7 @@ impl Window {
 
     /// Takes in a part the file changed to that planned cleanly.
     pub(crate) fn reloaded(&mut self, part: Arc<Part>) {
-        println!("reloaded: {}", part.name);
+        crate::printed::print(format!("reloaded: {}", part.name));
         self.edits.planned();
         self.fault = None;
         self.faulty = None;
@@ -262,7 +262,7 @@ impl Window {
 
     /// Takes in why the file could not be read or planned.
     pub(crate) fn file_fault(&mut self, fault: Arc<LoadError>) {
-        println!("fault: {fault}");
+        crate::printed::print(format!("fault: {fault}"));
         self.planning = None;
         self.faulty = None;
         if matches!(*fault, LoadError::Project(_)) {

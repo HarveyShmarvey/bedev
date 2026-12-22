@@ -3,17 +3,23 @@
 //! coloured by its tool, with the tool changes between them and one bar
 //! across all of it that is dragged to look anywhere in the program.
 //!
-//! Every time here is the core's: `bedev_project::Program::times` for a
-//! run and their sum for the program. What the core does not time has no
-//! width: a run of a machine that states no rapid rate is as wide as its
-//! cutting, and a tool change of no stated time is a mark of one fixed
-//! width that is drawn hollow and takes none of the program's time.
+//! Every time here is the core's, said in the core's words:
+//! `bedev_project::Program::times` for a run and their sum for the
+//! program. What the core does not time has no width: a run of a machine
+//! that states no rapid rate is as wide as its cutting, and a tool change
+//! of no stated time is a mark of one fixed width that is drawn hollow
+//! and takes none of the program's time.
+//!
+//! What a run's time counts that is no step of it, the turn of the part
+//! before it and the turn that ends the program, is the lead and the tail
+//! of its block, which stand lower than the rest: the bar is at the run's
+//! first step where the lead ends and at its last where the tail begins.
 //!
 //! Where checking says a run's longest stretch of cutting that meets no
 //! material is, that part of the run's block is drawn washed out,
 //! between a line along its top and one along its foot.
 
-use bedev_project::{Line, PathTime, Time, ToolChange};
+use bedev_project::{clock, Line, PathTime, Time, ToolChange};
 use bedev_verify::{Air, AirStretch};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
@@ -27,7 +33,7 @@ use iced::{
 };
 
 use crate::palette::{Palette, SMALL};
-use crate::play::Played;
+use crate::play::{self, Played};
 use crate::program::{NoProgram, SetupProgram};
 use crate::{facts, outline, Message, Window, STATUS, STRONG, TAB};
 
@@ -87,13 +93,6 @@ pub enum Act {
     Over(Option<usize>),
 }
 
-/// Minutes as they are said: minutes, seconds and tenths of a second,
-/// rounded as `bedev emit` rounds them.
-pub fn clock(minutes: f64) -> String {
-    let tenths = (minutes.max(0.0) * 600.0).round() as u64;
-    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
-}
-
 /// How long a whole program takes: what is known of it, and what that
 /// leaves out, in the words `bedev emit` says it in.
 pub fn whole_said(time: &Time) -> String {
@@ -133,25 +132,6 @@ fn counted(time: &PathTime) -> f64 {
     time.cutting + time.repositioning.unwrap_or(0.0)
 }
 
-/// How long one run takes: what is known of it and its parts, and the
-/// tool change before it.
-pub fn run_said(time: &PathTime) -> String {
-    let run = match time.repositioning {
-        Some(rapid) => format!(
-            "{}: cutting {}, rapid {}",
-            clock(counted(time)),
-            clock(time.cutting),
-            clock(rapid)
-        ),
-        None => format!("{}, cutting only", clock(time.cutting)),
-    };
-    match time.tool_change {
-        ToolChange::Kept => run,
-        ToolChange::Changed(Some(minutes)) => format!("{run}, tool change {}", clock(minutes)),
-        ToolChange::Changed(None) => format!("{run}, tool change not timed"),
-    }
-}
-
 /// How long the part of a run's cutting takes that meets no material, at
 /// its feeds, under the word a setup's sheet heads it with.
 pub fn air_said(air: &Air) -> String {
@@ -172,6 +152,11 @@ pub struct Span {
     /// Where its block begins, and how wide it is.
     pub from: f32,
     pub wide: f32,
+    /// How wide the parts of its block are that are no step of it: the
+    /// turn of the part before its first step, and the turn that ends
+    /// the program after its last.
+    pub lead: f32,
+    pub tail: f32,
     /// The minutes of the program gone where its block begins, and the
     /// minutes it takes.
     pub began: f64,
@@ -210,7 +195,11 @@ pub fn spans(program: &SetupProgram, wide: f32) -> Vec<Span> {
         });
         let took = counted(time);
         let across = (took * scale) as f32;
+        let steps = program.step_times.get(nth);
+        let part = |minutes: f64| (minutes * scale) as f32;
         spans.push(Span {
+            lead: steps.map_or(0.0, |steps| part(play::lead(steps)).min(across)),
+            tail: steps.map_or(0.0, |steps| part(play::tail(steps)).min(across)),
             run: program.held.start + nth,
             tool: program.tools.get(nth).copied().unwrap_or(0),
             change,
@@ -454,17 +443,26 @@ where
             let (from, to) = (left + span.from + gap, left + span.from + span.wide - gap);
             let colour = tool_colour(palette, span.tool);
             let passed = bar.map_or(from, |bar| (left + bar).clamp(from, to));
-            if passed > from {
-                renderer.fill_quad(
-                    quad(from, top, passed - from, BLOCKS, 0.0),
-                    faded(colour, DONE * cover),
-                );
-            }
-            if to > passed {
-                renderer.fill_quad(
-                    quad(passed, top, to - passed, BLOCKS, 0.0),
-                    faded(colour, TO_COME * cover),
-                );
+            // Its lead and its tail, which are no step of it, stand as
+            // low as a tool change does.
+            let first = (left + span.from + span.lead).clamp(from, to);
+            let last = (left + span.from + span.wide - span.tail).clamp(first, to);
+            let low = (top + BLOCKS / 3.0, BLOCKS / 3.0);
+            let parts = [
+                (from, first, low),
+                (first, last, (top, BLOCKS)),
+                (last, to, low),
+            ];
+            for (begins, ends, colour) in [
+                (from, passed, faded(colour, DONE * cover)),
+                (passed, to, faded(colour, TO_COME * cover)),
+            ] {
+                for (part_from, part_to, (y, high)) in parts {
+                    let (begins, ends) = (begins.max(part_from), ends.min(part_to));
+                    if ends > begins {
+                        renderer.fill_quad(quad(begins, y, ends - begins, high, 0.0), colour);
+                    }
+                }
             }
             // The longest stretch of its cutting that meets no material
             // is washed out, between a line along the block's top and
@@ -501,6 +499,7 @@ where
             }
             // Its tool's name, where there is room for it.
             let name = self.names.get(span.run - self.program.held.start);
+            let (from, to) = (first, last);
             if let Some(name) =
                 name.filter(|name| name.chars().count() as f32 * letter + 10.0 <= to - from)
             {
@@ -727,7 +726,7 @@ impl Window {
                 let air = self.checked().and_then(|checked| checked.air.as_ref());
                 let told = over.or(chosen).and_then(|run| {
                     let time = program.time_of(run)?;
-                    let said = format!("{} \u{b7} {}", self.run_named(run)?, run_said(time));
+                    let said = format!("{} \u{b7} {}", self.run_named(run)?, time);
                     Some(match air.and_then(|air| air.get(run)) {
                         Some(air) => format!("{said}, {}", air_said(air)),
                         None => said,
@@ -883,6 +882,9 @@ mod tests {
             text: Numbered::default(),
             runs: Vec::new(),
             warnings: Vec::new(),
+            step_times: Vec::new(),
+            joints: Vec::new(),
+            turned_room: Vec::new(),
             tools: (0..times.len()).collect(),
             versions: true,
             times,
@@ -957,6 +959,36 @@ mod tests {
     }
 
     #[test]
+    fn the_turns_a_runs_time_counts_are_the_lead_and_tail_of_its_block_and_no_step() {
+        // Three seconds to turn the part before the run, 29 of steps,
+        // and four to turn it after: 36 the core counts.
+        let steps = play::tests::times(true);
+        let took = time(ToolChange::Kept, steps.cutting(), steps.repositioning());
+        let mut turned = program(vec![took, time(ToolChange::Kept, 0.6, Some(0.0))]);
+        turned.step_times = vec![steps.clone()];
+        let spans = spans(&turned, 720.0);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(spans[0].wide, 360.0), "{spans:?}");
+        assert!(near(spans[0].lead, 30.0) && near(spans[0].tail, 40.0));
+        // A run the core says no steps of has neither.
+        assert_eq!((spans[1].lead, spans[1].tail), (0.0, 0.0));
+        // The bar is at the first step where the lead ends, at the last
+        // where the tail begins, and anywhere on either it is at that
+        // step.
+        let run = play::tests::run().path.steps.clone();
+        let played = play::tests::timed(run, Some(&steps));
+        let bar = |at: f64| bar_at(&spans, 3, played.share(at)).unwrap();
+        assert!(near(bar(0.0), 30.0) && near(bar(5.0), 320.0));
+        assert!(near(bar(1.0), 70.0) && near(bar(2.0), 200.0));
+        for (x, at) in [(0.0, 0.0), (29.0, 0.0), (321.0, 5.0), (359.0, 5.0)] {
+            let (run, share) = under(&spans, x).unwrap();
+            assert_eq!((run, played.at_share(share)), (3, at), "{x}");
+        }
+        let (_, share) = under(&spans, 70.0).unwrap();
+        assert!((played.at_share(share) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
     fn what_the_core_does_not_time_is_given_no_width_of_its_own() {
         // No rapid rate and no tool change time: the blocks are as wide
         // as their cutting, and a tool change is a mark of one width
@@ -976,7 +1008,7 @@ mod tests {
         }
         assert_eq!(whole_said(&cutting.time()), "4:00.0, cutting only");
         assert_eq!(
-            run_said(&cutting.times[0]),
+            cutting.times[0].to_string(),
             "1:00.0, cutting only, tool change not timed"
         );
         // A program none of which is timed has no blocks to press.
@@ -1026,13 +1058,15 @@ mod tests {
             untimed_said(&whole),
             "4 moves from where the machine's own lines leave the tool not timed"
         );
+        // The three pieces of a program's time are the core's sentence.
         assert_eq!(
-            run_said(&timed.times[0]),
-            "15:04.2: cutting 15:00.0, rapid 0:04.2, tool change 0:06.0"
-        );
-        assert_eq!(
-            run_said(&timed.times[1]),
-            "0:30.0: cutting 0:30.0, rapid 0:00.0"
+            whole.to_string(),
+            format!(
+                "{}: {}; {}",
+                whole_said(&whole),
+                parts_said(&whole),
+                untimed_said(&whole)
+            )
         );
         let less = program(vec![time(ToolChange::Changed(None), 1.0, Some(0.5))]);
         assert_eq!(whole_said(&less.time()), "1:30.0, less tool changes");

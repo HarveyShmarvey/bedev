@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use bedev_machine::{Carried, Joint, Machine};
-use bedev_math::{P3, V3};
+use bedev_math::{Portable, P3, V3};
 use bedev_path::{Motion, Path};
 use bedev_project::{Line, Planned, Project, Setup};
 use bedev_stock::{Stock, Surface};
@@ -364,7 +364,7 @@ fn rotary_shape(machine: &Machine, setup: &Setup, centre: [f32; 3], reach: f32) 
         let mut prev: Option<P3> = None;
         for i in 0..=steps {
             let rad = (min_deg + sweep * (i as f64 / steps as f64)).to_radians();
-            let dir_pt = zero_dir * rad.cos() + side_dir * rad.sin();
+            let dir_pt = zero_dir * rad.pcos() + side_dir * rad.psin();
             let pt = anchor + dir_pt * arc_r;
             if let Some(p0) = prev {
                 push_segment(&mut shape, p0, pt);
@@ -374,7 +374,7 @@ fn rotary_shape(machine: &Machine, setup: &Setup, centre: [f32; 3], reach: f32) 
         // Short radial stop ticks at min° and max°.
         for deg in [min_deg, max_deg] {
             let rad = deg.to_radians();
-            let dir_pt = zero_dir * rad.cos() + side_dir * rad.sin();
+            let dir_pt = zero_dir * rad.pcos() + side_dir * rad.psin();
             push_segment(
                 &mut shape,
                 anchor + dir_pt * (arc_r * 0.82),
@@ -616,7 +616,7 @@ impl Part {
             }
             Err(why) => (None, Err(why)),
         };
-        let time_of = |run: usize| program.as_ref().ok()?.time_of(run);
+        let time_of = |run: usize| program.as_ref().ok()?.step_times_of(run);
         let mut before = blank;
         for (index, (run, planned)) in project.runs.iter().zip(planned).enumerate() {
             let (word, cuts) = (run.cut.word(), project.cut_names(&run.cut));
@@ -880,7 +880,8 @@ impl Part {
         let mut part = self.with(program, machine, self.shapes.clone(), self.finished);
         // A run the new program gives another time is played by it.
         for (run, stage) in part.stages.iter_mut().skip(1).enumerate() {
-            let time = part.program.as_ref().ok().and_then(|p| p.time_of(run));
+            let time = part.program.as_ref().ok();
+            let time = time.and_then(|p| p.step_times_of(run));
             if let Some(played) = stage.played.as_mut().filter(|p| p.time() != time) {
                 *played = Arc::new(played.retimed(time));
             }

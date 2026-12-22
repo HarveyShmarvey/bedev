@@ -2088,6 +2088,12 @@ fn shelved<'a>(
         }
         _ => return None,
     };
+    // What the library holds that was not read is said under what it
+    // offers.
+    let what = match kept.unread_said(palette) {
+        Some(unread) => column![what, unread].spacing(4).into(),
+        None => what,
+    };
     Some(named(word, what, narrow, palette))
 }
 
@@ -2181,6 +2187,9 @@ fn keeping<'a>(
     let kind = text(LIBRARY).font(crate::STRONG);
     let kind = container(kind).padding([0.0, if narrow { 0.0 } else { INSET }]);
     let mut rows = column![named(Line::Tool.word(), kind.into(), narrow, palette)].spacing(6);
+    // What the library holds that was not read is said over its tools,
+    // where it is seen however many there are.
+    rows = rows.push(kept.and_then(|kept| kept.unread_said(palette)));
     let library = kept.and_then(Kept::library).filter(|l| !l.tools.is_empty());
     match (kept.and_then(Kept::fault), &taking.given, library) {
         (Some(fault), ..) => rows = rows.push(quiet(fault)),

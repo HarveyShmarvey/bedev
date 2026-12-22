@@ -35,6 +35,7 @@ mod part;
 mod play;
 mod pool;
 mod preview;
+mod printed;
 mod program;
 mod properties;
 mod proposing;
@@ -909,7 +910,7 @@ impl Window {
             Message::Looked(serial, looked) => self.looked(serial, looked),
             Message::Wrote(files) => {
                 for file in &files {
-                    println!("wrote: {}", file.display());
+                    printed::print(format!("wrote: {}", file.display()));
                 }
                 self.filing = None;
                 self.wrote = files;
@@ -930,7 +931,7 @@ impl Window {
             }
             Message::Planning(planning) => self.planning_runs(planning),
             Message::Unopened(why) => {
-                println!("not opened: {why}");
+                printed::print(format!("not opened: {why}"));
                 self.filing = None;
                 // Why a model was not imported is said where it was asked
                 // for how.
@@ -981,7 +982,7 @@ impl Window {
                 }
             }
             Message::Glass(glass) => {
-                println!("glass: {glass}");
+                printed::print(format!("glass: {glass}"));
                 self.glass = Some(glass);
             }
             Message::Frame(now) => {
@@ -997,10 +998,10 @@ impl Window {
                 self.counting.longest = self.counting.longest.max(waited);
                 if now.duration_since(self.began) >= Duration::from_secs(1) {
                     let second = std::mem::take(&mut self.counting);
-                    println!(
+                    printed::print(format!(
                         "frames: {} in the last second, the longest wait {:.1} ms",
                         second.frames, second.longest
-                    );
+                    ));
                     self.counted = Some(second);
                     self.began = now;
                 }

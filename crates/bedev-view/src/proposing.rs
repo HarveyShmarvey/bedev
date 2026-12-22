@@ -535,13 +535,13 @@ impl Window {
             return;
         }
         if let Ok(drafted) = &came {
-            println!(
+            crate::printed::print(format!(
                 "proposed: {} tools, {} runs, {} left out, in {:.1} s",
                 drafted.proposal.tools.len(),
                 drafted.proposal.runs.len(),
                 drafted.proposal.skipped.len(),
                 drafted.took.as_secs_f64()
-            );
+            ));
         }
         proposing.state = match came {
             Ok(drafted) => State::Came(Review::of(drafted)),
@@ -699,7 +699,7 @@ impl Window {
         });
         let time = times.map(|times| bedev_project::Time::of(&times));
         let said = landed_said(landing, runs.len(), time.as_ref());
-        println!("applied: {said}");
+        crate::printed::print(format!("applied: {said}"));
         self.landed = Some((landing.text.clone(), said));
     }
 
