@@ -77,6 +77,12 @@ pub const NO_SETUP: &str = "no setup reaches it";
 /// is pointed at.
 pub const NO_SETUP_FOR_RUN: &str = "no setup reaches what the run is pointed at";
 
+/// What is said under a run's setup when the setup typed there does not
+/// reach what the run is pointed at, and others do.
+pub fn setup_does_not_reach(setup: &str) -> String {
+    format!("setup `{setup}` does not reach what the run is pointed at")
+}
+
 /// What is said with what is left standing while a run is in a setup that
 /// does not reach what it is pointed at.
 pub const LEFT_COUNTS: &str = "what a run that is not reached would cut is counted as cut here";

@@ -920,3 +920,61 @@ fn the_librarys_machine_is_put_in_written_from_the_projects_folder() {
     let same = |path: &std::path::Path| std::fs::canonicalize(path).unwrap();
     assert_eq!(same(&found), same(&kept));
 }
+
+#[test]
+fn a_run_is_not_put_in_a_setup_that_does_not_reach_what_it_is_pointed_at() {
+    use crate::facts::tests::UNDERSIDE;
+    let mut bench = Bench::on_mill("add-unreaching", UNDERSIDE);
+    begin(&mut bench, Line::Run, "Face");
+    for (name, typed) in [
+        ("setup", "Top"),
+        ("tool", "T1"),
+        ("on", "Belly"),
+        ("stepover", "6.0"),
+        ("stepdown", "5"),
+        ("feed", "800"),
+        ("plunge", "300"),
+        ("lift", "5"),
+        ("spindle", "3000"),
+        ("coolant", "on"),
+    ] {
+        field(&mut bench, name, typed);
+    }
+    act(&mut bench, Act::Put);
+    assert!(bench.window.take_job().is_none());
+    assert_eq!(
+        refused(&bench),
+        (
+            Some(Part::Field("setup")),
+            "setup `Top` does not reach what the run is pointed at".to_string()
+        )
+    );
+    // In the setup that reaches it is asked for.
+    field(&mut bench, "setup", "Under");
+    act(&mut bench, Act::Put);
+    assert!(bench.window.take_job().is_some());
+
+    // Where no setup reaches, that is why.
+    let one = UNDERSIDE.replace(
+        "setup Under(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)\n",
+        "",
+    );
+    let face = takes(Line::Run, "Face");
+    let entries = crate::facts::tests::told_on_mill(&one);
+    let says = |field: &str| (field == "on").then(|| "Belly".to_string());
+    let why = |name: &str, typed: &str| {
+        unreaching(face, face.holds(name).unwrap(), typed, &entries, &says)
+    };
+    assert_eq!(
+        why("setup", "Top").as_deref(),
+        Some(crate::facts::NO_SETUP_FOR_RUN)
+    );
+    // A field that names no setup is never refused for it.
+    assert_eq!(why("tool", "Top"), None);
+    // A name that is no setup's is left to the text to refuse.
+    let entries = crate::facts::tests::told_on_mill(UNDERSIDE);
+    let holds = face.holds("setup").unwrap();
+    assert_eq!(unreaching(face, holds, "Nowhere", &entries, &says), None);
+    assert_eq!(unreaching(face, holds, " Under ", &entries, &says), None);
+    assert!(unreaching(face, holds, "Top", &entries, &says).is_some());
+}

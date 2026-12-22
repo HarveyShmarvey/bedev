@@ -5,14 +5,18 @@ use std::path::PathBuf;
 
 use bedev_project::Line;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Center, Element, Fill};
 
 use crate::panes::Kind;
-use crate::program::SetupProgram;
+use crate::program::{SetupProgram, Voice};
 use crate::report::Tally;
 use crate::watch::LoadError;
 use crate::{file, lines, no_project, outline, play, scrolled, Message, Window, STATUS};
+
+/// The most of the program pane's height that what its program is warned
+/// of takes, in logical pixels.
+const WARNED: f32 = 132.0;
 
 impl Window {
     /// The lines of the text shown that are lit: the ones the chosen
@@ -165,6 +169,14 @@ impl Window {
                 .style(move |_| palette.faulted())
         });
         let shown = part.program.as_ref().map(|_| self.shown_program());
+        // What the program shown is warned of stands over it, and is
+        // not said of a text the program is not of.
+        let fresh = self.unplanned.is_none();
+        let warned = shown
+            .ok()
+            .flatten()
+            .filter(|program| fresh && !program.warnings.is_empty())
+            .map(|program| self.warned(program));
         let body: Element<'_, Message> = match shown {
             Ok(Some(program)) => lines::view(
                 scrolled(Kind::Program),
@@ -201,10 +213,56 @@ impl Window {
             ]
             .into(),
         };
-        match guard {
-            Some(guard) => column![guard, body].spacing(6).into(),
-            None => body,
+        if guard.is_none() && warned.is_none() {
+            return body;
         }
+        column![]
+            .push(guard)
+            .push(warned)
+            .push(body)
+            .spacing(6)
+            .into()
+    }
+
+    /// What a program is warned of, in the core's words: each that names
+    /// a run pressed to choose it, a turned part whose place is not said
+    /// as a fault is, and what was not judged small and quiet. It takes
+    /// no more of the pane than a few lines, and is scrolled past that.
+    fn warned<'a>(&'a self, program: &'a SetupProgram) -> Element<'a, Message> {
+        let palette = self.palette;
+        let mut rows = column![].spacing(2);
+        for warning in &program.warnings {
+            let voice = crate::program::voice(warning);
+            let said = text(warning.to_string())
+                .color(match voice {
+                    Voice::Loud => palette.fault,
+                    Voice::Plain => palette.text,
+                    Voice::Quiet => palette.quiet,
+                })
+                .wrapping(Wrapping::WordOrGlyph);
+            let said = match voice {
+                Voice::Quiet => said.size(STATUS),
+                Voice::Loud | Voice::Plain => said,
+            };
+            let row: Element<'_, Message> = match crate::program::run_line(warning) {
+                Some(line) => button(said)
+                    .on_press(Message::Line(line))
+                    .padding([2, 6])
+                    .width(Fill)
+                    .style(move |_, status| palette.place(false, status))
+                    .into(),
+                None => container(said).padding([2, 6]).width(Fill).into(),
+            };
+            rows = rows.push(row);
+        }
+        container(
+            scrollable(rows)
+                .direction(scrollable::Direction::Vertical(outline::bar()))
+                .style(move |_, status| palette.scroll(status)),
+        )
+        .max_height(WARNED)
+        .width(Fill)
+        .into()
     }
 
     /// Chooses the run that wrote this line of the program shown, and

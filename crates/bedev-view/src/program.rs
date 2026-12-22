@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use bedev_machine::Machine;
-use bedev_project::{Lines, Planned, ProgramError, Project, ProjectError};
+use bedev_project::{Lines, Planned, ProgramError, Project, ProjectError, Warning};
 
 use crate::lines::Numbered;
 
@@ -30,6 +30,37 @@ pub struct SetupProgram {
     pub text: Numbered,
     /// The lines each run it holds wrote, one for each in `held`.
     pub runs: Vec<Lines>,
+    /// What the core warns of it, the loudest first.
+    pub warnings: Vec<Warning>,
+}
+
+/// How loudly a warning is said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Voice {
+    /// Every move with the part turned may be wrong.
+    Loud,
+    /// A joint is taken past a limit, if the machine's file is right.
+    Plain,
+    /// Something was not judged.
+    Quiet,
+}
+
+/// How loudly a warning is said.
+pub fn voice(warning: &Warning) -> Voice {
+    match warning {
+        Warning::Sits { .. } => Voice::Loud,
+        Warning::Past { .. } => Voice::Plain,
+        Warning::Unjudged { .. } => Voice::Quiet,
+    }
+}
+
+/// The line of the project's text of the run a warning names, if it
+/// names one.
+pub fn run_line(warning: &Warning) -> Option<usize> {
+    match warning {
+        Warning::Sits { line, .. } | Warning::Past { line, .. } => Some(*line),
+        Warning::Unjudged { .. } => None,
+    }
 }
 
 /// Why a project has no program to show.
@@ -102,12 +133,19 @@ impl Program {
         let programs = project
             .programs(machine, planned)
             .map_err(NoProgram::Written)?;
-        let setups = programs.into_iter().map(|program| SetupProgram {
-            setup: program.setup,
-            name: project.setups[program.setup].name.clone(),
-            held: program.runs,
-            text: Numbered::of(program.text),
-            runs: program.lines,
+        let setups = programs.into_iter().map(|program| {
+            // What is not judged is said after what is warned of, so that
+            // it does not stand before it.
+            let mut warnings = program.warnings;
+            warnings.sort_by_key(voice);
+            SetupProgram {
+                setup: program.setup,
+                name: project.setups[program.setup].name.clone(),
+                held: program.runs,
+                text: Numbered::of(program.text),
+                runs: program.lines,
+                warnings,
+            }
         });
         Ok(Program {
             setups: setups.collect(),
@@ -171,6 +209,51 @@ mod tests {
         assert!(!NoProgram::Unplanned.quiet());
     }
 
+    /// A bevel along one top edge of a block, cut with the tool square
+    /// to it, so that the table of `tilting_mill.machine` turns the part.
+    const BEVEL: &str = "\
+units mm
+machine \"tilting_mill.machine\"
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+frame Bevel(origin=0 0 -3.4641016151, normal=0 -1 1.7320508076, u=1 0 0)
+curve Edge Loop(frame=Bevel
+    0 0
+    60 0
+    60 6.9282032303
+    0 6.9282032303
+)
+surface Chamfer Region(loop=Edge)
+run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+";
+
+    #[test]
+    fn a_program_keeps_what_the_core_warns_of_it_and_says_the_loudest_first() {
+        let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
+        let project = Project::read(BEVEL).unwrap();
+        let planned = project.plan().unwrap();
+        let machine = load_machine(&cases.join("bevel.part"), &project).unwrap();
+        let core = project.programs(&machine, &planned).unwrap();
+        let program = Program::emit(&machine, &project, &planned).unwrap();
+        let kept = &program.setups[0].warnings;
+        // Nothing the core says is dropped, and nothing is added.
+        assert_eq!(kept.len(), core[0].warnings.len());
+        assert!(core[0].warnings.iter().all(|w| kept.contains(w)));
+        // The turned part whose place is not said comes first, and names
+        // its run; what is not judged comes last, and names none.
+        assert!(matches!(kept[0], Warning::Sits { .. }), "{kept:?}");
+        assert_eq!(
+            (voice(&kept[0]), run_line(&kept[0])),
+            (Voice::Loud, Some(14))
+        );
+        let last = kept.last().unwrap();
+        assert!(matches!(last, Warning::Unjudged { .. }), "{kept:?}");
+        assert_eq!((voice(last), run_line(last)), (Voice::Quiet, None));
+        assert!(kept.is_sorted_by_key(voice));
+    }
+
     #[test]
     fn a_line_is_the_run_that_wrote_it_and_the_machines_own_lines_are_no_runs() {
         // The second setup's program, which holds the project's runs from
@@ -197,6 +280,7 @@ mod tests {
                     steps: vec![15, 16],
                 },
             ],
+            warnings: Vec::new(),
         };
         let runs: Vec<_> = [0, 3, 4, 9, 10, 11, 12, 13, 20, 21]
             .map(|line| program.run_at(line))
@@ -232,6 +316,7 @@ mod tests {
                     held: 0..3,
                     text: Numbered::default(),
                     runs: Vec::new(),
+                    warnings: Vec::new(),
                 },
                 program,
             ],

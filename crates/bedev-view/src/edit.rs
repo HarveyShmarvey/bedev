@@ -1153,8 +1153,39 @@ impl Window {
             self.edits.editing = None;
             return;
         }
+        // A run is not put in a setup that does not reach what it is
+        // pointed at.
+        let unreaching = fields.iter().find_map(|(name, typed)| {
+            let why = self.unreaching(name, typed.as_deref()?)?;
+            Some((*name, why))
+        });
+        if let Some((name, why)) = unreaching {
+            if let Some(editing) = &mut self.edits.editing {
+                editing.refused = Some(why);
+                editing.refused_at = Some(name);
+            }
+            self.edits.refused = true;
+            return;
+        }
         let change = Change::SetFields { statement, fields };
         self.ask(self.held().map(str::to_string), change);
+    }
+
+    /// Why the chosen run is not put in the setup `typed` at its field
+    /// `name`, as [`adding::unreaching`] says, said of the run. Nothing
+    /// where what is typed is what the run says already: it is marked,
+    /// and stays.
+    fn unreaching(&self, name: &str, typed: &str) -> Option<String> {
+        let entry = self.entry()?;
+        let placed = &entry.placed;
+        let takes = takes(placed)?;
+        let holds = takes.holds(name)?;
+        if has(placed, name) == Some(typed.trim()) {
+            return None;
+        }
+        let says = |field: &str| has(placed, field).map(str::to_string);
+        let why = adding::unreaching(takes, holds, typed, self.entries(), &says)?;
+        Some(stated(entry, &why))
     }
 
     /// Asks for what is typed to be written, as the spot it is typed at
@@ -1183,9 +1214,20 @@ impl Window {
         if widened {
             return;
         }
+        // A run is not put in a setup that does not reach what it is
+        // pointed at: it is refused under the field, and nothing is
+        // written.
+        let unreaching = changed.and_then(|(name, value)| self.unreaching(name.trim(), value));
         let Some(editing) = &mut self.edits.editing else {
             return;
         };
+        if let Some(why) = unreaching {
+            editing.refused = Some(why);
+            editing.given = false;
+            editing.focused.store(true, Ordering::Relaxed);
+            self.edits.refused = true;
+            return;
+        }
         let (spot, typed) = (editing.spot.clone(), editing.typed.clone());
         // Something new with nothing typed is nothing new.
         if spot.puts_in() && typed.trim().is_empty() {

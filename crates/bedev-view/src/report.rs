@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use bedev_math::P3;
-use bedev_project::RunReport;
+use bedev_project::{Fineness, RunReport};
 use bedev_verify::{BodyPart, Finding, Leftover, Touch, Worst};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, scrollable, space, text};
@@ -31,6 +31,9 @@ pub struct Checked {
     pub leftover: Option<Leftover>,
     /// Why no more could be measured, if so.
     pub failed: Option<crate::measure::Unmeasured>,
+    /// How finely what is known so far was looked for. Nothing until
+    /// some of it is measured.
+    pub fineness: Option<Fineness>,
 }
 
 /// How far checking a part has come, and what it found once it has
@@ -79,6 +82,12 @@ impl Found {
 }
 
 impl Checked {
+    /// How finely checking looked, as it is said wherever the window
+    /// says what checking found.
+    pub(crate) fn how_fine(&self) -> Option<String> {
+        self.fineness.map(|fineness| format!("checked: {fineness}"))
+    }
+
     /// How far checking has come, and what it found once it has finished.
     pub(crate) fn tally(&self) -> Tally {
         if self.failed.is_some() {
@@ -237,7 +246,17 @@ pub fn view<'a>(
     measuring: bool,
     palette: Palette,
 ) -> Element<'a, Message> {
-    let mut rows = column![heading("left standing", palette)].spacing(6);
+    let mut rows = column![].spacing(6);
+    // How finely it looked is said before anything it found or did not.
+    if let Some(looked) = checked.and_then(Checked::how_fine) {
+        rows = rows.push(
+            text(looked)
+                .size(crate::STATUS)
+                .color(palette.quiet)
+                .wrapping(Wrapping::WordOrGlyph),
+        );
+    }
+    rows = rows.push(heading("left standing", palette));
     let failed = checked.and_then(|checked| checked.failed.as_ref());
     match checked.and_then(|checked| checked.leftover.as_ref()) {
         None if failed.is_some() || !measuring => {}

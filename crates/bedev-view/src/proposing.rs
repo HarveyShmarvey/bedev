@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bedev_project::{
-    propose, Asked, Break, Library, Line, Project, ProjectError, Proposal, ProposeError,
-    ProposedRun, Refusal, Scope, Skip, Skipped,
+    propose, Asked, Library, Line, Project, ProjectError, Proposal, ProposeError, ProposedRun,
+    Scope, Skip, Skipped,
 };
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, scrollable, space, text};
@@ -156,8 +156,7 @@ pub struct Drafted {
 pub type Came = Result<Arc<Drafted>, Arc<Unproposed>>;
 
 /// Proposes what a job asks, off the thread that draws: the machine is
-/// read from beside the project's file, runs are proposed, and each run's
-/// tool is found by putting it in alone.
+/// read from beside the project's file, and runs are proposed.
 pub fn draft(job: &Job) -> Came {
     let began = Instant::now();
     let project = Project::read(&job.text).map_err(|e| Arc::new(Unproposed::Read(e)))?;
@@ -165,7 +164,7 @@ pub fn draft(job: &Job) -> Came {
         program::load_machine(&job.file, &project).map_err(|e| Arc::new(Unproposed::Machine(e)))?;
     let proposal = propose(&job.text, &machine, &job.library, &job.asked)
         .map_err(|e| Arc::new(Unproposed::Propose(e)))?;
-    let uses = uses(&job.text, &proposal);
+    let uses = uses(&proposal);
     Ok(Arc::new(Drafted {
         proposal,
         uses,
@@ -173,32 +172,16 @@ pub fn draft(job: &Job) -> Came {
     }))
 }
 
-/// For each run of a proposal, which of its tools it needs: the text with
-/// the run put in alone reads with none of them where its tool is the
-/// project's, and with the one it is cut with otherwise. A run that reads
-/// with neither is taken to need them all.
-fn uses(text: &str, proposal: &Proposal) -> Vec<Vec<usize>> {
-    let reads = |tools: &[String], run: &ProposedRun| {
-        let alone = Proposal {
-            tools: tools.to_vec(),
-            runs: vec![run.clone()],
-            skipped: Vec::new(),
-        };
-        alone.applied(text).is_ok()
+/// For each run of a proposal, which of its tools it needs: the one that
+/// is given the name the run is cut with, and none where that is one of
+/// the project's own.
+fn uses(proposal: &Proposal) -> Vec<Vec<usize>> {
+    let named = |run: &ProposedRun| {
+        let mut tools = proposal.tools.iter();
+        tools.position(|tool| library::given_name(tool) == run.tool)
     };
-    let all = || (0..proposal.tools.len()).collect();
-    proposal
-        .runs
-        .iter()
-        .map(|run| {
-            if reads(&[], run) {
-                return Vec::new();
-            }
-            let one = (0..proposal.tools.len())
-                .find(|&at| reads(std::slice::from_ref(&proposal.tools[at]), run));
-            one.map_or_else(all, |at| vec![at])
-        })
-        .collect()
+    let needs = |run: &ProposedRun| named(run).into_iter().collect();
+    proposal.runs.iter().map(needs).collect()
 }
 
 /// What a proposal puts in once looked over: the tools and the runs kept.
@@ -339,72 +322,9 @@ pub fn scope_said(scope: &Scope) -> String {
     }
 }
 
-/// Why something was left out, in a sentence.
+/// Why something was left out, in the core's sentence for it.
 pub fn why(skip: &Skip) -> String {
-    let length = |mm: &f64| facts::length(*mm);
-    match skip {
-        Skip::Cut => "a run already cuts it".to_string(),
-        Skip::NoSetup => "no setup holds a tool along its axis on the machine".to_string(),
-        Skip::NothingStands => "nothing of the blank stands over it".to_string(),
-        Skip::NoTool(kind) => format!("neither the library nor the project has a {kind}"),
-        Skip::Corner { radius } if *radius > 0.0 => format!(
-            "every tool that would cut it is wider than its inside arc of radius {}",
-            length(radius)
-        ),
-        Skip::Corner { .. } => "no tool goes into its sharp inside corner".to_string(),
-        Skip::Gap { gap } => format!(
-            "every tool that would cut it is wider than the gap of {} between its loops",
-            length(gap)
-        ),
-        Skip::TooDeep { depth } => format!(
-            "no tool that fits it has flutes {} long, as deep as it goes",
-            length(depth)
-        ),
-        Skip::NoDrill { dia } => format!(
-            "no drill is {} across with a point that leaves its bottom",
-            length(dia)
-        ),
-        Skip::NoWalls => "no walls say how deep the hole goes".to_string(),
-        Skip::Overhung => "the part stands over them and no TSlotCutter fits them".to_string(),
-        Skip::FootRound { radius } => format!(
-            "no end mill has a corner of radius {}, the round at their foot",
-            length(radius)
-        ),
-        Skip::NoBreakTool(Break::Chamfer(_)) => {
-            "no ChamferMill cuts its chamfer at 45 degrees".to_string()
-        }
-        Skip::NoBreakTool(Break::Round(radius)) => {
-            format!(
-                "no CornerRounder cuts its round of radius {}",
-                length(radius)
-            )
-        }
-        Skip::NoPreset {
-            run,
-            tool,
-            materials,
-        } => match materials.as_slice() {
-            [] => format!("no preset is for a {run} run with {tool}"),
-            others => format!(
-                "no preset is for a {run} run with {tool} and this material; there are for {}",
-                report::listed(others)
-            ),
-        },
-        Skip::PresetLacks {
-            run,
-            preset,
-            fields,
-        } => {
-            let fields: Vec<String> = fields.iter().map(|field| (*field).to_string()).collect();
-            format!(
-                "preset {preset} gives a {run} run no {}",
-                report::listed(&fields)
-            )
-        }
-        Skip::Refused(Refusal::Read(e)) => format!("the text refuses it: {e}"),
-        Skip::Refused(Refusal::Plan(e)) => format!("it cannot be planned: {e}"),
-        Skip::Refused(Refusal::Touches(e)) => format!("it cannot be cut: {e}"),
-    }
+    skip.to_string()
 }
 
 /// What a tool statement says after the name it gives the tool: its kind
