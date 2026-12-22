@@ -133,6 +133,7 @@ impl Window {
     /// Takes in a part the file changed to that planned cleanly.
     pub(crate) fn reloaded(&mut self, part: Arc<Part>) {
         println!("reloaded: {}", part.name);
+        self.edits.planned();
         self.fault = None;
         self.faulty = None;
         self.planning = None;
@@ -232,6 +233,16 @@ impl Window {
         self.faulty = None;
         if matches!(*fault, LoadError::Project(_)) {
             self.unread();
+        }
+        // A run the window's own change stops being planned is refused
+        // where the change was typed, and the fault is the file's only if
+        // the text before cannot be put back.
+        let refused = match &*fault {
+            LoadError::Plan(fault) => self.refuse_tried(fault),
+            _ => false,
+        };
+        if !refused {
+            self.edits.planned();
         }
         self.fault = Some(fault);
     }

@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::caught::caught;
 use crate::edit::{Done, Job, Refused};
 
 /// Attempts to put the new file in the old one's place while something
@@ -60,12 +61,20 @@ pub fn replace(path: &Path, held: &str, text: &str) -> Result<(), Refused> {
 /// Tries a job on the project's file: makes its change and writes what
 /// comes of it. A change that leaves the text as it is writes nothing.
 pub fn run(path: &Path, job: Job) -> Done {
-    let wrote = job.text().and_then(|text| {
+    run_with(path, job, Job::text)
+}
+
+/// As [`run`], with the text the job's change makes given by `text`. A
+/// change that panics while it is made or written is refused as that.
+fn run_with(path: &Path, job: Job, text: fn(&Job) -> Result<String, Refused>) -> Done {
+    let wrote = caught(|| {
+        let text = text(&job)?;
         if text != job.base {
             replace(path, &job.base, &text)?;
         }
         Ok(text)
     });
+    let wrote = wrote.unwrap_or_else(|panicked| Err(Refused::Panicked(panicked)));
     Done { job, wrote }
 }
 
@@ -167,6 +176,33 @@ mod tests {
         let refused = replace(&path, "", "units mm\n");
         assert!(matches!(refused, Err(Refused::File(_))), "{refused:?}");
         assert!(names(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_that_panics_is_refused_and_the_file_is_left_as_it_was() {
+        use crate::edit::{Change, Step};
+
+        let dir = dir("panics");
+        let path = dir.join("a.part");
+        std::fs::write(&path, "one").unwrap();
+        let job = Job {
+            base: "one".to_string(),
+            change: Change::Undo(Step {
+                text: "two".to_string(),
+                chosen: None,
+            }),
+        };
+        let done = run_with(&path, job.clone(), |_| panic!("the change went wrong"));
+        assert_eq!(done.job, job);
+        let Err(Refused::Panicked(why)) = &done.wrote else {
+            panic!("{:?}", done.wrote);
+        };
+        assert!(why.to_string().contains("the change went wrong"), "{why}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"one");
+        // The next change is written as any other.
+        assert!(run(&path, job).wrote.is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

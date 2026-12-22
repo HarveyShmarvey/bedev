@@ -340,6 +340,61 @@ pub(crate) fn offers_for(
     used
 }
 
+/// The setups, by their names, that reach every statement of the kind of
+/// line `line` named in `targets`, as what is told of each says. Nothing
+/// where nothing is named there, something named is not there, or which
+/// setups reach it is not known.
+pub(crate) fn reaching<'e>(
+    entries: &'e [Entry],
+    line: Line,
+    targets: &str,
+) -> Option<Vec<&'e str>> {
+    let mut reach: Option<Vec<usize>> = None;
+    for name in targets.split_whitespace() {
+        let named = |e: &&Entry| e.placed.line == line && e.placed.name.as_deref() == Some(name);
+        let setups = entries.iter().find(named)?.told.facts.as_ref()?.setups()?;
+        reach = Some(match reach {
+            None => setups.to_vec(),
+            Some(reach) => reach.into_iter().filter(|s| setups.contains(s)).collect(),
+        });
+    }
+    let reach = reach?;
+    let setups = entries.iter().filter(|e| e.placed.line == Line::Setup);
+    let reaching = setups.filter(|e| reach.contains(&e.placed.index));
+    Some(reaching.filter_map(|e| e.placed.name.as_deref()).collect())
+}
+
+/// Of `offers` for a field that holds `holds` of a statement of the kind
+/// `takes`, those to offer: for a run's field that names a setup, only the
+/// setups that reach what the run is pointed at, where that is known, and
+/// for any other field all of them. `says` gives what the statement says
+/// in a field. With them, for offers that were so narrowed, whether there
+/// were setups to offer and none reaches; nothing for the rest.
+pub(crate) fn reached_offers(
+    takes: &Takes,
+    holds: Holds,
+    offers: Vec<Offer>,
+    entries: &[Entry],
+    says: &dyn Fn(&str) -> Option<String>,
+) -> (Vec<Offer>, Option<bool>) {
+    let names_setup = matches!(holds, Holds::Names(names) if names.line == Line::Setup);
+    let target = takes.target().filter(|_| names_setup);
+    let reach = target.and_then(|(field, names)| {
+        let targets = says(field)?;
+        reaching(entries, names.line, &targets)
+    });
+    let Some(reach) = reach else {
+        return (offers, None);
+    };
+    let had = !offers.is_empty();
+    let offers: Vec<Offer> = offers
+        .into_iter()
+        .filter(|offer| reach.contains(&offer.text.as_str()))
+        .collect();
+    let none = had && offers.is_empty();
+    (offers, Some(none))
+}
+
 /// True when what [`offers_for`] offers for a field that holds `holds` are
 /// the values other statements have, and are said to be `used`.
 pub(crate) fn said_used(holds: Holds, offsets: &[String]) -> bool {
@@ -731,19 +786,30 @@ impl Form {
     /// machines' files for a machine, and for a field to bring in, the
     /// fields.
     fn offers(&self, part: Part, entries: &[Entry]) -> Vec<Offer> {
-        let field = match part {
-            Part::More => return self.may().map(Offer::plain).collect(),
-            Part::Field(name) => self.field(name),
-            _ => None,
-        };
+        if part == Part::More {
+            return self.may().map(Offer::plain).collect();
+        }
         if part == Part::Value && self.names_file() {
             let files = self.files.iter().flatten();
             return files.map(|file| Offer::plain(file)).collect();
         }
-        let Some(field) = field else {
-            return Vec::new();
+        self.reached(part, entries).0
+    }
+
+    /// What is offered for a part that is a field, as [`offers_for`] and
+    /// [`reached_offers`] say, and whether setups were to be offered and
+    /// none reaches what the run is pointed at.
+    fn reached(&self, part: Part, entries: &[Entry]) -> (Vec<Offer>, Option<bool>) {
+        let field = match part {
+            Part::Field(name) => self.field(name),
+            _ => None,
         };
-        offers_for(self.takes, field.name, field.holds, entries, &self.offsets)
+        let Some(field) = field else {
+            return (Vec::new(), None);
+        };
+        let offers = offers_for(self.takes, field.name, field.holds, entries, &self.offsets);
+        let says = |name: &str| self.field(name).map(|field| field.typed.clone());
+        reached_offers(self.takes, field.holds, offers, entries, &says)
     }
 
     /// Keeps one empty row at the end of the rows.
@@ -945,6 +1011,13 @@ impl Adding {
             (Stage::Filling(_) | Stage::Kept(_), _) => None,
         };
         self.refuse_at(part, said(refused));
+    }
+
+    /// Says why what was filled in was not put in, where the fault names
+    /// nothing of it.
+    pub fn refuse_saying(&mut self, why: String) {
+        self.refuse_at(None, why);
+        self.give(self.at, false);
     }
 
     fn refuse_at(&mut self, part: Option<Part>, why: String) {
@@ -1942,6 +2015,7 @@ fn offered<'a>(
     };
     let chooses = (part == Part::Value && form.names_file()).then_some(Message::Add(Act::Choose));
     let offering = Offering {
+        reach: form.reached(part, entries).1,
         offers: &offers,
         typed: form.typed(part).unwrap_or_default(),
         several: form.several(part),
@@ -1974,6 +2048,10 @@ pub(crate) struct Offering<'o, 't> {
     pub names: Option<Names>,
     /// What picks a machine's file from elsewhere, when one may be.
     pub chooses: Option<Message>,
+    /// For setups offered to a run, narrowed to those that reach what it
+    /// is pointed at: whether there were setups and none reaches, which
+    /// is said. Nothing for anything else offered.
+    pub reach: Option<bool>,
 }
 
 impl Offering<'_, '_> {
@@ -1988,6 +2066,9 @@ impl Offering<'_, '_> {
     ) -> Option<Element<'a, Message>> {
         let quiet = |word: String| small(word).color(palette.quiet);
         let (typed, several) = (self.typed, self.several);
+        if self.reach == Some(true) {
+            return Some(quiet(crate::facts::NO_SETUP_FOR_RUN.to_string()).into());
+        }
         if self.offers.is_empty() && self.chooses.is_none() {
             let names = self.names?;
             // One kind is worth naming, and all there are is not.
@@ -2003,7 +2084,12 @@ impl Offering<'_, '_> {
             let mut named = typed.split_whitespace();
             (several && named.any(|named| named == offer.text)) || typed.trim() == offer.text
         };
-        let shown = narrowed(self.offers, word);
+        let mut shown = narrowed(self.offers, word);
+        // A setup typed that does not reach is none of those offered, and
+        // all that do are.
+        if shown.is_empty() && self.reach.is_some() {
+            shown = self.offers.iter().collect();
+        }
         if shown.is_empty() && self.chooses.is_none() {
             return None;
         }

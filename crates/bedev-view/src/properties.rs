@@ -902,12 +902,21 @@ fn surface_runs_section<'a>(
     }
     let propose = crate::proposing::named_scope(&[statement], entries)
         .map(|scope| Message::Propose(crate::proposing::Act::Ask(scope)));
+    // A run in what no setup reaches could not be written.
+    let reached = !entry.told.unreached();
+    if !reached {
+        section = section.push(
+            text(facts::NO_SETUP)
+                .color(palette.quiet)
+                .wrapping(Wrapping::WordOrGlyph),
+        );
+    }
     section = section.push(
         row![
             button(text("+ add run").size(STATUS).wrapping(Wrapping::None))
-                .on_press(Message::Add(add))
+                .on_press_maybe(reached.then_some(Message::Add(add)))
                 .padding([2, 8])
-                .style(move |_, status| palette.small(true, status)),
+                .style(move |_, status| palette.small(reached, status)),
         ]
         .push(propose.map(|propose| {
             button(

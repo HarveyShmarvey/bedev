@@ -216,6 +216,10 @@ pub enum Change {
     Redo(Step),
     /// Runs proposed, and the tools they use, put in as one change.
     Propose(crate::proposing::Applied),
+    /// The text the window wrote over with a change whose run could not
+    /// be planned, put back: the change is refused, and neither undone
+    /// nor to be redone.
+    PutBack(Step),
 }
 
 /// A change, and the text it is made to: what the file must still hold for
@@ -237,6 +241,9 @@ pub enum Refused {
     Changed,
     /// The file could not be read or written.
     File(std::io::Error),
+    /// What was making the change panicked, and nothing is known to be
+    /// written.
+    Panicked(crate::caught::Panicked),
 }
 
 impl fmt::Display for Refused {
@@ -246,6 +253,7 @@ impl fmt::Display for Refused {
             Refused::NoStatement => write!(f, "the project has no such statement"),
             Refused::Changed => write!(f, "the file has changed since it was read"),
             Refused::File(e) => write!(f, "the file was not written: {e}"),
+            Refused::Panicked(e) => write!(f, "{e}"),
         }
     }
 }
@@ -373,7 +381,9 @@ impl Job {
                     bedev_project::move_before(base, moved, Some(other))
                 }
             }
-            Change::Undo(step) | Change::Redo(step) => Ok(step.text.clone()),
+            Change::Undo(step) | Change::Redo(step) | Change::PutBack(step) => {
+                Ok(step.text.clone())
+            }
             Change::Propose(applied) => applied.text(base),
         };
         changed.map_err(Refused::Edit)
@@ -392,6 +402,9 @@ pub struct Offered {
     pub names: Option<Names>,
     /// True for a machine's file, which may be picked from elsewhere.
     pub chooses: bool,
+    /// For setups offered to a run, whether there were setups and none
+    /// reaches what it is pointed at, as [`adding::reached_offers`] says.
+    pub reach: Option<bool>,
 }
 
 impl Offered {
@@ -404,6 +417,7 @@ impl Offered {
             used: self.used,
             names: self.names,
             chooses: self.chooses.then_some(Message::Edit(Act::Choose)),
+            reach: self.reach,
         }
     }
 }
@@ -534,6 +548,28 @@ pub struct Edits {
     /// True when something was refused and why has yet to be brought into
     /// sight.
     pub refused: bool,
+    /// The change to a run the window last wrote, until the text it made
+    /// is planned or is found not to be.
+    tried: Option<Tried>,
+    /// True from when a change whose run could not be planned is refused
+    /// until the text it was made to is back, or could not be put back:
+    /// meanwhile the fault is said where the change was typed, and not as
+    /// the file's.
+    pub putting_back: bool,
+}
+
+/// A change the window wrote whose run has yet to be planned.
+#[derive(Debug)]
+struct Tried {
+    /// The text the change made, which the file was written with.
+    text: String,
+    /// The text it was made to.
+    base: String,
+    /// What was typed over a value, to be typed over again if the run
+    /// cannot be planned.
+    editing: Option<Editing>,
+    /// The statement that was filled in, likewise.
+    adding: Option<adding::Adding>,
 }
 
 impl Edits {
@@ -562,6 +598,14 @@ impl Edits {
         self.undo.clear();
         self.redo.clear();
         self.written.clear();
+        self.tried = None;
+    }
+
+    /// The file's text was planned, or is being: no change waits to be,
+    /// and a fault from now on is the file's.
+    pub fn planned(&mut self) {
+        self.tried = None;
+        self.putting_back = false;
     }
 }
 
@@ -896,12 +940,17 @@ impl Window {
         };
         let offsets = self.offsets();
         let offers = adding::offers_for(takes, name, holds, self.entries(), offsets);
+        // A run is offered the setups that reach what it is pointed at.
+        let placed = &self.entry()?.placed;
+        let says = |field: &str| has(placed, field).map(str::to_string);
+        let (offers, reach) = adding::reached_offers(takes, holds, offers, self.entries(), &says);
         Some(Offered {
             offers,
             several: names.is_some_and(|names| names.several),
             used: adding::said_used(holds, offsets),
             names,
             chooses: false,
+            reach,
         })
     }
 
@@ -934,6 +983,7 @@ impl Window {
             used: false,
             names: None,
             chooses: true,
+            reach: None,
         }
     }
 
@@ -1348,6 +1398,11 @@ impl Window {
         let Job { base, change } = &done.job;
         let text = match &done.wrote {
             Ok(text) => text,
+            // The text was not put back, so the fault is the file's.
+            Err(_) if matches!(change, Change::PutBack(_)) => {
+                self.edits.putting_back = false;
+                return;
+            }
             Err(refused) => {
                 // Why is said where the change was asked for: where it
                 // was typed, on the value it would take out, or else at
@@ -1362,8 +1417,18 @@ impl Window {
                     adding.refuse(refused);
                     return;
                 }
-                let why = refused.to_string();
+                // Under a value, why is said of the statement and not
+                // of the line it stands on.
                 let typed_at = change.typed_at();
+                let why = match (refused, self.entry()) {
+                    (Refused::Edit(EditError::Read(fault)), Some(entry)) if typed_at.is_some() => {
+                        let said = fault.to_string();
+                        let line = format!("line {}: ", fault.line);
+                        let why = said.strip_prefix(&line).unwrap_or(&said);
+                        stated(entry, why)
+                    }
+                    _ => refused.to_string(),
+                };
                 let typing = self.edits.editing.as_mut();
                 let same = |editing: &&mut Editing| match (&editing.spot, &typed_at) {
                     (Spot::Fields(_), Some(Spot::Fields(_))) => true,
@@ -1387,13 +1452,27 @@ impl Window {
                 return;
             }
         };
+        if let Change::PutBack(_) = change {
+            // The change that was refused is no change to go back from.
+            self.edits.undo.pop();
+            self.edits.written.push(text.clone());
+            return;
+        }
         self.edits.said = None;
         self.edits.notice = None;
+        // What was typed is kept until the text it made is planned: a run
+        // that cannot be is typed over again.
+        let mut tried = Tried {
+            text: text.clone(),
+            base: base.clone(),
+            editing: None,
+            adding: None,
+        };
         if change.typed_at().is_some() {
-            self.edits.editing = None;
+            tried.editing = self.edits.editing.take();
         }
         if matches!(change, Change::Insert { .. } | Change::InsertAll { .. }) {
-            self.adding = None;
+            tried.adding = self.adding.take();
         }
         if matches!(change, Change::Propose(_)) {
             self.applied(None);
@@ -1401,6 +1480,10 @@ impl Window {
         if text == base {
             return;
         }
+        // A text that had a fault already may keep it whatever is typed,
+        // so only a change to one that had none is tried.
+        let typed = tried.editing.is_some() || tried.adding.is_some();
+        self.edits.tried = (typed && self.fault.is_none()).then_some(tried);
         let chosen = self.chosen_nth();
         let back = |chosen: Option<(Line, usize)>| Step {
             text: base.clone(),
@@ -1441,6 +1524,45 @@ impl Window {
             }
         }
         edits.written.push(text.clone());
+    }
+
+    /// Takes in that a run of the text the file holds could not be
+    /// planned. Where that text is the one a change typed in the window
+    /// made, and the run is the one the change was typed in or put in,
+    /// the change is refused: the text it was made to is put back, and
+    /// what was typed stands to be typed over, saying why by the run's
+    /// name. True when it was.
+    pub(crate) fn refuse_tried(&mut self, fault: &bedev_project::PlanError) -> bool {
+        let Some(tried) = self.edits.tried.take() else {
+            return false;
+        };
+        let run = self.entry().filter(|entry| {
+            let placed = &entry.placed;
+            placed.line == Line::Run && (placed.first..=placed.last).contains(&fault.line)
+        });
+        let (Some(run), true) = (run, self.held() == Some(tried.text.as_str())) else {
+            return false;
+        };
+        let why = named(fault, run);
+        let chosen = self.chosen_nth();
+        if let Some(mut editing) = tried.editing {
+            editing.refused = Some(why);
+            editing.refused_at = None;
+            editing.given = false;
+            editing.focused.store(true, Ordering::Relaxed);
+            self.edits.editing = Some(editing);
+        } else if let Some(mut adding) = tried.adding {
+            adding.refuse_saying(why);
+            self.adding = Some(adding);
+        }
+        self.edits.refused = true;
+        self.edits.putting_back = true;
+        let back = Step {
+            text: tried.base,
+            chosen,
+        };
+        self.ask(Some(tried.text), Change::PutBack(back));
+        true
     }
 
     /// Takes in a text the file was found to hold, with its statements: a
@@ -1506,6 +1628,23 @@ impl Window {
             self.edits.editing = None;
             self.unrevealed = Kind::LIT.to_vec();
         }
+    }
+}
+
+/// Why a run could not be planned, said of the run by what the outline
+/// calls it and not by the line it stands on.
+pub(crate) fn named(fault: &bedev_project::PlanError, run: &Entry) -> String {
+    let said = fault.to_string();
+    let line = format!("line {}: ", fault.line);
+    stated(run, said.strip_prefix(&line).unwrap_or(&said))
+}
+
+/// `why` said of a statement, by its kind of line's word and what the
+/// outline calls it.
+fn stated(entry: &Entry, why: &str) -> String {
+    match &entry.label {
+        Some(label) => format!("{} {label}: {why}", entry.placed.line.word()),
+        None => why.to_string(),
     }
 }
 

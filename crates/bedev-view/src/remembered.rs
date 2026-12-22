@@ -1,6 +1,12 @@
 //! What the window remembers from one run to the next of how it is looked
-//! at: its look and how its panes are arranged. It is kept as a small text
-//! among the user's own settings, never in the project.
+//! at: its look, how its panes are arranged, and how large it stands and
+//! where. It is kept as a small text among the user's own settings, never
+//! in the project.
+//!
+//! The text is read a line at a time. A line that is damaged is left out
+//! and says so, and every other line is read. A line that begins with a
+//! word this build does not know is another build's: it is kept, and
+//! written again as it was.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -37,7 +43,61 @@ pub struct Remembered {
     /// The projects last opened, the latest first, each by its whole
     /// path.
     pub recent: Vec<PathBuf>,
+    /// How large the window stands, and where.
+    pub bounds: Bounds,
+    /// The lines of the text that begin with a word not known here, as
+    /// they were written.
+    pub unknown: Vec<String>,
+    /// The version the text says it is of: this build's, or a later one's
+    /// that wrote lines this one keeps.
+    pub version: u32,
 }
+
+/// The version of the text this build writes. A text that says none was
+/// written before there were versions.
+pub const VERSION: u32 = 1;
+
+/// How large a window stands and where, as far as it is known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Bounds {
+    /// How wide and how high it is inside, in the units its widgets are
+    /// laid out in, while it is not maximized.
+    pub size: Option<[u32; 2]>,
+    /// Where its top left corner is on the screens, in pixels, while it
+    /// is not maximized.
+    pub place: Option<[i32; 2]>,
+    pub maximized: bool,
+}
+
+impl Bounds {
+    /// Where the window's top left corner is to be put, if enough of a
+    /// window put there would be on one of `screens`, each given by its
+    /// top left corner and its size in pixels, for it to be seen and
+    /// taken hold of. `size` is the window's in pixels.
+    pub fn seen(&self, size: [u32; 2], screens: &[([i32; 2], [u32; 2])]) -> Option<[i32; 2]> {
+        let place = self.place?;
+        // The share of one side that lies on a screen's.
+        let shared = |at: i32, long: u32, from: i32, across: u32| {
+            let (at, from) = (i64::from(at), i64::from(from));
+            let ends = (at + i64::from(long)).min(from + i64::from(across));
+            ends - at.max(from)
+        };
+        let on = |(corner, screen): &([i32; 2], [u32; 2])| {
+            shared(place[0], size[0], corner[0], screen[0]) >= SEEN[0]
+                && shared(place[1], size[1], corner[1], screen[1]) >= SEEN[1]
+                // Its top, which it is moved by, is not above the screen.
+                && i64::from(place[1]) >= i64::from(corner[1]) - SEEN[1]
+        };
+        screens.iter().any(on).then_some(place)
+    }
+}
+
+/// How much of a window, across and down, must be on a screen for the
+/// window to be put where it was.
+const SEEN: [i64; 2] = [120, 60];
+
+/// The least and the most a window is remembered to be across or high.
+const SIZES: std::ops::RangeInclusive<u32> = 100..=32_000;
 
 impl Default for Remembered {
     fn default() -> Self {
@@ -50,6 +110,9 @@ impl Default for Remembered {
             auto_properties: true,
             arrangement: None,
             recent: Vec::new(),
+            bounds: Bounds::default(),
+            unknown: Vec::new(),
+            version: VERSION,
         }
     }
 }
@@ -76,8 +139,12 @@ pub struct Unread {
 /// What is wrong with a line of what was remembered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// The line begins with a word no line begins with.
-    Word,
+    /// The version is no whole number.
+    Version,
+    /// A size is not two whole numbers a window can be across and high.
+    Size,
+    /// A place is not two whole numbers.
+    Place,
     /// There is no theme by this name.
     Theme,
     /// There are no such clouds.
@@ -112,7 +179,9 @@ pub enum Fault {
 impl std::fmt::Display for Unread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let what = match self.fault {
-            Fault::Word => "begins with a word no line begins with",
+            Fault::Version => "gives a version that is no whole number",
+            Fault::Size => "gives a size that is not a width and a height a window can have",
+            Fault::Place => "gives a place that is not two whole numbers",
             Fault::Theme => "names a theme there is not",
             Fault::Clouds => "names clouds there are not",
             Fault::Switch => "says neither on nor off",
@@ -178,12 +247,24 @@ fn arrangement(out: &mut String, arrangement: &Arrangement) {
     }
 }
 
-/// The text that remembers this: a line for each thing, and then the
-/// arrangement, each divided place before its two halves.
+/// The text that remembers this: its version, a line for each thing, the
+/// lines kept that this build does not know, and then the arrangement,
+/// each divided place before its two halves.
 pub fn write(remembered: &Remembered) -> String {
     let look = &remembered.look;
     let layers = remembered.layers;
-    let mut out = format!(
+    let mut out = format!("version {}\n", remembered.version.max(VERSION));
+    let bounds = remembered.bounds;
+    if let Some([wide, high]) = bounds.size {
+        out.push_str(&format!("size {wide} {high}\n"));
+    }
+    if let Some([x, y]) = bounds.place {
+        out.push_str(&format!("place {x} {y}\n"));
+    }
+    if bounds.maximized {
+        out.push_str("maximized on\n");
+    }
+    out += &format!(
         "theme {}\nclouds {}\ndrifting {}\nstock {}\npath {}\ntool {}\ndrawing {}\nnudge {}\nauto-properties {}\n",
         look.theme().name,
         look.clouds.word(),
@@ -217,6 +298,10 @@ pub fn write(remembered: &Remembered) -> String {
     }
     for recent in &remembered.recent {
         out.push_str(&format!("recent {}\n", recent.display()));
+    }
+    for line in &remembered.unknown {
+        out.push_str(line);
+        out.push('\n');
     }
     if let Some(arrangement) = &remembered.arrangement {
         self::arrangement(&mut out, arrangement);
@@ -298,87 +383,132 @@ fn halves(lines: &mut Lines<'_>, end: usize) -> Result<Arrangement, Unread> {
     }
 }
 
-/// What a text remembers, if it is one that [`write`] wrote.
-pub fn read(text: &str) -> Result<Remembered, Unread> {
+/// Takes in what one line says that is no line of the arrangement. False
+/// when it begins with a word not known here, and the fault when what
+/// follows a word that is known is not what the word asks for: then
+/// nothing of the line is taken in.
+fn line(remembered: &mut Remembered, written: &str, words: &[&str]) -> Result<bool, Fault> {
+    let on = |word: &str| match word {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(Fault::Switch),
+    };
+    match words {
+        [] => {}
+        ["version", word] => {
+            let version: u32 = word.parse().map_err(|_| Fault::Version)?;
+            remembered.version = version.max(VERSION);
+        }
+        ["size", wide, high] => {
+            let side = |word: &str| word.parse().ok().filter(|side| SIZES.contains(side));
+            let size = side(wide).zip(side(high)).ok_or(Fault::Size)?;
+            remembered.bounds.size = Some([size.0, size.1]);
+        }
+        ["place", x, y] => {
+            let place = x.parse().ok().zip(y.parse().ok()).ok_or(Fault::Place)?;
+            remembered.bounds.place = Some([place.0, place.1]);
+        }
+        ["maximized", word] => remembered.bounds.maximized = on(word)?,
+        ["theme", ..] => {
+            // A theme's name may have spaces in it.
+            let name = written.trim().strip_prefix("theme").unwrap_or("").trim();
+            remembered.look.theme = theme::named(name).ok_or(Fault::Theme)?;
+        }
+        ["clouds", word] => {
+            remembered.look.clouds = Clouds::named(word).ok_or(Fault::Clouds)?;
+        }
+        ["drifting", word] => remembered.look.drifting = on(word)?,
+        ["stock", word] => remembered.layers.stock = on(word)?,
+        ["finished", word] => remembered.layers.finished = Some(on(word)?),
+        ["path", word] => remembered.layers.path = on(word)?,
+        ["tool", word] => remembered.layers.tool = on(word)?,
+        ["drawing", word] => remembered.layers.drawing = on(word)?,
+        ["nudge", word] => {
+            remembered.nudge = views::parse_nudge(word).ok_or(Fault::Nudge)?;
+        }
+        ["auto-properties", word] => remembered.auto_properties = on(word)?,
+        ["hidden", kinds @ ..] => {
+            let kinds: Option<Vec<Kind>> = kinds.iter().map(|word| Kind::of(word)).collect();
+            for kind in kinds.ok_or(Fault::Kind)? {
+                remembered.hidden.set(kind, true);
+            }
+        }
+        ["colour", role, colour] => {
+            let role = Role::named(role).ok_or(Fault::Role)?;
+            let colour = Hex::read(colour).ok_or(Fault::Colour)?;
+            remembered.look.own.set(role, Some(colour));
+        }
+        ["view", ..] => {
+            let saved = read_view(written).ok_or(Fault::View)?;
+            if remembered.saved_views.len() < MAX_SAVED {
+                remembered.saved_views.push(saved);
+            }
+        }
+        ["recent", _, ..] => {
+            // A path may have spaces in it.
+            let path = written.trim().strip_prefix("recent").unwrap_or("").trim();
+            remembered.recent.push(PathBuf::from(path));
+        }
+        ["version" | "size" | "place" | "maximized" | "clouds" | "drifting" | "stock"
+        | "finished" | "path" | "tool" | "drawing" | "nudge" | "auto-properties" | "colour"
+        | "recent", ..] => {
+            return Err(Fault::Length);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// The arrangement its lines say, which are all of them and no more.
+fn arranged(arranged: Vec<(usize, Vec<&str>)>, end: usize) -> Result<Arrangement, Unread> {
+    let first = arranged.first().map_or(end, |(line, _)| *line);
+    let mut lines = arranged.into_iter().peekable();
+    let arrangement = halves(&mut lines, end)?;
+    if let Some((line, _)) = lines.peek() {
+        return Err(Unread {
+            line: *line,
+            fault: Fault::Halves,
+        });
+    }
+    arrangement.whole().ok_or(Unread {
+        line: first,
+        fault: Fault::Panes,
+    })
+}
+
+/// What a text remembers, and what is wrong with the lines of it that are
+/// damaged, which are left out: each of them alone, but for the lines of
+/// the arrangement, which are left out together. The lines that begin
+/// with a word not known here are kept as they are.
+pub fn read(text: &str) -> (Remembered, Vec<Unread>) {
     let mut remembered = Remembered::default();
-    let mut arranged = Vec::new();
+    let mut faults = Vec::new();
+    let mut arrangement = Vec::new();
     let mut end = 1;
     for (at, written) in text.lines().enumerate() {
-        let line = at + 1;
-        end = line + 1;
-        let fault = |fault| Unread { line, fault };
-        let on = |word: &str| match word {
-            "on" => Ok(true),
-            "off" => Ok(false),
-            _ => Err(fault(Fault::Switch)),
-        };
+        let number = at + 1;
+        end = number + 1;
         let words: Vec<&str> = written.split_whitespace().collect();
-        match words.as_slice() {
-            [] => {}
-            ["theme", ..] => {
-                // A theme's name may have spaces in it.
-                let name = written.trim().strip_prefix("theme").unwrap_or("").trim();
-                remembered.look.theme = theme::named(name).ok_or(fault(Fault::Theme))?;
-            }
-            ["clouds", word] => {
-                remembered.look.clouds = Clouds::named(word).ok_or(fault(Fault::Clouds))?;
-            }
-            ["drifting", word] => remembered.look.drifting = on(word)?,
-            ["stock", word] => remembered.layers.stock = on(word)?,
-            ["finished", word] => remembered.layers.finished = Some(on(word)?),
-            ["path", word] => remembered.layers.path = on(word)?,
-            ["tool", word] => remembered.layers.tool = on(word)?,
-            ["drawing", word] => remembered.layers.drawing = on(word)?,
-            ["nudge", word] => {
-                remembered.nudge = views::parse_nudge(word).ok_or(fault(Fault::Nudge))?;
-            }
-            ["auto-properties", word] => remembered.auto_properties = on(word)?,
-            ["hidden", kinds @ ..] => {
-                for word in kinds {
-                    let kind = Kind::of(word).ok_or(fault(Fault::Kind))?;
-                    remembered.hidden.set(kind, true);
-                }
-            }
-            ["colour", role, colour] => {
-                let role = Role::named(role).ok_or(fault(Fault::Role))?;
-                let colour = Hex::read(colour).ok_or(fault(Fault::Colour))?;
-                remembered.look.own.set(role, Some(colour));
-            }
-            ["view", ..] => {
-                let saved = read_view(written).ok_or(fault(Fault::View))?;
-                if remembered.saved_views.len() < MAX_SAVED {
-                    remembered.saved_views.push(saved);
-                }
-            }
-            ["recent", _, ..] => {
-                // A path may have spaces in it.
-                let path = written.trim().strip_prefix("recent").unwrap_or("").trim();
-                remembered.recent.push(PathBuf::from(path));
-            }
-            ["clouds" | "drifting" | "stock" | "path" | "tool" | "drawing" | "nudge"
-            | "auto-properties" | "colour" | "recent", ..] => {
-                return Err(fault(Fault::Length));
-            }
-            ["split" | "tabs", ..] => arranged.push((line, words)),
-            _ => return Err(fault(Fault::Word)),
+        if matches!(words.first(), Some(&"split" | &"tabs")) {
+            arrangement.push((number, words));
+            continue;
+        }
+        match line(&mut remembered, written, &words) {
+            Ok(true) => {}
+            Ok(false) => remembered.unknown.push(written.trim().to_string()),
+            Err(fault) => faults.push(Unread {
+                line: number,
+                fault,
+            }),
         }
     }
-    if let Some((first, _)) = arranged.first() {
-        let first = *first;
-        let mut lines = arranged.into_iter().peekable();
-        let arrangement = halves(&mut lines, end)?;
-        if let Some((line, _)) = lines.peek() {
-            return Err(Unread {
-                line: *line,
-                fault: Fault::Halves,
-            });
+    if !arrangement.is_empty() {
+        match arranged(arrangement, end) {
+            Ok(arrangement) => remembered.arrangement = Some(arrangement),
+            Err(unread) => faults.push(unread),
         }
-        remembered.arrangement = Some(arrangement.whole().ok_or(Unread {
-            line: first,
-            fault: Fault::Panes,
-        })?);
     }
-    Ok(remembered)
+    (remembered, faults)
 }
 
 /// The variable of the environment that names the file to remember in, in
@@ -395,13 +525,28 @@ pub fn place() -> Option<PathBuf> {
     }
 }
 
-/// What a file remembers. A file that is not there, or does not read,
-/// remembers nothing, and the window opens as it first did.
+/// What a file remembers. A file that is not there, or is no text,
+/// remembers nothing, and the window opens as it first did. Each line of
+/// it that is damaged is said, and left out.
 pub fn load(file: &Path) -> Remembered {
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|text| read(&text).ok())
-        .unwrap_or_default()
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Remembered::default();
+    };
+    let (remembered, faults) = read(&text);
+    for fault in faults {
+        eprintln!("bedev ui: {}: {fault}", file.display());
+    }
+    remembered
+}
+
+/// What a window opens remembering, and what writes what it remembers
+/// from then on, in the file at `place`. A window opened `fresh` opens as
+/// a window first does, and neither reads the file nor writes it.
+pub fn open(place: Option<PathBuf>, fresh: bool) -> (Remembered, Option<Saver>) {
+    match place.filter(|_| !fresh) {
+        Some(file) => (load(&file), Some(Saver::spawn(file))),
+        None => (Remembered::default(), None),
+    }
 }
 
 /// How long nothing more must come before what came last is written.
@@ -530,14 +675,32 @@ mod tests {
                 PathBuf::from("/work/my parts/plate.part"),
                 PathBuf::from("/work/bracket.part"),
             ],
+            bounds: Bounds {
+                size: Some([1400, 900]),
+                place: Some([-1200, 40]),
+                maximized: true,
+            },
+            unknown: vec!["timeline on".to_string()],
+            version: VERSION,
         }
+    }
+
+    /// What a text remembers, which must have no fault.
+    fn sound(text: &str) -> Remembered {
+        let (remembered, faults) = read(text);
+        assert_eq!(faults, [], "{text}");
+        remembered
     }
 
     #[test]
     fn what_is_remembered_is_written_a_line_to_each_thing() {
         assert_eq!(
             write(&arranged()),
-            "theme Tokyo Night
+            "version 1
+size 1400 900
+place -1200 40
+maximized on
+theme Tokyo Night
 clouds glows
 drifting off
 stock on
@@ -554,6 +717,7 @@ colour drawing-chosen #abcdef
 view -0.2500 0.5000 0.7500 0.1250 -0.2500 0.0000 Bevel closeup
 recent /work/my parts/plate.part
 recent /work/bracket.part
+timeline on
 split side-by-side 0.3125
 tabs outline look* properties
 split stacked 0.7000
@@ -593,7 +757,7 @@ tabs text program* report
         }
         for remembered in all {
             let text = write(&remembered);
-            let back = read(&text).unwrap_or_else(|why| panic!("{why}\n{text}"));
+            let back = sound(&text);
             assert_eq!(back, remembered);
             assert_eq!(write(&back), text);
         }
@@ -601,10 +765,10 @@ tabs text program* report
 
     #[test]
     fn nothing_written_remembers_nothing() {
-        assert_eq!(read(""), Ok(Remembered::default()));
-        assert_eq!(read("\n  \n"), Ok(Remembered::default()));
+        assert_eq!(sound(""), Remembered::default());
+        assert_eq!(sound("\n  \n"), Remembered::default());
         // What is not said stays as a window first has it.
-        let only = read("theme Nord\n").unwrap();
+        let only = sound("theme Nord\n");
         assert_eq!(only.look.theme().name, "Nord");
         assert_eq!(only.arrangement, None);
         assert_eq!(only.layers, Layers::default());
@@ -613,7 +777,7 @@ tabs text program* report
 
     #[test]
     fn a_tab_with_no_mark_leaves_the_first_in_front_and_a_lacking_kind_is_added() {
-        let read = read("split stacked 0.5\ntabs view text\ntabs outline\n").unwrap();
+        let read = sound("split stacked 0.5\ntabs view text\ntabs outline\n");
         let Some(Arrangement::Split { a, .. }) = read.arrangement else {
             panic!("the arrangement is divided");
         };
@@ -636,10 +800,18 @@ tabs text program* report
     #[test]
     fn a_text_that_is_damaged_says_where_and_why() {
         let fault = |text: &str| {
-            let unread = read(text).expect_err(text);
-            (unread.line, unread.fault)
+            let (_, faults) = read(text);
+            assert_eq!(faults.len(), 1, "{text}: {faults:?}");
+            (faults[0].line, faults[0].fault)
         };
-        assert_eq!(fault("theme Nord\nglass on\n"), (2, Fault::Word));
+        assert_eq!(fault("version one\n"), (1, Fault::Version));
+        assert_eq!(fault("version 1 2\n"), (1, Fault::Length));
+        assert_eq!(fault("size 1400\n"), (1, Fault::Length));
+        assert_eq!(fault("size wide 900\n"), (1, Fault::Size));
+        assert_eq!(fault("size 0 900\n"), (1, Fault::Size));
+        assert_eq!(fault("place 10 down\n"), (1, Fault::Place));
+        assert_eq!(fault("maximized yes\n"), (1, Fault::Switch));
+        assert_eq!(fault("hidden text door\n"), (1, Fault::Kind));
         assert_eq!(fault("theme Nordic\n"), (1, Fault::Theme));
         assert_eq!(fault("clouds cumulus\n"), (1, Fault::Clouds));
         assert_eq!(fault("clouds\n"), (1, Fault::Length));
@@ -676,14 +848,116 @@ tabs text program* report
             fault("split stacked 0.5\ntabs view\ntabs text view\n"),
             (1, Fault::Panes)
         );
-        assert!(read("theme Nordic\n")
-            .unwrap_err()
+        assert!(read("theme Nordic\n").1[0]
             .to_string()
             .starts_with("line 1 "));
     }
 
     #[test]
-    fn a_file_that_is_damaged_or_not_there_remembers_nothing() {
+    fn a_line_that_is_damaged_is_left_out_and_every_other_line_is_read() {
+        let text = write(&arranged())
+            .replace("theme Tokyo Night", "theme Tokyo Nite")
+            .replace("nudge 5.5", "nudge 500")
+            .replace("hidden text report", "hidden text door");
+        let (read, faults) = read(&text);
+        let lines: Vec<usize> = faults.iter().map(|fault| fault.line).collect();
+        assert_eq!(lines, [5, 12, 15]);
+        let whole = arranged();
+        let expected = Remembered {
+            look: Look {
+                theme: Look::default().theme,
+                ..whole.look.clone()
+            },
+            nudge: DEFAULT_NUDGE,
+            hidden: Hidden::default(),
+            ..whole
+        };
+        assert_eq!(read, expected);
+
+        // An arrangement that is damaged is left out whole, and nothing
+        // else is.
+        let text = write(&arranged()).replace("tabs view*", "tabs view* door");
+        let (read, faults) = super::read(&text);
+        assert_eq!(faults.len(), 1);
+        assert_eq!(faults[0].fault, Fault::Kind);
+        assert_eq!(
+            read,
+            Remembered {
+                arrangement: None,
+                ..arranged()
+            }
+        );
+    }
+
+    #[test]
+    fn a_line_of_a_word_not_known_is_kept_and_written_again() {
+        let text = "version 7\ntheme Nord\nglass on\ntimeline 3 wide  \nnudge 30\n";
+        let read = sound(text);
+        assert_eq!(read.look.theme().name, "Nord");
+        assert_eq!(read.nudge, 30.0);
+        assert_eq!(read.unknown, ["glass on", "timeline 3 wide"]);
+        // The version of whatever wrote lines this does not know stays.
+        assert_eq!(read.version, 7);
+        let written = write(&read);
+        assert!(written.starts_with("version 7\n"), "{written}");
+        assert!(
+            written.contains("\nglass on\ntimeline 3 wide\n"),
+            "{written}"
+        );
+        assert_eq!(sound(&written), read);
+        // A text written before there were versions is read as it was.
+        assert_eq!(sound("theme Nord\n").version, VERSION);
+        assert_eq!(sound("version 0\n").version, VERSION);
+    }
+
+    #[test]
+    fn a_window_is_put_where_it_was_only_where_it_would_be_seen() {
+        let screens = [([0, 0], [1920, 1080]), ([-1280, 0], [1280, 1024])];
+        let at = |x: i32, y: i32| {
+            let bounds = Bounds {
+                place: Some([x, y]),
+                ..Bounds::default()
+            };
+            bounds.seen([1100, 720], &screens).is_some()
+        };
+        assert!(at(20, 20));
+        assert!(at(-8, -8));
+        assert!(at(-1200, 300));
+        assert!(at(1700, 900));
+        // Off every screen, or with only a sliver or no top on one.
+        assert!(!at(3000, 20));
+        assert!(!at(1900, 20));
+        assert!(!at(20, 1060));
+        assert!(!at(20, -400));
+        assert!(!at(-5000, -5000));
+        assert_eq!(Bounds::default().seen([1100, 720], &screens), None);
+    }
+
+    #[test]
+    fn a_window_opened_fresh_neither_reads_nor_writes_what_is_remembered() {
+        let folder = std::env::temp_dir().join(format!("bedev-fresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("window.txt");
+        std::fs::write(&file, "theme Nord\n").unwrap();
+
+        let (remembered, saver) = open(Some(file.clone()), true);
+        assert_eq!(remembered, Remembered::default());
+        assert!(saver.is_none());
+        drop(saver);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "theme Nord\n");
+
+        let (remembered, saver) = open(Some(file.clone()), false);
+        assert_eq!(remembered.look.theme().name, "Nord");
+        let saver = saver.expect("what saves");
+        saver.send("theme Dracula\n".to_string());
+        drop(saver);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "theme Dracula\n");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_no_text_or_not_there_remembers_nothing() {
         let folder = std::env::temp_dir().join(format!("bedev-remembered-{}", std::process::id()));
         let file = folder.join("deeper").join("window.txt");
         assert_eq!(load(&file), Remembered::default());
@@ -696,8 +970,10 @@ tabs text program* report
         drop(saver);
         assert_eq!(load(&file), arranged());
 
+        // A damaged line is left out, and the rest is remembered.
         std::fs::write(&file, "theme Tokyo Night\nsplit stacked 0.5\ntabs view\n").unwrap();
-        assert_eq!(load(&file), Remembered::default());
+        assert_eq!(load(&file).look.theme().name, "Tokyo Night");
+        assert_eq!(load(&file).arrangement, None);
         std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(load(&file), Remembered::default());
         std::fs::remove_dir_all(&folder).unwrap();

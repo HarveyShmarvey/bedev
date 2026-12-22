@@ -79,7 +79,8 @@ to one side: it may depend on any core crate and nothing depends on it.
 ## The window
 
 `bedev-view` is the window and `cargo bedev ui [file.part]` opens it.
-`--fresh` opens it as it first looked, whatever is remembered.
+`--fresh` opens it as it first looked, whatever is remembered, and
+neither reads what is remembered nor writes it.
 
 - **The event loop is ours.** `host.rs` makes the window and its graphics
   surface and hands Iced each frame to lay the widgets out and draw them.
@@ -134,9 +135,24 @@ to one side: it may depend on any core crate and nothing depends on it.
   `window.txt` in the user's settings, where
   `bedev_project::settings_place` says they are whatever `BEDEV_LIBRARY`
   says, or the file `BEDEV_WINDOW` names, off the thread that draws,
-  whenever one of them changes. A
-  window opens as that text says. A text that does not read is taken to
-  say nothing, and is left as it is until something changes.
+  whenever one of them changes. With them it writes how large the
+  window stands and where: `size`, in the units its widgets are laid out
+  in, `place`, in pixels on the screens, and `maximized on`. A window
+  opens as that text says, and where it stood if enough of it would be
+  on a screen there. The text begins with its `version`. It is read a
+  line at a time: a line that is damaged is left out and said on the
+  terminal, the lines of the arrangement together, and every other line
+  is read. A line that begins with a word the build does not know is
+  another build's, and is kept and written again as it was, with the
+  version that build wrote.
+- **A thread that panics says so.** Whatever the window has done off the
+  thread that draws is done inside `caught` (`caught.rs`): reading and
+  planning the project, measuring what checking says, writing the
+  project's file and the library's, reading the library, making a
+  ladder, proposing, and what is asked of a file. A panic there is
+  handed over as that work having failed, with what the panic said,
+  where a failure of that work is said, and the thread goes on to its
+  next piece of work: the watch reads the file when it is next saved.
 - **One statement is chosen, and others beside it.** `Window` holds which
   statement of the project is chosen, and every pane shows that one: the
   outline its row, the properties what it says, the text its lines, and
@@ -163,7 +179,10 @@ to one side: it may depend on any core crate and nothing depends on it.
   cuts them, the one the first run pointed at them is cut in, or failing
   that the first that reaches them, and those no setup reaches stand
   last. Each row says how many runs it has or that it is `uncut`, and
-  the section's head how many of them are cut.
+  the section's head how many of them are cut. A run in a setup that
+  does not reach what it is pointed at cannot be written: its row says
+  `not reached`, it is not counted among the runs that cut, and what is
+  left standing, which is measured as if it were cut, says so.
 - **What is known of a statement is told beside it.** Where the outline
   is made, off the thread that draws, `facts.rs` tells each statement
   what `Project::surface_facts`, `Project::hole_facts` and
@@ -243,7 +262,13 @@ to one side: it may depend on any core crate and nothing depends on it.
   only if the file still holds the text the change was made to. The window
   shows the change when the watcher reads the file again, as it shows a
   save from anywhere else. A change that is refused says why, where it
-  was asked for, and writes nothing.
+  was asked for, and writes nothing. A value typed into a run, or a run
+  put in, that reads and stops that run being planned, where the text
+  before had no fault, is refused once the watcher says so: what was
+  typed stands to be typed over again with why under it, said of the run
+  by what the outline calls it, and the text before is put back
+  (`Change::PutBack`), which is no change to undo. The file holds the
+  value until then, for the text alone cannot say a run will not plan.
 - **Fields that go together are typed together.** Fields a statement has
   all of or none of, as `Takes::together` says, such as a setup's `x` and
   `z`, are put in from `+`, typed over and taken out together, as one
@@ -278,7 +303,10 @@ to one side: it may depend on any core crate and nothing depends on it.
   any other the values the project's last statements of that kind have
   there, said to be `used`. A machine is offered the machines' files
   beside the project, and one the person picks elsewhere is copied there,
-  never over another of its name. One goes into its field only when it is
+  never over another of its name. A run's setup is offered only the
+  setups that reach what the run is pointed at, where the machine was
+  read, and where none does that is said; and what no setup reaches is
+  offered no run, in the strip or the properties. One goes into its field only when it is
   taken, and a field left empty is asked for, so no run goes in with a
   value that was not seen. Only the name of a new statement stands filled
   in, as one that is free.

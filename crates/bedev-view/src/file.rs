@@ -72,6 +72,8 @@ pub enum FileError {
     /// A setup's program was not written: the setup's name does not name
     /// a file.
     Unnamed(String),
+    /// What was doing it panicked.
+    Panicked(crate::caught::Panicked),
 }
 
 impl fmt::Display for FileError {
@@ -89,6 +91,7 @@ impl fmt::Display for FileError {
                 f,
                 "setup `{setup}` is not written with letters, digits, `_` and `-` alone, so it does not name a file"
             ),
+            FileError::Panicked(e) => write!(f, "{e}"),
         }
     }
 }

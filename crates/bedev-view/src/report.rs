@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use bedev_math::P3;
 use bedev_project::RunReport;
-use bedev_verify::{BodyPart, Finding, Leftover, Touch, VerifyError, Worst};
+use bedev_verify::{BodyPart, Finding, Leftover, Touch, Worst};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, scrollable, space, text};
 use iced::{Element, Fill};
@@ -30,7 +30,7 @@ pub struct Checked {
     /// does not keep. Nothing until it is measured.
     pub leftover: Option<Leftover>,
     /// Why no more could be measured, if so.
-    pub failed: Option<VerifyError>,
+    pub failed: Option<crate::measure::Unmeasured>,
 }
 
 /// How far checking a part has come, and what it found once it has

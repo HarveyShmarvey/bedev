@@ -124,6 +124,8 @@ pub enum Unproposed {
     Machine(NoProgram),
     /// The core proposed nothing.
     Propose(ProposeError),
+    /// What was proposing panicked.
+    Panicked(crate::caught::Panicked),
 }
 
 impl fmt::Display for Unproposed {
@@ -132,6 +134,7 @@ impl fmt::Display for Unproposed {
             Unproposed::Read(e) => write!(f, "{e}"),
             Unproposed::Machine(e) => write!(f, "{e}"),
             Unproposed::Propose(e) => write!(f, "{e}"),
+            Unproposed::Panicked(e) => write!(f, "{e}"),
         }
     }
 }

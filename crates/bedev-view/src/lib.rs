@@ -4,6 +4,7 @@ mod actions;
 mod adding;
 mod away;
 mod camera;
+mod caught;
 mod choosing;
 mod chrome;
 mod clouds;
@@ -87,6 +88,8 @@ pub enum ViewError {
     Stock(PathBuf, StockError),
     /// A run of the project could not be planned.
     Plan(PathBuf, PlanError),
+    /// What reads and plans the project panicked.
+    Panicked(PathBuf, caught::Panicked),
 }
 
 impl std::fmt::Display for ViewError {
@@ -97,6 +100,7 @@ impl std::fmt::Display for ViewError {
             ViewError::Project(path, e) => write!(f, "{}: {e}", path.display()),
             ViewError::Stock(path, e) => write!(f, "{}: {e}", path.display()),
             ViewError::Plan(path, e) => write!(f, "{}: {e}", path.display()),
+            ViewError::Panicked(path, e) => write!(f, "{}: {e}", path.display()),
         }
     }
 }
@@ -244,6 +248,11 @@ struct Window {
     marked: Option<bedev_math::P3>,
     /// The projects last opened, the latest first.
     recent: Vec<PathBuf>,
+    /// How large the window stands and where, as it is remembered.
+    bounds: remembered::Bounds,
+    /// The lines of what is remembered that another build wrote, and the
+    /// version it wrote them as, kept to be written again.
+    unknown: (Vec<String>, u32),
     /// What has yet to be asked for of a file.
     want: Option<file::Want>,
     /// How the STEP file that was picked is to be imported, until it is.
@@ -448,6 +457,8 @@ impl Window {
             checked: None,
             marked: None,
             recent: remembered.recent,
+            bounds: remembered.bounds,
+            unknown: (remembered.unknown, remembered.version),
             want: None,
             importing: None,
             filing: None,
@@ -601,6 +612,23 @@ impl Window {
                 Show::Solids(_) => self.arranged.clone(),
             },
             recent: self.recent.clone(),
+            bounds: self.bounds,
+            unknown: self.unknown.0.clone(),
+            version: self.unknown.1,
+        }
+    }
+
+    /// How large the window stands and where, as it is remembered.
+    pub(crate) fn bounds(&self) -> remembered::Bounds {
+        self.bounds
+    }
+
+    /// Takes in how large the window now stands and where, to be
+    /// remembered.
+    pub(crate) fn stands(&mut self, bounds: remembered::Bounds) {
+        if self.bounds != bounds {
+            self.bounds = bounds;
+            self.changed = true;
         }
     }
 
@@ -890,7 +918,10 @@ impl Window {
     /// and goes, such as what is left standing while checking runs.
     fn under_outline(&self) -> Vec<Under> {
         let said = [
-            (self.fault.is_some(), Under::Fault),
+            (
+                self.fault.is_some() && !self.edits.putting_back,
+                Under::Fault,
+            ),
             (self.edits.said.is_some(), Under::Refused),
             (self.left().is_some(), Under::Left),
             (self.adding().is_some(), Under::Adding),
@@ -974,13 +1005,19 @@ impl Window {
         }
         let palette = self.palette;
         let left = self.checked()?.leftover.as_ref().filter(|l| l.cells > 0)?;
-        let line = row![
+        let mut line = row![
             text("left standing")
                 .color(palette.quiet)
                 .wrapping(Wrapping::None),
             text(report::volume(left)).wrapping(Wrapping::None),
         ]
         .spacing(8);
+        // What is left is measured as if every run were cut, and a run
+        // its setup does not reach cannot be written.
+        if self.unreached_runs() {
+            let said = text(facts::LEFT_COUNTS).size(STATUS).color(palette.fault);
+            line = line.push(said.wrapping(Wrapping::None));
+        }
         Some(
             button(line)
                 .on_press(Message::Front(Kind::Report))
@@ -1002,7 +1039,22 @@ impl Window {
         // was said of the part shown stays.
         let stale = self.stale(Kind::Report).is_some();
         let checked = if stale { self.found() } else { self.checked() };
-        report::view(checked, &self.unsaid, self.marked, !stale, self.palette)
+        let report = report::view(checked, &self.unsaid, self.marked, !stale, self.palette);
+        if !self.unreached_runs() {
+            return report;
+        }
+        let said = text(facts::LEFT_COUNTS)
+            .color(self.palette.fault)
+            .wrapping(Wrapping::WordOrGlyph);
+        column![said, report].spacing(8).into()
+    }
+
+    /// True while a run of the project is in a setup that does not reach
+    /// what it is pointed at.
+    fn unreached_runs(&self) -> bool {
+        let runs = self.entries().iter();
+        runs.into_iter()
+            .any(|entry| entry.told.reached == Some(false))
     }
 
     /// The slim telemetry strip along the window's bottom: active file work,
@@ -1207,7 +1259,8 @@ const SIZE: (f32, f32) = (1100.0, 720.0);
 /// follows saves to that file; with none it shows two solids turning.
 ///
 /// The window looks as it is remembered to and its panes stand where they
-/// were left, unless `fresh`, when it opens as it first did.
+/// were left, unless `fresh`, when it opens as it first did, and what is
+/// remembered is neither read nor written.
 pub fn run(
     pace: Pace,
     project: Option<&Path>,
@@ -1224,12 +1277,7 @@ pub fn run(
             None,
         ),
     };
-    let place = remembered::place();
-    let mut remembered = match &place {
-        Some(file) if !fresh => remembered::load(file),
-        _ => Remembered::default(),
-    };
-    let saver = place.map(remembered::Saver::spawn);
+    let (mut remembered, saver) = remembered::open(remembered::place(), fresh);
     // A project opened with the window is one of the last opened.
     if let Some(source) = &source {
         remembered::note(&mut remembered.recent, source.path().to_path_buf());

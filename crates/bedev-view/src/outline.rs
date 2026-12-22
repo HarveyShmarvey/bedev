@@ -684,6 +684,11 @@ pub fn view<'a>(
         if let Some(mark) = report.and_then(mark) {
             line = line.push(text(mark).color(palette.fault).wrapping(Wrapping::None));
         }
+        // A run its setup does not reach cannot be written.
+        if entry.told.reached == Some(false) {
+            let mark = text(facts::UNREACHED).color(palette.fault);
+            line = line.push(mark.wrapping(Wrapping::None));
+        }
         if let Some(runs) = entry.told.runs {
             let said = text(runs_said(runs)).size(NUMBER).color(beside);
             line = line.push(said.wrapping(Wrapping::None));
