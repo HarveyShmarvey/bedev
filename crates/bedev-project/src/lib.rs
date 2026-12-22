@@ -15,6 +15,7 @@
 
 mod edit;
 mod facts;
+mod fineness;
 mod given;
 mod kept;
 mod library;
@@ -55,6 +56,7 @@ pub use edit::{
     move_before, remove_field, remove_row, remove_statement, set, set_fields, EditError, Spot,
 };
 pub use facts::{Bottom, FactsError, Heights, HoleFacts, InsideCorners, SurfaceFacts, WallFacts};
+pub use fineness::{Fineness, CELLS, TOLERANCE};
 pub use kept::{kept_findings, kept_runs};
 pub use library::{
     library_place, settings_place, Library, LibraryError, LibraryFault, LibraryMachine,

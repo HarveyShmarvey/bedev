@@ -12,7 +12,7 @@ use bedev_verify::{
 };
 
 use crate::nearby::Nearby;
-use crate::{Planned, Project};
+use crate::{Fineness, Planned, Project};
 
 /// The most places of leftover a report lists.
 const LEFTOVER_PLACES: usize = 8;
@@ -68,8 +68,10 @@ pub struct RunReport {
 }
 
 /// What checking says of a planned project.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Report {
+    /// How finely it looked: every part of it, kept or made.
+    pub fineness: Fineness,
     /// One for each run that has a path, in the runs' order.
     pub runs: Vec<RunReport>,
     /// What the stock holds after the last path that the finished part
@@ -184,6 +186,7 @@ impl Project {
             }
         }
         Ok(Report {
+            fineness: Fineness::of(&blank, tolerance),
             runs: kept,
             leftover: left,
         })

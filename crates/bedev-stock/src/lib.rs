@@ -36,7 +36,7 @@ use std::sync::Arc;
 use sweep::{Cutter, Reach, Stamp};
 
 /// Cells along the blank's longest edge when no cell size is asked for.
-const DEFAULT_CELLS: f64 = 256.0;
+pub const DEFAULT_CELLS: f64 = 256.0;
 
 /// How close to material the search for the stock's top stops.
 const TOP_EPS: f64 = 1e-9;
@@ -320,10 +320,15 @@ struct Before {
 }
 
 impl Stock {
-    /// An uncut blank. `cell` is the greatest cell size wanted, in
-    /// millimetres; the cells divide the blank's longest edge by a power of
-    /// two. Without one the longest edge is divided into 256.
-    pub fn new(blank: Blank, cell: Option<f64>) -> Result<Stock, StockError> {
+    /// The side of a cell of the stock [`Stock::new`] makes of a blank,
+    /// in millimetres, without making it.
+    pub fn cell_of_blank(blank: &Blank, cell: Option<f64>) -> Result<f64, StockError> {
+        let (side, cells) = Stock::divided(blank, cell)?;
+        Ok(side / cells as f64)
+    }
+
+    /// A blank's longest edge and the cells it is divided into.
+    fn divided(blank: &Blank, cell: Option<f64>) -> Result<(f64, usize), StockError> {
         blank.check()?;
         let (lo, hi) = blank.bounds();
         let side = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
@@ -336,6 +341,15 @@ impl Stock {
         while side / cells as f64 > target && cells < MAX_CELLS {
             cells *= 2;
         }
+        Ok((side, cells))
+    }
+
+    /// An uncut blank. `cell` is the greatest cell size wanted, in
+    /// millimetres; the cells divide the blank's longest edge by a power of
+    /// two. Without one the longest edge is divided into 256.
+    pub fn new(blank: Blank, cell: Option<f64>) -> Result<Stock, StockError> {
+        let (side, cells) = Stock::divided(&blank, cell)?;
+        let (lo, _) = blank.bounds();
         let cell = side / cells as f64;
         let mut stock = Stock {
             blank,
@@ -1018,6 +1032,22 @@ mod tests {
             pose([12.0, 6.0, -3.0], V3::Z),
             pose([13.0, 3.0, -5.0], V3::Z),
         ])
+    }
+
+    #[test]
+    fn a_blank_says_the_cell_its_stock_has_without_making_it() {
+        for cell in [None, Some(1.5), Some(0.3)] {
+            let said = Stock::cell_of_blank(&block(), cell).expect("a blank");
+            assert_eq!(said, Stock::new(block(), cell).expect("a stock").cell());
+        }
+        // Asked for nothing, the longest edge is divided into the cells
+        // stated.
+        let said = Stock::cell_of_blank(&block(), None).expect("a blank");
+        assert_eq!(said, 16.0 / DEFAULT_CELLS);
+        assert!(matches!(
+            Stock::cell_of_blank(&block(), Some(0.0)),
+            Err(StockError::CellSize)
+        ));
     }
 
     /// Every cell centre of the cube.

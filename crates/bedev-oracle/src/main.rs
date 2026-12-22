@@ -158,10 +158,13 @@ fn checks(name: &str) {
     let Some(Ok(case)) = cases::case(name) else {
         return;
     };
-    println!(
-        "  the new paths, cut through the stock and checked against the finished part to {TOLERANCE} mm:"
-    );
-    match case.findings(TOLERANCE) {
+    match case.fineness() {
+        Err(why) => println!("  the new paths: no stock to cut them through: {why}"),
+        Ok(fine) => println!(
+            "  the new paths, cut through the stock and checked against the finished part, {fine}:"
+        ),
+    }
+    match case.findings(bedev_project::TOLERANCE) {
         Err(why) => println!("     not checked: {why}"),
         Ok(found) => {
             for (n, path) in found.iter().enumerate() {

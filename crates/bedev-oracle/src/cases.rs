@@ -119,7 +119,9 @@ use bedev_machine::Machine;
 
 use bedev_math::V3;
 use bedev_path::Path;
-use bedev_project::{PlanError, Planned, Program, ProgramError, Project, ProjectError};
+use bedev_project::{
+    Fineness, PlanError, Planned, Program, ProgramError, Project, ProjectError, TOLERANCE,
+};
 use bedev_verify::{Finding, VerifyError};
 
 /// Why the new pipeline planned no path for a project it has a case for.
@@ -234,6 +236,12 @@ impl Case {
     /// The program of each setup on the case's machine.
     pub fn programs(&self) -> Result<Vec<Program>, ProgramError> {
         self.project.programs(&self.machine, &self.planned)
+    }
+
+    /// How finely checking the paths looks, at the tolerance every
+    /// project is checked to.
+    pub fn fineness(&self) -> Result<Fineness, VerifyError> {
+        self.project.fineness(TOLERANCE).map_err(VerifyError::Stock)
     }
 
     /// What checking each path finds, one list for each path.
