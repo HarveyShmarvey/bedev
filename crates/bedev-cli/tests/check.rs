@@ -243,6 +243,32 @@ fn a_check_as_json_is_one_document_that_says_what_the_lines_say() {
 }
 
 /// The number a field holds.
+#[test]
+fn a_document_is_the_same_bytes_on_every_platform() {
+    // One with findings, times, air and places left standing, and one
+    // that names files in a folder.
+    let case = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../bedev-oracle/cases/profile_pocket_rough.part"
+    );
+    let rough = std::fs::read_to_string(case).expect("the case");
+    for (name, project) in [("bytes", DRILLED), ("bytes_rough", rough.as_str())] {
+        let dir = folder(name, project);
+        let out = bedev("check", &dir, &["--json"]);
+        let written = text(&out.stdout);
+        assert!(json(&out).is_object());
+        // Lines end as they do everywhere, and nothing in it is a path
+        // spelled the way one platform spells it: no backslash at all,
+        // and so no escape either.
+        assert!(!written.contains('\r'), "{written}");
+        assert!(!written.contains('\\'), "{written}");
+        assert!(written.ends_with('\n') && !written.ends_with("\n\n"));
+        // The folder it was run in is not in it.
+        let folder = dir.to_string_lossy().replace('\\', "/");
+        assert!(!written.replace('\\', "/").contains(&folder), "{written}");
+    }
+}
+
 fn number(value: &serde_json::Value) -> f64 {
     value
         .as_f64()
