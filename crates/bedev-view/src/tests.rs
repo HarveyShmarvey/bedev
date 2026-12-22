@@ -2859,3 +2859,41 @@ fn how_the_frames_come_is_hidden_and_shown_and_remembered() {
     let hidden = Window::new(Show::Part(fake_part("/work/a.part", 1)), remembered);
     assert!(hidden.frames_hidden);
 }
+
+#[test]
+fn a_file_held_over_the_window_is_said_and_one_dropped_is_asked_for() {
+    let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    assert!(!window.hovering);
+    window.update(Message::Hovering(true));
+    assert!(window.hovering);
+    window.update(Message::Hovering(false));
+    let dropped = file::Want::Dropped(PathBuf::from("/work/a.step"));
+    window.update(Message::File(dropped.clone()));
+    assert_eq!(window.take_want(), Some(dropped));
+    // Another dropped with it is not taken in while the first is.
+    let other = file::Want::Dropped(PathBuf::from("/work/b.step"));
+    window.update(Message::File(other));
+    assert_eq!(window.take_want(), None);
+}
+
+#[test]
+fn when_a_project_was_opened_is_remembered_with_it() {
+    let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    let said: Arc<[String]> = Arc::new([]);
+    let path = PathBuf::from("/work/b.part");
+    let before = remembered::now();
+    window.update(Message::Opened(
+        fake_part("/work/b.part", 1),
+        path.clone(),
+        said,
+    ));
+    let [(of, at)] = &window.last_opened.clone()[..] else {
+        panic!("{:?}", window.last_opened);
+    };
+    assert!(*of == path && *at >= before);
+    let text = window.take_remembered().unwrap();
+    assert!(
+        text.contains(&format!("opened {at} /work/b.part\n")),
+        "{text}"
+    );
+}

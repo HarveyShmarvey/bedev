@@ -50,6 +50,9 @@ pub struct Remembered {
     /// The projects last opened, the latest first, each by its whole
     /// path.
     pub recent: Vec<PathBuf>,
+    /// When each of those was last opened, as far as it is known: in
+    /// seconds since the first of 1970.
+    pub last_opened: Vec<(PathBuf, u64)>,
     /// How large the window stands, and where.
     pub bounds: Bounds,
     /// The lines of the text that begin with a word not known here, as
@@ -119,6 +122,7 @@ impl Default for Remembered {
             auto_properties: true,
             arrangement: None,
             recent: Vec::new(),
+            last_opened: Vec::new(),
             bounds: Bounds::default(),
             unknown: Vec::new(),
             version: VERSION,
@@ -134,6 +138,43 @@ pub fn note(recent: &mut Vec<PathBuf>, opened: PathBuf) {
     recent.retain(|other| *other != opened);
     recent.insert(0, opened);
     recent.truncate(RECENT);
+}
+
+/// Puts a project that was opened at `at`, in seconds since the first of
+/// 1970, first among the ones last opened, and keeps when: of those
+/// still among them alone.
+pub fn noted(
+    recent: &mut Vec<PathBuf>,
+    last_opened: &mut Vec<(PathBuf, u64)>,
+    opened: PathBuf,
+    at: u64,
+) {
+    last_opened.retain(|(other, _)| *other != opened);
+    last_opened.push((opened.clone(), at));
+    note(recent, opened);
+    last_opened.retain(|(other, _)| recent.contains(other));
+}
+
+/// Now, in seconds since the first of 1970.
+pub fn now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs())
+}
+
+/// How long ago `then` was at `now`, both in seconds since the first of
+/// 1970, in words.
+pub fn ago(now: u64, then: u64) -> String {
+    let (minutes, hours, days) = {
+        let seconds = now.saturating_sub(then);
+        (seconds / 60, seconds / 3600, seconds / 86_400)
+    };
+    match (minutes, hours, days) {
+        (0, ..) => "just now".to_string(),
+        (minutes, 0, _) => format!("{minutes} min ago"),
+        (_, hours, 0) => format!("{hours} h ago"),
+        (_, _, 1) => "1 day ago".to_string(),
+        (_, _, days) => format!("{days} days ago"),
+    }
 }
 
 /// Why a text is not what a window remembered.
@@ -183,6 +224,8 @@ pub enum Fault {
     View,
     /// A camera nudge increment is not a positive angle up to 180 degrees.
     Nudge,
+    /// When a project was opened is no whole number of seconds.
+    Opened,
 }
 
 impl std::fmt::Display for Unread {
@@ -205,6 +248,7 @@ impl std::fmt::Display for Unread {
             Fault::Panes => "is where a place has no tab or a kind of pane stands twice",
             Fault::View => "gives a saved view that is not six numbers and a name",
             Fault::Nudge => "gives a nudge that is not a positive angle up to 180 degrees",
+            Fault::Opened => "says a project was opened at what is no whole number of seconds",
         };
         write!(f, "line {} {what}", self.line)
     }
@@ -313,6 +357,11 @@ pub fn write(remembered: &Remembered) -> String {
     }
     for recent in &remembered.recent {
         out.push_str(&format!("recent {}\n", recent.display()));
+    }
+    for (path, at) in &remembered.last_opened {
+        if remembered.recent.contains(path) {
+            out.push_str(&format!("opened {at} {}\n", path.display()));
+        }
     }
     for line in &remembered.unknown {
         out.push_str(line);
@@ -471,9 +520,20 @@ fn line(remembered: &mut Remembered, written: &str, words: &[&str]) -> Result<bo
             let path = written.trim().strip_prefix("recent").unwrap_or("").trim();
             remembered.recent.push(PathBuf::from(path));
         }
+        ["opened", at, _, ..] => {
+            let at: u64 = at.parse().map_err(|_| Fault::Opened)?;
+            // A path may have spaces in it.
+            let rest = written.trim().strip_prefix("opened").unwrap_or("").trim();
+            let path = rest
+                .split_once(char::is_whitespace)
+                .map_or("", |(_, path)| path);
+            let path = PathBuf::from(path.trim());
+            remembered.last_opened.retain(|(other, _)| *other != path);
+            remembered.last_opened.push((path, at));
+        }
         ["version" | "size" | "place" | "maximized" | "clouds" | "drifting" | "stock"
         | "finished" | "path" | "tool" | "drawing" | "nudge" | "auto-properties" | "colour"
-        | "recent", ..] => {
+        | "recent" | "opened", ..] => {
             return Err(Fault::Length);
         }
         _ => return Ok(false),
@@ -530,6 +590,12 @@ pub fn read(text: &str) -> (Remembered, Vec<Unread>) {
             Err(unread) => faults.push(unread),
         }
     }
+    // When a project was opened is kept only while it is among the last
+    // opened.
+    let recent = &remembered.recent;
+    remembered
+        .last_opened
+        .retain(|(path, _)| recent.contains(path));
     (remembered, faults)
 }
 
@@ -704,6 +770,7 @@ mod tests {
                 PathBuf::from("/work/my parts/plate.part"),
                 PathBuf::from("/work/bracket.part"),
             ],
+            last_opened: vec![(PathBuf::from("/work/my parts/plate.part"), 1_798_000_000)],
             bounds: Bounds {
                 size: Some([1400, 900]),
                 place: Some([-1200, 40]),
@@ -746,6 +813,7 @@ colour drawing-chosen #abcdef
 view -0.2500 0.5000 0.7500 0.1250 -0.2500 0.0000 Bevel closeup
 recent /work/my parts/plate.part
 recent /work/bracket.part
+opened 1798000000 /work/my parts/plate.part
 timeline on
 split side-by-side 0.3125
 tabs outline look* properties
@@ -768,6 +836,61 @@ tabs text program* report
         }
         assert_eq!(recent.len(), RECENT);
         assert_eq!(recent[0], PathBuf::from(format!("more{}", RECENT + 2)));
+    }
+
+    #[test]
+    fn when_a_project_was_opened_is_kept_while_it_is_among_the_last_opened() {
+        let (mut recent, mut when) = (Vec::new(), Vec::new());
+        for (at, name) in ["a", "b", "a"].into_iter().enumerate() {
+            noted(&mut recent, &mut when, PathBuf::from(name), 100 + at as u64);
+        }
+        assert_eq!(recent, ["a", "b"].map(PathBuf::from));
+        let mut sorted = when.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            [(PathBuf::from("a"), 102), (PathBuf::from("b"), 101)]
+        );
+        // One no longer among the last opened is forgotten with its time.
+        for at in 0..RECENT {
+            noted(
+                &mut recent,
+                &mut when,
+                PathBuf::from(format!("more{at}")),
+                7,
+            );
+        }
+        assert_eq!(when.len(), RECENT);
+        assert!(when
+            .iter()
+            .all(|(path, at)| recent.contains(path) && *at == 7));
+
+        // The time is written a line to each, and neither a time that is
+        // no number nor one of a project not among the last opened is
+        // taken in.
+        let text = "recent /a b/c.part\nopened 12 /a b/c.part\nopened 5 /gone.part\n";
+        let read = sound(text);
+        assert_eq!(read.last_opened, [(PathBuf::from("/a b/c.part"), 12)]);
+        assert_eq!(write(&read).matches("opened ").count(), 1);
+        let (read, faults) = super::read("recent /c.part\nopened soon /c.part\nopened 3\n");
+        assert!(read.last_opened.is_empty() && read.unknown.is_empty());
+        let faults: Vec<_> = faults.iter().map(|unread| unread.fault).collect();
+        assert_eq!(faults, [Fault::Opened, Fault::Length]);
+    }
+
+    #[test]
+    fn how_long_ago_is_said_in_minutes_hours_and_days() {
+        let said = |seconds: u64| ago(1_000_000, 1_000_000 - seconds);
+        assert_eq!(said(0), "just now");
+        assert_eq!(said(59), "just now");
+        assert_eq!(said(60), "1 min ago");
+        assert_eq!(said(3599), "59 min ago");
+        assert_eq!(said(3600), "1 h ago");
+        assert_eq!(said(86_399), "23 h ago");
+        assert_eq!(said(86_400), "1 day ago");
+        assert_eq!(said(9 * 86_400 + 5), "9 days ago");
+        // A clock set back says nothing odd.
+        assert_eq!(ago(5, 10), "just now");
     }
 
     #[test]

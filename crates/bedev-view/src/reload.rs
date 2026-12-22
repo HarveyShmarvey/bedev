@@ -124,7 +124,12 @@ impl Window {
         self.unopened = None;
         self.hovered = None;
         self.unsaid = unsaid.to_vec();
-        remembered::note(&mut self.recent, path);
+        remembered::noted(
+            &mut self.recent,
+            &mut self.last_opened,
+            path,
+            remembered::now(),
+        );
         self.changed = true;
     }
 

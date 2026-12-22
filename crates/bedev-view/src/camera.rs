@@ -137,14 +137,17 @@ impl Window {
             return scene;
         }
         match &self.show {
-            Show::Solids(shapes) => shader(viewport::Turning {
-                shapes: shapes.clone(),
-                seconds: self.last.duration_since(self.opened).as_secs_f32(),
-                colours: self.palette.solids.map(palette::floats),
-            })
-            .width(Fill)
-            .height(Fill)
-            .into(),
+            Show::Solids(shapes) => {
+                let turning = shader(viewport::Turning {
+                    shapes: shapes.clone(),
+                    seconds: self.last.duration_since(self.opened).as_secs_f32(),
+                    colours: self.palette.solids.map(palette::floats),
+                })
+                .width(Fill)
+                .height(Fill);
+                // With no project the window says how to come by one.
+                iced::widget::stack![turning, self.invite()].into()
+            }
             Show::Part(part) => {
                 let view = shader(part::Showing {
                     part,

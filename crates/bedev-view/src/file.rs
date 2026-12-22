@@ -39,6 +39,9 @@ pub enum Want {
     },
     /// Open the project in this file.
     Recent(PathBuf),
+    /// Take in this file, which was dropped on the window: a project is
+    /// opened, and a STEP file is one picked to be imported.
+    Dropped(PathBuf),
     /// Write the program of each setup to a file beside where the person
     /// says.
     Program {
@@ -72,6 +75,8 @@ pub enum FileError {
     /// A setup's program was not written: the setup's name does not name
     /// a file.
     Unnamed(String),
+    /// A file dropped on the window is neither a project nor a STEP file.
+    Dropped(PathBuf),
     /// What was doing it panicked.
     Panicked(crate::caught::Panicked),
 }
@@ -90,6 +95,11 @@ impl fmt::Display for FileError {
             FileError::Unnamed(setup) => write!(
                 f,
                 "setup `{setup}` is not written with letters, digits, `_` and `-` alone, so it does not name a file"
+            ),
+            FileError::Dropped(path) => write!(
+                f,
+                "{}: neither a project (.part) nor a STEP file (.step, .stp)",
+                path.display()
             ),
             FileError::Panicked(e) => write!(f, "{e}"),
         }
@@ -413,6 +423,20 @@ pub fn carry_out(
             doing(format!("opening {}\u{2026}", named(&path)));
             open(&path, Vec::new())
         }
+        Want::Dropped(path) => {
+            let ending = path.extension().map(|ending| ending.to_string_lossy());
+            match ending.map(|ending| ending.to_ascii_lowercase()).as_deref() {
+                Some("part") => {
+                    doing(format!("opening {}\u{2026}", named(&path)));
+                    open(&path, Vec::new())
+                }
+                Some("step" | "stp") => match Sidecar::at(sidecar) {
+                    Ok(_) => Ok(Some(Came::Picked(path))),
+                    Err(e) => Err(FileError::Import(path, e)),
+                },
+                _ => Err(FileError::Dropped(path)),
+            }
+        }
         Want::Open => {
             let Some(path) = ask.pick("project", &["part"]) else {
                 return Ok(None);
@@ -578,6 +602,32 @@ mod tests {
             Some(came) => panic!("{came:?}"),
             None => Ok(None),
         }
+    }
+
+    #[test]
+    fn a_file_dropped_is_opened_or_picked_to_be_imported_by_what_its_name_ends_in() {
+        let dir = scratch("dropped");
+        let path = dir.join("Dropped.PART");
+        let (mut told, mut said) = (Told::of(&[]), Vec::new());
+        // A project is opened, and the person is asked for nothing: one
+        // that is not there is said not to be.
+        let why = done(Want::Dropped(path.clone()), &mut told, &mut said).unwrap_err();
+        assert!(matches!(&why, FileError::Open(ViewError::File(at, _)) if *at == path));
+        assert_eq!(said, ["opening Dropped.PART\u{2026}"]);
+        // A STEP file is one picked to be imported: without the sidecar
+        // that is said, as when one is picked.
+        for name in ["model.step", "model.STP"] {
+            let step = dir.join(name);
+            let why = done(Want::Dropped(step.clone()), &mut told, &mut said);
+            assert!(matches!(why, Err(FileError::Import(at, _)) if at == step));
+        }
+        // Anything else is refused, in words that say what may be dropped.
+        let other = dir.join("notes.txt");
+        let why = done(Want::Dropped(other.clone()), &mut told, &mut said).unwrap_err();
+        assert!(matches!(&why, FileError::Dropped(at) if *at == other));
+        assert!(why
+            .to_string()
+            .ends_with("neither a project (.part) nor a STEP file (.step, .stp)"));
     }
 
     #[test]

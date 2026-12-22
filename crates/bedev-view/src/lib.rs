@@ -19,6 +19,7 @@ mod grid;
 mod hint;
 mod host;
 mod import;
+mod invite;
 mod ladder;
 mod leftover;
 mod library;
@@ -276,6 +277,10 @@ struct Window {
     marked: Option<bedev_math::P3>,
     /// The projects last opened, the latest first.
     recent: Vec<PathBuf>,
+    /// When each of those was last opened, as far as it is known.
+    last_opened: Vec<(PathBuf, u64)>,
+    /// True while a file is held over the window to be dropped on it.
+    hovering: bool,
     /// How large the window stands and where, as it is remembered.
     bounds: remembered::Bounds,
     /// The lines of what is remembered that another build wrote, and the
@@ -438,6 +443,8 @@ enum Message {
     Chrome(chrome::Act),
     /// Open a project, make one or import one.
     File(file::Want),
+    /// A file is held over the window to be dropped on it, or no longer.
+    Hovering(bool),
     /// Write the program to a file (prompts if checks are running or found issues).
     SaveProgram,
     /// Write the program despite a check warning.
@@ -513,6 +520,8 @@ impl Window {
             checked: None,
             marked: None,
             recent: remembered.recent,
+            last_opened: remembered.last_opened,
+            hovering: false,
             bounds: remembered.bounds,
             unknown: (remembered.unknown, remembered.version),
             want: None,
@@ -691,6 +700,7 @@ impl Window {
                 Show::Solids(_) => self.arranged.clone(),
             },
             recent: self.recent.clone(),
+            last_opened: self.last_opened.clone(),
             bounds: self.bounds,
             unknown: self.unknown.0.clone(),
             version: self.unknown.1,
@@ -879,6 +889,7 @@ impl Window {
                     self.unopened = None;
                 }
             }
+            Message::Hovering(over) => self.hovering = over,
             Message::Filing(doing) => self.filing = doing,
             Message::Opened(part, path, unsaid) => self.opened(part, path, &unsaid),
             Message::Picked(step) => {
@@ -1433,7 +1444,12 @@ pub fn run(
     let (mut remembered, saver) = remembered::open(remembered::place(), fresh);
     // A project opened with the window is one of the last opened.
     if let Some(source) = &source {
-        remembered::note(&mut remembered.recent, source.path().to_path_buf());
+        remembered::noted(
+            &mut remembered.recent,
+            &mut remembered.last_opened,
+            source.path().to_path_buf(),
+            remembered::now(),
+        );
         if let Some(saver) = &saver {
             saver.send(remembered::write(&remembered));
         }

@@ -591,6 +591,20 @@ impl Palette {
         }
     }
 
+    /// What a window on no project says in the middle of its 3D view: a
+    /// pane's ground, edged as what is chosen is while a file is held
+    /// over the window.
+    pub fn invite(&self, lit: bool) -> container::Style {
+        container::Style {
+            background: Some(self.pane.into()),
+            text_color: Some(self.text),
+            border: iced::border::rounded(ROUND)
+                .color(if lit { self.accent } else { self.edge })
+                .width(if lit { 2 } else { 1 }),
+            ..container::Style::default()
+        }
+    }
+
     /// A contextual card inside properties (target link, machine summary).
     pub fn card(&self) -> container::Style {
         container::Style {
