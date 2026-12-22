@@ -24,6 +24,7 @@ mod nearby;
 mod propose;
 mod read;
 mod report;
+mod sound;
 mod takes;
 #[cfg(test)]
 mod tests;
@@ -39,7 +40,8 @@ use bedev_machine::{emit_lines_in, emit_reached_in, EmitError, Machine, MachineE
 pub use bedev_machine::{Lines, Unit};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
-    drill, edge, face, pocket_entered, side_led, side_ruled, side_under, Cutting, Direction,
+    drill, drill_sound, edge, edge_sound, face, face_sound, pocket_entered, pocket_sound, side_led,
+    side_ruled, side_ruled_sound, side_sound, side_under, side_under_sound, Cutting, Direction,
     Drilling, Entry, Feeds, Hole, OpsError, Pass, Peck, DRILL_WITHIN,
 };
 pub use bedev_path::between;
@@ -70,6 +72,7 @@ pub use propose::{
     Tried,
 };
 pub use report::{Checks, Report, RunReport};
+pub use sound::{sound, Unfit, Unsound};
 pub use takes::{Holds, Names, Takes, TAKES};
 pub use through::through;
 pub use warned::Warning;
@@ -1152,6 +1155,13 @@ pub enum Why {
         gap: f64,
         needs: f64,
     },
+    /// The run is in a setup that does not reach what it is pointed at:
+    /// the machine cannot hold the tool, in that setup, along the axis
+    /// the run stands it along, so the run's path cannot be written.
+    /// Holds the setup's name and the names of what the run is pointed
+    /// at. Planning knows no machine and never says this:
+    /// [`Project::reached`] does.
+    NotReached { setup: String, target: String },
 }
 
 impl fmt::Display for PlanError {
@@ -1189,6 +1199,10 @@ impl fmt::Display for Why {
                 f,
                 "the gap between the walls and `{bound}` is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
                 at.x, at.y, at.z
+            ),
+            Why::NotReached { setup, target } => write!(
+                f,
+                "setup `{setup}` does not reach `{target}`: the machine cannot hold the tool along its axis there"
             ),
         }
     }
@@ -1292,7 +1306,11 @@ impl Project {
         self.plan_from(Vec::new())
     }
 
-    /// Plans the runs that come after the ones already planned. `kept`
+    /// Plans the runs that come after the ones already planned. It knows
+    /// no machine, so a run in a setup that does not reach what it is
+    /// pointed at is planned and cut from the stock like any other:
+    /// [`Project::reached`] refuses such a project, and is asked first
+    /// wherever the machine is known. `kept`
     /// is what [`Project::plan`] gave for the first runs of a project
     /// whose stock and first runs are still what they were; the runs
     /// after them are planned from the stock the last of them left.
@@ -1307,170 +1325,10 @@ impl Project {
         let part = Nearby::new(self);
         for run in &self.runs[planned.len()..] {
             let named = &self.tools[run.tool];
-            let setup = SetupId(run.setup as u32);
-            let wrong = |e| fail(run.line, Why::WrongKind(e));
-            let several = |stepover| Cutting {
-                stepover,
-                feed: run.how.feed,
-                plunge: run.how.plunge,
-                lift: run.how.lift,
-                stepdown: run.how.stepdown,
-                leave: run.how.leave,
-            };
-            let made = match run.cut {
-                Cut::Drill { depth, peck, .. } => drill(
-                    &self.holes(&run.cut).map_err(wrong)?,
-                    &named.tool,
-                    &stock,
-                    &Drilling {
-                        depth,
-                        peck,
-                        feed: run.how.feed,
-                        lift: run.how.lift,
-                    },
-                    setup,
-                    named.id,
-                ),
-                Cut::Face { stepover, .. } => face(
-                    self.region(&run.cut).map_err(wrong)?,
-                    &named.tool,
-                    &stock,
-                    &several(stepover),
-                    setup,
-                    named.id,
-                ),
-                Cut::Pocket {
-                    stepover,
-                    direction,
-                    chord,
-                    entry,
-                    ..
-                } => pocket_entered(
-                    self.region(&run.cut).map_err(wrong)?,
-                    &named.tool,
-                    &stock,
-                    &several(stepover),
-                    direction,
-                    chord,
-                    entry,
-                    setup,
-                    named.id,
-                ),
-                Cut::Side {
-                    direction,
-                    chord,
-                    lead,
-                    ..
-                } if self.aimed(&run.cut).is_ok_and(|s| s.ruled().is_some()) => side_ruled(
-                    self.ruled(&run.cut).map_err(wrong)?,
-                    &named.tool,
-                    &stock,
-                    &run.how,
-                    chord,
-                    lead,
-                    direction,
-                    setup,
-                    named.id,
-                ),
-                Cut::Side {
-                    direction,
-                    chord,
-                    lead,
-                    stepover,
-                    ..
-                } if named.tool.kind == Kind::TSlotCutter => side_under(
-                    self.walls(&run.cut).map_err(wrong)?,
-                    &named.tool,
-                    &stock,
-                    &|p| self.finished(p),
-                    &run.how,
-                    stepover,
-                    chord,
-                    lead,
-                    direction,
-                    setup,
-                    named.id,
-                ),
-                Cut::Side {
-                    direction,
-                    chord,
-                    lead,
-                    ..
-                } => side_led(
-                    self.walls(&run.cut).map_err(wrong)?,
-                    &named.tool,
-                    &stock,
-                    &run.how,
-                    chord,
-                    lead,
-                    direction,
-                    setup,
-                    named.id,
-                ),
-                Cut::Edge {
-                    direction,
-                    chord,
-                    lead,
-                    ..
-                } => edge(
-                    self.walls(&run.cut).map_err(wrong)?,
-                    &named.tool,
-                    &stock,
-                    &|p| part.finished(p),
-                    &Feeds {
-                        feed: run.how.feed,
-                        plunge: run.how.plunge,
-                        lift: run.how.lift,
-                    },
-                    chord,
-                    lead,
-                    direction,
-                    setup,
-                    named.id,
-                ),
-            };
-            // A hole a drill refuses is named, and so is the drill.
-            let curve = |hole: usize| self.curves[run.cut.holes()[hole]].name.clone();
-            let path = made.map_err(|e| {
-                let why = match e {
-                    OpsError::Diameter { hole, dia, drill } => Why::Diameter {
-                        hole: curve(hole),
-                        dia,
-                        tool: named.name.clone(),
-                        drill,
-                        within: DRILL_WITHIN,
-                    },
-                    OpsError::Axes { hole } => Why::Normals {
-                        hole: curve(hole),
-                        first: curve(0),
-                    },
-                    // A loop the tool does not fit beside is named: the
-                    // loops left out of the walls' space come first, as
-                    // the walls give them.
-                    OpsError::Gap {
-                        bound,
-                        at,
-                        gap,
-                        needs,
-                    } => match run.cut.surface().map(|s| &self.surfaces[s]) {
-                        Some(walls) => Why::Gap {
-                            bound: walls
-                                .less
-                                .iter()
-                                .chain(&walls.within)
-                                .nth(bound)
-                                .map(|&c| self.curves[c].name.clone())
-                                .unwrap_or_default(),
-                            at,
-                            gap,
-                            needs,
-                        },
-                        None => Why::Plan(e),
-                    },
-                    e => Why::Plan(e),
-                };
-                fail(run.line, why)
-            })?;
+            let path = self
+                .made(run, named, Some((&stock, &part)))
+                .map_err(|why| fail(run.line, why))?
+                .expect("a run planned through stock has a path");
             stock = stock
                 .cut(&Silhouette::of(&named.tool), &path)
                 .map_err(|e| fail(run.line, Why::Stock(e)))?;
@@ -1480,6 +1338,193 @@ impl Project {
             });
         }
         Ok(planned)
+    }
+
+    /// One run's path, cut with a tool through the stock the runs before
+    /// it left, with the finished part beside it. With no stock, nothing
+    /// is planned and no path is given: the run is asked only what its
+    /// path's generator refuses before it looks at the stock.
+    pub(crate) fn made(
+        &self,
+        run: &Run,
+        named: &NamedTool,
+        through: Option<(&Stock, &Nearby)>,
+    ) -> Result<Option<Path>, Why> {
+        let setup = SetupId(run.setup as u32);
+        let (tool, id) = (&named.tool, named.id);
+        let several = |stepover| Cutting {
+            stepover,
+            feed: run.how.feed,
+            plunge: run.how.plunge,
+            lift: run.how.lift,
+            stepdown: run.how.stepdown,
+            leave: run.how.leave,
+        };
+        let made = match run.cut {
+            Cut::Drill { depth, peck, .. } => {
+                let holes = self.holes(&run.cut).map_err(Why::WrongKind)?;
+                let how = Drilling {
+                    depth,
+                    peck,
+                    feed: run.how.feed,
+                    lift: run.how.lift,
+                };
+                match through {
+                    Some((stock, _)) => drill(&holes, tool, stock, &how, setup, id).map(Some),
+                    None => drill_sound(&holes, tool, &how).map(|()| None),
+                }
+            }
+            Cut::Face { stepover, .. } => {
+                let flat = self.region(&run.cut).map_err(Why::WrongKind)?;
+                let how = several(stepover);
+                match through {
+                    Some((stock, _)) => face(flat, tool, stock, &how, setup, id).map(Some),
+                    None => face_sound(flat, tool, &how).map(|()| None),
+                }
+            }
+            Cut::Pocket {
+                stepover,
+                direction,
+                chord,
+                entry,
+                ..
+            } => {
+                let flat = self.region(&run.cut).map_err(Why::WrongKind)?;
+                let how = several(stepover);
+                match through {
+                    Some((stock, _)) => {
+                        pocket_entered(flat, tool, stock, &how, direction, chord, entry, setup, id)
+                            .map(Some)
+                    }
+                    None => pocket_sound(tool, &how, chord, entry).map(|()| None),
+                }
+            }
+            Cut::Side {
+                direction,
+                chord,
+                lead,
+                ..
+            } if self.aimed(&run.cut).is_ok_and(|s| s.ruled().is_some()) => {
+                let walls = self.ruled(&run.cut).map_err(Why::WrongKind)?;
+                match through {
+                    Some((stock, _)) => side_ruled(
+                        walls, tool, stock, &run.how, chord, lead, direction, setup, id,
+                    )
+                    .map(Some),
+                    None => side_ruled_sound(tool, &run.how, chord, lead).map(|()| None),
+                }
+            }
+            Cut::Side {
+                direction,
+                chord,
+                lead,
+                stepover,
+                ..
+            } if tool.kind == Kind::TSlotCutter => {
+                let walls = self.walls(&run.cut).map_err(Why::WrongKind)?;
+                match through {
+                    Some((stock, _)) => side_under(
+                        walls,
+                        tool,
+                        stock,
+                        &|p| self.finished(p),
+                        &run.how,
+                        stepover,
+                        chord,
+                        lead,
+                        direction,
+                        setup,
+                        id,
+                    )
+                    .map(Some),
+                    None => side_under_sound(walls, tool, &run.how, stepover, chord, lead)
+                        .map(|()| None),
+                }
+            }
+            Cut::Side {
+                direction,
+                chord,
+                lead,
+                ..
+            } => {
+                let walls = self.walls(&run.cut).map_err(Why::WrongKind)?;
+                match through {
+                    Some((stock, _)) => side_led(
+                        walls, tool, stock, &run.how, chord, lead, direction, setup, id,
+                    )
+                    .map(Some),
+                    None => side_sound(walls, tool, &run.how, chord, lead).map(|()| None),
+                }
+            }
+            Cut::Edge {
+                direction,
+                chord,
+                lead,
+                ..
+            } => {
+                let walls = self.walls(&run.cut).map_err(Why::WrongKind)?;
+                let how = Feeds {
+                    feed: run.how.feed,
+                    plunge: run.how.plunge,
+                    lift: run.how.lift,
+                };
+                match through {
+                    Some((stock, part)) => edge(
+                        walls,
+                        tool,
+                        stock,
+                        &|p| part.finished(p),
+                        &how,
+                        chord,
+                        lead,
+                        direction,
+                        setup,
+                        id,
+                    )
+                    .map(Some),
+                    None => edge_sound(walls, tool, &how, lead).map(|()| None),
+                }
+            }
+        };
+        // A hole a drill refuses is named, and so is the drill.
+        let curve = |hole: usize| self.curves[run.cut.holes()[hole]].name.clone();
+        made.map_err(|e| match e {
+            OpsError::Diameter { hole, dia, drill } => Why::Diameter {
+                hole: curve(hole),
+                dia,
+                tool: named.name.clone(),
+                drill,
+                within: DRILL_WITHIN,
+            },
+            OpsError::Axes { hole } => Why::Normals {
+                hole: curve(hole),
+                first: curve(0),
+            },
+            // A loop the tool does not fit beside is named: the
+            // loops left out of the walls' space come first, as
+            // the walls give them.
+            OpsError::Gap {
+                bound,
+                at,
+                gap,
+                needs,
+            } => match run.cut.surface().map(|s| &self.surfaces[s]) {
+                Some(walls) => Why::Gap {
+                    bound: walls
+                        .less
+                        .iter()
+                        .chain(&walls.within)
+                        .nth(bound)
+                        .map(|&c| self.curves[c].name.clone())
+                        .unwrap_or_default(),
+                    at,
+                    gap,
+                    needs,
+                },
+                None => Why::Plan(e),
+            },
+            e => Why::Plan(e),
+        })
     }
 
     /// The surface a run is pointed at, or what is wrong with a run that

@@ -10,7 +10,7 @@ use bedev_tool::{Kind, Tool};
 
 use crate::curved::clear_between;
 use crate::side::holds;
-use crate::{flat_end, levels, moves, positive, Direction, OpsError, Pass, Steps, EPS};
+use crate::{flat_end, levels, moves, positive, Direction, End, OpsError, Pass, Steps, EPS};
 
 /// Two directions nearer than this, as the sine of the angle between
 /// them, are one: a loop that turns through less at a corner goes
@@ -513,16 +513,8 @@ pub fn side_ruled(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let end = flat_end(tool)?;
-    if tool.kind == Kind::TSlotCutter {
-        return Err(OpsError::Tool(tool.kind));
-    }
+    let (end, leave) = sound(tool, how, chord, lead)?;
     let r = end.r;
-    let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
-    holds(chord, r)?;
-    if lead.is_some_and(|lead| !positive(lead)) {
-        return Err(OpsError::Lead);
-    }
     let off = r + leave;
     let pass = pass_along(walls, off, chord, direction)?;
     let start = pass[0];
@@ -644,6 +636,29 @@ fn standing(
         }
     }
     (most, rise)
+}
+
+/// What [`side_ruled`] refuses before it goes along the walls or looks
+/// at the stock: a tool that is not sound, has no flat end or is a
+/// cutter on a neck, choices a tool cannot move with, a chord tolerance
+/// that is none and a lead that is not positive. Gives the tool's end
+/// and the stock to leave as a length.
+pub(crate) fn sound(
+    tool: &Tool,
+    how: &Pass,
+    chord: Option<f64>,
+    lead: Option<f64>,
+) -> Result<(End, f64), OpsError> {
+    let end = flat_end(tool)?;
+    if tool.kind == Kind::TSlotCutter {
+        return Err(OpsError::Tool(tool.kind));
+    }
+    let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
+    holds(chord, end.r)?;
+    if lead.is_some_and(|lead| !positive(lead)) {
+        return Err(OpsError::Lead);
+    }
+    Ok((end, leave))
 }
 
 #[cfg(test)]

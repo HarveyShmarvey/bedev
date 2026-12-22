@@ -67,6 +67,19 @@ to one side: it may depend on any core crate and nothing depends on it.
   tolerance. `Project::fineness` gives the cell's size and the tolerance,
   every `Report` carries them, and whatever says what a check found says
   them with it.
+- **What planning refuses first can be asked first.** What each path
+  generator refuses before it looks at the stock is a function of its
+  own, which the generator calls first (`sound.rs` of `bedev-ops`).
+  `bedev_project::sound` reads a text and hands every run to them with
+  nothing planned, so a text that reads and would stop its runs being
+  planned can be refused before it is written; `Project::tools_for` asks
+  them of each tool for a kind of run and what it is pointed at. What
+  depends on the stock is still planning's to find.
+- **A run its setup does not reach is refused.** Planning knows no
+  machine, and would plan such a run and take what it cuts from the
+  stock, though no program can be written for it. `Project::reached`,
+  with the machine, refuses the project by the run's line, its setup and
+  what it is pointed at, and `bedev_project::sound` asks it too.
 - **OpenCascade stays in the sidecar.** A Python process that exchanges
   files. No kernel type crosses into Rust.
 - **The window holds no state.** It reads and writes the same project files
