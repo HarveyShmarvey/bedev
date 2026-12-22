@@ -701,6 +701,10 @@ fn away(walls: &Extrude, path: &Path, on: usize) -> Option<Shifted> {
     })
 }
 
+/// A path in levels: the path, the step each level begins at, and the
+/// two steps the pass at the walls stands between at each level.
+type InLevels = (Path, Vec<usize>, Vec<(usize, usize)>);
+
 /// The path [`side_passes`] gives, the step each of its levels begins
 /// at, and the steps the pass at the walls stands between at each level
 /// where the tool is led: the step whose move brings the tool to that
@@ -717,7 +721,7 @@ fn side_in_levels(
     direction: Direction,
     setup: SetupId,
     id: ToolId,
-) -> Result<(Path, Vec<usize>, Vec<(usize, usize)>), OpsError> {
+) -> Result<InLevels, OpsError> {
     let (end, leave) = sound(walls, tool, how, more, chord, lead)?;
     let r = end.r;
     // How far from the walls the tool's centre goes.
