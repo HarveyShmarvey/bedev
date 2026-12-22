@@ -107,6 +107,107 @@ pub struct BodyChecked {
     pub unjudged: Vec<BodyPart>,
 }
 
+impl BodyChecked {
+    /// The touches as [`touch_stretches`] gathers them.
+    pub fn stretches(&self) -> Vec<TouchStretch> {
+        touch_stretches(&self.touches)
+    }
+}
+
+/// One part of the tool going into one thing on every step from one to
+/// another: the touches of those steps said as one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchStretch {
+    /// The first step of the path, from zero, and the last. Each step
+    /// between them touches too.
+    pub first: usize,
+    pub last: usize,
+    /// The deepest touch of them, and the first such where two are as
+    /// deep: its step, the part of the tool, what it went into, how
+    /// deep and where.
+    pub deepest: Touch,
+}
+
+impl TouchStretch {
+    /// How many touches it stands for: one for each of its steps.
+    pub fn count(&self) -> usize {
+        self.last - self.first + 1
+    }
+}
+
+/// Says a stretch of one step as its touch is said, and a longer one by
+/// its first and last steps, how many findings it stands for, and the
+/// deepest of them.
+impl fmt::Display for TouchStretch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.first == self.last {
+            return self.deepest.fmt(f);
+        }
+        let into = match self.deepest.into {
+            Touched::Stock => "the stock".to_string(),
+            Touched::FinishedPart => "the finished part".to_string(),
+            Touched::Fixture(at) => format!("fixture {} of its setup", at + 1),
+        };
+        f.write_str(&self.said_into(&into))
+    }
+}
+
+impl TouchStretch {
+    /// What a stretch of more than one step says, with what it went
+    /// into as `into` words it.
+    pub fn said_into(&self, into: &str) -> String {
+        let Touch {
+            step,
+            part,
+            depth,
+            at,
+            ..
+        } = self.deepest;
+        format!(
+            "steps {} to {} each take the tool's {part} into {into}, {} findings, the deepest {depth:.3} mm at step {step} at ({:.3}, {:.3}, {:.3})",
+            self.first,
+            self.last,
+            self.count(),
+            at.x,
+            at.y,
+            at.z
+        )
+    }
+}
+
+/// Gathers touches into stretches: those of one part of the tool into
+/// one thing on steps that follow one another are one stretch. `touches`
+/// holds at most one for a step, a part and what it went into, as
+/// [`BodyChecked`] does, in any order. The stretches come in the order
+/// of their first steps, then of their parts and of what they went
+/// into, and together stand for every touch once.
+pub fn touch_stretches(touches: &[Touch]) -> Vec<TouchStretch> {
+    let mut sorted: Vec<&Touch> = touches.iter().collect();
+    sorted.sort_by_key(|touch| (touch.part, touch.into, touch.step));
+    let mut found: Vec<TouchStretch> = Vec::new();
+    for touch in sorted {
+        let follows = |open: &&mut TouchStretch| {
+            let of = &open.deepest;
+            (of.part, of.into) == (touch.part, touch.into) && open.last + 1 == touch.step
+        };
+        match found.last_mut().filter(follows) {
+            Some(open) => {
+                open.last = touch.step;
+                if touch.depth > open.deepest.depth {
+                    open.deepest = *touch;
+                }
+            }
+            None => found.push(TouchStretch {
+                first: touch.step,
+                last: touch.step,
+                deepest: *touch,
+            }),
+        }
+    }
+    found.sort_by_key(|stretch| (stretch.first, stretch.deepest.part, stretch.deepest.into));
+    found
+}
+
 /// Follows `path` with what `tool` has above its flutes and reports
 /// where that went into material, measured against `before`, the stock
 /// as it is when the path begins, and into the finished part, `target`.
@@ -345,6 +446,72 @@ mod tests {
     use crate::testing::Bench;
     use bedev_path::Motion;
     use bedev_tool::{Chamfer, Kind, Rounder, Tool};
+
+    #[test]
+    fn touches_of_steps_that_follow_one_another_are_one_stretch() {
+        let touch = |step: usize, part: BodyPart, into: Touched, depth: f64| Touch {
+            step,
+            part,
+            into,
+            at: P3::new(step as f64, 2.0, -3.0),
+            depth,
+        };
+        let jaw = Touched::Fixture(0);
+        let stop = Touched::Fixture(1);
+        let touches = [
+            touch(4, BodyPart::Holder, jaw, 0.5),
+            touch(5, BodyPart::Shank, jaw, 0.1),
+            touch(5, BodyPart::Holder, jaw, 2.25),
+            touch(6, BodyPart::Holder, jaw, 2.25),
+            touch(6, BodyPart::Holder, stop, 1.0),
+            touch(8, BodyPart::Holder, jaw, 3.0),
+            touch(9, BodyPart::Holder, Touched::Stock, 0.2),
+            touch(10, BodyPart::Holder, Touched::Stock, 0.1),
+        ];
+        let checked = BodyChecked {
+            touches: touches.to_vec(),
+            unjudged: Vec::new(),
+        };
+        let found = checked.stretches();
+        let steps: Vec<(usize, usize, usize)> = found
+            .iter()
+            .map(|s| (s.first, s.last, s.deepest.step))
+            .collect();
+        assert_eq!(
+            steps,
+            [(4, 6, 5), (5, 5, 5), (6, 6, 6), (8, 8, 8), (9, 10, 9)]
+        );
+        // Every touch is in one stretch, of its part and what it went
+        // into, and none is deeper than its stretch's deepest.
+        assert_eq!(
+            found.iter().map(TouchStretch::count).sum::<usize>(),
+            touches.len()
+        );
+        for touch in &touches {
+            let of: Vec<&TouchStretch> = found
+                .iter()
+                .filter(|s| (s.first..=s.last).contains(&touch.step))
+                .filter(|s| (s.deepest.part, s.deepest.into) == (touch.part, touch.into))
+                .collect();
+            assert_eq!(of.len(), 1, "{touch}");
+            assert!(touch.depth <= of[0].deepest.depth);
+        }
+        // The order they are given in is not asked.
+        let mut back = touches.to_vec();
+        back.reverse();
+        assert_eq!(touch_stretches(&back), found);
+        assert_eq!(touch_stretches(&[]), []);
+        // One step is said as its touch is, and more by their ends.
+        assert_eq!(found[1].to_string(), touches[1].to_string());
+        assert_eq!(
+            found[0].to_string(),
+            "steps 4 to 6 each take the tool's holder into fixture 1 of its setup, 3 findings, the deepest 2.250 mm at step 5 at (5.000, 2.000, -3.000)"
+        );
+        assert_eq!(
+            found[4].to_string(),
+            "steps 9 to 10 each take the tool's holder into the stock, 2 findings, the deepest 0.200 mm at step 9 at (9.000, 2.000, -3.000)"
+        );
+    }
 
     /// A blank with a slot six wide cut five deep across it, and a pass
     /// beside the slot at the same depth that takes two more.

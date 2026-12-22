@@ -743,17 +743,26 @@ neither reads what is remembered nor writes it.
   `Project::report_from` makes the ones a report given back to it lacks,
   so each part can be shown as soon as it is known. A report of the
   first paths alone goes no further than they do, which is how one run
-  is reported at a time.
+  is reported at a time. `Project::air_of` gives one run's air with
+  every stretch of it, of which a report holds the longest, and
+  `Project::air_from` every run's, keeping those of the first runs that
+  are what they were, as `kept_runs` counts them. A part of the tool
+  that goes into one thing on steps that follow one another is one
+  touch for each step, and `BodyChecked::stretches` gathers them: the
+  first and last step and the deepest touch, which
+  `Project::touches_said` says in one sentence.
 - **What flows out.** The project's text, to its file. `bedev_project::set`
   writes one value of one statement anew, and `set_fields` several
   fields of one statement in one change. `insert_field` and
   `remove_field` put a field into a statement's bracket and take one out,
   `insert_row` and `remove_row` a row. `insert_before`, `insert_after`
-  and `remove_statement` put a whole statement in and take one out, and
+  and `remove_statement` put a whole statement in and take one out,
+  `remove_setup` takes a setup out with the fixtures that name it, and
   `move_before` and `move_after` move one statement's lines. Each takes
   the project's text and gives the new text, the rest of it byte for
   byte but for an old word, which is written as the word that took its
-  place, or refuses a change whose result does not read.
+  place, or refuses a change whose result does not read, by the line of
+  the text it was given: the one still in the file.
   `Proposal::applied` puts proposed tools and runs in as one change. The library's
   text, to its file: `Library::add_tool` and `Library::add_preset` give
   its new text in the same way.

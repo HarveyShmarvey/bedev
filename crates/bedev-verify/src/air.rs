@@ -48,6 +48,19 @@ pub struct Air {
     pub longest: Option<AirStretch>,
 }
 
+/// How much of a path's cutting meets no material, and where all of it
+/// is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AirStretches {
+    pub air: Air,
+    /// Every stretch of the path's cuts that meets no material, in the
+    /// path's order. No two overlap, and their lengths and times
+    /// together are what `air` holds of them. A step only some of whose
+    /// pieces meet none is the last step of one stretch and may be the
+    /// first of the next.
+    pub stretches: Vec<AirStretch>,
+}
+
 /// Minutes as they are said: minutes, seconds and tenths of a second.
 fn clock(minutes: f64) -> String {
     let tenths = (minutes.max(0.0) * 600.0).round() as u64;
@@ -105,6 +118,17 @@ pub fn air(
     path: &Path,
     tolerance: f64,
 ) -> Result<Air, VerifyError> {
+    air_stretches(before, tool, path, tolerance).map(|found| found.air)
+}
+
+/// What [`air`] says of a path, and with it every stretch of its cuts
+/// that meets no material.
+pub fn air_stretches(
+    before: &Stock,
+    tool: &Silhouette,
+    path: &Path,
+    tolerance: f64,
+) -> Result<AirStretches, VerifyError> {
     if !(tolerance.is_finite() && tolerance > 0.0) {
         return Err(VerifyError::Tolerance);
     }
@@ -127,9 +151,11 @@ pub fn air(
         air: Travel::default(),
         longest: None,
     };
+    let mut stretches = Vec::new();
     let mut open: Option<AirStretch> = None;
     let mut close = |stretch: Option<AirStretch>| {
         let Some(stretch) = stretch else { return };
+        stretches.push(stretch);
         if found
             .longest
             .is_none_or(|longest| stretch.travel.length > longest.travel.length)
@@ -169,7 +195,10 @@ pub fn air(
     close(open.take());
     found.cuts = cuts;
     found.air = in_air;
-    Ok(found)
+    Ok(AirStretches {
+        air: found,
+        stretches,
+    })
 }
 
 #[cfg(test)]
@@ -226,6 +255,20 @@ mod tests {
         // of the last, a little more as the blank is narrower there.
         let longest = found.longest.expect("some air");
         assert_eq!((longest.first, longest.last), (1, 4));
+        // Every stretch is given, in the path's order: the start of the
+        // first cut, the longest, and the end of the last.
+        let all = air_stretches(&bench.stock, &tool, &path, TOLERANCE).expect("air");
+        assert_eq!(all.air, found);
+        let stretches = all.stretches;
+        let steps: Vec<(usize, usize)> = stretches.iter().map(|s| (s.first, s.last)).collect();
+        assert_eq!(steps, [(1, 1), (1, 4), (4, 4)]);
+        assert!(stretches.contains(&longest));
+        let sum = |of: fn(&Travel) -> f64| stretches.iter().map(|s| of(&s.travel)).sum::<f64>();
+        assert!((sum(|t| t.length) - found.air.length).abs() < 1e-9);
+        assert!((sum(|t| t.minutes) - found.air.minutes).abs() < 1e-9);
+        for stretch in &stretches {
+            assert!(stretch.travel.length <= longest.travel.length);
+        }
         let piece = 8.0 * bench.stock.cell();
         let most = 7.0 + 60.0 + 9.0 + 7.0 + (20.0 - (400.0f64 - 81.0).sqrt()) + 3.0;
         let length = longest.travel.length;
@@ -273,6 +316,8 @@ mod tests {
         let found = air(&bench.stock, &tool, &path, TOLERANCE).expect("air");
         assert_eq!(found.air, Travel::default());
         assert_eq!(found.longest, None);
+        let all = air_stretches(&bench.stock, &tool, &path, TOLERANCE).expect("air");
+        assert_eq!(all.stretches, []);
         assert_eq!(
             air(&bench.stock, &tool, &path, 0.0),
             Err(VerifyError::Tolerance)

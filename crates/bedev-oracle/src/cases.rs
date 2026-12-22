@@ -93,6 +93,10 @@
 //! groove round three of its sides, the part over it and under it, cut by
 //! a cutter wider than its neck that comes down beside the block.
 //!
+//! `side_slot_fixtures` is no project of the previous engine's: the
+//! block of `side_slot_setups` with what holds it in each setup said, a
+//! vice's two jaws and a stop, none of which a tool goes into.
+//!
 //! `profile_boss_passes` and `profile_pocket_ramp` are no projects of the
 //! previous engine's: the walls of `profile_boss` cut in several times
 //! round with a spring pass, the stock beside them read from the block,
@@ -275,7 +279,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 20] = [
+pub const OWN: [&str; 21] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
@@ -292,6 +296,7 @@ pub const OWN: [&str; 20] = [
     "profile_wear",
     "round_pocket",
     "side_groove",
+    "side_slot_fixtures",
     "spot_ream",
     "tilted_drill",
     "tilted_face",
@@ -426,6 +431,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "profile_wear" => (include_str!("../cases/profile_wear.part"), arc_machine()),
         "round_pocket" => (include_str!("../cases/round_pocket.part"), machine()),
         "side_groove" => (include_str!("../cases/side_groove.part"), machine()),
+        "side_slot_fixtures" => (include_str!("../cases/side_slot_fixtures.part"), machine()),
         "side_slot_setups" => (include_str!("../cases/side_slot_setups.part"), machine()),
         "step" => (include_str!("../cases/step.part"), machine()),
         "spot_ream" => (include_str!("../cases/spot_ream.part"), machine()),
@@ -1436,6 +1442,43 @@ mod tests {
         assert_eq!((lifts(case), lifts(&whole)), (4, 2));
         let text = case.program().expect("written");
         bedev_machine::read(&case.machine, &text).expect("read back");
+    }
+
+    #[test]
+    fn the_block_held_by_fixtures_is_cut_as_it_is_without_them_and_touches_none() {
+        let case = planned("side_slot_fixtures");
+        let project = &case.project;
+        let fixtures = |setup: usize| project.setups[setup].fixtures.len();
+        assert_eq!((fixtures(0), fixtures(1)), (3, 3));
+        let checks = bedev_project::Checks {
+            findings: true,
+            body: true,
+            ..bedev_project::Checks::NONE
+        };
+        let report = project
+            .report(&case.planned, checks, 0.01)
+            .expect("checked");
+        for run in &report.runs {
+            assert_eq!(run.findings.as_deref(), Some(&[][..]));
+            let body = run.body.as_ref().expect("checked");
+            assert_eq!(body.touches, []);
+        }
+        // A fixture changes no program.
+        let bare = planned("side_slot_setups");
+        let texts = |case: &Case| -> Vec<String> {
+            let programs = case.programs().expect("written");
+            programs.into_iter().map(|p| p.text).collect()
+        };
+        let (held, free) = (texts(case), texts(bare));
+        assert_eq!(held.len(), 2);
+        for (held, free) in held.iter().zip(&free) {
+            // But what each says it was written from.
+            let moves = |text: &str| -> Vec<String> {
+                let lines = text.lines().filter(|line| !line.starts_with('('));
+                lines.map(str::to_string).collect()
+            };
+            assert_eq!(moves(held), moves(free));
+        }
     }
 
     #[test]

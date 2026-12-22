@@ -207,6 +207,30 @@ fn a_move_that_does_not_cut_is_judged_as_a_cut_is() {
     assert!(found.iter().any(|touch| !reposition(touch.step)));
     // A fixture is 3 high, so nothing is deeper in it than 1.5.
     assert!(found.iter().all(|t| t.depth <= 1.5 + 1e-6), "{found:?}");
+    // Steps that follow one another are said together, by the
+    // fixture's name, and the stretches stand for every touch.
+    let stretches = bedev_verify::touch_stretches(&found);
+    assert!(stretches.len() < found.len(), "{stretches:?}");
+    let counted: usize = stretches.iter().map(|s| s.count()).sum();
+    assert_eq!(counted, found.len());
+    let long = stretches.iter().find(|s| s.count() > 1).expect("a stretch");
+    let said = project.touches_said(0, long);
+    let begins = format!(
+        "steps {} to {} each take the tool's {} into fixture `Bar`, {} findings, the deepest {:.3} mm at step {} at (",
+        long.first,
+        long.last,
+        long.deepest.part,
+        long.count(),
+        long.deepest.depth,
+        long.deepest.step
+    );
+    assert!(said.starts_with(&begins), "{said}");
+    for one in stretches.iter().filter(|s| s.count() == 1) {
+        assert_eq!(
+            project.touches_said(0, one),
+            project.touch_said(0, &one.deepest)
+        );
+    }
 }
 
 #[test]

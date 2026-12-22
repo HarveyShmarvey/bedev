@@ -65,7 +65,8 @@ use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
 pub use edit::{
     insert_after, insert_before, insert_field, insert_row, is_row, is_value, move_after,
-    move_before, remove_field, remove_row, remove_statement, set, set_fields, EditError, Spot,
+    move_before, remove_field, remove_row, remove_setup, remove_statement, set, set_fields,
+    EditError, Spot,
 };
 pub use facts::{Bottom, FactsError, Heights, HoleFacts, InsideCorners, SurfaceFacts, WallFacts};
 pub use fineness::{Fineness, CELLS, TOLERANCE};
