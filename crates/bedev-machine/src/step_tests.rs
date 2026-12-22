@@ -1,6 +1,7 @@
 //! What a program says of each step of its paths: how long it takes,
 //! and where it takes the joints.
 
+use bedev_math::Portable;
 use bedev_path::{Contact, Dwell, Motion, Path, SetupId, Step, ToolId};
 
 use crate::program::stands;
@@ -332,7 +333,7 @@ fn the_steps_an_arc_or_a_cycle_stands_for_have_their_joints_too() {
     steps.push(([30.0, 10.0, -1.0], Some(100.0)));
     for k in 1..=64 {
         let angle = (k as f64) * std::f64::consts::FRAC_PI_2 / 64.0;
-        let (sin, cos) = (angle.sin(), angle.cos());
+        let (sin, cos) = angle.psin_cos();
         steps.push(([10.0 + 20.0 * cos, 10.0 + 20.0 * sin, -1.0], Some(400.0)));
     }
     steps.push(([10.0, 30.0, 5.0], None));

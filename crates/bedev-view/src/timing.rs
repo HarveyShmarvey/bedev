@@ -192,6 +192,6 @@ impl Timing {
         for (what, took) in &self.handed {
             said.push_str(&format!(", {what} {:.1}", ms(*took)));
         }
-        println!("{said}");
+        crate::printed::print(said);
     }
 }

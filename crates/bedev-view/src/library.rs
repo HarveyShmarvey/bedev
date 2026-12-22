@@ -4,7 +4,8 @@
 //! A tool or a run's values saved to it from the properties are written
 //! off the thread that draws, and only while the file holds what the window
 //! read. A library that does not read says why where it is used, quietly,
-//! and holds nothing else up. A project never names its library: what is
+//! and holds nothing else up; so does each statement of one that the
+//! core read past, in the core's words. A project never names its library: what is
 //! taken from one is copied into the project as text, to be seen there.
 
 use std::fmt;
@@ -79,6 +80,29 @@ impl Kept {
     /// What it keeps, when it reads and is there.
     pub fn library(&self) -> Option<&Library> {
         self.read.as_ref().ok()?.as_ref()
+    }
+
+    /// What the core says of each statement of it that was not read, in
+    /// their order: the library keeps nothing of them.
+    pub fn unread(&self) -> impl Iterator<Item = String> + '_ {
+        let unread = self.library().map_or(&[][..], |library| &library.unread);
+        unread.iter().map(LibraryError::to_string)
+    }
+
+    /// What says each statement of it that was not read, quietly, a line
+    /// for each. Nothing where every statement was read.
+    pub fn unread_said<'a>(
+        &self,
+        palette: crate::palette::Palette,
+    ) -> Option<Element<'a, Message>> {
+        let mut said = column![].spacing(2);
+        let mut any = false;
+        for unread in self.unread() {
+            any = true;
+            let unread = text(unread).size(STATUS).color(palette.quiet);
+            said = said.push(unread.wrapping(Wrapping::WordOrGlyph));
+        }
+        any.then(|| said.into())
     }
 
     /// Why it does not read, with its file.
@@ -710,7 +734,11 @@ impl Window {
         if let Some((_, why)) = said {
             section = section.push(crate::properties::kept(why, palette));
         }
-        Some(section.into())
+        let unread = self
+            .kept
+            .as_ref()
+            .and_then(|kept| kept.unread_said(palette));
+        Some(section.push(unread).into())
     }
 }
 
@@ -784,10 +812,36 @@ setup Top(offset=G54, sits=0 0 0)
         std::fs::write(&place, LIBRARY).unwrap();
         let kept = Kept::read(&place);
         assert_eq!(kept.library().unwrap().tools.len(), 2);
+        assert!(kept
+            .unread_said(crate::palette::Palette::default())
+            .is_none());
+
+        // A statement that does not read is said in the core's words,
+        // and the rest is kept.
+        let bad = LIBRARY.replace("dia=5", "dai=5") + "shelf Top\n";
+        std::fs::write(&place, &bad).unwrap();
+        let kept = Kept::read(&place);
+        let library = kept.library().unwrap();
+        assert!(kept.fault().is_none());
+        assert_eq!((library.tools.len(), library.unread.len()), (1, 2));
+        let unread: Vec<String> = kept.unread().collect();
+        let core: Vec<String> = library.unread.iter().map(|e| e.to_string()).collect();
+        assert_eq!(unread, core);
+        assert_eq!(
+            unread,
+            [
+                "line 6: `dia` is not given",
+                "line 11: no line of a library begins with `shelf`"
+            ]
+        );
+        assert!(kept
+            .unread_said(crate::palette::Palette::default())
+            .is_some());
 
         std::fs::write(&place, "units mm\nunits inch\n").unwrap();
         let kept = Kept::read(&place);
         assert!(kept.library().is_none());
+        assert_eq!(kept.unread().count(), 0);
         let fault = kept.fault().unwrap();
         assert!(fault.starts_with("the library "), "{fault}");
         assert!(fault.contains("line 2"), "{fault}");

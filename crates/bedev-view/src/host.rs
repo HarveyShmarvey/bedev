@@ -313,10 +313,10 @@ fn stand(
         view_formats: vec![],
     };
     surface.configure(&device, &drawn);
-    println!(
+    crate::printed::print(format!(
         "surface: {:?}, {format:?}, {alpha_mode:?}",
         adapter.get_info().backend
-    );
+    ));
 
     let engine = Engine::new(
         &adapter,
@@ -934,6 +934,8 @@ pub(crate) fn run(
             unsaid: Vec::new(),
         });
     }
-    event_loop.run_app(&mut host).map_err(HostError::Loop)?;
+    let ran = event_loop.run_app(&mut host);
+    crate::printed::finish();
+    ran.map_err(HostError::Loop)?;
     host.failed.map_or(Ok(()), Err)
 }

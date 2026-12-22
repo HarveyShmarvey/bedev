@@ -146,6 +146,17 @@ impl Window {
         })
     }
 
+    /// What the core says the machine's joints that turn are at the step
+    /// the playhead is at or has last passed, as the program writes them.
+    /// Nothing on a machine with no joint that turns, or with no program.
+    pub(crate) fn turned_said(&self) -> Option<Said> {
+        let head = self.head.as_ref()?;
+        let program = self.part()?.program.as_ref().ok()?;
+        let step = head.at.floor() as usize;
+        let (said, room) = program.turned_at(self.stage_run()?, step)?;
+        Some(Said { said, room })
+    }
+
     /// What plays the stage's run, under the 3D view: nothing for a stage
     /// that is no run's.
     pub(crate) fn transport(&self) -> Option<Element<'_, Message>> {
@@ -216,7 +227,7 @@ impl Window {
         // wherever the playhead is, and the keys over it stay where they
         // are while the run plays.
         let mut readout = row![].spacing(10);
-        for Said { said, room } in readout_of(head, self.line_said(), making) {
+        for Said { said, room } in readout_of(head, self.turned_said(), self.line_said(), making) {
             let unseen = text("0".repeat(room))
                 .size(STATUS)
                 .font(Font::MONOSPACE)
@@ -259,17 +270,24 @@ pub(crate) const MAKING: &str = "cutting the stock\u{2026}";
 
 /// What the transport says under its keys with the playhead at `head`:
 /// the step the tool is at or has last passed, counted from one, the time
-/// gone of the run's whole time, where the tool is, the program's `line`
-/// for the step where there is one, what is said while
+/// gone of the run's whole time, where the tool is, where the machine's
+/// joints that turn are, `turned`, on a machine that has them, the
+/// program's `line` for the step where there is one, what is said while
 /// the run's ladder is being made, `making`, which has its room whether
 /// or not anything is said, and what the run's moves that do not cut are
 /// played at where nothing says how long they take.
-pub(crate) fn readout_of(head: &Playhead, line: Option<Said>, making: Option<String>) -> Vec<Said> {
+pub(crate) fn readout_of(
+    head: &Playhead,
+    turned: Option<Said>,
+    line: Option<Said>,
+    making: Option<String>,
+) -> Vec<Said> {
     let whole = head.of.whole();
     let steps = head.of.path.steps.len();
     let step = report::step(head.at.floor() as usize).min(steps);
     let count = steps.to_string();
-    let (now, all) = (play::clock(head.of.seconds(head.at)), play::clock(whole));
+    let clock = |seconds: f64| bedev_project::clock(seconds / 60.0);
+    let (now, all) = (clock(head.of.seconds(head.at)), clock(whole));
     let mut said = vec![
         Said {
             room: "step /".len() + 2 * count.len(),
@@ -292,6 +310,7 @@ pub(crate) fn readout_of(head: &Playhead, line: Option<Said>, making: Option<Str
             room: axis_room,
         });
     }
+    said.extend(turned);
     said.extend(line);
     let making = making.unwrap_or_default();
     said.push(Said {
@@ -338,11 +357,11 @@ mod tests {
         let run = run();
         let rooms = |said: &[Said]| said.iter().map(|said| said.room).collect::<Vec<_>>();
         let mut head = Playhead::at_end(run.clone());
-        let ended = rooms(&readout_of(&head, None, None));
+        let ended = rooms(&readout_of(&head, None, None, None));
         for hundredth in 0..=(run.end() * 100.0) as usize {
             head.at = hundredth as f64 / 100.0;
             for making in [None, Some(MAKING.to_string())] {
-                let said = readout_of(&head, None, making);
+                let said = readout_of(&head, None, None, making);
                 assert_eq!(rooms(&said), ended, "{}", head.at);
                 for one in &said {
                     assert!(one.said.chars().count() <= one.room, "{}", one.said);
@@ -351,10 +370,25 @@ mod tests {
         }
         // What is said while the ladder is made has its place when
         // nothing is said there.
-        let quiet = readout_of(&head, None, None);
-        let making = readout_of(&head, None, Some(MAKING.to_string()));
+        let quiet = readout_of(&head, None, None, None);
+        let making = readout_of(&head, None, None, Some(MAKING.to_string()));
         assert_eq!(quiet.len(), making.len());
         let at = making.iter().position(|said| said.said == MAKING).unwrap();
         assert_eq!(quiet[at].said, "");
+        // Where the joints that turn are is said after where the tool
+        // is, in the words it is given in.
+        let turned = Said {
+            said: "A88.417 C-2.000".to_string(),
+            room: 16,
+        };
+        let said = readout_of(&head, Some(turned.clone()), None, None);
+        assert_eq!(said.len(), quiet.len() + 1);
+        let axis = said
+            .iter()
+            .position(|s| s.said.starts_with("axis"))
+            .unwrap();
+        assert_eq!(said[axis + 1], turned);
+        // The time gone is said as the core says a time.
+        assert_eq!(said[1].said, "0:11.6/0:11.6");
     }
 }
