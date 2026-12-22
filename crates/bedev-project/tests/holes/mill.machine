@@ -1,0 +1,39 @@
+# A mill with three slides that carry the tool and a spindle that stands
+# along the third.
+units mm
+
+spindle 0 0 1
+
+joint X Linear(carries=tool, direction=1 0 0, min=-1000, max=1000)
+joint Y Linear(carries=tool, direction=0 1 0, min=-1000, max=1000)
+joint Z Linear(carries=tool, direction=0 0 1, min=-1000, max=1000)
+
+decimals 3
+rapid G00
+feed G01
+feed_rate F
+offsets G54 G55 G56 G57 G58 G59
+
+comment "({text})"
+comment_capitals yes
+
+start "%"
+start "G21"
+start "G90 G17"
+
+ready "G53 G00 Z0"
+ready "M06 T{tool}"
+ready "{offset}"
+ready "M03 S{speed}"
+ready "G43 H{tool}"
+
+coolant "M08"
+
+setup_change "M00"
+
+stop "M09"
+stop "M05"
+stop "G53 G00 Z0"
+
+end "M30"
+end "%"

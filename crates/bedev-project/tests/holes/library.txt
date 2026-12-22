@@ -1,0 +1,17 @@
+# The library runs are proposed from for `plate.part`: a drill ground to
+# spot with, a drill for each circle, a reamer for the hole that is
+# opened narrower, a tap that would go into the holes 5 across, and a
+# preset for each kind of run.
+units mm
+
+tool T1 Drill(dia=10, point=90, flute_len=12)
+tool T2 Drill(dia=5, point=118, flute_len=30)
+tool T3 Drill(dia=5.8, point=118, flute_len=30)
+tool T4 Tap(dia=6, pitch=1, hole_dia=5, flute_len=15)
+tool T5 Reamer(dia=6, flute_len=20)
+tool T6 Drill(dia=14, point=118, flute_len=40)
+
+preset Spotting Spot(tool=T1, feed=100, lift=5, spindle=2000, coolant=on)
+preset Holes Drill(tool=Drill, feed=120, lift=5, spindle=3000, coolant=on)
+preset Threads Tap(tool=Tap, lift=5, spindle=400, coolant=on)
+preset Sizing Ream(tool=Reamer, feed=80, lift=5, spindle=600, coolant=on)

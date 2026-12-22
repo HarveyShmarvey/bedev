@@ -19,6 +19,7 @@ use std::fmt;
 
 use bedev_machine::Machine;
 use bedev_math::{Portable as _, P3};
+use bedev_ops::SpotTo;
 use bedev_path::Path;
 use bedev_stock::{side_by_side, Blank, Stock};
 use bedev_surface::{Break, Outline, ToolSide};
@@ -26,7 +27,7 @@ use bedev_tool::{Kind, Silhouette, Tool};
 use bedev_verify::{leftover, BodyChecked, BodyPart, Leftover, Touch, Touched, VerifyError};
 
 use crate::report::{Checks, RunReport};
-use crate::sound::{drill_reaches, fits_loops, SAME};
+use crate::sound::{as_wide, drill_reaches, fits_loops, spot_fits, SAME};
 use crate::{
     article, insert_after, Bottom, EditError, Fault, Library, Line, PlanError, Planned, Preset,
     PresetTool, Project, ProjectError, Run, SurfaceFacts, SurfaceKind, Takes, Unfit, UnitsDiffer,
@@ -97,7 +98,8 @@ pub struct Proposal {
     /// The runs to add, in the order they are cut.
     pub runs: Vec<ProposedRun>,
     /// What runs are not proposed for, in the order of the project's
-    /// surfaces and then its holes.
+    /// surfaces and then its holes. A hole that is drilled is here too
+    /// for each run down it that is not proposed and could be said why.
     pub skipped: Vec<Skipped>,
 }
 
@@ -113,8 +115,8 @@ pub struct ProposedRun {
     pub tool: String,
     /// The preset its values are taken from, by its name.
     pub preset: String,
-    /// The surfaces it cuts, by their names: for a `Drill`, the walls of
-    /// its holes.
+    /// The surfaces it cuts, by their names: for a run down holes, the
+    /// walls of its holes, or of the holes it opens narrower.
     pub surfaces: Vec<String>,
     /// The `run` statement.
     pub text: String,
@@ -235,6 +237,19 @@ pub enum Skip {
     NoDrill { dia: f64 },
     /// The hole has no walls, which say how deep it goes.
     NoWalls,
+    /// The hole is drilled and not spotted first: the library keeps
+    /// `Spot` presets, and no tool one of them is for has a cone this
+    /// wide at the hole's mouth that stays inside the hole.
+    NoSpotTool { mouth: f64 },
+    /// The hole is drilled and not tapped: a tap goes into a hole of its
+    /// diameter, this one, and nothing in a project's text says a hole
+    /// has a thread. The tool is said as [`Tried::tool`] is.
+    NoThread { tool: String, library: bool },
+    /// The hole is drilled and not reamed or bored: a reamer or a boring
+    /// bar is of its diameter, this one, and no narrower circle at its
+    /// centre says it is opened for one. The tool is said as
+    /// [`Tried::tool`] is.
+    NoNarrower { tool: String, library: bool },
     /// The part stands over the walls, so only a cutter on a neck comes
     /// to them, and no `TSlotCutter` fits them.
     Overhung,
@@ -331,19 +346,25 @@ pub struct Tried<E> {
 
 impl<E: fmt::Display> fmt::Display for Tried<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let whose = match self.library {
-            true => "the library's ",
-            false => "",
-        };
         write!(
             f,
-            "{} `{}` run with {whose}{} and preset {}: {}",
+            "{} `{}` run with {}{} and preset {}: {}",
             article(self.run),
             self.run,
+            whose(self.library),
             self.tool,
             self.preset,
             self.why
         )
+    }
+}
+
+/// What is said before the name of a tool that is the library's and not
+/// the project's.
+fn whose(library: bool) -> &'static str {
+    match library {
+        true => "the library's ",
+        false => "",
     }
 }
 
@@ -395,6 +416,21 @@ impl fmt::Display for Skip {
                 written(*dia)
             ),
             Skip::NoWalls => write!(f, "no walls say how deep the hole goes"),
+            Skip::NoSpotTool { mouth } => write!(
+                f,
+                "no tool with a `Spot` preset has a cone {} across at its mouth that stays inside it",
+                written(*mouth)
+            ),
+            Skip::NoThread { tool, library } => write!(
+                f,
+                "nothing says it has a thread, which {}{tool} would cut",
+                whose(*library)
+            ),
+            Skip::NoNarrower { tool, library } => write!(
+                f,
+                "no narrower `Circle` at its centre says it is opened for {}{tool}",
+                whose(*library)
+            ),
             Skip::Overhung => write!(
                 f,
                 "the part stands over them and no `TSlotCutter` fits them"
@@ -498,13 +534,19 @@ impl Kept {
         format!("T{}", self.number)
     }
 
+    /// What the tool is said by where no text names it: the library's
+    /// name for it and that it is the library's, or its name in the
+    /// project.
+    fn said(&self) -> (String, bool) {
+        match (&self.library, self.given.is_some()) {
+            (Some(name), true) => (name.clone(), true),
+            _ => (self.name(), false),
+        }
+    }
+
     /// A run of a draft that was refused with this tool, and why.
     fn tried<E>(&self, draft: &Draft, why: E) -> Tried<E> {
-        let library = self.given.is_some();
-        let tool = match (&self.library, library) {
-            (Some(name), true) => name.clone(),
-            _ => self.name(),
-        };
+        let (tool, library) = self.said();
         Tried {
             run: draft.kind,
             tool,
@@ -604,10 +646,45 @@ struct Job {
     tries: Vec<Vec<Draft>>,
     /// Why none is proposed when none of the tries is left.
     otherwise: Skip,
+    /// What is said of its holes where runs are proposed for it: what
+    /// else the library could do to them and the project does not say.
+    notes: Vec<(usize, Skipped)>,
+    /// The `holes` of the `Drill` run its own runs come before. They are
+    /// proposed only where that run is.
+    before: Option<String>,
+    /// The circles its holes are opened at, which its first tries
+    /// drill, each by where it comes among what is left out and its
+    /// name; and why they are left out where the runs proposed do not
+    /// drill them and none was refused.
+    opened_at: Vec<(usize, String)>,
+    unopened: Skip,
 }
 
-/// The kinds of run, in the order a setup's runs are cut in.
-const PHASES: [&str; 5] = ["Face", "Pocket", "Side", "Drill", "Edge"];
+impl Job {
+    /// A job that says nothing more of what it cuts and comes before no
+    /// run.
+    fn of(
+        order: (usize, usize, f64, usize),
+        names: Vec<(usize, String, Vec<String>)>,
+        tries: Vec<Vec<Draft>>,
+        otherwise: Skip,
+    ) -> Job {
+        Job {
+            order,
+            names,
+            tries,
+            otherwise,
+            notes: Vec::new(),
+            before: None,
+            opened_at: Vec::new(),
+            unopened: Skip::NoWalls,
+        }
+    }
+}
+
+/// The kinds of run, in the order a setup's runs are cut in. A `Ream` or
+/// a `Bore` comes with the `Drill` that opens its holes.
+const PHASES: [&str; 6] = ["Face", "Pocket", "Side", "Spot", "Drill", "Edge"];
 
 fn phase(kind: &str) -> usize {
     PHASES
@@ -638,6 +715,17 @@ fn run_takes(kind: &str) -> &'static Takes {
 /// and a `Side` are roughed with a preset that leaves stock, where the
 /// library has one, and finished with one that does not. A setup's runs
 /// are cut in that order of kinds, the higher before the lower.
+///
+/// Where the library keeps a `Spot` preset, a hole that is drilled is
+/// spotted first, in a `Spot` before the setup's `Drill` runs: to the
+/// chamfer its walls state, or to a mouth of its own diameter. A hole
+/// that goes through and has a narrower circle with no walls at its
+/// centre is opened there, where a reamer or a boring bar is of its
+/// diameter: a `Drill` at the circle and then a `Ream` or a `Bore`. No
+/// `Tap` is proposed, since no text says a hole has a thread; a tap
+/// that would go into a hole, and a reamer or a boring bar as wide as a
+/// hole with no circle to open it at, are said of the hole among what
+/// is left out, though the hole is drilled.
 ///
 /// An end mill is the widest whose radius fits the narrowest inside arc
 /// of what it cuts and that is no wider than the narrowest gap between
@@ -768,12 +856,35 @@ fn proposed(
             .then(b.order.2.total_cmp(&a.order.2))
             .then(a.order.3.cmp(&b.order.3))
     });
-    let mut skipped = std::mem::take(&mut ask.skipped);
-    let tried = tried(&tooled, &kept, &jobs, &mut skipped)?;
+    let unasked = std::mem::take(&mut ask.skipped);
+    // A job whose runs come before a `Drill` run is tried with it, and
+    // where that run is not proposed, the rest is tried again without
+    // the job: what is proposed is planned as it is proposed.
+    let (tried, skipped) = loop {
+        let mut skipped = unasked.clone();
+        let tried = tried(&tooled, &kept, &jobs, &mut skipped)?;
+        let drilled: Vec<&str> = tried
+            .iter()
+            .flatten()
+            .flat_map(|(drafts, _)| drafts)
+            .filter(|draft| draft.kind == "Drill")
+            .map(|draft| draft.target.1.as_str())
+            .collect();
+        let stays = |job: &Job| match &job.before {
+            Some(holes) => drilled.contains(&holes.as_str()),
+            None => true,
+        };
+        let stay: Vec<bool> = jobs.iter().map(stays).collect();
+        if stay.iter().all(|stays| *stays) {
+            break (tried, skipped);
+        }
+        let mut stay = stay.into_iter();
+        jobs.retain(|_| stay.next().unwrap_or(true));
+    };
     // A job's stock is the one its last run leaves.
     let mut ends = Vec::new();
     let mut chosen = Vec::new();
-    for (drafts, stock) in tried {
+    for (drafts, stock) in tried.into_iter().flatten() {
         ends.extend(drafts.iter().skip(1).map(|_| None));
         ends.extend(drafts.last().map(|_| stock));
         chosen.push(drafts);
@@ -858,9 +969,21 @@ impl Ask<'_> {
             jobs.extend(made);
         }
         let hole_base = p.surfaces.len();
+        let opened: Vec<Option<usize>> = (0..holes.len())
+            .map(|i| self.opened_at(&holes, i))
+            .collect();
+        let cut = |i: usize| cut_holes.contains(&holes[i].curve);
         let mut grouped: Vec<usize> = Vec::new();
-        for (i, hole) in holes.iter().enumerate() {
-            if grouped.contains(&i) {
+        // The circles holes are opened at that a job drills, or leaves
+        // out with why.
+        let mut taken: Vec<usize> = Vec::new();
+        // The holes with walls first: one may take a circle with none
+        // that comes before it.
+        let (walled, bare): (Vec<usize>, Vec<usize>) =
+            (0..holes.len()).partition(|&i| holes[i].walls.is_some());
+        for i in walled.into_iter().chain(bare) {
+            let hole = &holes[i];
+            if grouped.contains(&i) || taken.contains(&i) {
                 continue;
             }
             let name = p.curves[hole.curve].name.clone();
@@ -882,7 +1005,7 @@ impl Ask<'_> {
                     },
                 )
             };
-            if cut_holes.contains(&hole.curve) {
+            if cut(i) {
                 self.skipped.push(skip(Skip::Cut));
                 continue;
             }
@@ -898,22 +1021,73 @@ impl Ask<'_> {
                 self.skipped.push(skip(Skip::NothingStands));
                 continue;
             }
+            // Holes are opened alike at circles as wide as each other
+            // that are all drilled already or all still to drill, or at
+            // none.
+            let opened_alike = |j: usize| match (opened[i], opened[j]) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    as_wide(holes[a].facts.dia, holes[b].facts.dia) && cut(a) == cut(b)
+                }
+                _ => false,
+            };
             // The holes alike that are not cut yet and are first reached
             // in the same setup go with it.
             let alike: Vec<usize> = (i..holes.len())
                 .filter(|&j| j == i || hole.facts.alike.contains(&holes[j].curve))
-                .filter(|&j| !grouped.contains(&j) && !cut_holes.contains(&holes[j].curve))
+                .filter(|&j| !grouped.contains(&j) && !cut(j))
                 .filter(|&j| first_setup(&holes[j].facts.setups) == Some(setup))
                 .filter(|&j| {
                     let other = &p.curves[holes[j].curve].name;
                     j == i || in_scope(other, Some(setup))
                 })
+                .filter(|&j| opened_alike(j))
                 .collect();
             grouped.extend(&alike);
             let group: Vec<&Hole> = alike.iter().map(|&j| &holes[j]).collect();
-            jobs.push(self.drill(&group, setup));
+            let at: Vec<usize> = alike.iter().filter_map(|&j| opened[j]).collect();
+            let drilled = at.first().is_some_and(|&a| cut(a));
+            if !drilled {
+                taken.extend(&at);
+            }
+            let at: Vec<&Hole> = at.iter().map(|&a| &holes[a]).collect();
+            jobs.extend(self.down_holes(&group, &at, drilled, setup));
         }
         jobs
+    }
+
+    /// The circle a hole is opened at, among the project's holes: where
+    /// the hole goes through and a reamer or a boring bar is of its
+    /// diameter, the widest narrower circle with no walls at its centre,
+    /// on its mouth's plane and along its axis.
+    fn opened_at(&self, holes: &[Hole], hole: usize) -> Option<usize> {
+        let p = self.project;
+        let fit = &holes[hole];
+        let through = matches!(fit.facts.bottom, Some(Bottom::Through));
+        if !through || self.finishers(fit.facts.dia).is_empty() {
+            return None;
+        }
+        let axis = |h: &Hole| p.frames[p.curves[h.curve].frame].normal;
+        let narrower = |other: &Hole| {
+            other.walls.is_none()
+                && other.facts.dia < fit.facts.dia - SAME
+                && (other.facts.mouth - fit.facts.mouth).length() <= SAME
+                && (axis(other) - axis(fit)).length() <= SAME
+        };
+        let found = (0..holes.len()).filter(|&at| narrower(&holes[at]));
+        found.max_by(|&a, &b| holes[a].facts.dia.total_cmp(&holes[b].facts.dia))
+    }
+
+    /// The reamers and then the boring bars as wide as a hole of this
+    /// diameter, each in the order they are kept.
+    fn finishers(&self, dia: f64) -> Vec<usize> {
+        let of = |kind: Kind| {
+            (0..self.kept.len()).filter(move |&k| {
+                let tool = &self.kept[k].tool;
+                tool.kind == kind && as_wide(tool.dia, dia)
+            })
+        };
+        of(Kind::Reamer).chain(of(Kind::BoringBar)).collect()
     }
 
     /// The project's holes: `Circle` curves with round walls inside them
@@ -1135,12 +1309,7 @@ impl Ask<'_> {
         let names = vec![(at, name.clone(), vec![name.clone()])];
         let mills = self.of_kind(Kind::Endmill);
         if mills.is_empty() {
-            return Job {
-                order: order("Pocket"),
-                names,
-                tries: Vec::new(),
-                otherwise: Skip::NoTool("Endmill"),
-            };
+            return Job::of(order("Pocket"), names, Vec::new(), Skip::NoTool("Endmill"));
         }
         // A face runs past the edges of its region, which has no round
         // at its own loop to run past.
@@ -1167,12 +1336,8 @@ impl Ask<'_> {
             made
         };
         let (tries, lacking) = self.tries(kind, &fitting, &draft, false);
-        Job {
-            order: order(kind),
-            names,
-            tries,
-            otherwise: why.or(lacking).unwrap_or(Skip::NoTool("Endmill")),
-        }
+        let otherwise = why.or(lacking).unwrap_or(Skip::NoTool("Endmill"));
+        Job::of(order(kind), names, tries, otherwise)
     }
 
     /// The tools of a list that go where the loops of what the facts
@@ -1233,12 +1398,7 @@ impl Ask<'_> {
         let name = s.name.clone();
         let order = (setup, phase("Side"), facts.heights.high, at);
         let names = vec![(at, name.clone(), vec![name.clone()])];
-        let job = |tries, otherwise| Job {
-            order,
-            names: names.clone(),
-            tries,
-            otherwise,
-        };
+        let job = |tries, otherwise| Job::of(order, names.clone(), tries, otherwise);
         let overhung = s.extrude().is_some_and(|w| overhung(p, w));
         let ruled = s.ruled().is_some();
         if ruled && facts.corners.sharp > 0 {
@@ -1334,12 +1494,12 @@ impl Ask<'_> {
             )
         };
         let (tries, lacking) = self.tries("Edge", &tools, &draft, true);
-        Job {
-            order: (setup, phase("Edge"), facts.heights.high, at),
-            names: vec![(at, name.clone(), vec![name.clone()])],
+        Job::of(
+            (setup, phase("Edge"), facts.heights.high, at),
+            vec![(at, name.clone(), vec![name.clone()])],
             tries,
-            otherwise: lacking.unwrap_or(Skip::NoBreakTool(broken)),
-        }
+            lacking.unwrap_or(Skip::NoBreakTool(broken)),
+        )
     }
 
     /// The run that drills holes alike: a `Drill` with a drill of their
@@ -1361,12 +1521,7 @@ impl Ask<'_> {
             .collect();
         let mouth = first.facts.heights.high;
         let order = (setup, phase("Drill"), mouth, p.surfaces.len() + first.curve);
-        let job = |tries, otherwise| Job {
-            order,
-            names: names.clone(),
-            tries,
-            otherwise,
-        };
+        let job = |tries, otherwise| Job::of(order, names.clone(), tries, otherwise);
         let dia = first.facts.dia;
         let depth = first.facts.depth.unwrap_or(0.0);
         let cone = match first.facts.bottom {
@@ -1428,6 +1583,290 @@ impl Ask<'_> {
         };
         let (tries, lacking) = self.tries("Drill", &reaching, &draft, true);
         job(tries, lacking.unwrap_or(Skip::NoDrill { dia }))
+    }
+
+    /// The jobs for holes alike: the spots that come before their
+    /// drill, where the library keeps a `Spot` preset, and the run that
+    /// drills them. Where the holes are opened at narrower circles,
+    /// `at`, one for each, the job first tries drilling those and
+    /// reaming or boring the holes, and with `drilled` the circles are
+    /// drilled already and it tries the reamer or the boring bar alone.
+    /// With the drill come what is said of the holes where they are
+    /// drilled: a tap that would go into them, and a reamer or a boring
+    /// bar of their diameter with no circle to open them at.
+    fn down_holes(&self, holes: &[&Hole], at: &[&Hole], drilled: bool, setup: usize) -> Vec<Job> {
+        let p = self.project;
+        let mut job = self.drill(holes, setup);
+        let name = |h: &Hole| p.curves[h.curve].name.clone();
+        let named = |hs: &[&Hole]| hs.iter().map(|h| name(h)).collect::<Vec<_>>().join(" ");
+        let dia = holes[0].facts.dia;
+        let mut jobs = Vec::new();
+        let spotted = self
+            .library
+            .presets
+            .iter()
+            .any(|preset| preset.run == "Spot");
+        // The holes as they are drilled, spotted where they are.
+        if spotted && !job.tries.is_empty() {
+            jobs.extend(self.spots(holes, holes, setup, named(holes)));
+        }
+        if !at.is_empty() {
+            let (tries, why) = self.opened(holes, at, drilled, setup);
+            if !drilled {
+                if spotted && !tries.is_empty() {
+                    jobs.extend(self.spots(holes, at, setup, named(at)));
+                }
+                job.opened_at = at
+                    .iter()
+                    .map(|h| (p.surfaces.len() + h.curve, name(h)))
+                    .collect();
+                job.unopened = why;
+            }
+            job.tries.splice(0..0, tries);
+        }
+        let through = matches!(holes[0].facts.bottom, Some(Bottom::Through));
+        let finisher = self.finishers(dia).first().copied();
+        let tap = (0..self.kept.len()).find(|&k| {
+            let tool = &self.kept[k].tool;
+            tool.kind == Kind::Tap && tool.hole_dia.is_some_and(|into| as_wide(into, dia))
+        });
+        let mut notes = Vec::new();
+        if let Some(tap) = tap {
+            let (tool, library) = self.kept[tap].said();
+            notes.push(Skip::NoThread { tool, library });
+        }
+        if let (Some(finisher), true, true) = (finisher, through, at.is_empty()) {
+            let (tool, library) = self.kept[finisher].said();
+            notes.push(Skip::NoNarrower { tool, library });
+        }
+        for why in notes {
+            for (key, name, surfaces) in &job.names {
+                let (name, surfaces, why) = (name.clone(), surfaces.clone(), why.clone());
+                let skipped = Skipped {
+                    name,
+                    surfaces,
+                    why,
+                };
+                job.notes.push((*key, skipped));
+            }
+        }
+        jobs.push(job);
+        jobs
+    }
+
+    /// The runs that open holes alike at narrower circles and bring
+    /// them to size, best first: a `Drill` at the circles, with a drill
+    /// of their diameter whose flutes reach as deep as the holes and its
+    /// point go, and then a `Ream` with a reamer of the holes' diameter,
+    /// or failing that a `Bore` with a boring bar, each to the depth the
+    /// holes' walls go; with `drilled`, the `Ream` or the `Bore` alone.
+    /// And why the circles are not drilled where nothing is tried or
+    /// nothing tried is taken: what keeps a drill from them, or a preset
+    /// from any of the runs.
+    fn opened(
+        &self,
+        holes: &[&Hole],
+        at: &[&Hole],
+        drilled: bool,
+        setup: usize,
+    ) -> (Vec<Vec<Draft>>, Skip) {
+        let p = self.project;
+        let first = holes[0];
+        let names = |hs: &[&Hole]| {
+            let names = hs.iter().map(|h| p.curves[h.curve].name.clone());
+            names.collect::<Vec<_>>().join(" ")
+        };
+        let surfaces: Vec<usize> = holes.iter().filter_map(|h| h.walls).collect();
+        let depth = written(first.facts.depth.unwrap_or(0.0) / p.units.mm());
+        let down = |kind: &'static str, target: String| {
+            let (depth, surfaces) = (depth.clone(), surfaces.clone());
+            move |tool: usize, preset: &Preset| {
+                let target = ("holes", target.clone());
+                let mut made = self.draft(kind, setup, tool, preset, target, surfaces.clone());
+                // How deep a hole goes is the hole's to say.
+                made.facts.push(("depth", depth.clone()));
+                made.fields.retain(|(f, _)| *f != "depth");
+                made
+            }
+        };
+        let mut why: Option<Skip> = None;
+        let mut openings: Vec<Vec<Draft>> = Vec::new();
+        if !drilled {
+            let dia = at[0].facts.dia;
+            let sized: Vec<usize> = self
+                .of_kind(Kind::Drill)
+                .into_iter()
+                .filter(|&k| {
+                    let tool = &self.kept[k].tool;
+                    as_wide(tool.dia, dia) && tool.point_len().is_some()
+                })
+                .collect();
+            // The circles have no walls: the holes say how deep.
+            let reaches = |k: usize| drill_reaches(&self.kept[k].tool, &first.facts);
+            let reaching: Vec<usize> = sized
+                .iter()
+                .copied()
+                .filter(|&k| reaches(k).is_ok())
+                .collect();
+            match (sized.first(), reaching.is_empty()) {
+                (None, _) => why = Some(Skip::NoDrill { dia }),
+                (Some(&widest), true) => {
+                    let depth = match reaches(widest) {
+                        Err(Unfit::TooDeep { depth }) => depth,
+                        _ => first.facts.heights.below_top,
+                    };
+                    why = Some(Skip::TooDeep { depth });
+                }
+                _ => {
+                    let draft = down("Drill", names(at));
+                    let (tries, lacking) = self.tries("Drill", &reaching, &draft, true);
+                    openings = tries;
+                    why = lacking;
+                }
+            }
+        }
+        let mut finishes: Vec<Vec<Draft>> = Vec::new();
+        for finisher in self.finishers(first.facts.dia) {
+            let kind = match self.kept[finisher].tool.kind {
+                Kind::Reamer => "Ream",
+                _ => "Bore",
+            };
+            let draft = down(kind, names(holes));
+            let (tries, lacking) = self.tries(kind, &[finisher], &draft, true);
+            finishes.extend(tries);
+            why = why.or(lacking);
+        }
+        let mut tries = Vec::new();
+        for finish in &finishes {
+            match drilled {
+                true => tries.push(finish.clone()),
+                false => tries.extend(openings.iter().map(|opening| {
+                    let both = opening.iter().chain(finish);
+                    both.cloned().collect::<Vec<Draft>>()
+                })),
+            }
+        }
+        (tries, why.unwrap_or(Skip::NoWalls))
+    }
+
+    /// The jobs that spot holes alike before the `Drill` run whose
+    /// `holes` are `before`, each hole spotted at the circle of `at`
+    /// that stands for it, which is drilled first: a hole whose walls
+    /// state a chamfer to that chamfer, on its own circle, and any other
+    /// to a mouth as wide as the circle at `at`, where the cone is
+    /// inside the hole. Those spotted alike are one run.
+    fn spots(&self, holes: &[&Hole], at: &[&Hole], setup: usize, before: String) -> Vec<Job> {
+        let p = self.project;
+        let chamfer = |h: &Hole| {
+            let walls = h.walls.and_then(|w| p.surfaces[w].extrude());
+            match walls.and_then(|w| w.broken()) {
+                Some(Break::Chamfer(width)) => Some(width),
+                _ => None,
+            }
+        };
+        // Each hole with the circle it is spotted at and how deep.
+        let each = holes
+            .iter()
+            .zip(at)
+            .map(|(&hole, &at)| match chamfer(hole) {
+                Some(width) => (hole, hole, SpotTo::Chamfer(width)),
+                None => (hole, at, SpotTo::Mouth(at.facts.dia)),
+            });
+        let mut alike: Vec<(SpotTo, Vec<(&Hole, &Hole)>)> = Vec::new();
+        for (hole, at, to) in each {
+            let same = |other: &SpotTo| match (to, *other) {
+                (SpotTo::Chamfer(a), SpotTo::Chamfer(b)) | (SpotTo::Mouth(a), SpotTo::Mouth(b)) => {
+                    as_wide(a, b)
+                }
+                _ => false,
+            };
+            match alike.iter_mut().find(|(other, _)| same(other)) {
+                Some((_, found)) => found.push((hole, at)),
+                None => alike.push((to, vec![(hole, at)])),
+            }
+        }
+        alike
+            .into_iter()
+            .map(|(to, spotted)| self.spot(&spotted, to, setup, before.clone()))
+            .collect()
+    }
+
+    /// The run that spots holes alike to one mouth or one chamfer: a
+    /// `Spot` with a tool the library keeps a `Spot` preset for, a drill
+    /// with a point or a chamfer mill, whose cone makes it and stays
+    /// inside each hole, as [`spot_fits`] says. Those a preset names come
+    /// first, and then in the order they are kept. Each of `spotted` is
+    /// a hole and the circle it is spotted at.
+    fn spot(&self, spotted: &[(&Hole, &Hole)], to: SpotTo, setup: usize, before: String) -> Job {
+        let p = self.project;
+        let (first, first_at) = spotted[0];
+        let down = |at: &Hole| bedev_ops::Hole {
+            mouth: at.facts.mouth,
+            axis: p.frames[p.curves[at.curve].frame].normal,
+            dia: at.facts.dia,
+        };
+        // How deep below its mouth a hole that ends in a point goes, to
+        // the tip of the cone it ends in.
+        let deepest = |hole: &Hole| match (hole.facts.bottom, hole.facts.depth) {
+            (Some(Bottom::Point(angle)), Some(depth)) => {
+                Some(depth + hole.facts.dia / 2.0 / (angle / 2.0).to_radians().ptan())
+            }
+            _ => None,
+        };
+        let named = |tool: &Tool| {
+            let presets = self.library.presets_for("Spot", tool);
+            (
+                !presets.is_empty(),
+                presets
+                    .iter()
+                    .any(|preset| matches!(preset.tool, Some(PresetTool::Named(_)))),
+            )
+        };
+        let mut tools: Vec<usize> = (0..self.kept.len())
+            .filter(|&k| {
+                let tool = &self.kept[k].tool;
+                matches!(tool.kind, Kind::Drill | Kind::ChamferMill)
+                    && named(tool).0
+                    && spotted
+                        .iter()
+                        .all(|(hole, at)| spot_fits(tool, &down(at), to, deepest(hole)))
+            })
+            .collect();
+        tools.sort_by_key(|&k| !named(&self.kept[k].tool).1);
+        let per = p.units.mm();
+        let (field, value, mouth) = match to {
+            SpotTo::Chamfer(width) => ("chamfer", width, first_at.facts.dia + 2.0 * width),
+            SpotTo::Mouth(mouth) | SpotTo::Depth(mouth) => ("mouth", mouth, mouth),
+        };
+        let name = |h: &Hole| p.curves[h.curve].name.clone();
+        let curves: Vec<String> = spotted.iter().map(|(_, at)| name(at)).collect();
+        let walls = |h: &Hole| -> Vec<String> {
+            let walls = h.walls.iter().map(|&w| p.surfaces[w].name.clone());
+            walls.collect()
+        };
+        let surfaces: Vec<usize> = spotted.iter().filter_map(|(hole, _)| hole.walls).collect();
+        let draft = |tool: usize, preset: &Preset| {
+            let target = ("holes", curves.join(" "));
+            let mut made = self.draft("Spot", setup, tool, preset, target, surfaces.clone());
+            // How deep a spot goes is the hole's to say, not a preset's.
+            made.facts.push((field, written(value / per)));
+            made.fields
+                .retain(|(f, _)| !matches!(*f, "depth" | "mouth" | "chamfer"));
+            made
+        };
+        let (tries, lacking) = self.tries("Spot", &tools, &draft, true);
+        let key = |h: &Hole| p.surfaces.len() + h.curve;
+        let mut job = Job::of(
+            (setup, phase("Spot"), first.facts.heights.high, key(first)),
+            spotted
+                .iter()
+                .map(|(hole, at)| (key(at), name(at), walls(hole)))
+                .collect(),
+            tries,
+            lacking.unwrap_or(Skip::NoSpotTool { mouth }),
+        );
+        job.before = Some(before);
+        job
     }
 }
 
@@ -1810,14 +2249,19 @@ type Chosen = (Vec<Draft>, Option<Stock>);
 /// is the one a job is left out with, before one of the text or the
 /// planner: its run was the nearest to being proposed.
 ///
-/// With each job's runs comes the stock the last of them leaves, as it
-/// was planned.
+/// What is given is one for each job, none for a job left out. With
+/// each job's runs comes the stock the last of them leaves, as it was
+/// planned. What a job says of its holes where runs are proposed for it
+/// is left out with them, and so is each circle its holes are opened at
+/// that the runs proposed do not drill, or none are proposed to: with
+/// the job's refusal where it has one, and otherwise with why nothing
+/// that drills it was tried.
 fn tried(
     tooled: &str,
     kept: &[Kept],
     jobs: &[Job],
     skipped: &mut Vec<(usize, Skipped)>,
-) -> Result<Vec<Chosen>, ProposeError> {
+) -> Result<Vec<Option<Chosen>>, ProposeError> {
     let with = Project::read(tooled).map_err(ProposeError::Read)?;
     let mut at: Vec<usize> = vec![0; jobs.len()];
     let mut refused: Vec<Option<Refusal>> = vec![None; jobs.len()];
@@ -1897,11 +2341,32 @@ fn tried(
     }
     let mut chosen = Vec::new();
     for (j, job) in jobs.iter().enumerate() {
-        match job.tries.get(at[j]) {
+        let drafts = job.tries.get(at[j]);
+        let opens = |draft: &Draft| matches!(draft.kind, "Ream" | "Bore");
+        if !drafts.is_some_and(|drafts| drafts.iter().any(opens)) {
+            let why = match refused[j].clone() {
+                Some(r) => Skip::Refused(r),
+                None => job.unopened.clone(),
+            };
+            for (key, name) in &job.opened_at {
+                let (name, why) = (name.clone(), why.clone());
+                let surfaces = Vec::new();
+                skipped.push((
+                    *key,
+                    Skipped {
+                        name,
+                        surfaces,
+                        why,
+                    },
+                ));
+            }
+        }
+        match drafts {
             Some(drafts) => {
                 let planned = last[j].and_then(|run| plans.planned.get(run));
                 let stock = planned.map(|planned| planned.after.clone());
-                chosen.push((drafts.clone(), stock));
+                skipped.extend(job.notes.iter().cloned());
+                chosen.push(Some((drafts.clone(), stock)));
             }
             None => {
                 let why = match refused[j].clone() {
@@ -1909,6 +2374,7 @@ fn tried(
                     None => job.otherwise.clone(),
                 };
                 push_skips(skipped, job, why);
+                chosen.push(None);
             }
         }
     }

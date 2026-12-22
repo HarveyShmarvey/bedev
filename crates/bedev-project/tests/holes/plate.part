@@ -1,0 +1,25 @@
+# holes: a plate 80 by 40 and 12 thick with four holes through it and no
+# runs yet, for runs to be proposed for from the library beside it.
+#
+# `Plain` is a hole 5 across. `Broken` is one as wide whose mouth is
+# chamfered 0.5 wide. `Fit` is 6 across and is opened at `Pilot`, a
+# circle 5.8 across at its centre that no surface is made from. `Wide`
+# is 14 across, wider than any cone the library spots with.
+units mm
+machine "mill.machine"
+
+stock Box(w=80, l=40, h=12, x=0, y=0, z=0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Plain Circle(frame=Deck, centre=12 20, dia=5)
+curve Broken Circle(frame=Deck, centre=28 20, dia=5)
+curve Pilot Circle(frame=Deck, centre=44 20, dia=5.8)
+curve Fit Circle(frame=Deck, centre=44 20, dia=6)
+curve Wide Circle(frame=Deck, centre=64 20, dia=14)
+
+surface PlainWalls Extrude(loop=Plain, low=-12, high=0, side=inside)
+surface BrokenWalls Extrude(loop=Broken, low=-12, high=0, side=inside, chamfer=0.5)
+surface FitWalls Extrude(loop=Fit, low=-12, high=0, side=inside)
+surface WideWalls Extrude(loop=Wide, low=-12, high=0, side=inside)

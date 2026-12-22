@@ -155,6 +155,15 @@ pub(crate) fn spot_sound(holes: &[Hole], tool: &Tool, how: &Spotting) -> Result<
     spot_checked(holes, tool, how).map(drop)
 }
 
+/// How far below a hole's mouth the tip of a tool goes in a spot there,
+/// as [`spot`] takes it: the depth itself, or the depth at which the
+/// tool's cone is as wide at the mouth as the spot says. Refused as
+/// [`spot`] refuses it: for a tool with no cone, and for a depth the
+/// cone does not make.
+pub fn spot_depth(hole: &Hole, tool: &Tool, to: SpotTo) -> Result<f64, OpsError> {
+    Cone::of(tool)?.depth(to, hole)
+}
+
 /// A path that spots holes, in the order they are given, and where the
 /// tool waits in it.
 ///

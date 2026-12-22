@@ -50,3 +50,4 @@ preset Break Edge(direction=climb, chord=0.005, feed=400, plunge=150, lift=5,
                   spindle=6000, coolant=on)
 preset Holes Drill(tool=Drill, peck=3, back=0.5, feed=150, lift=5,
                    spindle=2500, coolant=on)
+preset Spotting Spot(tool=T20, feed=100, lift=5, spindle=3000, coolant=on)
