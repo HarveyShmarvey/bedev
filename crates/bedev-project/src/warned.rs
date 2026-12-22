@@ -1,0 +1,197 @@
+//! What a program is warned of that no check of its paths says: what
+//! rests on where its setup is on the machine.
+
+use std::fmt;
+
+use bedev_machine::{Joint, Machine, Reached};
+
+use crate::Project;
+
+/// How far past a limit a value may be before it is said to be past it.
+const SLACK: f64 = 1e-6;
+
+/// Something a setup's program is warned of. It rests on what the
+/// project and the machine's file say of the machine, which may not be
+/// so, and stops no program.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Warning {
+    /// A run turns the part in a setup whose `sits` is exactly `0 0 0`,
+    /// which is what is written where the place is not known. Where the
+    /// tool goes on a turned part rests on where the setup's origin is
+    /// from the line the part turns about.
+    Sits {
+        /// The line of the first such run of the setup.
+        line: usize,
+        setup: String,
+        /// The words of the joints the run turns.
+        joints: Vec<String>,
+    },
+    /// A run takes a joint past one of its limits, if the setup sits
+    /// where it says and the joint's limits are as the machine's file
+    /// states them.
+    Past {
+        /// The line of the run of the setup that takes it farthest.
+        line: usize,
+        setup: String,
+        /// The joint's word.
+        word: String,
+        /// Whether the joint turns: its values are degrees, and a
+        /// slide's millimetres.
+        turns: bool,
+        /// Where the run takes the joint, as the machine counts it.
+        to: f64,
+        /// The limit it is past.
+        limit: f64,
+    },
+    /// Whether the setup's runs keep a slide within its limits is not
+    /// judged, since the slide moves the tool along the spindle and
+    /// these tools of its runs state no `gauge_len`.
+    Unjudged {
+        setup: String,
+        /// The joint's word.
+        word: String,
+        /// The names of the tools.
+        tools: Vec<String>,
+    },
+}
+
+/// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
+fn listed(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Warning::Sits {
+                line,
+                setup,
+                joints,
+            } => write!(
+                f,
+                "line {line}: the run turns {} and setup `{setup}` says `sits=0 0 0`, which is what is written where the place is not known: unless the setup's origin is there on the machine, every move with the part turned is wrong",
+                listed(joints)
+            ),
+            Warning::Past {
+                line,
+                setup,
+                word,
+                turns,
+                to,
+                limit,
+            } => {
+                let unit = if *turns { "degrees" } else { "mm" };
+                write!(
+                    f,
+                    "line {line}: the run takes {word} to {to:.3} {unit} as the machine counts it, {:.3} {unit} past its limit of {limit:.3}, if setup `{setup}` sits where it says and the limit is the machine's own",
+                    (to - limit).abs()
+                )
+            }
+            Warning::Unjudged { setup, word, tools } => {
+                let names: Vec<String> = tools.iter().map(|t| format!("`{t}`")).collect();
+                let state = if tools.len() == 1 { "does" } else { "do" };
+                write!(
+                    f,
+                    "{} {state} not state `gauge_len`, so whether setup `{setup}` keeps {word} within its limits is not judged",
+                    listed(&names)
+                )
+            }
+        }
+    }
+}
+
+impl Project {
+    /// What the program of one setup is warned of: `runs` are the runs
+    /// it holds, in their order, and `reached` where each takes each of
+    /// the machine's joints.
+    pub(crate) fn warned(
+        &self,
+        machine: &Machine,
+        runs: std::ops::Range<usize>,
+        reached: &[Vec<Reached>],
+    ) -> Vec<Warning> {
+        let Some(first) = self.runs.get(runs.start) else {
+            return Vec::new();
+        };
+        let setup = &self.setups[first.setup];
+        let held = || self.runs[runs.clone()].iter().zip(reached);
+        let mut warnings = Vec::new();
+        // The first run that takes a joint that turns away from nothing,
+        // where the setup's place is the one written when none is known.
+        let nowhere = setup.sits.x == 0.0 && setup.sits.y == 0.0 && setup.sits.z == 0.0;
+        let turned = |reached: &[Reached]| -> Vec<String> {
+            let away = |(joint, reached): (&Joint, &Reached)| match reached {
+                Reached::Between { least, greatest } => {
+                    joint.turns() && (least.abs() > SLACK || greatest.abs() > SLACK)
+                }
+                Reached::NoGauge => false,
+            };
+            let joints = machine.joints.iter().zip(reached).filter(|j| away(*j));
+            joints.map(|(joint, _)| joint.word().to_string()).collect()
+        };
+        if nowhere {
+            let found = held().map(|(run, reached)| (run.line, turned(reached)));
+            if let Some((line, joints)) = found.into_iter().find(|(_, j)| !j.is_empty()) {
+                warnings.push(Warning::Sits {
+                    line,
+                    setup: setup.name.clone(),
+                    joints,
+                });
+            }
+        }
+        for (j, joint) in machine.joints.iter().enumerate() {
+            let (min, max) = match joint {
+                Joint::Linear { min, max, .. } | Joint::Rotary { min, max, .. } => (*min, *max),
+            };
+            // The run that goes farthest below the least value and the
+            // one that goes farthest above the greatest.
+            let mut below: Option<(usize, f64)> = None;
+            let mut above: Option<(usize, f64)> = None;
+            let mut tools: Vec<usize> = Vec::new();
+            for (run, reached) in held() {
+                match reached[j] {
+                    Reached::Between { least, greatest } => {
+                        if least < min - SLACK && below.is_none_or(|(_, b)| least < b) {
+                            below = Some((run.line, least));
+                        }
+                        if greatest > max + SLACK && above.is_none_or(|(_, a)| greatest > a) {
+                            above = Some((run.line, greatest));
+                        }
+                    }
+                    Reached::NoGauge => {
+                        if !tools.contains(&run.tool) {
+                            tools.push(run.tool);
+                        }
+                    }
+                }
+            }
+            for ((line, to), limit) in below
+                .map(|b| (b, min))
+                .into_iter()
+                .chain(above.map(|a| (a, max)))
+            {
+                warnings.push(Warning::Past {
+                    line,
+                    setup: setup.name.clone(),
+                    word: joint.word().to_string(),
+                    turns: joint.turns(),
+                    to,
+                    limit,
+                });
+            }
+            if !tools.is_empty() {
+                tools.sort_unstable();
+                warnings.push(Warning::Unjudged {
+                    setup: setup.name.clone(),
+                    word: joint.word().to_string(),
+                    tools: tools.iter().map(|t| self.tools[*t].name.clone()).collect(),
+                });
+            }
+        }
+        warnings
+    }
+}

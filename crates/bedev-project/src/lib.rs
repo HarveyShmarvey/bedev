@@ -29,11 +29,12 @@ mod takes;
 mod tests;
 mod text;
 mod through;
+mod warned;
 
 use std::fmt;
 use std::ops::Range;
 
-use bedev_machine::{emit_lines_in, EmitError, Machine, MachineError};
+use bedev_machine::{emit_lines_in, emit_reached_in, EmitError, Machine, MachineError};
 
 pub use bedev_machine::{Lines, Unit};
 use bedev_math::{Portable as _, P3, V3};
@@ -70,6 +71,7 @@ pub use propose::{
 pub use report::{Checks, Report, RunReport};
 pub use takes::{Holds, Names, Takes, TAKES};
 pub use through::through;
+pub use warned::Warning;
 
 /// A tool a project declares.
 #[derive(Debug, Clone, PartialEq)]
@@ -1215,6 +1217,9 @@ pub struct Program {
     pub text: String,
     /// The lines of it each of its runs wrote, one for each in `runs`.
     pub lines: Vec<Lines>,
+    /// What it is warned of that rests on where the setup is on the
+    /// machine: none of it stops the program.
+    pub warnings: Vec<Warning>,
 }
 
 impl fmt::Display for ProgramError {
@@ -1658,14 +1663,16 @@ impl Project {
                     self.told(machine, &self.runs[i], path)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let (text, lines) = emit_lines_in(machine, &told, self.units)
+            let emitted = emit_reached_in(machine, &told, self.units)
                 .map_err(|e| ProgramError::Emit(e.counted_from(first)))?;
             first = runs.end;
+            let warnings = self.warned(machine, runs.clone(), &emitted.reached);
             programs.push(Program {
                 setup,
                 runs,
-                text,
-                lines,
+                text: emitted.text,
+                lines: emitted.lines,
+                warnings,
             });
         }
         Ok(programs)
@@ -1722,6 +1729,7 @@ impl Project {
             offset,
             origin: setup.sits,
             cutting,
+            gauge: tool.gauge_len,
         })
     }
 }

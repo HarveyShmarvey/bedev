@@ -11,6 +11,7 @@ mod ruled;
 mod setups;
 mod under;
 mod units;
+mod warned;
 
 use super::*;
 use bedev_machine::{Carried, Joint, Words};

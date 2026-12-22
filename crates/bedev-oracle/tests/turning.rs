@@ -88,6 +88,7 @@ fn a_wall_cut_with_the_tools_side_turns_the_trunnion_as_it_cuts() {
         offset: 0,
         origin: P3::new(0.0, 0.0, -330.0),
         cutting: Some(FLUTES),
+        gauge: None,
     };
     let text = emit(&machine, &[run]).expect("written");
     println!("{text}");

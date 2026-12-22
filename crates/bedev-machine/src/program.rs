@@ -37,6 +37,38 @@ pub struct Run<'a> {
     /// while the part turns. `None` where that is not known, and then a
     /// path that turns the part as the tool moves is refused.
     pub cutting: Option<f64>,
+    /// How far the tip of the path's tool is from the spindle's gauge
+    /// point, which is where the slides' own values say the spindle is.
+    /// `None` where the tool does not state it, and then where the path
+    /// takes a slide that moves the tool along the spindle is not known.
+    pub gauge: Option<f64>,
+}
+
+/// Where one path takes one joint, as the machine counts it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reached {
+    /// The least and greatest value the path takes the joint to. A
+    /// slide's are its own, counted from where the machine counts them
+    /// and not from the work offset, in millimetres whatever the program
+    /// is written in. A joint that turns has one value, in degrees.
+    Between { least: f64, greatest: f64 },
+    /// The slide moves the tool along the spindle and the path's tool
+    /// states no gauge length, so where the path takes it is not known.
+    NoGauge,
+}
+
+/// A program as it was written, and what it asks of the machine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Emitted {
+    pub text: String,
+    /// The lines each path wrote, one for each path in their order.
+    pub lines: Vec<Lines>,
+    /// Where each path takes each joint, one list for each path in their
+    /// order, each in the joints' order. Nothing here is held against a
+    /// joint's limits: whether a path keeps within them rests on where
+    /// its setup's origin is said to be, which the caller knows the
+    /// worth of.
+    pub reached: Vec<Vec<Reached>>,
 }
 
 /// The lines of a program that one path wrote, counted from one: from
@@ -687,10 +719,11 @@ fn follow_path(
     Ok(Solved { values, on_way })
 }
 
-/// Refuses a program that moves a joint farther than the joint travels.
-/// Where a setup sits on the machine is not known here, so how far the
-/// values spread within each setup is what can be held against the
-/// limits. The values of two setups are measured from two places.
+/// Refuses a program whose written values of a joint spread farther
+/// within one setup than the joint travels: such a program fits
+/// nowhere on the machine, wherever the setup is. The values of two
+/// setups are measured from two places. Where each path takes a joint,
+/// as the machine counts it, is what [`reached`] says.
 fn check_travel(machine: &Machine, runs: &[Run], values: &[Solved]) -> Result<(), EmitError> {
     let mut setups: Vec<_> = runs.iter().map(|run| run.path.setup).collect();
     setups.dedup();
@@ -721,6 +754,36 @@ fn check_travel(machine: &Machine, runs: &[Run], values: &[Solved]) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Where each path takes each joint, as the machine counts it: every
+/// value the path is written with, a slide's moved from the work offset
+/// to the machine's own count by where the path's setup is and how long
+/// its tool is.
+fn reached(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Vec<Vec<Reached>> {
+    runs.iter()
+        .zip(solved)
+        .map(|(run, solved)| {
+            let past_offset = machine.past_offset(run.origin, run.gauge);
+            past_offset
+                .iter()
+                .enumerate()
+                .map(|(j, shift)| {
+                    let Some(shift) = shift else {
+                        return Reached::NoGauge;
+                    };
+                    let of_joint = || {
+                        let all = solved.values.iter().chain(solved.on_way.iter().flatten());
+                        all.map(|v| v[j] + shift)
+                    };
+                    Reached::Between {
+                        least: of_joint().fold(f64::INFINITY, f64::min),
+                        greatest: of_joint().fold(f64::NEG_INFINITY, f64::max),
+                    }
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// What was written: the program's text, every line ended by a line
@@ -1655,6 +1718,12 @@ pub fn emit_lines_in(
     runs: &[Run],
     asked: Unit,
 ) -> Result<(String, Vec<Lines>), EmitError> {
+    emit_reached_in(machine, runs, asked).map(|emitted| (emitted.text, emitted.lines))
+}
+
+/// The program [`emit_lines_in`] gives, with where each path takes each
+/// joint, as the machine counts it.
+pub fn emit_reached_in(machine: &Machine, runs: &[Run], asked: Unit) -> Result<Emitted, EmitError> {
     machine.check().map_err(EmitError::Machine)?;
     let Some(writes) = machine.words.writes_in(asked) else {
         return emit_plain(machine, runs);
@@ -1671,10 +1740,23 @@ pub fn emit_lines_in(
             path,
             origin: scaled(run.origin, per),
             cutting: run.cutting.map(|c| c / per),
+            gauge: run.gauge.map(|g| g / per),
             ..*run
         })
         .collect();
-    emit_plain(&measured, &runs).map_err(|e| match e {
+    let emitted = emit_plain(&measured, &runs).map(|mut emitted| {
+        // A slide's values are lengths, and are given in millimetres.
+        for path in &mut emitted.reached {
+            for (joint, reached) in machine.joints.iter().zip(path) {
+                if let (false, Reached::Between { least, greatest }) = (joint.turns(), reached) {
+                    *least *= per;
+                    *greatest *= per;
+                }
+            }
+        }
+        emitted
+    });
+    emitted.map_err(|e| match e {
         EmitError::Travel { word, needs, has } => {
             let turns = machine.joints.iter().any(|j| j.turns() && j.word() == word);
             let per = if turns { 1.0 } else { per };
@@ -1712,13 +1794,14 @@ fn in_unit(path: &Path, per: f64) -> Path {
 
 /// Writes the program of a machine that states no units, in the unit its
 /// lengths and the paths are in.
-fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>), EmitError> {
+fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<Emitted, EmitError> {
     machine.check().map_err(EmitError::Machine)?;
     if runs.is_empty() {
         return Err(EmitError::Nothing);
     }
     let values = solve(machine, runs)?;
     check_travel(machine, runs, &values)?;
+    let reached = reached(machine, runs, &values);
     let Written {
         text,
         lines: wrote,
@@ -1740,7 +1823,11 @@ fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<(String, Vec<Lines>), E
             return Err(EmitError::ReadBack { path, differs });
         }
     }
-    Ok((text, wrote))
+    Ok(Emitted {
+        text,
+        lines: wrote,
+        reached,
+    })
 }
 
 /// How many steps each line that moves the tool stands for, for each
@@ -1810,6 +1897,7 @@ mod tests {
             offset: 1,
             origin: P3::ORIGIN,
             cutting: Some(0.0),
+            gauge: None,
         }
     }
 
@@ -1990,6 +2078,7 @@ M30
         Run {
             origin: SITS,
             cutting: Some(0.0),
+            gauge: None,
             ..run(path)
         }
     }
