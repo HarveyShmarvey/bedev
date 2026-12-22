@@ -85,7 +85,7 @@ fn the_cups_outer_walls_are_ruled_between_the_loops_at_their_foot_and_their_top(
             let (low, high) = walls.ruling(piece, along);
             assert!(((high.z - low.z) - 30.0).abs() < 1e-12);
             let way = high - low;
-            assert!(way.z / way.length() <= lean.cos() + 1e-9);
+            assert!(way.z / way.length() <= lean.pcos() + 1e-9);
             for height in [0.5, 10.0, 20.0, 29.5] {
                 let p = walls.point(piece, along, height);
                 assert!(project.finished(p).abs() < 1e-6, "{piece} {along} {height}");
@@ -100,7 +100,7 @@ fn the_cups_outer_walls_are_ruled_between_the_loops_at_their_foot_and_their_top(
     }
     // The front is flat, and leans back 2 degrees.
     let n = walls.normal(0, 0.5, 15.0).expect("a normal");
-    let want = V3::new(0.0, -lean.cos(), lean.sin());
+    let want = V3::new(0.0, -lean.pcos(), lean.psin());
     assert!((n - want).length() < 1e-7, "{n:?}");
     // Out in front of it, its distance is the true one but for the lean.
     let front = walls.point(0, 0.5, 15.0);
@@ -436,10 +436,10 @@ fn walls_whose_corners_keep_their_round_as_they_lean_are_ruled() {
     // centre, which has come in by 1 each way.
     let n = walls.normal(2, 0.5, 5.0).expect("a normal");
     let lean = 0.2f64.patan();
-    assert!((n - V3::new(lean.cos(), 0.0, lean.sin())).length() < 1e-12);
+    assert!((n - V3::new(lean.pcos(), 0.0, lean.psin())).length() < 1e-12);
     for along in [0.0, 0.3, 0.6, 1.0] {
         let p = walls.point(1, along, 5.0);
-        let off = (p.x - 6.0).hypot(p.y + 6.0);
+        let off = (p.x - 6.0).phypot(p.y + 6.0);
         assert!((off - 3.0).abs() < 1e-12, "{off}");
         assert!(project.surfaces[0].distance_tool_side(p).abs() < 1e-12);
     }

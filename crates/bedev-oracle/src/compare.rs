@@ -367,7 +367,7 @@ mod tests {
         let d = compare(&[cut([0.0, 0.0, 0.0], [20.0, 0.0, 0.0])], &[leaning]);
         let stray = d.new.unwrap();
         assert!(stray.distance < 1e-9);
-        assert!((stray.turn - 0.6_f64.asin().to_degrees()).abs() < 1e-6);
+        assert!((stray.turn - 0.6_f64.pasin().to_degrees()).abs() < 1e-6);
         assert!(!d.agrees());
     }
 

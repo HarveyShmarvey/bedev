@@ -14,7 +14,7 @@
 use std::fmt;
 
 use bedev_machine::Machine;
-use bedev_math::P3;
+use bedev_math::{Portable as _, P3};
 use bedev_surface::{Break, Outline, ToolSide};
 use bedev_tool::{Kind, Tool};
 
@@ -1092,7 +1092,7 @@ impl Ask<'_> {
         let dia = first.facts.dia;
         let depth = first.facts.depth.unwrap_or(0.0);
         let cone = match first.facts.bottom {
-            Some(Bottom::Point(angle)) => Some(dia / 2.0 / (angle / 2.0).to_radians().tan()),
+            Some(Bottom::Point(angle)) => Some(dia / 2.0 / (angle / 2.0).to_radians().ptan()),
             _ => None,
         };
         let drills = self.of_kind(Kind::Drill);
@@ -1183,7 +1183,7 @@ fn along(outline: &Outline) -> Vec<([f64; 2], [f64; 2])> {
     for i in 0..n {
         let (a, b) = (corners[i], corners[(i + 1) % n]);
         let d = [b[0] - a[0], b[1] - a[1]];
-        let length = d[0].hypot(d[1]);
+        let length = d[0].phypot(d[1]);
         if length <= 0.0 {
             continue;
         }

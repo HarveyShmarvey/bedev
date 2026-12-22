@@ -163,13 +163,13 @@ mod tests {
 
         // The axis is of length one, in the plane of the two it is
         // between, and has turned its share of the angle between them.
-        let whole = V3::Z.dot(lean).acos();
+        let whole = V3::Z.dot(lean).pacos();
         for share in [0.1, 0.25, 0.5, 0.9] {
             let axis = between(&from, &to, share).axis;
             assert!((axis.length() - 1.0).abs() < 1e-12);
             assert!(axis.dot(V3::Z.cross(lean)).abs() < 1e-12);
-            assert!((V3::Z.dot(axis).acos() - whole * share).abs() < 1e-9);
-            assert!((axis.dot(lean).acos() - whole * (1.0 - share)).abs() < 1e-9);
+            assert!((V3::Z.dot(axis).pacos() - whole * share).abs() < 1e-9);
+            assert!((axis.dot(lean).pacos() - whole * (1.0 - share)).abs() < 1e-9);
         }
         // The long way round is never taken: an axis that turns through
         // nearly half a circle passes the direction halfway between.

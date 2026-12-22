@@ -1672,7 +1672,7 @@ fn rough_and_finish(frame: &str) {
                             (15.0 - uv[0]).max(uv[0] - 45.0),
                             (4.0 - uv[1]).max(uv[1] - 20.0),
                         );
-                        let out = du.max(0.0).hypot(dv.max(0.0)) + du.max(dv).min(0.0);
+                        let out = du.max(0.0).phypot(dv.max(0.0)) + du.max(dv).min(0.0);
                         (h, if kind == "Outside" { out } else { -out })
                     })
                     .collect()
@@ -1925,7 +1925,7 @@ fn a_ramp_and_a_helix_are_planned_from_the_text_and_one_that_does_not_fit_is_ref
             if went < 1e-9 {
                 continue;
             }
-            assert!(fell / went <= 3.0_f64.to_radians().tan() + 1e-9, "{to}");
+            assert!(fell / went <= 3.0_f64.to_radians().ptan() + 1e-9, "{to}");
             sloped += fell;
             across += went;
         }

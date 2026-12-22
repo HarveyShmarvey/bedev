@@ -347,11 +347,11 @@ mod tests {
             let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
             let t = ((x - a[0]) * ex + (y - a[1]) * ey) / (ex * ex + ey * ey);
             let t = t.clamp(0.0, 1.0);
-            (x - a[0] - t * ex).hypot(y - a[1] - t * ey)
+            (x - a[0] - t * ex).phypot(y - a[1] - t * ey)
         };
         let round_corner = |c: [f64; 2], r: f64, sx: f64, sy: f64| {
             let (dx, dy) = (x - c[0], y - c[1]);
-            (dx * sx > 0.0 && dy * sy > 0.0).then(|| r - dx.hypot(dy))
+            (dx * sx > 0.0 && dy * sy > 0.0).then(|| r - dx.phypot(dy))
         };
         let in_box = x > 0.0 && x < 20.0 && y > 0.0 && y < 14.0 && !(x > 12.0 && y > 8.0);
         let corners = [
@@ -370,12 +370,12 @@ mod tests {
             seg([0.0, 13.0], [0.0, 0.0]),
         ];
         let mut off = pit.into_iter().chain(corners.into_iter().flatten());
-        let boss = (x - 6.0).hypot(y - 6.0) - 2.0;
+        let boss = (x - 6.0).phypot(y - 6.0) - 2.0;
         let (dx, dy) = ((x - 15.0).abs() - 1.0, (y - 4.0).abs() - 1.0);
         let post = if dx <= 0.0 && dy <= 0.0 {
             -1.0
         } else {
-            dx.max(0.0).hypot(dy.max(0.0))
+            dx.max(0.0).phypot(dy.max(0.0))
         };
         boss > 0.0
             && post > 0.0

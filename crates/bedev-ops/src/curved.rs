@@ -608,7 +608,7 @@ mod tests {
     /// 20 degrees either side of y+: its arcs meet its lines at corners,
     /// and their centre is beyond the far side of each from the other.
     fn sector() -> Outline {
-        let (s, c) = (20.0_f64.to_radians().sin(), 20.0_f64.to_radians().cos());
+        let (s, c) = (20.0_f64.to_radians().psin(), 20.0_f64.to_radians().pcos());
         made(
             vec![
                 [-20.0 * s, 20.0 * c],

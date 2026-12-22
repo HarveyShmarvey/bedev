@@ -1,0 +1,29 @@
+# The operating system's math library differs between platforms in the last
+# bit, and a last bit can change a program. `bedev_math::Portable` computes
+# the same bits everywhere: `x.psin()`, never `x.sin()`.
+#
+# `sin`, `cos`, `sin_cos` and `acos` are not in the list: the window draws
+# with them. No core crate calls them.
+disallowed-methods = [
+    { path = "f64::tan", reason = "use bedev_math::Portable::ptan" },
+    { path = "f64::asin", reason = "use bedev_math::Portable::pasin" },
+    { path = "f64::atan", reason = "use bedev_math::Portable::patan" },
+    { path = "f64::atan2", reason = "use bedev_math::Portable::patan2" },
+    { path = "f64::hypot", reason = "use bedev_math::Portable::phypot" },
+    { path = "f64::exp", reason = "use bedev_math::Portable::pexp" },
+    { path = "f64::ln", reason = "use bedev_math::Portable::pln" },
+    { path = "f64::powf", reason = "use bedev_math::Portable::ppowf" },
+    { path = "f64::cbrt", reason = "use bedev_math::Portable::pcbrt" },
+    { path = "f64::sinh", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::cosh", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::tanh", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::asinh", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::acosh", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::atanh", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::exp2", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::exp_m1", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::ln_1p", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::log", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::log2", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+    { path = "f64::log10", reason = "the platform's math library computes it; build it from bedev_math::Portable" },
+]
