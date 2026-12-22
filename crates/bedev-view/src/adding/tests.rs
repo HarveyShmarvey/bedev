@@ -797,6 +797,26 @@ fn several_holes_begin_a_drill_with_their_names_and_their_setup_and_write_nothin
     assert!(window.take_job().is_none());
 }
 
+#[test]
+fn several_holes_begin_a_run_of_another_kind_that_goes_down_them_with_their_names() {
+    let reamer = "tool T5 Reamer(dia=3.4, flute_len=20)\n";
+    let part =
+        crate::tests::plate(|text| text.replace("\nsetup Top", &format!("{reamer}\nsetup Top")));
+    let mut window = crate::Window::new(crate::Show::Part(part), Default::default());
+    let holes = ["H1", "H2"].map(|name| crate::tests::named(&window, name));
+    window.update(Message::ChooseAll(holes.to_vec()));
+    let runs = crate::properties::runs_these(&holes, window.entries(), window.project());
+    let ream = runs.into_iter().find(|(word, _)| word == "+ ream these");
+    window.update(Message::Add(ream.expect("a reamer fits both").1));
+    let Stage::Filling(form) = &window.adding.as_ref().unwrap().stage else {
+        panic!("holes go straight to the form of the run");
+    };
+    assert_eq!(form.takes.kind, Some("Ream"));
+    assert_eq!(form.typed(Part::Field("holes")), Some("H1 H2"));
+    assert_eq!(form.typed(Part::Field("setup")), Some("Top"));
+    assert!(window.take_job().is_none());
+}
+
 /// A library of the user's own, as the watch would hand it to the window.
 struct Shelf {
     dir: std::path::PathBuf,

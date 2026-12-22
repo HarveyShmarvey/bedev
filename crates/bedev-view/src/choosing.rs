@@ -102,6 +102,15 @@ impl Window {
         Some(self.reports().get(run).unwrap_or(&UNKNOWN))
     }
 
+    /// How much of the chosen statement's run's cutting meets no
+    /// material, when the statement is a run that is planned: nothing
+    /// said of it while that is not measured yet.
+    pub(crate) fn air_of(&self) -> Option<Option<&bedev_verify::Air>> {
+        let run = self.entry()?.run()?;
+        let air = self.checked().and_then(|checked| checked.air.as_ref());
+        Some(air.and_then(|air| air.get(run)))
+    }
+
     /// Shows where something was found: its run is chosen and looked at
     /// from the step it happened on, and its place is marked. A place
     /// marked already is marked no longer.

@@ -51,6 +51,15 @@ pub enum Want {
         /// Each setup's name and its program, in their order.
         programs: Vec<(String, String)>,
     },
+    /// Write the sheet of each setup's program to a file beside where
+    /// the person says.
+    Sheets {
+        /// The project's file, which the sheets are first offered a
+        /// place beside.
+        project: PathBuf,
+        /// Each setup's name and its sheet, in their order.
+        sheets: Vec<(String, String)>,
+    },
     /// List the machines' files in this folder, the project's.
     Machines(PathBuf),
     /// Have the person pick a machine's file, and copy it into this
@@ -125,6 +134,11 @@ pub struct Opened {
 
 /// What the name of a program's file first ends in.
 const PROGRAM: &str = "nc";
+
+/// What a sheet's file ends in, in the place of its program's ending,
+/// and the last of that.
+const SHEET: &str = "sheet.txt";
+const SHEET_ENDING: &str = "txt";
 
 /// What the name of a machine's file ends in.
 const MACHINE: &str = "machine";
@@ -306,8 +320,8 @@ pub enum Came {
     Picked(PathBuf),
     /// A project was opened.
     Opened(Box<Opened>),
-    /// The setups' programs were written to these files, in the setups'
-    /// order.
+    /// The setups' programs, or their sheets, were written to these
+    /// files, in the setups' order.
     Wrote(Vec<PathBuf>),
     /// The machines' files in the folder asked of, by their names.
     Machines(Vec<String>),
@@ -346,6 +360,15 @@ fn program_name(project: &Path, setup: &str) -> Result<String, FileError> {
     Ok(format!("{stem}.{setup}.{PROGRAM}"))
 }
 
+/// The name of the file a setup's sheet is written to: its program's
+/// file's name with `.sheet.txt` in the place of the program's ending,
+/// as `cargo bedev emit --sheet --out` names it.
+fn sheet_name(project: &Path, setup: &str) -> Result<String, FileError> {
+    let program = program_name(project, setup)?;
+    let stem = program.strip_suffix(PROGRAM).unwrap_or(&program);
+    Ok(format!("{stem}{SHEET}"))
+}
+
 /// What a folder is asked for under, to write several setups' programs
 /// in: it names every file that will be written there.
 pub(crate) fn programs_asked(names: &[String]) -> String {
@@ -379,6 +402,35 @@ fn place_programs(
         },
     };
     for (file, (_, text)) in files.iter().zip(programs) {
+        write(file, text)?;
+    }
+    Ok(Some(files))
+}
+
+/// Asks where the setups' sheets of a project are to be written, and
+/// writes them there, as [`place_programs`] does the programs: one under
+/// its own name beside the project, to the file that is given, and
+/// several under their own names in a folder that is asked for by them.
+fn place_sheets(
+    ask: &mut dyn Ask,
+    project: &Path,
+    sheets: &[(String, String)],
+) -> Result<Option<Vec<PathBuf>>, FileError> {
+    let names = sheets
+        .iter()
+        .map(|(setup, _)| sheet_name(project, setup))
+        .collect::<Result<Vec<_>, _>>()?;
+    let files = match &names[..] {
+        [one] => match ask.place("sheet", SHEET_ENDING, project.parent(), one) {
+            Some(place) => vec![place],
+            None => return Ok(None),
+        },
+        names => match ask.folder(&programs_asked(names), project.parent()) {
+            Some(folder) => names.iter().map(|name| folder.join(name)).collect(),
+            None => return Ok(None),
+        },
+    };
+    for (file, (_, text)) in files.iter().zip(sheets) {
         write(file, text)?;
     }
     Ok(Some(files))
@@ -453,6 +505,9 @@ pub fn carry_out(
         }
         Want::Program { project, programs } => {
             Ok(place_programs(ask, &project, &programs)?.map(Came::Wrote))
+        }
+        Want::Sheets { project, sheets } => {
+            Ok(place_sheets(ask, &project, &sheets)?.map(Came::Wrote))
         }
         Want::Machines(folder) => Ok(Some(Came::Machines(machines(&folder)?))),
         Want::Machine(folder) => {
@@ -688,6 +743,48 @@ mod tests {
         assert!(matches!(&why, Err(FileError::Unnamed(setup)) if setup == ".."));
         assert!(told.asked.is_empty());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sheets_are_written_beside_their_programs_as_emit_names_them() {
+        let dir = scratch("sheet");
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let sheets = vec![
+            ("Top".to_string(), "SETUP SHEET\n\nTop\n".to_string()),
+            ("Side".to_string(), "SETUP SHEET\n\nSide\n".to_string()),
+        ];
+        // Several setups' sheets go in a folder, asked for by the names
+        // of the files: each its program's name, ending in `.sheet.txt`.
+        let want = Want::Sheets {
+            project: dir.join("plate.part"),
+            sheets: sheets.clone(),
+        };
+        let mut told = Told::of(&[&out]);
+        let came = carry_out(want, &mut told, &dir, &mut |_| {}).unwrap();
+        let files = [
+            out.join("plate.Top.sheet.txt"),
+            out.join("plate.Side.sheet.txt"),
+        ];
+        assert!(matches!(came, Some(Came::Wrote(at)) if at == files));
+        for (file, (_, text)) in files.iter().zip(&sheets) {
+            assert_eq!(&std::fs::read_to_string(file).unwrap(), text);
+        }
+        let asked = "folder write plate.Top.sheet.txt and plate.Side.sheet.txt in\u{2026} from ";
+        assert_eq!(told.asked, [format!("{asked}{}", dir.display())]);
+
+        // One setup's sheet is offered under that name beside the
+        // project, and nothing is written when no place is given.
+        let one = Want::Sheets {
+            project: dir.join("plate.part"),
+            sheets: sheets[..1].to_vec(),
+        };
+        let mut told = Told::of(&[]);
+        let came = carry_out(one, &mut told, &dir, &mut |_| {}).unwrap();
+        assert!(came.is_none());
+        let beside = format!("place plate.Top.sheet.txt in {}", dir.display());
+        assert_eq!(told.asked, [beside]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

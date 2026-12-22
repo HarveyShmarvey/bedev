@@ -14,6 +14,7 @@ use iced::{keyboard, mouse, Event, Point, Rectangle, Size};
 
 use crate::drawing::{self, Drawing, Item};
 use crate::facts;
+use crate::fixtures::{self, Stood};
 use crate::ladder::Ladder;
 use crate::leftover::{Band, Coloured};
 use crate::lines::Numbered;
@@ -47,6 +48,10 @@ pub enum Paint {
     Tool(Of),
     /// What marks a place.
     Marker,
+    /// The faces of a fixture, seen through.
+    Holds,
+    /// The edges of a fixture, lit when it is chosen.
+    HoldsEdge(bool),
     /// The machine's rotary axis line, lit when the machine is chosen.
     Rotary(bool),
     /// Wireframe of the machine's linear travel envelope.
@@ -61,6 +66,12 @@ pub enum Paint {
     /// The finished part where it lies on a surface that far done.
     Done(Done),
 }
+
+/// How much of its cover a fixture's faces keep of the colour of a
+/// tool's holder, which is seen through already, and its edges of the
+/// colour of what is said quietly.
+const HOLDS: f32 = 0.6;
+const HOLDS_EDGE: f32 = 0.75;
 
 /// How much a frame, a curve or a surface is attended to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +92,10 @@ impl Paint {
     /// between them.
     fn width(self) -> f32 {
         match self {
-            Paint::Cuts | Paint::Drawn(Regard::Hovered) | Paint::Did(_, Regard::Hovered) => 2.0,
+            Paint::Cuts
+            | Paint::Drawn(Regard::Hovered)
+            | Paint::Did(_, Regard::Hovered)
+            | Paint::HoldsEdge(true) => 2.0,
             Paint::Rotary(true) | Paint::MachineZero => 2.2,
             Paint::Marker => 1.6,
             Paint::Drawn(Regard::Chosen) => 2.75,
@@ -89,9 +103,11 @@ impl Paint {
             | Paint::Drawn(Regard::Quiet)
             | Paint::Rotary(false)
             | Paint::Did(..)
+            | Paint::HoldsEdge(false)
             | Paint::Envelope => 1.25,
             Paint::Stock
             | Paint::Glass
+            | Paint::Holds
             | Paint::Finished
             | Paint::Faces(_)
             | Paint::Tool(_)
@@ -125,6 +141,9 @@ impl Paint {
             Paint::Tool(Of::Body) => palette.tool_body,
             Paint::Tool(Of::Holder) => palette.tool_holder,
             Paint::Marker => palette.marked,
+            Paint::Holds => palette.tool_holder.scale_alpha(HOLDS),
+            Paint::HoldsEdge(true) => palette.drawn_chosen,
+            Paint::HoldsEdge(false) => palette.quiet.scale_alpha(HOLDS_EDGE),
             Paint::Rotary(true) => palette.drawn_chosen,
             Paint::Rotary(false) => palette.drawn_chosen.scale_alpha(0.55),
             Paint::Envelope => palette.quiet.scale_alpha(0.38),
@@ -173,6 +192,9 @@ pub struct Stage {
     /// Radius from `Part::centre` enclosing the machine's travel envelope,
     /// used for clip planes when `machine` is chosen.
     pub machine_hold: f32,
+    /// The fixtures of the run's setup: which of the part's each is. The
+    /// blank stands in the setup the first run is cut in.
+    pub fixtures: Vec<usize>,
 }
 
 impl Default for Stage {
@@ -188,6 +210,7 @@ impl Default for Stage {
             machine_box: None,
             machine_zero: None,
             machine_hold: 0.0,
+            fixtures: Vec::new(),
         }
     }
 }
@@ -245,6 +268,8 @@ pub struct Part {
     pub segment: usize,
     /// Which of the part's shapes is what marks a place.
     pub marker: usize,
+    /// The project's fixtures, in the order its text declares them.
+    pub fixtures: Vec<Stood>,
     /// True when none of the project's runs is planned, because its text
     /// could not be: the part is the blank and the drawing, and no more.
     pub bare: bool,
@@ -628,6 +653,7 @@ impl Part {
                 machine_box: None,
                 machine_zero: None,
                 machine_hold: 0.0,
+                fixtures: Vec::new(),
                 held: turned(&project.setups[run.setup]),
                 setup: several.then(|| project.setups[run.setup].name.clone()),
             });
@@ -727,6 +753,34 @@ impl Part {
         let segment = keep(revolved::segment(), prior.map(|p| p.part.segment));
         let marker = keep(revolved::marker(), prior.map(|p| p.part.marker));
         let mut hold = drawing.reach.max(reach + tallest);
+        // The fixtures' shapes stand after those: for each its faces and
+        // then its edges.
+        let mut fixtures = Vec::new();
+        for (at, held) in fixtures::held(project).into_iter().enumerate() {
+            let was = prior.and_then(|p| p.part.fixtures.get(at));
+            let (faces, edges) = fixtures::shapes(&held.solid);
+            let far = |v: &[f32; 6]| {
+                let off = (0..3).map(|a| (v[a] - centre[a]).powi(2));
+                off.sum::<f32>().sqrt()
+            };
+            hold = edges.vertices.iter().map(far).fold(hold, f32::max);
+            fixtures.push(Stood {
+                setup: held.setup,
+                statement: held.statement,
+                faces: keep(faces, was.map(|was| was.faces)),
+                edges: keep(edges, was.map(|was| was.edges)),
+            });
+        }
+        let of_setup = |setup: usize| -> Vec<usize> {
+            let all = fixtures.iter().enumerate();
+            all.filter(|(_, stood)| stood.setup == setup)
+                .map(|(at, _)| at)
+                .collect()
+        };
+        stages[0].fixtures = of_setup(project.runs.first().map_or(0, |run| run.setup));
+        for (run, stage) in project.runs.iter().zip(stages.iter_mut().skip(1)) {
+            stage.fixtures = of_setup(run.setup);
+        }
         if let Some(machine) = &machine {
             let dist = |shape: &Shape| -> f32 {
                 shape
@@ -795,6 +849,7 @@ impl Part {
             tools,
             segment,
             marker,
+            fixtures,
             program,
             machine,
             text: Numbered::of(text.to_string()),
@@ -880,6 +935,7 @@ impl Part {
             tools: self.tools.clone(),
             segment: self.segment,
             marker: self.marker,
+            fixtures: self.fixtures.clone(),
             bare: self.bare,
             runs: self.runs,
             finished,
@@ -916,6 +972,7 @@ impl Part {
                 tools: Vec::new(),
                 segment: 0,
                 marker: 1,
+                fixtures: Vec::new(),
                 bare: true,
                 runs: project.runs.len(),
                 finished: None,
@@ -1132,6 +1189,36 @@ impl<Message> Showing<'_, Message> {
     fn every_chosen(&self) -> Vec<usize> {
         let also = self.also.iter().copied();
         self.chosen.into_iter().chain(also).collect()
+    }
+
+    /// The fixtures as a frame shows them: those of the setup the stage
+    /// is cut in while their layer is shown, and whatever the layer or
+    /// the stage the one that is chosen and those of a setup that is.
+    /// Each is its faces, seen through, and then its edges, which are
+    /// lit on the one that is chosen.
+    fn fixtures(&self) -> Vec<Drawn> {
+        let part = self.part;
+        let chosen = self.every_chosen();
+        let is = |at: usize, line: Line| {
+            let entry = part.outline.get(at);
+            entry.is_some_and(|entry| entry.placed.line == line)
+        };
+        let setups: Vec<usize> = chosen
+            .iter()
+            .filter(|&&at| is(at, Line::Setup))
+            .map(|&at| part.outline[at].placed.index)
+            .collect();
+        let of_stage = part.stages.get(self.stage).filter(|_| self.layers.fixtures);
+        let of_stage = of_stage.map_or(&[][..], |stage| &stage.fixtures);
+        let mut drawn = Vec::new();
+        for (at, stood) in part.fixtures.iter().enumerate() {
+            let lit = stood.statement.is_some_and(|at| chosen.contains(&at));
+            if lit || setups.contains(&stood.setup) || of_stage.contains(&at) {
+                drawn.push(self.one(stood.faces, Paint::Holds));
+                drawn.push(self.one(stood.edges, Paint::HoldsEdge(lit)));
+            }
+        }
+        drawn
     }
 
     fn machine_chosen(&self) -> bool {
@@ -1641,6 +1728,7 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
                 }
             }
         }
+        drawn.extend(self.fixtures());
         // The tool is seen through, so it is drawn over everything else.
         drawn.extend(tool);
         let eye = self.eye(camera, bounds);
@@ -2008,6 +2096,17 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
         shapes: &Arc<Shapes>,
         leftover: Option<(&Coloured, bool)>,
     ) -> Vec<Drawn> {
+        frame_of(part, layers, shapes, leftover, None)
+    }
+
+    /// As [`frame_with`], with a statement of the outline chosen.
+    fn frame_of(
+        part: &Part,
+        layers: Layers,
+        shapes: &Arc<Shapes>,
+        leftover: Option<(&Coloured, bool)>,
+        chosen: Option<usize>,
+    ) -> Vec<Drawn> {
         let showing: Showing<'_, ()> = Showing {
             part,
             shapes,
@@ -2017,7 +2116,7 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
             stage: 0,
             head: None,
             ladder: None,
-            chosen: None,
+            chosen,
             also: Vec::new(),
             aim: Aim::default(),
             aim_epoch: 0,
@@ -2077,6 +2176,85 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
         alone.toggle(Layer::Stock, false);
         let drawn = frame(&finished, alone);
         assert_eq!((cover(&drawn, at), cover(&drawn, 0)), (Some(1.0), None));
+    }
+
+    #[test]
+    fn the_fixtures_of_the_setup_shown_are_drawn_seen_through_and_the_chosen_one_lit() {
+        let text = "units mm
+stock Box(w=100, l=60, h=20, x=0, y=0, z=-20)
+tool T1 Endmill(flute_len=20, dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+setup Back(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)
+fixture Stop Cylinder(setup=Back, dia=12, h=20, base=-12 30 40, axis=0 0 1)
+fixture Jaw Box(setup=Top, w=150, l=30, h=40, x=-25, y=-30, z=-48)
+";
+        let project = Project::read(text).unwrap();
+        let blank = project.stock().unwrap();
+        let part = Part::bare("a.part".to_string(), text, &project, Some(&blank));
+        // Each fixture is of its setup, and its statement's, with its
+        // faces and its edges among the part's shapes.
+        let [stop, jaw] = part.fixtures[..] else {
+            panic!("two fixtures are declared");
+        };
+        assert_eq!((stop.setup, jaw.setup), (1, 0));
+        let statement = |name: &str| {
+            let named = |e: &Entry| e.placed.name.as_deref() == Some(name);
+            part.outline.iter().position(named)
+        };
+        assert_eq!(stop.statement, statement("Stop"));
+        assert_eq!(jaw.statement, statement("Jaw"));
+        for stood in [stop, jaw] {
+            assert!(!part.shapes.0[stood.faces].lines && part.shapes.0[stood.edges].lines);
+        }
+        // The back's stop, written along the machine's z, hangs under
+        // the part as the part's frame has it.
+        let stops = &part.shapes.0[stop.edges].vertices;
+        assert!(stops.iter().all(|v| v[2] < -39.9 && v[2] > -60.1));
+        // The eye's far side holds every fixture.
+        let far = |v: &[f32; 6]| {
+            let off = (0..3).map(|a| (v[a] - part.centre[a]).powi(2));
+            off.sum::<f32>().sqrt()
+        };
+        let edges = [stop, jaw].map(|stood| &part.shapes.0[stood.edges]);
+        let farthest = edges.iter().flat_map(|shape| &shape.vertices).map(far);
+        assert!(part.hold >= farthest.fold(0.0, f32::max));
+
+        // The blank stands in the first setup: its jaw is drawn, seen
+        // through, with its edges over it, and the back's stop is not.
+        let layers = Layers::default();
+        let drawn = frame(&part, layers);
+        let cover = |shape: usize| {
+            let one = drawn.iter().find(|d| d.shape == shape);
+            one.map(|one| one.colour[3])
+        };
+        let faces = cover(jaw.faces).expect("the jaw is drawn");
+        assert!(faces > 0.0 && faces < 0.5, "{faces}");
+        let at = |shape: usize| drawn.iter().position(|d| d.shape == shape);
+        assert!(at(jaw.faces) < at(jaw.edges) && at(0) < at(jaw.faces));
+        assert_eq!((at(stop.faces), at(stop.edges)), (None, None));
+        // Switched off, none is drawn.
+        let mut off = layers;
+        off.toggle(Layer::Fixtures, false);
+        let drawn = frame(&part, off);
+        assert!(drawn
+            .iter()
+            .all(|d| d.shape != jaw.faces && d.shape != jaw.edges));
+
+        // A fixture that is chosen is drawn whatever the layer and the
+        // setup, its edges lit and wider.
+        let lit = |shape: usize, drawn: &[Drawn]| {
+            let one = drawn.iter().find(|d| d.shape == shape)?;
+            Some((one.colour, one.width))
+        };
+        let quiet = lit(jaw.edges, &frame(&part, layers)).unwrap();
+        let drawn = frame_of(&part, off, &part.shapes, None, stop.statement);
+        let chosen = lit(stop.edges, &drawn).expect("the stop is drawn");
+        assert!(chosen.1 > quiet.1 && chosen.0 != quiet.0);
+        assert!(lit(jaw.edges, &drawn).is_none());
+        // A setup that is chosen shows its fixtures, as they are.
+        let back = statement("Back");
+        let drawn = frame_of(&part, off, &part.shapes, None, back);
+        assert_eq!(lit(stop.edges, &drawn), Some(quiet));
     }
 
     #[test]
