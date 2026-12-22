@@ -1504,7 +1504,8 @@ impl Window {
         if matches!(change, Change::Insert { .. } | Change::InsertAll { .. }) {
             tried.adding = self.adding.take();
         }
-        if matches!(change, Change::Propose(_)) {
+        if let Change::Propose(applied) = change {
+            self.landing = Some(self.landing_of(applied, text));
             self.applied(None);
         }
         if text == base {

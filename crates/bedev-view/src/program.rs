@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use bedev_machine::Machine;
-use bedev_project::{Lines, Planned, ProgramError, Project, ProjectError, Warning};
+use bedev_project::{Lines, PathTime, Planned, ProgramError, Project, ProjectError, Time, Warning};
 
 use crate::lines::Numbered;
 
@@ -32,6 +32,15 @@ pub struct SetupProgram {
     pub runs: Vec<Lines>,
     /// What the core warns of it, the loudest first.
     pub warnings: Vec<Warning>,
+    /// False when the machine states no way to write a comment, so that
+    /// the program does not say what it was written from.
+    pub versions: bool,
+    /// How long each run it holds takes, as the core says, one for each
+    /// in `held`.
+    pub times: Vec<PathTime>,
+    /// Which of the project's tools each run it holds is cut with, one
+    /// for each in `held`.
+    pub tools: Vec<usize>,
 }
 
 /// How loudly a warning is said.
@@ -53,6 +62,11 @@ pub fn voice(warning: &Warning) -> Voice {
         Warning::Unjudged { .. } => Voice::Quiet,
     }
 }
+
+/// What is said, as loudly as anything, of a program that does not say
+/// what it was written from, in the words `bedev emit` warns of it in.
+pub const UNSAID: &str =
+    "the machine does not state `comment`, so no program says what it was written from";
 
 /// The line of the project's text of the run a warning names, if it
 /// names one.
@@ -141,10 +155,16 @@ impl Program {
             SetupProgram {
                 setup: program.setup,
                 name: project.setups[program.setup].name.clone(),
-                held: program.runs,
                 text: Numbered::of(program.text),
                 runs: program.lines,
                 warnings,
+                tools: project.runs[program.runs.clone()]
+                    .iter()
+                    .map(|run| run.tool)
+                    .collect(),
+                held: program.runs,
+                times: program.times,
+                versions: program.versions,
             }
         });
         Ok(Program {
@@ -157,6 +177,11 @@ impl Program {
         self.setups
             .iter()
             .find(|program| program.held.contains(&run))
+    }
+
+    /// How long a run takes, as the core says, if a program holds it.
+    pub fn time_of(&self, run: usize) -> Option<&PathTime> {
+        self.of_run(run)?.time_of(run)
     }
 
     /// The program of a setup, if it has runs.
@@ -175,6 +200,23 @@ impl SetupProgram {
     /// The lines a run wrote, if this program holds it.
     pub fn lines_of(&self, run: usize) -> Option<&Lines> {
         self.runs.get(run.checked_sub(self.held.start)?)
+    }
+
+    /// True when there is something to warn of the program: what the
+    /// core warns of it, or that it does not say what it was written
+    /// from.
+    pub fn warned(&self) -> bool {
+        !self.warnings.is_empty() || !self.versions
+    }
+
+    /// How long a run takes, if this program holds it.
+    pub fn time_of(&self, run: usize) -> Option<&PathTime> {
+        self.times.get(run.checked_sub(self.held.start)?)
+    }
+
+    /// How long the whole program takes: the core's sum of its runs'.
+    pub fn time(&self) -> Time {
+        Time::of(&self.times)
     }
 
     /// Which of the project's runs wrote a line of the program, from one.
@@ -255,6 +297,72 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
     }
 
     #[test]
+    fn a_programs_comments_are_no_steps_and_one_without_them_is_warned_of() {
+        let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
+        let file = cases.join("drilled_plate.part");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let project = Project::read(&text)
+            .unwrap()
+            .from_file("drilled_plate.part");
+        let planned = project.plan().unwrap();
+        let machine = load_machine(&file, &project).unwrap();
+        let program = Program::emit(&machine, &project, &planned).unwrap();
+        let top = &program.setups[0];
+        assert!(top.versions);
+        assert_eq!(top.warned(), !top.warnings.is_empty());
+        // The lines that say what the program was written from are no
+        // run's, and the line that names a run is its run's and no step
+        // of it, wherever the run's lines begin.
+        let line = |begins: &str| {
+            let lines = top.text.text().lines();
+            1 + lines.clone().position(|l| l.starts_with(begins)).unwrap()
+        };
+        for header in ["(BEDEV ", "(PROJECT ", "(MACHINE ", "(SETUP "] {
+            assert_eq!(top.run_at(line(header)), None, "{header}");
+        }
+        for run in top.held.clone() {
+            let named = line(&format!("(RUN {} ", run + 1));
+            assert_eq!(top.run_at(named), Some(run));
+            assert_eq!(top.step_at(named), None);
+            let lines = top.lines_of(run).unwrap();
+            assert!(lines.first <= named && named <= lines.last);
+            // Every step's line is a line of its run that moves.
+            for (step, wrote) in lines.steps.iter().enumerate() {
+                assert_eq!(top.step_at(*wrote).map(|(of, _)| of), Some(run), "{step}");
+                assert!(*wrote > named);
+            }
+        }
+        // One time a run, and their sum is the program's.
+        assert_eq!(top.times.len(), top.held.len());
+        assert_eq!(top.tools, [project.runs[0].tool, project.runs[1].tool]);
+        assert_eq!(top.time(), bedev_project::Time::of(&top.times));
+
+        // A machine that states no way to write a comment has a program
+        // that does not say what it was written from, and that is warned
+        // of, in the words `bedev emit` warns in.
+        let stated = std::fs::read_to_string(cases.join("mill.machine")).unwrap();
+        let silent: String = stated
+            .lines()
+            .filter(|line| !line.starts_with("comment"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let silent = bedev_project::machine(&silent).unwrap();
+        let program = Program::emit(&silent, &project, &planned).unwrap();
+        let top = &program.setups[0];
+        assert!(!top.versions && top.warned());
+        assert!(!top.text.text().contains("(BEDEV"));
+        assert!(UNSAID.starts_with("the machine does not state `comment`"));
+        for run in top.held.clone() {
+            let lines = top.lines_of(run).unwrap();
+            // A line two runs share is the earlier one's, and each
+            // step's line is its own run's.
+            assert!(top.run_at(lines.first).is_some_and(|of| of <= run));
+            let first = lines.steps[0];
+            assert_eq!(top.step_at(first), Some((run, 0)));
+        }
+    }
+
+    #[test]
     fn a_line_is_the_run_that_wrote_it_and_the_machines_own_lines_are_no_runs() {
         // The second setup's program, which holds the project's runs from
         // the fourth on.
@@ -281,6 +389,9 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
                 },
             ],
             warnings: Vec::new(),
+            times: Vec::new(),
+            tools: Vec::new(),
+            versions: true,
         };
         let runs: Vec<_> = [0, 3, 4, 9, 10, 11, 12, 13, 20, 21]
             .map(|line| program.run_at(line))
@@ -317,6 +428,9 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
                     text: Numbered::default(),
                     runs: Vec::new(),
                     warnings: Vec::new(),
+                    times: Vec::new(),
+                    tools: Vec::new(),
+                    versions: true,
                 },
                 program,
             ],

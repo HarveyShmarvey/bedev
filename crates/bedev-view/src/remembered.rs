@@ -34,6 +34,9 @@ pub struct Remembered {
     pub saved_views: Vec<Saved>,
     /// Which non-view panes are hidden.
     pub hidden: Hidden,
+    /// True when the timeline along the window's bottom is closed. It is
+    /// written among the hidden panes, by its own word.
+    pub timeline_closed: bool,
     /// When true, Properties auto-collapses on empty-viewport click / Esc and
     /// re-opens when a statement is chosen.
     pub auto_properties: bool,
@@ -107,6 +110,7 @@ impl Default for Remembered {
             nudge: DEFAULT_NUDGE,
             saved_views: Vec::new(),
             hidden: Hidden::default(),
+            timeline_closed: false,
             auto_properties: true,
             arrangement: None,
             recent: Vec::new(),
@@ -280,7 +284,10 @@ pub fn write(remembered: &Remembered) -> String {
     if let Some(on) = layers.finished {
         out.push_str(&format!("finished {}\n", switch(on)));
     }
-    let hidden = remembered.hidden.tokens();
+    let mut hidden = remembered.hidden.tokens();
+    if remembered.timeline_closed {
+        hidden.push(crate::timeline::WORD);
+    }
     if !hidden.is_empty() {
         out.push_str("hidden ");
         out.push_str(&hidden.join(" "));
@@ -428,10 +435,15 @@ fn line(remembered: &mut Remembered, written: &str, words: &[&str]) -> Result<bo
         }
         ["auto-properties", word] => remembered.auto_properties = on(word)?,
         ["hidden", kinds @ ..] => {
-            let kinds: Option<Vec<Kind>> = kinds.iter().map(|word| Kind::of(word)).collect();
-            for kind in kinds.ok_or(Fault::Kind)? {
+            // The timeline is hidden as a pane is, and is none of the
+            // grid's.
+            let timeline = |word: &&&str| **word == crate::timeline::WORD;
+            let panes = kinds.iter().filter(|word| !timeline(word));
+            let panes: Option<Vec<Kind>> = panes.map(|word| Kind::of(word)).collect();
+            for kind in panes.ok_or(Fault::Kind)? {
                 remembered.hidden.set(kind, true);
             }
+            remembered.timeline_closed |= kinds.iter().any(|word| timeline(&word));
         }
         ["colour", role, colour] => {
             let role = Role::named(role).ok_or(Fault::Role)?;
@@ -640,6 +652,7 @@ mod tests {
         hidden.set(Kind::Text, true);
         hidden.set(Kind::Report, true);
         Remembered {
+            timeline_closed: true,
             look,
             layers: Layers {
                 stock: true,
@@ -710,7 +723,7 @@ drawing off
 nudge 5.5
 auto-properties off
 finished off
-hidden text report
+hidden text report timeline
 colour behind #10203040
 colour fault #ff8000
 colour drawing-chosen #abcdef
@@ -854,6 +867,20 @@ tabs text program* report
     }
 
     #[test]
+    fn the_timeline_is_remembered_closed_among_the_hidden_panes() {
+        let (alone, faults) = read("hidden timeline\n");
+        assert!(faults.is_empty() && alone.timeline_closed);
+        assert!(alone.hidden.is_empty());
+        assert_eq!(write(&alone).matches("hidden timeline\n").count(), 1);
+        // Open, it is not written, and a text that does not name it has
+        // it open.
+        let (open, _) = read("hidden text\n");
+        assert!(!open.timeline_closed && open.hidden.is(Kind::Text));
+        assert!(!write(&open).contains("timeline"));
+        assert!(!write(&Remembered::default()).contains("hidden"));
+    }
+
+    #[test]
     fn a_line_that_is_damaged_is_left_out_and_every_other_line_is_read() {
         let text = write(&arranged())
             .replace("theme Tokyo Night", "theme Tokyo Nite")
@@ -870,6 +897,7 @@ tabs text program* report
             },
             nudge: DEFAULT_NUDGE,
             hidden: Hidden::default(),
+            timeline_closed: false,
             ..whole
         };
         assert_eq!(read, expected);

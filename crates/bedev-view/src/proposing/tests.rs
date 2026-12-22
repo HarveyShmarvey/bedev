@@ -177,9 +177,72 @@ fn apply_puts_in_the_runs_kept_and_only_the_tools_they_use_as_one_change() {
         job,
         wrote: Ok(text),
     };
+    let written = done.wrote.as_ref().ok().cloned().unwrap();
     window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
     assert!(window.proposing.is_none());
     assert!(window.edits.can_undo());
+
+    // Planned, the run put in is chosen and its stage shown, and what was
+    // put in is said in one line, until it is dismissed.
+    assert!(window.landed.is_none());
+    let text = written.clone();
+    window.update(Message::Reloaded(plate(move |_| text.clone())));
+    let run = window.entry().expect("a statement is chosen");
+    assert_eq!(run.placed.line, bedev_project::Line::Run);
+    assert_eq!(run.placed.index, after.runs.len() - 1);
+    assert_eq!(Some(window.stage), run.stage);
+    let (of, said) = window.landed.clone().expect("it is said");
+    assert_eq!(of, written);
+    assert_eq!(
+        said,
+        "added 1 run and 1 tool; 1 run proposed dropped; nothing left out"
+    );
+    assert!(window.landed_view().is_some());
+    // Read again as it is, it is still said; another text, no longer.
+    let text = written.clone();
+    window.update(Message::Reloaded(plate(move |_| text.clone())));
+    assert!(window.landed.is_some());
+    window.update(Message::Propose(Act::Dismiss));
+    assert!(window.landed.is_none() && window.landed_view().is_none());
+}
+
+#[test]
+fn what_was_put_in_is_said_with_its_time_and_what_was_left_out_and_why() {
+    use bedev_project::{PathTime, Time, ToolChange};
+    let landing = |left: usize| Landing {
+        text: String::new(),
+        runs: vec!["run".to_string(); 3],
+        tools: 0,
+        dropped: 0,
+        left: (0..left)
+            .map(|at| (format!("H{at}"), why(&Skip::NoWalls)))
+            .collect(),
+    };
+    let time = Time::of(&[PathTime {
+        tool_change: ToolChange::Changed(None),
+        cutting: 1.5,
+        repositioning: None,
+        untimed: 2,
+    }]);
+    assert_eq!(
+        landed_said(&landing(1), 3, Some(&time)),
+        "added 3 runs: 1:30.0, cutting only: cutting 1:30.0, rapid not known, 1 tool change \
+         not known; left out: H0: no walls say how deep the hole goes"
+    );
+    // Past a few, the rest are counted.
+    let many = landed_said(&landing(5), 3, None);
+    assert!(many.starts_with("added 3 runs; left out: H0: "), "{many}");
+    assert!(many.contains("H2: ") && !many.contains("H3: "), "{many}");
+    assert!(many.ends_with("; and 2 more"), "{many}");
+
+    // A proposal put into a text that is not the one planned is not
+    // looked at.
+    let mut window = window(Some(LIBRARY));
+    let before = (window.stage, window.chosen);
+    let part = plate(bare);
+    window.land(&part, &landing(0));
+    assert!(window.landed.is_none());
+    assert_eq!((window.stage, window.chosen), before);
 }
 
 fn review_of(window: &Window) -> &Review {

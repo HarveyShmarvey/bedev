@@ -38,6 +38,7 @@ mod revolved;
 mod scene;
 mod solid;
 mod theme;
+mod timeline;
 mod timing;
 mod topbar;
 mod transport;
@@ -289,6 +290,15 @@ struct Window {
     /// Runs asked to be proposed, while they are being proposed or looked
     /// over.
     proposing: Option<proposing::Proposing>,
+    /// What `apply` put in, from when its text is written until it is
+    /// planned.
+    landing: Option<proposing::Landing>,
+    /// What is said of what `apply` put in, and the text it is said of.
+    landed: Option<(String, String)>,
+    /// True while the timeline along the window's bottom is closed.
+    timeline_closed: bool,
+    /// The run whose block of the timeline the cursor is over.
+    timeline_over: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -412,6 +422,9 @@ enum Message {
     /// Runs proposed came, under the serial they were asked for under, or
     /// why none did.
     Proposed(u64, proposing::Came),
+    /// Open or close the timeline, move its bar, or take in what the
+    /// cursor is over on it.
+    Timeline(timeline::Act),
 }
 
 impl Window {
@@ -475,6 +488,10 @@ impl Window {
             shelving: None,
             shelf: library::Shelf::default(),
             proposing: None,
+            landing: None,
+            landed: None,
+            timeline_closed: remembered.timeline_closed,
+            timeline_over: None,
             stage,
             chosen,
             also: Vec::new(),
@@ -606,6 +623,7 @@ impl Window {
             nudge: self.nudge,
             saved_views: self.saved_views.clone(),
             hidden: self.hidden,
+            timeline_closed: self.timeline_closed,
             auto_properties: self.auto_properties,
             arrangement: match &self.show {
                 Show::Part(_) => Some(self.layout.clone()),
@@ -852,6 +870,7 @@ impl Window {
             Message::Shelf(act) => self.shelf_act(act),
             Message::Propose(act) => self.propose(act),
             Message::Proposed(serial, came) => self.proposed(serial, came),
+            Message::Timeline(act) => self.timeline_act(act),
             Message::Unplanned(unplanned) => {
                 self.faulty = None;
                 self.unplanned(unplanned);
@@ -1115,6 +1134,7 @@ impl Window {
         let importing = self.importing.as_ref();
         column![]
             .push(said)
+            .push(self.landed_view())
             .push(importing.map(|importing| import::view(importing, free, palette)))
             .push(strip)
             .spacing(GAP)
@@ -1192,12 +1212,14 @@ impl Window {
             .on_resize(GAP, Message::Resized)
             .style(move |_| palette.grid());
         let over: Element<'_, Message> = if self.custom_chrome {
-            let body = container(column![grid, self.status()].spacing(GAP)).padding(GAP);
+            let under = column![grid].push(self.timeline()).push(self.status());
+            let body = container(under.spacing(GAP)).padding(GAP);
             column![self.topbar(), body].into()
         } else {
-            container(column![self.topbar(), grid, self.status()].spacing(GAP))
-                .padding(GAP)
-                .into()
+            let all = column![self.topbar(), grid]
+                .push(self.timeline())
+                .push(self.status());
+            container(all.spacing(GAP)).padding(GAP).into()
         };
         match self.clouds() {
             Some(clouds) => stack![clouds, over].into(),

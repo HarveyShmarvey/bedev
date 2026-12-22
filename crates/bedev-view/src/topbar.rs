@@ -155,6 +155,20 @@ impl Window {
                         }),
                 );
             }
+            // The timeline is opened and closed beside the panes.
+            if has_project {
+                let open = self.timeline_open();
+                toggles = toggles.push(
+                    button(
+                        text(crate::timeline::WORD)
+                            .size(STATUS)
+                            .wrapping(Wrapping::None),
+                    )
+                    .on_press(Message::Timeline(crate::timeline::Act::Toggle))
+                    .padding([1, 7])
+                    .style(move |_, status| palette.switch(open, status)),
+                );
+            }
             right = right.push(toggles);
         }
         if fit.badge {

@@ -489,6 +489,7 @@ run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, stepdown=5,
             &planned[0].path,
             &project.tools[0].tool,
             &before,
+            None,
         ));
         let mut ladder = Ladder::of(played.clone());
         let expected = ladder.left;

@@ -315,6 +315,23 @@ fn unshared(part: Arc<Part>) -> Part {
     Arc::try_unwrap(part).expect("the part is held once")
 }
 
+/// What a fake program says a run takes: a tool change of six seconds
+/// before the first and every other run after, a minute of cutting and
+/// one more for each run before it, and half a minute of moves that do
+/// not cut.
+fn took(run: usize) -> bedev_project::PathTime {
+    bedev_project::PathTime {
+        tool_change: if run.is_multiple_of(2) {
+            bedev_project::ToolChange::Changed(Some(0.1))
+        } else {
+            bedev_project::ToolChange::Kept
+        },
+        cutting: 1.0 + run as f64,
+        repositioning: Some(0.5),
+        untimed: 2,
+    }
+}
+
 /// A part like [`fake_part`]'s with a program: two lines of the
 /// machine's own, then ten lines for each run, then two more of the
 /// machine's.
@@ -333,6 +350,9 @@ fn programmed(name: &str, runs: usize) -> Arc<Part> {
                 text: Numbered::default(),
                 runs: wrote.collect(),
                 warnings: Vec::new(),
+                versions: true,
+                times: (0..runs).map(took).collect(),
+                tools: vec![0; runs],
             }],
         }),
         ..unshared(fake_part(name, runs))
@@ -1895,10 +1915,13 @@ fn two_setups() -> Arc<Part> {
         SetupProgram {
             setup,
             name: name.to_string(),
-            held,
             text: Numbered::default(),
             runs: runs.collect(),
             warnings: Vec::new(),
+            versions: true,
+            times: held.clone().map(took).collect(),
+            tools: held.clone().map(|run| run % 2).collect(),
+            held,
         }
     };
     let mut part = unshared(fake_part("a.part", 3));
@@ -1950,6 +1973,59 @@ fn the_program_pane_shows_the_program_of_the_chosen_runs_setup() {
     assert_eq!((window.stage, window.chosen), (3, Some(4)));
     assert_eq!(window.head.as_ref().map(|h| h.at), Some(0.0));
     assert_eq!(window.active_program_line(), Some(8));
+}
+
+#[test]
+fn the_bar_of_the_timeline_chooses_the_run_under_it_and_the_step_within_it() {
+    let mut window = opened(Show::Part(two_setups()));
+    let to = |run, share| Message::Timeline(timeline::Act::To { run, share });
+    // Opened on the last run, at its end: the bar is at the end of it.
+    assert_eq!(window.stage_run(), Some(2));
+    assert!(window.timeline().is_some());
+
+    // Put on another setup's run, that run is chosen and its program is
+    // the one shown; the playhead is where that share of the run's
+    // counted time is gone.
+    window.update(to(1, 0.5));
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert_eq!(window.shown_program().map(|p| p.setup), Some(0));
+    let head = window.head.as_ref().unwrap();
+    assert!(!head.playing);
+    assert_eq!(head.at, head.of.at_share(0.5));
+    assert!((head.of.share(head.at) - 0.5).abs() < 1e-9);
+    // The stock of a run the bar passes over is asked for when the bar
+    // is let go of, and of the run it is already on at once.
+    assert!(window.take_asked().is_none());
+    window.update(Message::Timeline(timeline::Act::Released));
+    assert!(window.take_asked().is_some());
+    window.update(to(1, 0.25));
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert_eq!(window.head.as_ref().map(|h| h.of.share(h.at)), Some(0.25));
+
+    // With something else chosen, a press on the run shown chooses it.
+    window.update(Message::Choose(1));
+    window.update(to(1, 1.0));
+    assert_eq!(window.chosen, Some(3));
+    assert!(window.head.as_ref().unwrap().ended());
+    // A run there is not moves nothing.
+    window.update(to(9, 0.5));
+    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+
+    // What the cursor is over is kept, and closing it is remembered as a
+    // hidden pane is.
+    window.update(Message::Timeline(timeline::Act::Over(Some(0))));
+    assert_eq!(window.timeline_over, Some(0));
+    let _ = window.take_remembered();
+    window.update(Message::Timeline(timeline::Act::Toggle));
+    assert!(window.timeline().is_none());
+    let remembered = window.take_remembered().expect("it is remembered");
+    assert!(remembered.contains("hidden timeline\n"), "{remembered}");
+    window.update(Message::Timeline(timeline::Act::Toggle));
+    assert!(window.timeline().is_some());
+    assert!(!window.take_remembered().unwrap().contains("timeline"));
+    // On no project there is none.
+    let solids = Arc::new(Shapes(Vec::new()));
+    assert!(opened(Show::Solids(solids)).timeline().is_none());
 }
 
 /// Answers where to write a file with one place, once.

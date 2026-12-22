@@ -102,6 +102,9 @@ impl Window {
         self.edits = edit::Edits::default();
         self.adding = None;
         self.proposing = None;
+        self.landing = None;
+        self.landed = None;
+        self.timeline_over = None;
         self.unrevealed = Kind::LIT.to_vec();
         self.places = lines::Places::default();
         self.replaced = true;
@@ -171,6 +174,14 @@ impl Window {
                 if self.chosen.is_some() && self.properties_auto_hidden {
                     self.bring_front(Kind::Properties);
                 }
+            }
+            // What `apply` put in is looked at by its first run.
+            self.landed = self
+                .landed
+                .take()
+                .filter(|(text, _)| text == part.text.text());
+            if let Some(landing) = self.landing.take() {
+                self.land(&part, &landing);
             }
             // The playhead stays on a run whose path is what it
             // was, and the ladders of the runs that are what they
@@ -244,6 +255,7 @@ impl Window {
         if !refused {
             self.edits.planned();
         }
+        self.landing = None;
         self.fault = Some(fault);
     }
 }
