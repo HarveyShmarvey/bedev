@@ -30,11 +30,21 @@ pub enum Kind {
     CornerRounder,
     /// A cutter ground with a cone.
     ChamferMill,
+    /// A rod that cuts a thread into the walls of a hole as it is fed a
+    /// pitch for each turn. It states its pitch and the diameter of the
+    /// hole it goes into.
+    Tap,
+    /// A rod that takes a little off the walls of a hole with its side,
+    /// to leave the hole of its own diameter.
+    Reamer,
+    /// A bar with one cutting edge at its end, which leaves a hole of
+    /// the diameter the edge turns at.
+    BoringBar,
 }
 
 impl Kind {
     /// Every kind there is.
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Endmill,
         Kind::Ballmill,
         Kind::Drill,
@@ -42,6 +52,9 @@ impl Kind {
         Kind::FormTool,
         Kind::CornerRounder,
         Kind::ChamferMill,
+        Kind::Tap,
+        Kind::Reamer,
+        Kind::BoringBar,
     ];
 
     /// The kind project text spells so, if it is one.
@@ -59,6 +72,9 @@ impl Kind {
             Kind::FormTool => "FormTool",
             Kind::CornerRounder => "CornerRounder",
             Kind::ChamferMill => "ChamferMill",
+            Kind::Tap => "Tap",
+            Kind::Reamer => "Reamer",
+            Kind::BoringBar => "BoringBar",
         }
     }
 }
@@ -89,6 +105,13 @@ pub struct Tool {
     /// The included angle of a drill's point, in degrees: the cone its two
     /// lips sweep. Only a `Drill` declares it, and with it `flute_len`.
     pub point: Option<f64>,
+    /// How far a tap goes along its axis in one turn: the pitch of the
+    /// thread it cuts. Only a `Tap` declares it, and with it `hole_dia`.
+    pub pitch: Option<f64>,
+    /// The diameter of the hole a tap goes into, which is less than the
+    /// tap's own: the thread is cut into the walls of that hole, between
+    /// the two diameters. Only a `Tap` declares it, and with it `pitch`.
+    pub hole_dia: Option<f64>,
     /// The radius of the round between an end mill's flat end and its
     /// side. Only an `Endmill` declares it, and it is under half the
     /// diameter. Absent means the corner is sharp.
@@ -145,6 +168,8 @@ impl Tool {
             rounder: None,
             chamfer: None,
             point: None,
+            pitch: None,
+            hole_dia: None,
             corner_radius: None,
             flute_len: None,
             shank_dia: None,
@@ -167,6 +192,17 @@ impl Tool {
     pub fn point_len(&self) -> Option<f64> {
         let half = (self.point? / 2.0).to_radians();
         Some(self.dia / 2.0 / half.ptan())
+    }
+
+    /// The diameter the tool is as a solid: its own, but for a tap, which
+    /// is as wide as the hole it goes into. A thread is no shape of the
+    /// part or of the stock, so a tap in the hole it is made for takes
+    /// nothing from either.
+    pub fn solid_dia(&self) -> f64 {
+        match (self.kind, self.hole_dia) {
+            (Kind::Tap, Some(hole_dia)) => hole_dia,
+            _ => self.dia,
+        }
     }
 
     /// The ground arc of a corner rounder. `None` for every other tool.

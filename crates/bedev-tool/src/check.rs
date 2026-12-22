@@ -85,6 +85,9 @@ pub enum ToolError {
     EmptyCut { bottom: f64, top: f64 },
     /// A drill's point is longer than its flutes.
     PointPastFlutes { point_len: f64, flute_len: f64 },
+    /// The hole a tap goes into is as wide as the tap or wider, so no
+    /// thread would be cut.
+    HoleNotUnderTap { hole_dia: f64, dia: f64 },
     /// An end mill's corner is as wide as half its diameter or wider, so
     /// no flat is left at its end.
     NoFlatLeft { corner_radius: f64, dia: f64 },
@@ -233,6 +236,10 @@ impl fmt::Display for ToolError {
                 f,
                 "flute_len ({flute_len}) is shorter than corner_radius ({corner_radius}): the flutes cannot end inside the corner"
             ),
+            HoleNotUnderTap { hole_dia, dia } => write!(
+                f,
+                "hole_dia ({hole_dia}) is not under dia ({dia}): a tap cuts its thread into the walls of a hole narrower than itself"
+            ),
             ProfileEmpty => write!(f, "the drawn outline has no points"),
             ProfileNotSorted => write!(f, "the drawn outline's points are not in order of height"),
             ProfileHasNoWidth => write!(f, "the drawn outline is nowhere off the tool axis"),
@@ -324,6 +331,7 @@ impl Tool {
         }
         self.check_body()?;
         self.check_point()?;
+        self.check_thread()?;
         self.check_corner()?;
         self.check_cut()
     }
@@ -333,6 +341,8 @@ impl Tool {
     fn declares(&self, field: &str) -> bool {
         match field {
             "point" => self.point.is_some(),
+            "pitch" => self.pitch.is_some(),
+            "hole_dia" => self.hole_dia.is_some(),
             "flute_len" => self.flute_len.is_some(),
             "shank_dia" => self.shank_dia.is_some(),
             "neck_dia" => self.neck_dia.is_some(),
@@ -392,6 +402,39 @@ impl Tool {
         }
     }
 
+    /// A tap's thread: a pitch and the hole the tap goes into, which
+    /// only a tap has, and has both of.
+    fn check_thread(&self) -> Result<(), ToolError> {
+        let said = [("pitch", self.pitch), ("hole_dia", self.hole_dia)];
+        if self.kind != Kind::Tap {
+            return match said.iter().find(|(_, v)| v.is_some()) {
+                Some(&(field, _)) => Err(ToolError::Conflicts {
+                    field,
+                    with: self.kind.name(),
+                }),
+                None => Ok(()),
+            };
+        }
+        for (field, value) in said {
+            match value {
+                Some(value) => positive(field, value)?,
+                None => {
+                    return Err(ToolError::Needs {
+                        field,
+                        needed_by: "Tap",
+                    })
+                }
+            }
+        }
+        match self.hole_dia {
+            Some(hole_dia) if hole_dia >= self.dia => Err(ToolError::HoleNotUnderTap {
+                hole_dia,
+                dia: self.dia,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// An end mill's round corner: a flat is left inside it, and the
     /// flutes go past it.
     fn check_corner(&self) -> Result<(), ToolError> {
@@ -426,6 +469,8 @@ impl Tool {
         let mut numbers = vec![
             ("dia", Some(self.dia)),
             ("point", self.point),
+            ("pitch", self.pitch),
+            ("hole_dia", self.hole_dia),
             ("corner_radius", self.corner_radius),
             ("flute_len", self.flute_len),
             ("shank_dia", self.shank_dia),
@@ -1185,6 +1230,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_thread_is_a_taps_with_a_pitch_and_a_hole_narrower_than_the_tap() {
+        let tap = || Tool {
+            pitch: Some(1.0),
+            hole_dia: Some(5.0),
+            ..Tool::new(Kind::Tap, 6.0)
+        };
+        assert_eq!(tap().check(), Ok(()));
+        // As a solid a tap is as wide as the hole it goes into.
+        assert_eq!(tap().solid_dia(), 5.0);
+        assert_eq!(Tool::new(Kind::Reamer, 6.0).solid_dia(), 6.0);
+        assert_eq!(
+            refused(tap(), |t| t.pitch = None),
+            ToolError::Needs {
+                field: "pitch",
+                needed_by: "Tap"
+            }
+        );
+        assert_eq!(
+            refused(tap(), |t| t.hole_dia = None),
+            ToolError::Needs {
+                field: "hole_dia",
+                needed_by: "Tap"
+            }
+        );
+        assert_eq!(
+            refused(tap(), |t| t.pitch = Some(0.0)),
+            ToolError::NotPositive {
+                field: "pitch",
+                value: 0.0
+            }
+        );
+        assert_eq!(
+            refused(tap(), |t| t.hole_dia = Some(6.0)),
+            ToolError::HoleNotUnderTap {
+                hole_dia: 6.0,
+                dia: 6.0
+            }
+        );
+        assert_eq!(
+            refused(tap(), |t| t.kind = Kind::Reamer),
+            ToolError::Conflicts {
+                field: "pitch",
+                with: "Reamer"
+            }
+        );
+    }
+
     /// A tool of this kind that declares every field the rules of its
     /// kind name.
     fn full(kind: Kind) -> Tool {
@@ -1196,6 +1289,8 @@ mod tests {
                 neck_dia: Some(8.0),
                 neck_len: Some(10.0),
                 point: (kind == Kind::Drill).then_some(118.0),
+                pitch: (kind == Kind::Tap).then_some(1.5),
+                hole_dia: (kind == Kind::Tap).then_some(8.5),
                 ..Tool::new(kind, 10.0)
             },
         };

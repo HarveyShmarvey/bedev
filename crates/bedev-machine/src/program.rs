@@ -3,7 +3,7 @@
 use std::fmt;
 
 use bedev_math::P3;
-use bedev_path::{Motion, Path, Pose, ToolId};
+use bedev_path::{Dwell, Motion, Path, Pose, ToolId};
 
 use crate::arcs::{strays, Arc, Chain, Round};
 use crate::turning::{follow, minutes, sweep};
@@ -50,6 +50,14 @@ pub struct Run<'a> {
     /// What the lines that ready the path's tool leave out where they
     /// would say what the path before it said.
     pub once: Once,
+    /// Where in the path the tool waits, and how long.
+    pub dwells: &'a [Dwell],
+    /// How far the path's tool goes along its axis for each turn of the
+    /// spindle, where it is a tap: its feeds are that many for each
+    /// turn and no others, and it comes out of a hole by the spindle
+    /// turning the other way, which only the machine's own cycle does.
+    /// `None` for every other tool.
+    pub pitch: Option<f64>,
 }
 
 /// What the lines that ready a tool say once and not again: a path whose
@@ -430,6 +438,23 @@ pub enum EmitError {
         needs: f64,
         has: f64,
     },
+    /// A path has the tool wait at a step, and the machine's words have
+    /// no way to write a wait.
+    NoDwell {
+        path: usize,
+    },
+    /// A path's wait is at a step the path does not have, or is not a
+    /// positive time.
+    Dwell {
+        path: usize,
+        step: usize,
+    },
+    /// A path is cut with a tap, and the machine's words have no cycle
+    /// that taps: written as plain moves the spindle would not turn
+    /// back on the way out, and the tap would break.
+    NoTapping {
+        path: usize,
+    },
     /// The program written could not be read back.
     Unreadable(ReadError),
     /// The program written reads back as something else.
@@ -497,6 +522,18 @@ impl fmt::Display for EmitError {
             EmitError::Travel { word, needs, has } => write!(
                 f,
                 "the program moves {word} over {needs:.3} mm and the joint travels {has:.3} mm"
+            ),
+            EmitError::NoDwell { path } => write!(
+                f,
+                "path {path} has the tool wait, and the machine has no word for a wait"
+            ),
+            EmitError::Dwell { path, step } => write!(
+                f,
+                "path {path} waits at step {step}, which is no step of it or no positive time"
+            ),
+            EmitError::NoTapping { path } => write!(
+                f,
+                "path {path} is cut with a tap, and the machine has no cycle that taps: as plain moves the spindle would not turn back on the way out"
             ),
             EmitError::Unreadable(e) => write!(f, "the program written does not read back: {e}"),
             EmitError::ReadBack { path, differs } => {
@@ -589,6 +626,12 @@ impl EmitError {
             EmitError::Offset { path } => EmitError::Offset { path: on(path) },
             EmitError::NoCoolant { path } => EmitError::NoCoolant { path: on(path) },
             EmitError::SetupChange { path } => EmitError::SetupChange { path: on(path) },
+            EmitError::NoDwell { path } => EmitError::NoDwell { path: on(path) },
+            EmitError::Dwell { path, step } => EmitError::Dwell {
+                path: on(path),
+                step,
+            },
+            EmitError::NoTapping { path } => EmitError::NoTapping { path: on(path) },
             EmitError::ReadBack { path, differs } => EmitError::ReadBack {
                 path: on(path),
                 differs,
@@ -698,6 +741,13 @@ fn solve(machine: &Machine, runs: &[Run]) -> Result<Vec<Solved>, EmitError> {
         if run.coolant && machine.words.coolant.is_empty() {
             return Err(EmitError::NoCoolant { path });
         }
+        for dwell in run.dwells {
+            if dwell.step >= steps.len() || !positive(dwell.seconds) {
+                let step = dwell.step;
+                return Err(EmitError::Dwell { path, step });
+            }
+        }
+
         if moved(runs, path) && machine.words.setup_change.is_empty() {
             return Err(EmitError::SetupChange { path });
         }
@@ -1953,6 +2003,7 @@ pub fn emit_said_in(
             origin: scaled(run.origin, per),
             cutting: run.cutting.map(|c| c / per),
             gauge: run.gauge.map(|g| g / per),
+            pitch: run.pitch.map(|p| p / per),
             ..*run
         })
         .collect();
@@ -2004,6 +2055,20 @@ fn in_unit(path: &Path, per: f64) -> Path {
     measured
 }
 
+/// Refuses a path the machine's words cannot say: no machine has a word
+/// for a wait, or a cycle that taps.
+fn worded(runs: &[Run]) -> Result<(), EmitError> {
+    for (path, run) in runs.iter().enumerate() {
+        if !run.dwells.is_empty() {
+            return Err(EmitError::NoDwell { path });
+        }
+        if run.pitch.is_some() {
+            return Err(EmitError::NoTapping { path });
+        }
+    }
+    Ok(())
+}
+
 /// Writes the program of a machine that states no units, in the unit its
 /// lengths and the paths are in.
 fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, EmitError> {
@@ -2012,6 +2077,7 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         return Err(EmitError::Nothing);
     }
     let values = solve(machine, runs)?;
+    worded(runs)?;
     check_travel(machine, runs, &values)?;
     let reached = reached(machine, runs, &values);
     let times = time::times(machine, runs, &values);
@@ -2053,6 +2119,14 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
 pub(crate) fn stands(machine: &Machine, runs: &[Run]) -> Vec<Vec<usize>> {
     let solved = solve(machine, runs).expect("solved");
     write(machine, runs, &solved, &Says::default()).stands
+}
+
+/// How long each path takes, as [`emit`] times them, whether or not
+/// the machine's words can say every path.
+#[cfg(test)]
+pub(crate) fn times_of(machine: &Machine, runs: &[Run]) -> Vec<PathTime> {
+    let solved = solve(machine, runs).expect("solved");
+    time::times(machine, runs, &solved)
 }
 
 /// How a program, read, differs from the paths it is held against, its
@@ -2116,6 +2190,8 @@ mod tests {
             cutting: Some(0.0),
             gauge: None,
             once: Once::default(),
+            dwells: &[],
+            pitch: None,
         }
     }
 
@@ -2298,6 +2374,8 @@ M30
             cutting: Some(0.0),
             gauge: None,
             once: Once::default(),
+            dwells: &[],
+            pitch: None,
             ..run(path)
         }
     }

@@ -40,6 +40,8 @@ fn run(path: &Path, origin: P3, gauge: Option<f64>) -> Run<'_> {
         cutting: Some(0.0),
         gauge,
         once: Once::default(),
+        dwells: &[],
+        pitch: None,
     }
 }
 

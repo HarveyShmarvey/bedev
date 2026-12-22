@@ -42,12 +42,14 @@ use bedev_machine::{emit_said_in, EmitError, Emitted, Machine, MachineError, Say
 pub use bedev_machine::{LeftOut, Lines, Once, PathTime, Reached, Time, ToolChange, Unit};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
-    drill, drill_sound, edge, edge_sound, face, face_sound, pocket_entered, pocket_sound,
-    side_passes, side_ruled, side_ruled_sound, side_sound, side_under, side_under_sound, Cutting,
-    Direction, Drilling, Entry, Feeds, Hole, OpsError, Pass, Peck, Siding, DRILL_WITHIN,
+    bore, bore_sound, drill, drill_sound, edge, edge_sound, face, face_sound, pocket_entered,
+    pocket_sound, side_passes, side_ruled, side_ruled_sound, side_sound, side_under,
+    side_under_sound, Cutting, Direction, Drilling, Entry, Feeds, Hole, OpsError, Pass, Peck,
+    Siding, DRILL_WITHIN,
 };
+use bedev_ops::{spot, spot_sound, tap, tap_sound, Boring, SpotTo, Spotting, Tapping};
 pub use bedev_path::between;
-use bedev_path::{Path, Pose, SetupId, ToolId};
+use bedev_path::{Dwell, Path, Pose, SetupId, ToolId};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{
     BoundError, Extrude, ExtrudeError, FootError, Outline, OutlineError, Region, RegionError,
@@ -454,6 +456,51 @@ pub enum Cut {
         /// depth in one go.
         peck: Option<Peck>,
     },
+    /// Round holes spotted down their axes with a tool's cone, in the
+    /// order they are named: before they are drilled, or to chamfer
+    /// their mouths.
+    Spot {
+        /// Which of the project's curves, each a circle.
+        holes: Vec<usize>,
+        /// How deep: the tip's depth, how wide the cone is at each
+        /// mouth, or the chamfer it leaves round each mouth, in
+        /// millimetres.
+        to: SpotTo,
+        /// How long the tool waits at its depth, in seconds.
+        dwell: Option<f64>,
+    },
+    /// A thread tapped into round holes down their axes, in the order
+    /// they are named. Such a run states no feed: its `how` holds the
+    /// tap's pitch for each turn of the spindle.
+    Tap {
+        /// Which of the project's curves, each a circle.
+        holes: Vec<usize>,
+        /// How far below its mouth the tap's end goes in each hole, in
+        /// millimetres.
+        depth: f64,
+    },
+    /// The walls of round holes reamed down their axes, in the order
+    /// they are named.
+    Ream {
+        /// Which of the project's curves, each a circle.
+        holes: Vec<usize>,
+        /// How far below its mouth the tool's end goes in each hole, in
+        /// millimetres.
+        depth: f64,
+        /// The feed coming out, in millimetres a minute. With none the
+        /// tool comes out at the feed it went down at.
+        out: Option<f64>,
+        /// How long the tool waits at its depth, in seconds.
+        dwell: Option<f64>,
+    },
+    /// The walls of round holes bored down their axes, in the order
+    /// they are named. As `Ream`, with a boring bar.
+    Bore {
+        holes: Vec<usize>,
+        depth: f64,
+        out: Option<f64>,
+        dwell: Option<f64>,
+    },
     /// The edge at the high end of walls broken, as the walls state it,
     /// in one pass along it with a chamfer mill or a corner rounder. Such
     /// a run has no stepdown and leaves no stock: its `how` holds a
@@ -482,6 +529,10 @@ impl Cut {
             Cut::Pocket { .. } => "Pocket",
             Cut::Side { .. } => "Side",
             Cut::Drill { .. } => "Drill",
+            Cut::Spot { .. } => "Spot",
+            Cut::Tap { .. } => "Tap",
+            Cut::Ream { .. } => "Ream",
+            Cut::Bore { .. } => "Bore",
             Cut::Edge { .. } => "Edge",
         }
     }
@@ -493,15 +544,24 @@ impl Cut {
             Cut::Face { on, .. } => Some(on),
             Cut::Pocket { floor, .. } => Some(floor),
             Cut::Side { walls, .. } | Cut::Edge { walls, .. } => Some(walls),
-            Cut::Drill { .. } => None,
+            Cut::Drill { .. }
+            | Cut::Spot { .. }
+            | Cut::Tap { .. }
+            | Cut::Ream { .. }
+            | Cut::Bore { .. } => None,
         }
     }
 
-    /// Which of the project's curves the run drills, in the order it
-    /// drills them. None for a run that is pointed at a surface.
+    /// Which of the project's curves the run drills, or spots, taps,
+    /// reams or bores, in the order it goes down them. None for a run
+    /// that is pointed at a surface.
     pub fn holes(&self) -> &[usize] {
         match self {
-            Cut::Drill { holes, .. } => holes,
+            Cut::Drill { holes, .. }
+            | Cut::Spot { holes, .. }
+            | Cut::Tap { holes, .. }
+            | Cut::Ream { holes, .. }
+            | Cut::Bore { holes, .. } => holes,
             _ => &[],
         }
     }
@@ -513,8 +573,26 @@ impl Cut {
             Cut::Face { .. } | Cut::Pocket { .. } => &["Region"],
             Cut::Side { .. } => &["Extrude", "Ruled"],
             Cut::Edge { .. } => &["Extrude"],
-            Cut::Drill { .. } => &["Circle"],
+            Cut::Drill { .. }
+            | Cut::Spot { .. }
+            | Cut::Tap { .. }
+            | Cut::Ream { .. }
+            | Cut::Bore { .. } => &["Circle"],
         }
+    }
+
+    /// The kinds of tool a run that cuts this way down holes is cut
+    /// with, by its kind word. None for a run that is pointed at a
+    /// surface, which says what tool it takes where it is planned.
+    pub fn tools(word: &str) -> Option<&'static [Kind]> {
+        Some(match word {
+            "Drill" => &[Kind::Drill],
+            "Spot" => &[Kind::Drill, Kind::ChamferMill],
+            "Tap" => &[Kind::Tap],
+            "Ream" => &[Kind::Reamer],
+            "Bore" => &[Kind::BoringBar],
+            _ => return None,
+        })
     }
 }
 
@@ -737,6 +815,8 @@ pub struct Placed {
 #[derive(Debug, Clone)]
 pub struct Planned {
     pub path: Path,
+    /// Where in the path the tool waits, and how long.
+    pub dwells: Vec<Dwell>,
     pub after: Stock,
 }
 
@@ -859,6 +939,20 @@ pub enum Fault {
     /// A `Drill` run names a tool that is no drill. Holds the tool's name
     /// and its kind word.
     NotDrill { tool: String, kind: &'static str },
+    /// A run down holes names a tool of a kind it is not cut with.
+    /// Holds the run's kind word, the kinds of tool it is cut with as a
+    /// sentence says them, and the tool's name and kind.
+    NotTool {
+        run: &'static str,
+        takes: &'static str,
+        tool: String,
+        kind: Kind,
+    },
+    /// A `Spot` run states how deep it is in two ways.
+    SpotTwice {
+        one: &'static str,
+        other: &'static str,
+    },
     /// A `Drill` run names a curve that is not a `Circle`.
     NotCircle(String),
     /// `point` is given on walls that are not a `Circle`'s with the tool
@@ -923,13 +1017,13 @@ impl Fault {
             Fault::Missing(name) | Fault::Value(name) | Fault::Direction(name) => name,
             Fault::Field(name) | Fault::Misspelt { name, .. } => name,
             Fault::NotWith { field, .. } => field,
-            Fault::NotBoth { other, .. } => other,
+            Fault::NotBoth { other, .. } | Fault::SpotTwice { other, .. } => other,
             Fault::NoCorner => "chord",
             Fault::WithinInside => "within",
             Fault::LessUnbounded | Fault::PointedLess | Fault::Island { .. } => "less",
             Fault::Pointed => "point",
             Fault::PointedFoot => "foot_round",
-            Fault::NotDrill { .. } => "tool",
+            Fault::NotDrill { .. } | Fault::NotTool { .. } => "tool",
             Fault::NotCircle(_) => "holes",
             Fault::NoBreak(_) => "walls",
             Fault::WrongKind(wrong) => {
@@ -961,6 +1055,7 @@ impl Fault {
             | Fault::NotCircle(name)
             | Fault::NoBreak(name)
             | Fault::NotDrill { tool: name, .. }
+            | Fault::NotTool { tool: name, .. }
             | Fault::Island { name, .. }
             | Fault::Bound { name, .. }
             | Fault::Twice(name) => name,
@@ -1135,6 +1230,21 @@ impl fmt::Display for Fault {
                 f,
                 "`{field}` is given, and a tool that comes down by `{entry}` has none"
             ),
+            Fault::NotTool {
+                run,
+                takes,
+                tool,
+                kind,
+            } => write!(
+                f,
+                "{} `{run}` run is cut with {takes}, and `{tool}` is `{}`",
+                article(run),
+                kind.name()
+            ),
+            Fault::SpotTwice { one, other } => write!(
+                f,
+                "`{one}` and `{other}` are both given, and a spot states how deep it is once: its `depth`, or in its place `mouth` or `chamfer`"
+            ),
             Fault::NotDrill { tool, kind } => write!(
                 f,
                 "a `Drill` run is cut with a `Drill`, and `{tool}` is `{kind}`"
@@ -1183,6 +1293,22 @@ pub enum Why {
         drill: f64,
         within: f64,
     },
+    /// A hole is not as wide as the hole the tool that goes into it
+    /// states: a tap's `hole_dia`, or a reamer's or a boring bar's own
+    /// diameter. Holds the curve's name and its diameter, the tool's
+    /// name and the diameter it needs, and how far apart the two may
+    /// be, all in millimetres.
+    Fits {
+        hole: String,
+        dia: f64,
+        tool: String,
+        needs: f64,
+        within: f64,
+    },
+    /// A hole is not opened where a tool that does not cut at its end
+    /// goes down it. Holds the curve's name and how much stands on its
+    /// axis above where the tool's end goes, in millimetres.
+    NotOpened { hole: String, stands: f64 },
     /// A hole of a `Drill` run is drawn in a frame whose normal is not
     /// the normal of the frame the run's first hole is drawn in. Holds
     /// the hole's name and the first's.
@@ -1231,6 +1357,20 @@ impl fmt::Display for Why {
                 propose::written(*dia),
                 propose::written(*drill),
                 propose::written(*within)
+            ),
+            Why::Fits {
+                hole,
+                dia,
+                tool,
+                needs,
+                within,
+            } => write!(
+                f,
+                "`{hole}` is {dia} mm across and `{tool}` goes into a hole of {needs} mm, to within {within} mm"
+            ),
+            Why::NotOpened { hole, stands } => write!(
+                f,
+                "`{hole}` is not opened: {stands:.3} mm stands on its axis above where the tool's end goes, and the tool does not cut there"
             ),
             Why::Normals { hole, first } => write!(
                 f,
@@ -1415,7 +1555,7 @@ impl Project {
         let part = Nearby::new(self);
         for run in &self.runs[planned.len()..] {
             let named = &self.tools[run.tool];
-            let path = self
+            let (path, dwells) = self
                 .made(run, named, Some((&stock, &part)))
                 .map_err(|why| fail(run.line, why))?
                 .expect("a run planned through stock has a path");
@@ -1424,13 +1564,15 @@ impl Project {
                 .map_err(|e| fail(run.line, Why::Stock(e)))?;
             planned.push(Planned {
                 path,
+                dwells,
                 after: stock.clone(),
             });
         }
         Ok(planned)
     }
 
-    /// One run's path, cut with a tool through the stock the runs before
+    /// One run's path, and where the tool waits in it, cut with a tool
+    /// through the stock the runs before
     /// it left, with the finished part beside it. With no stock, nothing
     /// is planned and no path is given: the run is asked only what its
     /// path's generator refuses before it looks at the stock.
@@ -1439,7 +1581,7 @@ impl Project {
         run: &Run,
         named: &NamedTool,
         through: Option<(&Stock, &Nearby)>,
-    ) -> Result<Option<Path>, Why> {
+    ) -> Result<Option<(Path, Vec<Dwell>)>, Why> {
         let setup = SetupId(run.setup as u32);
         let (tool, id) = (&named.tool, named.id);
         let several = |stepover| Cutting {
@@ -1450,7 +1592,59 @@ impl Project {
             stepdown: run.how.stepdown,
             leave: run.how.leave,
         };
+        // Where a tool waits is said only by the paths down a hole.
+        let still = |path: Option<Path>| path.map(|path| (path, Vec::new()));
         let made = match run.cut {
+            Cut::Spot { to, dwell, .. } => {
+                let holes = self.holes(&run.cut).map_err(Why::WrongKind)?;
+                let how = Spotting {
+                    to,
+                    dwell,
+                    feed: run.how.feed,
+                    lift: run.how.lift,
+                };
+                return match through {
+                    Some((stock, _)) => spot(&holes, tool, stock, &how, setup, id).map(Some),
+                    None => spot_sound(&holes, tool, &how).map(|()| None),
+                }
+                .map_err(|e| self.unmade(run, named, e));
+            }
+            Cut::Tap { depth, .. } => {
+                let holes = self.holes(&run.cut).map_err(Why::WrongKind)?;
+                let how = Tapping {
+                    depth,
+                    speed: run.spindle,
+                    lift: run.how.lift,
+                };
+                match through {
+                    Some((stock, _)) => tap(&holes, tool, stock, &how, setup, id).map(Some),
+                    None => tap_sound(&holes, tool, &how).map(|()| None),
+                }
+            }
+            Cut::Ream {
+                depth, out, dwell, ..
+            }
+            | Cut::Bore {
+                depth, out, dwell, ..
+            } => {
+                let holes = self.holes(&run.cut).map_err(Why::WrongKind)?;
+                let with = match run.cut {
+                    Cut::Ream { .. } => Kind::Reamer,
+                    _ => Kind::BoringBar,
+                };
+                let how = Boring {
+                    depth,
+                    feed: run.how.feed,
+                    out,
+                    dwell,
+                    lift: run.how.lift,
+                };
+                return match through {
+                    Some((stock, _)) => bore(&holes, tool, with, stock, &how, setup, id).map(Some),
+                    None => bore_sound(&holes, tool, with, &how).map(|()| None),
+                }
+                .map_err(|e| self.unmade(run, named, e));
+            }
             Cut::Drill { depth, peck, .. } => {
                 let holes = self.holes(&run.cut).map_err(Why::WrongKind)?;
                 let how = Drilling {
@@ -1612,15 +1806,32 @@ impl Project {
                 }
             }
         };
+        made.map(still).map_err(|e| self.unmade(run, named, e))
+    }
+
+    /// Why a run's path was not planned, with what the path's generator
+    /// knows by number said by name.
+    fn unmade(&self, run: &Run, named: &NamedTool, e: OpsError) -> Why {
         // A hole a drill refuses is named, and so is the drill.
         let curve = |hole: usize| self.curves[run.cut.holes()[hole]].name.clone();
-        made.map_err(|e| match e {
+        match e {
             OpsError::Diameter { hole, dia, drill } => Why::Diameter {
                 hole: curve(hole),
                 dia,
                 tool: named.name.clone(),
                 drill,
                 within: DRILL_WITHIN,
+            },
+            OpsError::Fits { hole, dia, needs } => Why::Fits {
+                hole: curve(hole),
+                dia,
+                tool: named.name.clone(),
+                needs,
+                within: DRILL_WITHIN,
+            },
+            OpsError::NotOpened { hole, stands } => Why::NotOpened {
+                hole: curve(hole),
+                stands,
             },
             OpsError::Axes { hole } => Why::Normals {
                 hole: curve(hole),
@@ -1650,7 +1861,7 @@ impl Project {
                 None => Why::Plan(e),
             },
             e => Why::Plan(e),
-        })
+        }
     }
 
     /// The surface a run is pointed at, or what is wrong with a run that
@@ -1813,7 +2024,8 @@ impl Project {
                     setup: self.setups[run.setup].name.clone(),
                 });
             }
-            runs.push(self.told(machine, run, seen.as_ref().unwrap_or(&cut.path))?);
+            let path = seen.as_ref().unwrap_or(&cut.path);
+            runs.push(self.told(machine, run, path, &cut.dwells)?);
         }
         self.emit(machine, 0..self.runs.len(), &runs)
             .map(|emitted| (emitted.text, emitted.lines))
@@ -1855,7 +2067,7 @@ impl Project {
                 .clone()
                 .map(|i| {
                     let path = seen[i].as_ref().unwrap_or(&planned[i].path);
-                    self.told(machine, &self.runs[i], path)
+                    self.told(machine, &self.runs[i], path, &planned[i].dwells)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let emitted = self
@@ -1903,6 +2115,7 @@ impl Project {
         machine: &Machine,
         run: &Run,
         path: &'a Path,
+        dwells: &'a [Dwell],
     ) -> Result<bedev_machine::Run<'a>, ProgramError> {
         let setup = &self.setups[run.setup];
         let offset = machine
@@ -1931,6 +2144,11 @@ impl Project {
             cutting,
             gauge: tool.gauge_len,
             once: setup.once,
+            dwells,
+            pitch: match run.cut {
+                Cut::Tap { .. } => tool.pitch,
+                _ => None,
+            },
         })
     }
 }

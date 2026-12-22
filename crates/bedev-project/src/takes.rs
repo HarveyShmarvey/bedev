@@ -191,7 +191,7 @@ const fn takes(
 
 /// What every statement a project may hold is written with, the kinds in
 /// the order they are read.
-pub const TAKES: [Takes; 22] = [
+pub const TAKES: [Takes; 29] = [
     takes(Line::Units, None, &[], &[]),
     takes(Line::Machine, None, &[], &[]),
     takes(
@@ -224,6 +224,13 @@ pub const TAKES: [Takes; 22] = [
         ["angle", "gauge_dia", "gauge_z", "tip_dia"],
         ["angle_error"]
     ),
+    tool!(
+        "Tap",
+        ["pitch", "hole_dia"],
+        ["flute_len", "neck_dia", "neck_len"]
+    ),
+    tool!("Reamer", [], ["flute_len", "neck_dia", "neck_len"]),
+    tool!("BoringBar", [], ["flute_len", "neck_dia", "neck_len"]),
     takes(
         Line::Setup,
         None,
@@ -329,6 +336,38 @@ pub const TAKES: [Takes; 22] = [
         ],
         &["peck", "back"],
     ),
+    takes(
+        Line::Run,
+        Some("Spot"),
+        &[
+            "setup", "tool", "holes", "feed", "lift", "spindle", "coolant",
+        ],
+        &["depth", "mouth", "chamfer", "dwell"],
+    ),
+    takes(
+        Line::Run,
+        Some("Tap"),
+        &[
+            "setup", "tool", "holes", "depth", "lift", "spindle", "coolant",
+        ],
+        &[],
+    ),
+    takes(
+        Line::Run,
+        Some("Ream"),
+        &[
+            "setup", "tool", "holes", "depth", "feed", "lift", "spindle", "coolant",
+        ],
+        &["out", "dwell"],
+    ),
+    takes(
+        Line::Run,
+        Some("Bore"),
+        &[
+            "setup", "tool", "holes", "depth", "feed", "lift", "spindle", "coolant",
+        ],
+        &["out", "dwell"],
+    ),
 ];
 
 impl Takes {
@@ -382,6 +421,16 @@ impl Takes {
             (Line::Run, "tool") if self.kind == Some("Drill") => {
                 names(Line::Tool, &["Drill"], false)
             }
+            (Line::Run, "tool") if self.kind == Some("Spot") => {
+                names(Line::Tool, &["Drill", "ChamferMill"], false)
+            }
+            (Line::Run, "tool") if self.kind == Some("Tap") => names(Line::Tool, &["Tap"], false),
+            (Line::Run, "tool") if self.kind == Some("Ream") => {
+                names(Line::Tool, &["Reamer"], false)
+            }
+            (Line::Run, "tool") if self.kind == Some("Bore") => {
+                names(Line::Tool, &["BoringBar"], false)
+            }
             (Line::Run, "tool") => names(Line::Tool, &[], false),
             (Line::Run, "on" | "floor") => names(Line::Surface, &["Region"], false),
             (Line::Run, "walls") if self.kind == Some("Side") => {
@@ -426,6 +475,9 @@ stock Box(w=40, l=40, h=10, x=0, y=0, z=0)
 tool T1 Endmill(dia=6)
 tool T2 TSlotCutter(dia=20, flute_len=3, neck_dia=8, neck_len=20)
 tool T3 Drill(dia=5, point=118, flute_len=30)
+tool T4 Tap(dia=6, pitch=1, hole_dia=5)
+tool T5 Reamer(dia=5)
+tool T6 BoringBar(dia=5)
 setup Top(offset=G54, sits=0 0 0)
 frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
 curve Outer Loop(frame=Deck, 5 5, 35 5, 35 35, 5 35)
@@ -449,7 +501,11 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
             (Line::Tool, "TSlotCutter", "dia") => "20",
             (Line::Tool, "TSlotCutter", "flute_len") => "3",
             (Line::Run, "Side", "tool") => "T2",
-            (Line::Run, "Drill", "tool") => "T3",
+            (Line::Run, "Drill" | "Spot", "tool") => "T3",
+            (Line::Run, "Tap", "tool") => "T4",
+            (Line::Run, "Ream", "tool") => "T5",
+            (Line::Run, "Bore", "tool") => "T6",
+            (Line::Tool, "Tap", "hole_dia") => "8",
             (_, _, "tool") => "T1",
             (_, _, "holder") => "\"ER20\"",
             (_, _, "base" | "sits" | "origin") => "0 0 0",
@@ -509,6 +565,21 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
         } else {
             "New"
         });
+        // A run is read with what it needs given what it says, as a
+        // spot is with its depth where nothing else says how deep.
+        let mut fields = fields.to_vec();
+        if takes.line == Line::Run {
+            let base = Project::read(BASE).expect("the base reads");
+            let mut said: Vec<(&str, &str)> =
+                fields.iter().map(|f| (*f, value(takes, f))).collect();
+            said.extend(given);
+            let needed = takes.needs_given(&base, &said);
+            fields.extend(
+                needed
+                    .into_iter()
+                    .filter(|f| !said.iter().any(|(s, _)| s == f)),
+            );
+        }
         let given_as = |field: &str| given.iter().find(|(name, _)| *name == field);
         let mut held: Vec<String> = fields
             .iter()
@@ -746,7 +817,10 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
                     let read = reading_field(takes, field, &name);
                     let refused = matches!(
                         read,
-                        Err(Fault::WrongKind(_) | Fault::NotDrill { .. } | Fault::NotCircle(_))
+                        Err(Fault::WrongKind(_)
+                            | Fault::NotDrill { .. }
+                            | Fault::NotTool { .. }
+                            | Fault::NotCircle(_))
                     );
                     let allowed = names.allows(kind.as_deref());
                     assert_eq!(refused, !allowed, "{takes:?} {field}={name}: {read:?}");
@@ -772,7 +846,18 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
         let Some(Holds::Names(tools)) = side.holds("tool") else {
             panic!("a run names its tool");
         };
-        assert_eq!(tools.kinds().len(), 6);
+        assert_eq!(tools.kinds().len(), 9);
+        let spot = run("Spot").expect("listed");
+        let Some(Holds::Names(tools)) = spot.holds("tool") else {
+            panic!("a spot names its tool");
+        };
+        assert_eq!(tools.kinds(), ["Drill", "ChamferMill"]);
+        for (kind, tool) in [("Tap", "Tap"), ("Ream", "Reamer"), ("Bore", "BoringBar")] {
+            let Some(Holds::Names(tools)) = run(kind).expect("listed").holds("tool") else {
+                panic!("a run names its tool");
+            };
+            assert_eq!(tools.kinds(), [tool]);
+        }
         let Some(Holds::Names(setups)) = side.holds("setup") else {
             panic!("a run names its setup");
         };
@@ -803,6 +888,10 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
                 ),
                 ("Edge", "walls", Line::Surface, vec!["Extrude"], false),
                 ("Drill", "holes", Line::Curve, vec!["Circle"], true),
+                ("Spot", "holes", Line::Curve, vec!["Circle"], true),
+                ("Tap", "holes", Line::Curve, vec!["Circle"], true),
+                ("Ream", "holes", Line::Curve, vec!["Circle"], true),
+                ("Bore", "holes", Line::Curve, vec!["Circle"], true),
             ]
         );
     }

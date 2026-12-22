@@ -5,13 +5,30 @@
 //! they all pass may still be refused once the stock is looked at.
 
 use bedev_surface::{Extrude, Region};
-use bedev_tool::Tool;
+use bedev_tool::{Kind, Tool};
 
-use crate::{Cutting, Drilling, Entry, Feeds, Hole, OpsError, Pass, Siding};
+use crate::{
+    Boring, Cutting, Drilling, Entry, Feeds, Hole, OpsError, Pass, Siding, Spotting, Tapping,
+};
 
 /// What [`crate::drill`] refuses before it looks at the stock.
 pub fn drill_sound(holes: &[Hole], tool: &Tool, how: &Drilling) -> Result<(), OpsError> {
     crate::drill::sound(holes, tool, how).map(drop)
+}
+
+/// What [`crate::spot`] refuses before it looks at the stock.
+pub fn spot_sound(holes: &[Hole], tool: &Tool, how: &Spotting) -> Result<(), OpsError> {
+    crate::holes::spot_sound(holes, tool, how)
+}
+
+/// What [`crate::tap`] refuses before it looks at the stock.
+pub fn tap_sound(holes: &[Hole], tool: &Tool, how: &Tapping) -> Result<(), OpsError> {
+    crate::holes::tap_sound(holes, tool, how).map(drop)
+}
+
+/// What [`crate::bore`] refuses before it looks at the stock.
+pub fn bore_sound(holes: &[Hole], tool: &Tool, with: Kind, how: &Boring) -> Result<(), OpsError> {
+    crate::holes::bore_sound(holes, tool, with, how)
 }
 
 /// What [`crate::face`] refuses before it looks at the stock.

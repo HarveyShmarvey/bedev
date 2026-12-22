@@ -54,6 +54,10 @@ pub struct SheetTool {
     pub number: u32,
     pub kind: Kind,
     pub dia: f64,
+    /// How far a tap goes in one turn, and the diameter of the hole it
+    /// goes into.
+    pub pitch: Option<f64>,
+    pub hole_dia: Option<f64>,
     pub flute_len: Option<f64>,
     /// How far it sticks out of its holder.
     pub stickout: Option<f64>,
@@ -216,6 +220,8 @@ impl Project {
                         number: named.id.0,
                         kind: tool.kind,
                         dia: tool.dia,
+                        pitch: tool.pitch,
+                        hole_dia: tool.hole_dia,
                         flute_len: tool.flute_len,
                         stickout: tool.stickout,
                         gauge_len: tool.gauge_len,
@@ -504,28 +510,36 @@ impl Sheet {
         out.push_str(&format!(
             "\nTOOLS, in the order they are first used, {unit}\n"
         ));
-        let mut rows = vec![[
-            "tool",
-            "kind",
-            "dia",
-            "flute_len",
-            "stickout",
-            "gauge_len",
-            "holder",
-        ]
-        .map(cell)
-        .to_vec()];
+        // A thread has columns where a tool of the setup is a tap.
+        let threaded = self.tools.iter().any(|tool| tool.pitch.is_some());
+        let thread: &[&str] = if threaded {
+            &["pitch", "hole_dia"]
+        } else {
+            &[]
+        };
+        let head = ["tool", "kind", "dia"].into_iter();
+        let head = head.chain(thread.iter().copied());
+        let head = head.chain(["flute_len", "stickout", "gauge_len", "holder"]);
+        let mut rows = vec![head.map(cell).collect::<Vec<_>>()];
         let stated = |mm: Option<f64>| mm.map_or_else(not_stated, |mm| self.length(mm));
+        let none = || cell("");
         for tool in &self.tools {
-            rows.push(vec![
+            let mut row = vec![
                 plain(&tool.name),
                 cell(tool.kind.name()),
                 self.length(tool.dia),
+            ];
+            if threaded {
+                row.push(tool.pitch.map_or_else(none, |mm| self.length(mm)));
+                row.push(tool.hole_dia.map_or_else(none, |mm| self.length(mm)));
+            }
+            row.extend([
                 stated(tool.flute_len),
                 stated(tool.stickout),
                 stated(tool.gauge_len),
                 tool.holder.as_deref().map_or_else(not_stated, plain),
             ]);
+            rows.push(row);
         }
         table(&mut out, &rows, &[]);
 

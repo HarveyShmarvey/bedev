@@ -38,7 +38,10 @@ to one side: it may depend on any core crate and nothing depends on it.
 - **The path is poses.** A `Path` is a list of tool poses, each with a tip
   point and a tool axis, in the part's frame. Three-axis work is the case
   where the axis never changes. G-code is an output, never an intermediate
-  form.
+  form. What is no motion is said beside a path and not in it: the
+  spindle's speed and the coolant where a program is written, and where
+  the tool waits (`bedev_path::Dwell`), by the step it waits at, which
+  planning gives with the path.
 - **Millimetres inside.** A project written in inches is turned into
   millimetres once, where its text is read, and a program in inches is
   turned once, where it is written. Everything between is millimetres.
@@ -743,7 +746,9 @@ owner's to give.
 | Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. The walls of a hole are those of its circle, with the tool inside. The space on the tool's side of walls may be bounded by other loops: those that stand in it, and for a boss the loop it stands inside. |
 | Ruled | The surface between two loops in parallel frames, the high one above the low one, with as many pieces of the same kinds in the same order: each point a share of the way along a piece of the low loop is joined by a straight line, a ruling, to the point the same share of the way along the same piece of the high loop. Walls that lean, and may lean differently round their loop, with the tool inside or outside them. |
 | Ruling | One of the straight lines of a ruled surface, from its low loop to its high loop. A tool laid along one cuts the surface with its side. |
-| Hole | A circle drilled down its frame's normal. Its mouth is the circle, on the frame's plane. |
+| Hole | A circle drilled down its frame's normal. Its mouth is the circle, on the frame's plane. A hole is as wide as it is drilled: one a narrower drill opens for a reamer or a boring bar is a circle of its own at the same centre, and a tapped hole is the circle its tap goes into. |
+| Thread | What a tap cuts into the walls of a hole. It is no shape of the part or of the stock: nothing draws it or checks it. |
+| Pitch | How far a tap goes along its axis in one turn of the spindle. |
 | Point | The cone at a drill's end, and the cone it leaves under a hole that does not go through; and that cone's angle, between the drill's lips. |
 | Chamfer | A flat at 45 degrees in place of the sharp edge at the high end of walls; and its width. |
 | Round | A convex quarter-round in place of the sharp edge at the high end of walls; and its radius. |
@@ -769,8 +774,11 @@ owner's to give.
 | Reposition | A move that does not cut. |
 | Contact | Which part of the tool meets the surface: tip, face or flank. |
 | Pass | One stretch of a path that cuts without lifting. |
+| Spot, Tap, Ream, Bore | The kinds of run that go down a hole's axis besides `Drill`: the cone of a tool taken a little way in, before drilling or to chamfer the mouth, a thread cut by a tap fed its pitch for each turn, and the walls finished by a reamer or by a boring bar, fed in and fed out. |
+| Spot | A shallow cone cut on a hole's axis; and the run that cuts it. |
+| Dwell | A wait at a step of a path, the spindle turning; and how long, in seconds. |
 | Face, Pocket, Side, Edge, Drill | The kinds of run: a region cut down to past its edges, a region cleared between its walls and out to its open edges, walls cut with the tool's flank in a pass round them at each level, from beside the stock where the tool is a cutter on a neck and the part may stand over them, and ruled walls with the tool's side laid along their rulings, the edge at the high end of walls broken by a chamfer or a round in one pass along it, and holes drilled down their axes. |
-| Depth | How far below its mouth a hole is drilled at its full diameter, along its axis. The point goes deeper. |
+| Depth | How far below its mouth a hole is drilled at its full diameter, along its axis. The point goes deeper. For a tool that goes down a hole and has no point to go deeper, and for a spot, how far below the mouth its tip goes. |
 | Peck | The most a drill goes deeper at a time before it comes right out; and one such bite. The bites of a hole are evenly deep. |
 | Back | How far above where it left off a drill comes back down to, not at a feed, before it feeds again. |
 | Stepover | The most that neighbouring passes may lie apart; and for walls, the most the tool takes across at a time, going round farther from them first. |

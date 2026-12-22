@@ -20,7 +20,7 @@
 use std::fmt;
 
 use bedev_machine::Machine;
-use bedev_ops::{Direction, Entry, Pass};
+use bedev_ops::{Direction, Entry, Pass, SpotTo};
 use bedev_tool::Tool;
 
 use crate::propose::written;
@@ -292,17 +292,39 @@ impl Project {
                 chord: None,
                 lead: None,
             },
-            "Drill" => {
+            "Drill" | "Spot" | "Tap" | "Ream" | "Bore" => {
                 if target.is_empty() {
                     return Err(Unfit::NoTarget);
                 }
                 if let Some(&at) = target.iter().find(|&&at| at >= self.curves.len()) {
                     return Err(Unfit::NoCurve(at));
                 }
-                Cut::Drill {
-                    holes: target.to_vec(),
-                    depth: 1.0,
-                    peck: None,
+                let (holes, depth) = (target.to_vec(), 1.0);
+                match kind {
+                    "Drill" => Cut::Drill {
+                        holes,
+                        depth,
+                        peck: None,
+                    },
+                    // No deeper than any cone is long.
+                    "Spot" => Cut::Spot {
+                        holes,
+                        to: SpotTo::Depth(least),
+                        dwell: None,
+                    },
+                    "Tap" => Cut::Tap { holes, depth },
+                    "Ream" => Cut::Ream {
+                        holes,
+                        depth,
+                        out: None,
+                        dwell: None,
+                    },
+                    _ => Cut::Bore {
+                        holes,
+                        depth,
+                        out: None,
+                        dwell: None,
+                    },
                 }
             }
             _ => return Err(Unfit::NoRun(kind.to_string())),

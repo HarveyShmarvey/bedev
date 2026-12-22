@@ -187,7 +187,13 @@ impl Project {
                     tool.kind.name(),
                     length(tool.dia, unit.mm())
                 );
-                for (field, value) in [("stickout", tool.stickout), ("gauge_len", tool.gauge_len)] {
+                // A tap's thread stands beside its diameter.
+                for (field, value) in [
+                    ("pitch", tool.pitch),
+                    ("hole_dia", tool.hole_dia),
+                    ("stickout", tool.stickout),
+                    ("gauge_len", tool.gauge_len),
+                ] {
                     if let Some(value) = value {
                         line.push_str(&format!(" {field}={}", length(value, unit.mm())));
                     }

@@ -99,6 +99,10 @@
 //! and the slot of `profile_pocket` twice as deep, come down to by a ramp
 //! and stopped short of its floor and its walls.
 //!
+//! `spot_ream` is no project of the previous engine's: two holes spotted,
+//! one drilled and chamfered at its mouth by a second spot, the other
+//! drilled and reamed.
+//!
 //! `pocket_foot` is no project of the previous engine's: a pocket with a
 //! boss standing in it and a round all the way along the foot of the
 //! walls of both, kept out of by a tool with a sharp corner and cut to
@@ -257,7 +261,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 16] = [
+pub const OWN: [&str; 17] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
@@ -272,6 +276,7 @@ pub const OWN: [&str; 16] = [
     "profile_pocket_ramp",
     "round_pocket",
     "side_groove",
+    "spot_ream",
     "tilted_drill",
     "tilted_face",
 ];
@@ -401,6 +406,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "side_groove" => (include_str!("../cases/side_groove.part"), machine()),
         "side_slot_setups" => (include_str!("../cases/side_slot_setups.part"), machine()),
         "step" => (include_str!("../cases/step.part"), machine()),
+        "spot_ream" => (include_str!("../cases/spot_ream.part"), machine()),
         "tilted_drill" => (
             include_str!("../cases/tilted_drill.part"),
             tilting_machine(),
