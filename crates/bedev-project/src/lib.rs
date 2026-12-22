@@ -42,10 +42,10 @@ use bedev_machine::{emit_said_in, EmitError, Emitted, Machine, MachineError, Say
 pub use bedev_machine::{LeftOut, Lines, Once, PathTime, Reached, Time, ToolChange, Unit};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
-    bore, bore_sound, drill, drill_sound, edge, edge_sound, face, face_sound, pocket_entered,
-    pocket_sound, side_passes, side_ruled, side_ruled_sound, side_sound, side_under,
-    side_under_sound, Cutting, Direction, Drilling, Entry, Feeds, Hole, OpsError, Pass, Peck,
-    Siding, DRILL_WITHIN,
+    bore, bore_sound, drill, drill_sound, edge, edge_sound, face, face_less_air, face_sound,
+    pocket_entered, pocket_less_air, pocket_sound, side_less_air, side_passes, side_ruled,
+    side_ruled_sound, side_sound, side_under, side_under_sound, Cutting, Direction, Drilling,
+    Entry, Feeds, Hole, OpsError, Pass, Peck, Siding, DRILL_WITHIN,
 };
 use bedev_ops::{spot, spot_sound, tap, tap_sound, Boring, SpotTo, Spotting, Tapping};
 pub use bedev_path::between;
@@ -115,6 +115,11 @@ pub struct Setup {
     /// its top, and each run said where its lines begin. What the
     /// program was written from is said with it or without.
     pub header: bool,
+    /// Whether the setup's `Face`, `Pocket` and `Side` runs leave out
+    /// their passes that meet no material in the stock the runs before
+    /// left, to within [`TOLERANCE`]. Ruled walls, a cutter on a neck
+    /// and every other kind of run are cut whole.
+    pub skips_air: bool,
 }
 
 /// How a part is turned on a machine: the directions the part frame's
@@ -1583,6 +1588,7 @@ impl Project {
         through: Option<(&Stock, &Nearby)>,
     ) -> Result<Option<(Path, Vec<Dwell>)>, Why> {
         let setup = SetupId(run.setup as u32);
+        let skips = self.setups[run.setup].skips_air;
         let (tool, id) = (&named.tool, named.id);
         let several = |stepover| Cutting {
             stepover,
@@ -1662,6 +1668,9 @@ impl Project {
                 let flat = self.region(&run.cut).map_err(Why::WrongKind)?;
                 let how = several(stepover);
                 match through {
+                    Some((stock, _)) if skips => {
+                        face_less_air(flat, tool, stock, &how, setup, id, TOLERANCE).map(Some)
+                    }
                     Some((stock, _)) => face(flat, tool, stock, &how, setup, id).map(Some),
                     None => face_sound(flat, tool, &how).map(|()| None),
                 }
@@ -1676,6 +1685,10 @@ impl Project {
                 let flat = self.region(&run.cut).map_err(Why::WrongKind)?;
                 let how = several(stepover);
                 match through {
+                    Some((stock, _)) if skips => pocket_less_air(
+                        flat, tool, stock, &how, direction, chord, entry, setup, id, TOLERANCE,
+                    )
+                    .map(Some),
                     Some((stock, _)) => {
                         pocket_entered(flat, tool, stock, &how, direction, chord, entry, setup, id)
                             .map(Some)
@@ -1769,6 +1782,11 @@ impl Project {
                     leave_floor,
                 };
                 match through {
+                    Some((stock, _)) if skips => side_less_air(
+                        walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
+                        TOLERANCE,
+                    )
+                    .map(Some),
                     Some((stock, _)) => side_passes(
                         walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
                     )

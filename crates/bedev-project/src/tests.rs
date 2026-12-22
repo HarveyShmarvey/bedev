@@ -1,3 +1,4 @@
+mod air;
 mod arcs;
 mod bounded;
 mod drilled;
@@ -124,6 +125,7 @@ fn a_project_is_read_into_what_it_says() {
             turned: None,
             once: Once::default(),
             header: true,
+            skips_air: false,
         }]
     );
     // Directions of any length are a frame of unit ones.

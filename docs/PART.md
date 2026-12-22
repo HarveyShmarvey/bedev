@@ -66,7 +66,7 @@ that, in one level.
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `Tap`, `Reamer` and `BoringBar` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. An `Endmill` may have `corner_radius` as well, the radius of the round between its flat end and its side, which leaves some of the end flat. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. A `Tap` has `pitch` and `hole_dia` as well, how far it goes along its axis in one turn and the diameter of the hole it goes into, which is less than its `dia`. A `Reamer` and a `BoringBar` leave a hole of their `dia`; a boring bar's `flute_len` is how high its cutting edge is, and the bar above it is its neck. |
 | `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the cone, from where the cone stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the arc, from where the arc stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
-| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `once=`, which says what its program does not say again for each run, and `header=off`, which leaves its program without a header. |
+| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `once=`, which says what its program does not say again for each run, `header=off`, which leaves its program without a header, and `skip=air`, which leaves out of its runs the passes that meet no material. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
 | `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
@@ -1103,6 +1103,49 @@ setup Top(offset=G54, sits=0 0 0, header=off)
 
 `header=off` leaves a setup's program with the first three comments and
 no more. `header=on` is what a setup that says nothing has.
+
+### Passes that meet no material
+
+```
+setup Top(offset=G54, sits=0 0 0, skip=air)
+```
+
+A run is planned for what its surface asks, and the runs before it may
+have left it nothing in places: a `Pocket` that finishes a floor two
+`Side` runs have already gone over, loop after loop of it in air.
+`skip=air` leaves out of the setup's `Face`, `Pocket` and `Side` runs
+each pass that meets no material anywhere in the stock the runs before
+left, as `emit --report` measures it: a pass that takes no more than
+the tolerance from what any cell of the stock holds. A setup that says
+nothing has every pass, and its program is what it was.
+
+Only a whole pass is left out, and only one the run's own path lifts
+before and after:
+
+- of a `Pocket` that plunges into a floor walled all round, each loop
+  at each level. With a ramp, a helix or an open edge the loops of a
+  level are reached from one another, and a level is left out whole or
+  not at all;
+- of a `Face`, all the rows of a level where each row is one stretch,
+  and where rows are cut in stretches that stay apart, each stretch
+  with the rows that follow it at the feed;
+- of a `Side`, a level: every time round at it and every spring pass,
+  through which the tool stays down.
+
+Nothing inside a pass is trimmed, no pose is put in that the whole path
+did not have, and the tool goes from where it lifted to where it next
+comes down at the height it travels at. Where that move would meet
+material the pass is kept. A run none of whose passes meets material is
+cut whole: checking and the report say what such a run does. What
+stands after the run is what stood with every pass cut, to the
+tolerance.
+
+Because a run's levels are counted from what stands, each level meets
+material somewhere, and a level is seldom left out whole: what is left
+out is mostly the loops of a plunged `Pocket`. A `Side` run of ruled
+walls or with a cutter on a neck, an `Edge` and the runs that make
+holes are cut whole whatever the setup says. The sheet of a setup that
+says it has `skips air` among the setup's lines.
 
 How a comment is written, with which letters and how long, is the
 machine's, and `docs/MACHINE.md` says how its file states it and what

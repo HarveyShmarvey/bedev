@@ -43,6 +43,9 @@ pub struct SheetSetup {
     pub axis: V3,
     /// What the setup's program says once and not again.
     pub once: Once,
+    /// Whether the setup's runs leave out their passes that meet no
+    /// material.
+    pub skips_air: bool,
 }
 
 /// A tool a setup's program uses, as its sheet says it. Each length is
@@ -284,6 +287,7 @@ impl Project {
                 turned: setup.turned,
                 axis,
                 once: setup.once,
+                skips_air: setup.skips_air,
             },
             blank: self.stock.clone(),
             tools: tools.into_iter().map(|(_, tool)| tool).collect(),
@@ -478,6 +482,9 @@ impl Sheet {
             ),
         ]);
         rows.push(vec![cell("says once"), cell(once)]);
+        if setup.skips_air {
+            rows.push(vec![cell("skips"), cell("air")]);
+        }
         table(&mut out, &rows, &[]);
 
         out.push_str(&format!("\nBLANK, in the part's frame, {unit}\n"));

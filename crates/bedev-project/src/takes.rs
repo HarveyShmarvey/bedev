@@ -48,6 +48,9 @@ pub(crate) const ONCES: [(&str, Said); 2] = [("tool", Said::Tool), ("offset", Sa
 /// has one.
 pub(crate) const HEADERS: [(&str, bool); 2] = [("on", true), ("off", false)];
 
+/// The words a setup's `skip` holds: what its runs leave out.
+pub(crate) const SKIPS: [(&str, ()); 1] = [("air", ())];
+
 /// The words of a table of words and what each stands for.
 const fn words<T, const N: usize>(table: &[(&'static str, T); N]) -> [&'static str; N] {
     let mut out = [""; N];
@@ -65,6 +68,7 @@ const COOLANT_WORDS: [&str; 2] = words(&COOLANTS);
 const ENTRY_WORDS: [&str; 3] = words(&ENTRIES);
 const ONCE_WORDS: [&str; 2] = words(&ONCES);
 const HEADER_WORDS: [&str; 2] = words(&HEADERS);
+const SKIP_WORDS: [&str; 1] = words(&SKIPS);
 
 /// What a word of a table stands for, if it is one of its words.
 pub(crate) fn chosen<T: Copy>(table: &[(&str, T)], word: &str) -> Option<T> {
@@ -235,7 +239,7 @@ pub const TAKES: [Takes; 29] = [
         Line::Setup,
         None,
         &["offset", "sits"],
-        &["x", "z", "once", "header"],
+        &["x", "z", "once", "header", "skip"],
     ),
     takes(Line::Frame, None, &["origin", "normal", "u"], &[]),
     Takes {
@@ -408,6 +412,7 @@ impl Takes {
             (Line::Setup, "offset") => Holds::Offset,
             (Line::Setup, "once") => Holds::Words(&ONCE_WORDS),
             (Line::Setup, "header") => Holds::Words(&HEADER_WORDS),
+            (Line::Setup, "skip") => Holds::Words(&SKIP_WORDS),
             (Line::Setup | Line::Frame, _) => Holds::Triple,
             (Line::Curve, "frame") => names(Line::Frame, &[], false),
             (Line::Curve, "centre") => Holds::Pair,
