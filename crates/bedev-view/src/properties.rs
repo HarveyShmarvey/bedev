@@ -7,7 +7,7 @@
 use bedev_machine::{Carried, Joint, Machine};
 use bedev_math::P3;
 use bedev_project::{Line, Names, Placed, Project, RunReport, Takes, TAKES};
-use bedev_verify::{Finding, Worst};
+use bedev_verify::{Air, Finding, Worst};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -67,6 +67,9 @@ pub struct Context<'a> {
     pub editing: Option<&'a Editing>,
     pub refused: Option<&'a (Spot, String)>,
     pub checked: Option<&'a RunReport>,
+    /// How much of the chosen run's cutting meets no material, for a
+    /// run that is planned: nothing in it while that is not measured.
+    pub air: Option<Option<&'a Air>>,
     pub marked: Option<P3>,
     /// What stands about the library: what saves the statement to it.
     pub shelf: Option<Element<'a, Message>>,
@@ -707,6 +710,14 @@ pub(crate) fn drill() -> Option<&'static Takes> {
 /// `setup` the one they all stand by in the outline, if they do. The run
 /// is a `Drill` whatever other kinds may cut in a hole.
 pub fn drill_these(chosen: &[usize], entries: &[Entry]) -> Option<adding::Act> {
+    these(chosen, entries, drill()?)
+}
+
+/// What begins a run of the kind `run` down the statements `chosen` of
+/// `entries`, when they are all holes: their names in what it is
+/// pointed at, and in its `setup` the one they all stand by in the
+/// outline, if they do.
+fn these(chosen: &[usize], entries: &[Entry], run: &'static Takes) -> Option<adding::Act> {
     fn hole(entry: &Entry) -> Option<&str> {
         let kind = entry.placed.kind.as_ref().map(|k| k.text.as_str());
         let circle = entry.placed.line == Line::Curve && kind == Some("Circle");
@@ -728,8 +739,54 @@ pub fn drill_these(chosen: &[usize], entries: &[Entry]) -> Option<adding::Act> {
         line: Line::Curve,
         kind: "Circle".to_string(),
         given: given.into_iter().collect(),
-        run: Some(drill()?),
+        run: Some(run),
     })
+}
+
+/// What is pressed with several holes chosen to begin a run of a kind
+/// down them all: `+`, the kind's word as a verb, and `these`.
+pub fn these_word(kind: &str) -> String {
+    format!("+ {} these", kind.to_lowercase())
+}
+
+/// What begins a run down the several holes `chosen` of `entries`, a
+/// kind to each with what is pressed for it: a `Drill` first, whatever
+/// the project's tools, and then each other kind of run that goes down
+/// a hole for which the core says one tool of the project's fits them
+/// all ([`Project::tools_for`]). Nothing unless they are all holes.
+pub fn runs_these(
+    chosen: &[usize],
+    entries: &[Entry],
+    project: Option<&Project>,
+) -> Vec<(String, adding::Act)> {
+    let Some(drill) = drill_these(chosen, entries) else {
+        return Vec::new();
+    };
+    let mut runs = vec![(DRILL_THESE.to_string(), drill)];
+    let places = project.and_then(|project| {
+        let place = |at: &usize| {
+            let name = entries.get(*at)?.placed.name.as_deref()?;
+            project.curves.iter().position(|curve| curve.name == name)
+        };
+        let places: Option<Vec<usize>> = chosen.iter().map(place).collect();
+        Some((project, places?))
+    });
+    let Some((project, places)) = places else {
+        return runs;
+    };
+    for takes in adding::runs_for(Line::Curve, "Circle") {
+        let Some(kind) = takes.kind.filter(|kind| *kind != "Drill") else {
+            continue;
+        };
+        let fits = project.tools_for(kind, &places);
+        if !fits.is_ok_and(|tools| !tools.is_empty()) {
+            continue;
+        }
+        if let Some(act) = these(chosen, entries, takes) {
+            runs.push((these_word(kind), act));
+        }
+    }
+    runs
 }
 
 /// What begins a run that cuts in the statement at `statement` of
@@ -772,9 +829,10 @@ pub fn run_for(
 pub fn several<'a>(
     chosen: &[usize],
     entries: &'a [Entry],
+    project: Option<&Project>,
     palette: Palette,
 ) -> Element<'a, Message> {
-    let drill = drill_these(chosen, entries);
+    let runs = runs_these(chosen, entries, project);
     let propose = crate::proposing::named_scope(chosen, entries)
         .map(|scope| Message::Propose(crate::proposing::Act::Ask(scope)));
     let chosen: Vec<(usize, &Entry)> = chosen
@@ -830,18 +888,20 @@ pub fn several<'a>(
             );
         rows = rows.push(line);
     }
-    let does = |word: &'static str, act: Message| {
+    let does = |word: String, act: Message| {
         button(text(word).size(STATUS).wrapping(Wrapping::None))
             .on_press(act)
             .padding([2, 8])
             .style(move |_, status| palette.small(true, status))
     };
-    rows = rows.push(
-        row![]
-            .push(drill.map(|drill| does(DRILL_THESE, Message::Add(drill))))
-            .push(propose.map(|propose| does(crate::proposing::PROPOSE, propose)))
-            .spacing(4),
-    );
+    let mut press = row![].spacing(4);
+    for (word, run) in runs {
+        press = press.push(does(word, Message::Add(run)));
+    }
+    if let Some(propose) = propose {
+        press = press.push(does(crate::proposing::PROPOSE.to_string(), propose));
+    }
+    rows = rows.push(press.wrap().vertical_spacing(4));
     scrollable(rows)
         .id(crate::scrolled(crate::Kind::Properties))
         .direction(scrollable::Direction::Vertical(outline::bar()))
@@ -1254,7 +1314,9 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                 step: Some(touch.step),
                 at: Some(touch.at),
             };
-            rows = rows.push(found(report::touch(touch), mark, ctx.marked, palette));
+            let of = ctx.project.zip(entry.run());
+            let said = report::touch(touch, of);
+            rows = rows.push(found(said, mark, ctx.marked, palette));
         }
         if !body.unjudged.is_empty() {
             rows = rows.push(
@@ -1295,6 +1357,57 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                     ]
                     .spacing(8),
                 );
+            }
+        }
+    }
+    // How much of the run's cutting meets no material, and the longest
+    // stretch of it, pressed to look at the run from where it begins.
+    match ctx.air.filter(|_| ctx.checked.is_some()) {
+        None => {}
+        Some(None) => {
+            rows = rows
+                .push(report::heading(report::IN_AIR, palette))
+                .push(quiet(report::MEASURING));
+        }
+        Some(Some(air)) => {
+            rows = rows.push(report::heading(report::IN_AIR, palette));
+            match air.longest {
+                None => rows = rows.push(quiet(report::NO_AIR)),
+                Some(longest) => {
+                    let mark = Mark {
+                        statement: Some(statement),
+                        step: Some(longest.first),
+                        at: None,
+                    };
+                    let named = |name: &'static str| {
+                        text(name)
+                            .color(palette.quiet)
+                            .width(NAMES)
+                            .wrapping(Wrapping::None)
+                    };
+                    rows = rows
+                        .push(
+                            row![
+                                named("of cuts"),
+                                text(report::air_share(air)).wrapping(Wrapping::Word),
+                            ]
+                            .spacing(8),
+                        )
+                        .push(
+                            row![
+                                named("longest"),
+                                button(
+                                    text(report::air_stretch(&longest)).wrapping(Wrapping::Word)
+                                )
+                                .on_press(Message::Mark(mark))
+                                .padding([0.0, INSET])
+                                .width(Fill)
+                                .clip(true)
+                                .style(move |_, status| palette.value(status)),
+                            ]
+                            .spacing(BESIDE),
+                        );
+                }
             }
         }
     }

@@ -1,5 +1,5 @@
-//! The text and program panes: which of their lines are lit, and writing
-//! the program to a file.
+//! The text, program and sheet panes: which of their lines are lit, and
+//! writing the program and the sheets to files.
 
 use std::path::PathBuf;
 
@@ -10,9 +10,16 @@ use iced::{Center, Element, Fill};
 
 use crate::panes::Kind;
 use crate::program::{SetupProgram, Voice};
-use crate::report::Tally;
+use crate::report::{SetupSheet, Sheets, Tally};
 use crate::watch::LoadError;
 use crate::{file, lines, no_project, outline, play, scrolled, Message, Window, STATUS};
+
+/// What the sheet pane says of a project with no runs.
+const NO_SHEET_YET: &str = "no sheet yet: the project has no runs";
+
+/// What the sheet pane says until checking has said all a sheet says, in
+/// the core's words for why a sheet waits for it.
+const SHEET_WAITS: &str = "a setup's sheet says what checking found";
 
 /// The most of the program pane's height that what its program is warned
 /// of takes, in logical pixels.
@@ -293,6 +300,100 @@ impl Window {
                 self.play(play::Act::To(step));
                 self.last_program_line = Some(line);
             }
+        }
+    }
+
+    /// The setups' sheets of the part shown, once checking has said all
+    /// a sheet says, or why the core makes none.
+    fn sheets(&self) -> Option<&Sheets> {
+        // While the file has a fault what was made of the part shown
+        // stays, as what the report says does.
+        let stale = self.stale(Kind::Sheet).is_some();
+        let checked = if stale { self.found() } else { self.checked() };
+        checked?.sheets.as_deref()
+    }
+
+    /// The sheet the sheet pane shows: that of the setup whose program
+    /// the program pane shows.
+    pub(crate) fn shown_sheet(&self) -> Option<&SetupSheet> {
+        let setup = self.shown_program()?.setup;
+        let sheets = self.sheets()?.as_ref().ok()?;
+        sheets.iter().find(|sheet| sheet.setup == setup)
+    }
+
+    /// Each setup's name and its sheet, to be written to files: nothing
+    /// until they are made, or while they are not those of the text the
+    /// file holds.
+    pub(crate) fn sheets_to_write(&self) -> Option<Vec<(String, String)>> {
+        if self.stale(Kind::Sheet).is_some() {
+            return None;
+        }
+        let sheets = self.sheets()?.as_ref().ok()?;
+        let text = |sheet: &SetupSheet| (sheet.name.clone(), sheet.text.text().to_string());
+        Some(sheets.iter().map(text).collect())
+    }
+
+    /// Starts writing the sheet of each setup to a file.
+    pub(crate) fn save_sheets(&mut self) {
+        if self.filing.is_some() {
+            return;
+        }
+        let project = self.part().map(|part| PathBuf::from(&part.name));
+        if let (Some(project), Some(sheets)) = (project, self.sheets_to_write()) {
+            self.update(Message::File(file::Want::Sheets { project, sheets }));
+        }
+    }
+
+    /// The sheet pane: the sheet of the setup whose program is shown, as
+    /// the core writes it, in the letters the program is in. Until
+    /// checking has said all a sheet says, it says so; and a project
+    /// with no program has no sheet, for the program's reason.
+    pub(crate) fn sheet(&self) -> Element<'_, Message> {
+        let Some(part) = self.part() else {
+            return no_project(self.palette);
+        };
+        let palette = self.palette;
+        let said = |said: String, quiet: bool| -> Element<'_, Message> {
+            let colour = if quiet { palette.quiet } else { palette.fault };
+            column![
+                text(said).color(colour).wrapping(Wrapping::WordOrGlyph),
+                space::vertical()
+            ]
+            .into()
+        };
+        match &part.program {
+            Err(crate::program::NoProgram::Unplanned) if self.planning.is_some() => {
+                return space::vertical().into();
+            }
+            Err(crate::program::NoProgram::Written(_)) if part.runs == 0 => {
+                return said(NO_SHEET_YET.to_string(), true);
+            }
+            Err(why) => return said(why.to_string(), why.quiet()),
+            Ok(_) => {}
+        }
+        if self.unplanned.is_some() {
+            return space::vertical().into();
+        }
+        match (self.sheets(), self.shown_sheet()) {
+            (_, Some(sheet)) => lines::view(
+                scrolled(Kind::Sheet),
+                &sheet.text,
+                None,
+                None,
+                lines::Syntax::Sheet,
+                palette,
+                |_| false,
+                Message::Line,
+            ),
+            (Some(Err(why)), _) => said(why.to_string(), false),
+            // Why checking stopped is said in the report.
+            _ if self
+                .checked()
+                .is_some_and(|checked| checked.failed.is_some()) =>
+            {
+                said(format!("{SHEET_WAITS}: checking failed"), false)
+            }
+            _ => said(format!("{SHEET_WAITS}: {}", crate::report::CHECKING), true),
         }
     }
 

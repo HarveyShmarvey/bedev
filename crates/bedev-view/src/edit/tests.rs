@@ -74,6 +74,7 @@ fn part_of(text: &str) -> Arc<Part> {
         tools: Vec::new(),
         segment: 0,
         marker: 0,
+        fixtures: Vec::new(),
         bare: false,
         runs: project.runs.len(),
         finished: None,
@@ -1039,15 +1040,7 @@ fn unread_fault(line: usize) -> Arc<LoadError> {
 fn what_is_not_what_the_file_holds_says_so() {
     use crate::panes::Kind;
     use crate::watch::Faulted;
-    const ALL: [Kind; 7] = [
-        Kind::Outline,
-        Kind::Properties,
-        Kind::View,
-        Kind::Text,
-        Kind::Program,
-        Kind::Look,
-        Kind::Report,
-    ];
+    const ALL: [Kind; 8] = Kind::ALL;
     let stale = |bench: &Bench| -> Vec<Kind> {
         let said = |kind: &Kind| bench.window.stale(*kind).is_some();
         ALL.into_iter().filter(said).collect()
@@ -1067,7 +1060,10 @@ fn what_is_not_what_the_file_holds_says_so() {
     bench.window.fault = Some(Arc::new(LoadError::Stock(
         bedev_stock::StockError::NoVolume,
     )));
-    assert_eq!(stale(&bench), [Kind::View, Kind::Program, Kind::Report]);
+    assert_eq!(
+        stale(&bench),
+        [Kind::View, Kind::Program, Kind::Report, Kind::Sheet]
+    );
 
     // A text that does not read is shown as the file holds it, with the
     // line of the fault lit and none of its lines a statement's; all else
@@ -1086,7 +1082,8 @@ fn what_is_not_what_the_file_holds_says_so() {
             Kind::Properties,
             Kind::View,
             Kind::Program,
-            Kind::Report
+            Kind::Report,
+            Kind::Sheet
         ]
     );
     assert_eq!(bench.window.lit_text(), Some((3, 3)));

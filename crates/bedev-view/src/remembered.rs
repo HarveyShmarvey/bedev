@@ -741,6 +741,7 @@ mod tests {
                 path: false,
                 tool: true,
                 drawing: false,
+                fixtures: true,
                 seen: crate::views::Seen::Plain,
             },
             nudge: 5.5,
@@ -763,7 +764,10 @@ mod tests {
                     axis: Axis::Horizontal,
                     ratio: 0.7,
                     a: Box::new(tabs(&[Kind::View], 0)),
-                    b: Box::new(tabs(&[Kind::Text, Kind::Program, Kind::Report], 1)),
+                    b: Box::new(tabs(
+                        &[Kind::Text, Kind::Program, Kind::Sheet, Kind::Report],
+                        1,
+                    )),
                 }),
             }),
             recent: vec![
@@ -819,7 +823,7 @@ split side-by-side 0.3125
 tabs outline look* properties
 split stacked 0.7000
 tabs view*
-tabs text program* report
+tabs text program* sheet report
 "
         );
     }
@@ -942,7 +946,8 @@ tabs text program* report
                     Kind::Properties,
                     Kind::Program,
                     Kind::Look,
-                    Kind::Report
+                    Kind::Report,
+                    Kind::Sheet
                 ],
                 0
             )

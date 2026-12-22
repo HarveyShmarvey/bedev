@@ -149,11 +149,11 @@ impl Entry {
         })
     }
 
-    /// Quiet kind tag shown beside a surface or curve row (`Region`,
-    /// `Extrude`, `Loop`, `Circle`).
+    /// Quiet kind tag shown beside a surface, curve or fixture row
+    /// (`Region`, `Extrude`, `Loop`, `Circle`, `Box`, `Cylinder`).
     pub fn kind_tag(&self) -> Option<&str> {
         let placed = &self.placed;
-        if matches!(placed.line, Line::Surface | Line::Curve) {
+        if matches!(placed.line, Line::Surface | Line::Curve | Line::Fixture) {
             placed.kind.as_ref().map(|k| k.text.as_str())
         } else {
             None
@@ -325,8 +325,9 @@ pub enum Row {
 /// [`Told::setup`] says, in the setups' order and then those none
 /// reaches, each under a row that says which, where the machine says
 /// which setups reach them. Within each the statements stand as they
-/// are written. The tools' section stands with no tools too, and at its
-/// foot what opens the library's. At the foot of the setups stands what
+/// are written, but that a fixture stands under the setup it is of. The
+/// tools' section stands with no tools too, and at its foot what opens
+/// the library's. At the foot of the setups stands what
 /// makes one from a face.
 pub fn rows(entries: &[Entry], collapsed: Collapsed) -> Vec<Row> {
     let mut rows = Vec::with_capacity(entries.len() + Group::ALL.len() + 1);
@@ -348,6 +349,13 @@ pub fn rows(entries: &[Entry], collapsed: Collapsed) -> Vec<Row> {
             continue;
         }
         if group == Group::Setups {
+            // Each setup has its fixtures under it. One whose setup is
+            // not told stands after them all.
+            let setup_of = |at: usize| match entries[at].placed.line {
+                Line::Fixture => entries[at].told.holds_in.unwrap_or(usize::MAX),
+                _ => entries[at].placed.index,
+            };
+            members.sort_by_key(|&at| (setup_of(at), entries[at].placed.line == Line::Fixture));
             rows.extend(members.into_iter().map(Row::Statement));
             rows.push(Row::Facing);
             continue;
@@ -452,6 +460,9 @@ const DOWN: &str = "\u{2193}";
 
 /// The size of the number of the line a statement begins on.
 const NUMBER: f32 = 11.0;
+
+/// How far in from its setup's row a fixture's row begins.
+const UNDER: f32 = 8.0;
 
 /// The gap between two rows of the list.
 pub const GAP: f32 = 2.0;
@@ -686,11 +697,16 @@ pub fn view<'a>(
         // chosen row, where everything is read.
         let beside = if lit { palette.text } else { palette.quiet };
         // A row keeps to one line, and a pane too narrow for it cuts it off.
-        let mut line = row![text(word(entry.placed.line))
-            .color(beside)
-            .wrapping(Wrapping::None)]
-        .spacing(6)
-        .align_y(Center);
+        let mut line = row![].spacing(6).align_y(Center);
+        // A fixture stands in from the setup it is under.
+        if entry.placed.line == Line::Fixture {
+            line = line.push(space::horizontal().width(UNDER));
+        }
+        line = line.push(
+            text(word(entry.placed.line))
+                .color(beside)
+                .wrapping(Wrapping::None),
+        );
         // A name too long for the row is cut off, and not what stands at
         // the row's right.
         let label = text(entry.label.as_deref().unwrap_or("")).wrapping(Wrapping::None);
@@ -798,6 +814,49 @@ mod tests {
             stage: None,
             told: Told::default(),
         }
+    }
+
+    #[test]
+    fn a_fixture_is_listed_under_the_setup_it_is_of() {
+        let text = "units mm
+stock Box(w=100, l=60, h=20, x=0, y=0, z=-20)
+tool T1 Endmill(flute_len=20, dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+setup Back(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)
+fixture Stop Cylinder(setup=Back, dia=12, h=20, base=-12 30 40, axis=0 0 1)
+fixture Jaw Box(setup=Top, w=150, l=30, h=40, x=-25, y=-30, z=-48)
+fixture Clamp Box(setup=Back, w=20, l=20, h=10, x=120, y=0, z=40)
+";
+        let project = Project::read(text).unwrap();
+        let mut listed = unplanned(&project);
+        facts::tell(&mut listed, &project, None);
+        let rows = rows(&listed, Collapsed::default());
+        let from = rows
+            .iter()
+            .position(|row| *row == Row::Section(Group::Setups))
+            .unwrap();
+        let said: Vec<String> = rows[from + 1..]
+            .iter()
+            .map_while(|row| match row {
+                Row::Statement(at) => {
+                    let entry = &listed[*at];
+                    let name = entry.label.clone().unwrap_or_default();
+                    Some(format!("{} {name}", word(entry.placed.line)))
+                }
+                _ => None,
+            })
+            .collect();
+        let stands = [
+            "setup Top",
+            "fixture Jaw",
+            "setup Back",
+            "fixture Stop",
+            "fixture Clamp",
+        ];
+        assert_eq!(said, stands);
+        assert_eq!(rows[from + 1 + stands.len()], Row::Facing);
+        let jaw = nth(&listed, Line::Fixture, 1).unwrap();
+        assert_eq!(listed[jaw].kind_tag(), Some("Box"));
     }
 
     #[test]
