@@ -10,3 +10,26 @@ publish = false
 
 # Dependency direction is one-way, top to bottom of docs/ARCHITECTURE.md.
 # `cargo xtask layers` fails the build if a core crate reaches the view or CLI.
+
+# Tests plan and check real parts, which unoptimised takes several times as
+# long as optimising the crates that do it. Debug assertions and overflow
+# checks stay on: only `opt-level` and the detail of debug information change.
+# A backtrace still names the file and the line.
+[profile.test]
+opt-level = 1
+debug = "line-tables-only"
+
+# The dependencies are nearly all the window's, and the window's tests are
+# quick unoptimised. Left as they were, they and the window build no slower.
+[profile.test.package."*"]
+opt-level = 0
+
+# The portable math every core crate computes with.
+[profile.test.package.libm]
+opt-level = 1
+
+[profile.test.package.bedev-view]
+opt-level = 0
+
+[profile.test.package.bedev-cli]
+opt-level = 0

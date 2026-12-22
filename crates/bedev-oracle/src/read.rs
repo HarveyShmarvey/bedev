@@ -580,7 +580,7 @@ mod tests {
                 (l.from.tip.x + l.to.tip.x) / 2.0,
                 (l.from.tip.y + l.to.tip.y) / 2.0,
             ];
-            let r = mid[0].hypot(mid[1]);
+            let r = mid[0].phypot(mid[1]);
             assert!((10.0 - ARC_CHORD - 1e-9..=10.0 + 1e-9).contains(&r), "{r}");
             // Counter-clockwise from +X stays in the first quarter.
             assert!(mid[0] > 0.0 && mid[1] > 0.0);
