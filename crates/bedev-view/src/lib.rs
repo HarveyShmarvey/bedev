@@ -171,6 +171,9 @@ struct Window {
     aim_epoch: u64,
     /// Active smooth transition of the 3D camera, if one is running.
     glide: Option<views::Glide>,
+    /// The seconds left before an eye a hand has moved follows a tool
+    /// again.
+    eye_held: f32,
     /// Camera orbit nudge increment, in degrees.
     nudge: f32,
     /// Half-typed nudge increment while being edited in the views overlay.
@@ -506,6 +509,7 @@ impl Window {
             aim: views::Aim::default(),
             aim_epoch: 0,
             glide: None,
+            eye_held: 0.0,
             nudge: remembered.nudge,
             nudge_draft: None,
             layers: remembered.layers,
@@ -907,6 +911,7 @@ impl Window {
                 let seconds = f64::from(waited) / 1000.0;
                 self.played(seconds);
                 self.glided(seconds.min(LONGEST) as f32);
+                self.followed(seconds.min(LONGEST) as f32);
                 self.counting.frames += 1;
                 self.counting.longest = self.counting.longest.max(waited);
                 if now.duration_since(self.began) >= Duration::from_secs(1) {

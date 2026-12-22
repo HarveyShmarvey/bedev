@@ -44,6 +44,41 @@ impl Window {
         self.glide = (!done).then_some(glide);
     }
 
+    /// A frame has come `dt` seconds after the one before: while a run
+    /// plays, the eye follows its tool, so that the tool does not leave
+    /// the picture. An eye that is being moved, by hand or to a view, is
+    /// left to that, and for a moment after a hand let it go.
+    pub(crate) fn followed(&mut self, dt: f32) {
+        self.eye_held = (self.eye_held - dt.max(0.0)).max(0.0);
+        if self.eye_held > 0.0 || self.glide.is_some() {
+            return;
+        }
+        let Some(tip) = self.playing_tip() else {
+            return;
+        };
+        let to = self.aim.following(tip, dt);
+        if to != self.aim {
+            self.aim = to;
+            self.aim_epoch = self.aim_epoch.wrapping_add(1);
+            self.hovered = None;
+        }
+    }
+
+    /// Where the tip of the tool of the run that is playing is from the
+    /// part's centre, in the frame the shown stage holds the part in, as
+    /// a share of the part's reach. Nothing while no run plays.
+    fn playing_tip(&self) -> Option<[f32; 3]> {
+        let head = self.head.as_ref().filter(|head| head.playing)?;
+        let part = self.part()?;
+        let tip = head.of.pose(head.at)?.tip;
+        let held = part.stages.get(self.stage).map_or(part::PLACED, |s| s.held);
+        let from: [f32; 3] = [tip.x as f32, tip.y as f32, tip.z as f32];
+        let from: [f32; 3] = std::array::from_fn(|a| from[a] - part.centre[a]);
+        Some(std::array::from_fn(|row| {
+            (0..3).map(|k| held[k][row] * from[k]).sum::<f32>() / part.reach
+        }))
+    }
+
     /// The tool/surface normal for the chosen statement (or the active
     /// playhead), transformed into the currently shown stage's held frame.
     pub(crate) fn normal_direction(&self) -> Option<[f32; 3]> {
@@ -235,6 +270,10 @@ impl Window {
                     self.glide_to(aim, views::VIEW_GLIDE);
                 }
             }
+            views::Act::Fit => {
+                let whole = self.target_aim().fitted();
+                self.glide_to(whole, views::VIEW_GLIDE);
+            }
             views::Act::Nudge(dir) => {
                 let target = self.target_aim().nudged(dir, self.nudge);
                 self.glide_to(target, views::NUDGE_GLIDE);
@@ -252,6 +291,7 @@ impl Window {
                 self.aim = aim;
                 self.glide = None;
                 self.hovered = None;
+                self.eye_held = views::HELD;
             }
             views::Act::Layer(layer) => {
                 let runs = self.part().is_some_and(|part| part.runs > 0);

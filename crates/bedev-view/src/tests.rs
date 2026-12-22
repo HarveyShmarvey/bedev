@@ -2564,3 +2564,105 @@ fn a_project_refused_for_a_run_not_reached_says_the_cores_refusal_by_the_runs_na
     ));
     assert_eq!(window.unreached(), None);
 }
+
+#[test]
+fn a_project_newly_opened_is_seen_whole_and_fit_stands_the_eye_back_the_way_it_looks() {
+    let mut window = opened(Show::Part(fake_part("/work/a.part", 1)));
+    let near = views::Aim {
+        around: 1.1,
+        above: -0.2,
+        back: 0.2,
+        pan: [0.4, -0.3, 0.1],
+    };
+    window.update(Message::View(views::Act::Moved(near)));
+    assert_eq!(window.aim, near);
+
+    // Fit looks the same way from where the whole part is in view.
+    window.update(Message::View(views::Act::Fit));
+    let whole = views::Aim {
+        back: 1.0,
+        pan: [0.0; 3],
+        ..near
+    };
+    assert_eq!(window.target_aim(), whole);
+    window.glided(views::VIEW_GLIDE * 2.0);
+    assert_eq!(window.aim, whole);
+
+    // Another project is not seen from where the eye was left on this
+    // one, and the 3D view is told the eye was set.
+    window.update(Message::View(views::Act::Moved(near)));
+    let epoch = window.aim_epoch;
+    let other = PathBuf::from("/work/b.part");
+    let part = fake_part("/work/b.part", 1);
+    window.update(Message::Opened(part, other, Arc::from(Vec::new())));
+    assert_eq!(window.aim, views::Aim::default());
+    assert_ne!(window.aim_epoch, epoch);
+
+    // The key that fits is the 3D view's.
+    use iced::keyboard::{Key, Modifiers};
+    let key = Key::Character("f".into());
+    let fit = window.key(&key, Modifiers::empty(), false);
+    assert!(matches!(fit, Some(Message::View(views::Act::Fit))));
+    assert!(window.key(&key, Modifiers::empty(), true).is_none());
+    assert!(window.key(&key, Modifiers::CTRL, false).is_none());
+}
+
+#[test]
+fn an_eye_follows_a_tool_that_leaves_what_is_in_view_and_no_other() {
+    let far = |aim: &views::Aim, tip: [f32; 3]| {
+        let off: [f32; 3] = std::array::from_fn(|a| tip[a] - aim.pan[a]);
+        off.iter().map(|c| c * c).sum::<f32>().sqrt()
+    };
+    // The whole part in view: a tool anywhere on a path is within reach
+    // of the centre, and all but the edge of that leaves the eye alone.
+    let whole = views::Aim::default();
+    for tip in [[0.0; 3], [0.5, -0.5, 0.2], [0.0, views::KEPT, 0.0]] {
+        assert_eq!(whole.following(tip, 0.1), whole);
+    }
+
+    // An eye that stands near sees less. A tool past that is followed:
+    // where the eye looks goes toward it, a part of the way each frame,
+    // until the tool is back in view, and no further.
+    let mut near = views::Aim {
+        back: 0.25,
+        pan: [0.1, 0.0, 0.0],
+        ..whole
+    };
+    let tip = [0.9, 0.3, -0.2];
+    let mut was = far(&near, tip);
+    assert!(was > views::KEPT * near.back);
+    for _ in 0..600 {
+        let next = near.following(tip, 1.0 / 165.0);
+        // The eye neither turns nor comes nearer.
+        assert_eq!(
+            (next.around, next.above, next.back),
+            (near.around, near.above, near.back)
+        );
+        let now = far(&next, tip);
+        assert!(
+            now <= was && now >= views::KEPT * near.back - 1e-5,
+            "{now} {was}"
+        );
+        (near, was) = (next, now);
+    }
+    assert!((was - views::KEPT * near.back).abs() < 1e-3, "{was}");
+    // A frame that was long in coming does not throw the eye past it.
+    let jumped = views::Aim {
+        pan: [0.1, 0.0, 0.0],
+        ..near
+    }
+    .following(tip, 60.0);
+    assert!(far(&jumped, tip) >= views::KEPT * near.back - 1e-5);
+
+    // A window follows only while a run plays, and leaves alone an eye
+    // that a hand has just moved.
+    let mut window = opened(Show::Part(fake_part("/work/a.part", 1)));
+    let set = views::Aim {
+        back: 0.1,
+        pan: [3.0, 0.0, 0.0],
+        ..whole
+    };
+    window.update(Message::View(views::Act::Moved(set)));
+    window.followed(10.0);
+    assert_eq!(window.aim, set);
+}

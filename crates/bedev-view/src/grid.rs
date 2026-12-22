@@ -162,6 +162,12 @@ impl Window {
                     .padding([2, 8])
                     .style(move |_, status| palette.switch(shown, status)),
             );
+            controls = controls.push(
+                button(text(views::FIT).size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::View(views::Act::Fit))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.small(true, status)),
+            );
             let open = self.views_open;
             controls = controls.push(
                 button(text("views").size(STATUS).wrapping(Wrapping::None))

@@ -82,6 +82,12 @@ impl Window {
         self.retarget = None;
         self.toast = None;
         self.head = Self::head_of(&part, self.stage);
+        // A project newly opened is seen whole, wherever the eye was left
+        // on the one before.
+        self.aim = crate::views::Aim::default();
+        self.aim_epoch = self.aim_epoch.wrapping_add(1);
+        self.glide = None;
+        self.eye_held = 0.0;
         // What was shown is let go of off this thread, for freeing it takes
         // longer than a frame may.
         away(std::mem::replace(&mut self.show, Show::Part(part)));
