@@ -4,7 +4,7 @@ use bedev_math::P3;
 use bedev_path::{Contact, Motion, Path, SetupId, Step, ToolId};
 
 use crate::tests::upright;
-use crate::{emit, emit_lines, read, Differs, EmitError, Machine, MachineError, Run};
+use crate::{emit, emit_lines, read, Differs, EmitError, Machine, MachineError, Once, Run};
 
 /// The upright mill with a line that stops its program for the part to
 /// be moved.
@@ -47,6 +47,7 @@ fn run(path: &Path) -> Run<'_> {
         origin: P3::ORIGIN,
         cutting: Some(0.0),
         gauge: None,
+        once: Once::default(),
     }
 }
 

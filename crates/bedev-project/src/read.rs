@@ -11,13 +11,13 @@ use bedev_surface::{
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
 use crate::given::{has_arc, may_point, steps_over, within, APART, PECKED, TURNED};
-use crate::takes::{chosen, COOLANTS, DIRECTIONS, ENTRIES, SIDES};
+use crate::takes::{chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, ONCES, SIDES};
 use crate::text::{number, numbers, statements, Body, Statement};
-use crate::Unit;
 use crate::{
     wrong_kind, Bounded, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed,
     Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
 };
+use crate::{Once, Unit};
 
 /// How far a frame's direction may be from square to its normal, as the
 /// cosine of the angle between them.
@@ -375,12 +375,31 @@ impl Reading {
         } else {
             None
         };
+        // What the setup's program says once: one or more of the words,
+        // each no more than once.
+        let mut once = Once::default();
+        if let Some((at, said)) = body.take("once") {
+            for word in said.split_whitespace() {
+                let piece = match chosen(&ONCES, word) {
+                    Some(Said::Tool) => &mut once.tool,
+                    Some(Said::Offset) => &mut once.offset,
+                    None => return fail(at, Fault::Value("once")),
+                };
+                if std::mem::replace(piece, true) {
+                    return fail(at, Fault::Value("once"));
+                }
+            }
+            if once == Once::default() {
+                return fail(at, Fault::Value("once"));
+            }
+        }
         body.done(false)?;
         self.setups.push(Setup {
             name,
             offset,
             sits: P3::new(x, y, z),
             turned,
+            once,
         });
         Ok(())
     }

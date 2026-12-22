@@ -36,7 +36,7 @@ use std::ops::Range;
 
 use bedev_machine::{emit_lines_in, emit_reached_in, EmitError, Machine, MachineError};
 
-pub use bedev_machine::{Lines, Unit};
+pub use bedev_machine::{Lines, Once, Unit};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
     drill, edge, face, pocket_entered, side_led, side_ruled, side_under, Cutting, Direction,
@@ -99,6 +99,9 @@ pub struct Setup {
     /// How the part is turned on the machine. With none the part's
     /// directions are the machine's.
     pub turned: Option<Turned>,
+    /// What the setup's program says once and not again, where a run's
+    /// tool is readied as the run before it had it.
+    pub once: Once,
 }
 
 /// How a part is turned on a machine: the directions the part frame's
@@ -1751,6 +1754,7 @@ impl Project {
             origin: setup.sits,
             cutting,
             gauge: tool.gauge_len,
+            once: setup.once,
         })
     }
 }

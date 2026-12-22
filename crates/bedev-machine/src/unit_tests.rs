@@ -5,7 +5,8 @@ use bedev_path::{Contact, Motion, Path, SetupId, Step, ToolId};
 
 use crate::tests::{arc_words, tilting, upright, SITS};
 use crate::{
-    emit, emit_lines, emit_lines_in, read, EmitError, Machine, MachineError, Run, Unit, Writes,
+    emit, emit_lines, emit_lines_in, read, EmitError, Machine, MachineError, Once, Run, Unit,
+    Writes,
 };
 
 fn writes(unit: Unit, word: &str, decimals: usize) -> Writes {
@@ -58,6 +59,7 @@ fn run(path: &Path, origin: P3) -> Run<'_> {
         origin,
         cutting: Some(0.0),
         gauge: None,
+        once: Once::default(),
     }
 }
 

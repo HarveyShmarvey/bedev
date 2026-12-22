@@ -84,6 +84,16 @@ is in the example, they are written once between two paths that are not
 parted by `setup_change`: what takes the tool clear after one path is
 what takes it clear before the next.
 
+A project may say that a setup's program says its tool or its work
+offset once (`once=` in `docs/PART.md`). A `ready` line whose only
+blanks are `{tool}`, or whose only blank is `{offset}`, is then left out
+of a path where it would be written exactly as it was for the path
+before, with no `setup_change` between them. The `stop` lines between
+the two are still written, so they must leave in force what such a
+`ready` line says: the tool in the spindle with its length, and the work
+offset. A line that holds `{speed}`, and one that holds no blank, is
+written for every path.
+
 Joints are listed from the machine's base outward. That is the order their
 words are written in on a line that moves. A joint carries every joint
 listed after it that moves the same thing: the line a second joint that

@@ -110,6 +110,7 @@ fn a_project_is_read_into_what_it_says() {
             offset: "G54".to_string(),
             sits: P3::new(1.0, 2.0, 3.0),
             turned: None,
+            once: Once::default(),
         }]
     );
     // Directions of any length are a frame of unit ones.

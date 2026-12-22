@@ -23,6 +23,8 @@
 mod arcs;
 #[cfg(test)]
 mod ending_tests;
+#[cfg(test)]
+mod once_tests;
 mod program;
 #[cfg(test)]
 mod reach_tests;
@@ -45,7 +47,7 @@ use bedev_path::Pose;
 pub use arcs::Arc;
 pub use program::{
     emit, emit_lines, emit_lines_in, emit_reached_in, read, Differs, EmitError, Emitted, Fault,
-    Lines, Move, Reached, ReadError, Run, Section,
+    Lines, Move, Once, Reached, ReadError, Run, Section,
 };
 pub use words::{ArcPlane, Arcs, Brake, Centre, Held, Turning, Unit, Words, Writes};
 
