@@ -1737,6 +1737,9 @@ const NAME: &str = "name";
 const NONE_CHOSEN: &str = "no tool of the library is chosen";
 
 /// What opens the library's tools to choose from.
+/// The room the name the project would give a library's tool stands in.
+const GIVEN: f32 = 30.0;
+
 pub const FROM_LIBRARY: &str = "from library\u{2026}";
 
 /// What the library's machines and tools stand beside.
@@ -2115,8 +2118,9 @@ fn presets<'a>(
 }
 
 /// The library's tools, each to press to choose it to be put in or no
-/// longer: the name the project would give it, its kind and diameter, and
-/// what the library notes of it. A library that does not read, or keeps
+/// longer: once it is chosen the name the project would give it, what
+/// it is, said so that it is told from the library's others, and what
+/// the library notes of it. A library that does not read, or keeps
 /// no tools, says so.
 fn keeping<'a>(
     taking: &'a Taking,
@@ -2139,12 +2143,17 @@ fn keeping<'a>(
         (None, Ok(given), Some(library)) => {
             for (at, tool) in library.tools.iter().enumerate() {
                 let on = taking.chosen.contains(&at);
-                let name = given.get(at).map_or("", |given| library::given_name(given));
+                // The name the project would give a tool is said of those
+                // chosen: one not chosen has none of its own yet, for
+                // each would be given the same.
+                let name = given.get(at).filter(|_| on);
+                let name = name.map_or("", |given| library::given_name(given));
                 let mut line = row![
                     text(name.to_string())
                         .font(crate::STRONG)
+                        .width(GIVEN)
                         .wrapping(Wrapping::None),
-                    text(library::tool_said(tool)).wrapping(Wrapping::None),
+                    text(library::tool_told(library, at)).wrapping(Wrapping::None),
                 ]
                 .spacing(8)
                 .align_y(Center);

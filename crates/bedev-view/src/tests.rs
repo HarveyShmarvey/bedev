@@ -2670,3 +2670,26 @@ fn an_eye_follows_a_tool_that_leaves_what_is_in_view_and_no_other() {
     window.followed(10.0);
     assert_eq!(window.aim, set);
 }
+
+#[test]
+fn how_the_frames_come_is_hidden_and_shown_and_remembered() {
+    let mut window = opened(Show::Part(fake_part("/work/a.part", 1)));
+    // As a window first is, the strip says it.
+    assert!(!window.frames_hidden && window.strip().is_some());
+    window.update(Message::ToggleFrames);
+    assert!(window.frames_hidden);
+    let written = window.take_remembered().expect("it is to be remembered");
+    assert!(written.contains("hidden frames"), "{written}");
+    // Hidden, with nothing else to say there is no strip, and what else
+    // it says it still says.
+    assert!(window.strip().is_none());
+    window.wrote = vec![PathBuf::from("/work/a.Top.nc")];
+    assert!(window.strip().is_some());
+    window.update(Message::ToggleFrames);
+    assert!(!window.frames_hidden);
+    assert!(!window.take_remembered().unwrap().contains("frames"));
+    // A window opens as it is remembered.
+    let (remembered, _) = remembered::read("hidden frames\n");
+    let hidden = Window::new(Show::Part(fake_part("/work/a.part", 1)), remembered);
+    assert!(hidden.frames_hidden);
+}
