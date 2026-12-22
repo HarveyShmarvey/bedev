@@ -70,6 +70,9 @@ pub struct Todo {
     /// For each statement the outline lists, how far it is done and what
     /// the report says of it, for what a run may be pointed at.
     pub of: Vec<Option<(Done, Option<String>)>>,
+    /// For each statement, the place what is said of it is said of:
+    /// the thickest where material stands on it.
+    pub places: Vec<Option<P3>>,
     /// False while what is left standing is not measured yet: until then
     /// nothing is known to stand anywhere.
     pub measured: bool,
@@ -97,11 +100,20 @@ impl Todo {
                 // What is cut has nothing to say why of.
                 let why = said
                     .filter(|_| done != Done::Cut)
-                    .and_then(|row| row.said.first().cloned());
+                    .and_then(|row| row.first().map(str::to_string));
                 Some((done, why))
             })
             .collect();
-        Todo { of, measured }
+        let place = |statement: usize| {
+            let said = grouped.rows.iter().find(|row| row.statement == statement)?;
+            said.places.first().map(|place| place.at)
+        };
+        let places = (0..entries.len()).map(place).collect();
+        Todo {
+            of,
+            places,
+            measured,
+        }
     }
 
     /// How far the statement at this place in the outline is done.
@@ -113,6 +125,12 @@ impl Todo {
     /// outline, when it is not cut or something stands on it.
     pub fn why(&self, statement: usize) -> Option<&str> {
         self.of.get(statement)?.as_ref()?.1.as_deref()
+    }
+
+    /// The place [`Todo::why`] is said of, where it is said of one.
+    pub fn place(&self, statement: usize) -> Option<P3> {
+        self.why(statement)?;
+        *self.places.get(statement)?
     }
 
     /// How many surfaces and holes are done so far.
@@ -257,7 +275,7 @@ impl Painting {
             .name("bedev faces".to_string())
             .spawn(move || {
                 caught(|| {
-                    let on = |at: P3| report::surface_at(&project, at, within);
+                    let on = |at: P3| project.surface_at(at, within);
                     let (shape, from) = faced(&finished, project.surfaces.len(), &on);
                     Faced {
                         shape,
@@ -425,7 +443,7 @@ impl Window {
 mod tests {
     use super::*;
     use crate::facts::tests::{told_on_mill, UNDERSIDE};
-    use crate::report::Row;
+    use crate::report::{Place, Row};
     use bedev_math::P3;
 
     fn at(entries: &[Entry], name: &str) -> usize {
@@ -433,12 +451,19 @@ mod tests {
         entries.iter().position(named).unwrap()
     }
 
+    /// A row that says one thing: of a place where it is given one, and
+    /// else of the surface.
     fn row(statement: usize, said: &str, at: Option<P3>) -> Row {
+        let place = at.map(|at| Place {
+            said: said.to_string(),
+            at,
+        });
         Row {
             statement,
             word: "surface",
             name: String::new(),
-            said: vec![said.to_string()],
+            said: Vec::from_iter(at.is_none().then(|| said.to_string())),
+            places: Vec::from_iter(place),
             at,
         }
     }
@@ -460,21 +485,22 @@ mod tests {
         assert!(!todo.measured);
 
         // What the report says stands on a surface a run is pointed at
-        // makes it left standing, and why is the report's own sentence.
+        // makes it left standing, and why is what the report says of the
+        // thickest place on it, which is the place to mark.
         let place = Some(P3::new(1.0, 2.0, -2.0));
+        const STANDS: &str =
+            "0.400 mm stands on `Deck` at (1.000, 2.000, -2.000): why is not known";
         let grouped = Grouped {
             rows: vec![
-                row(deck, "0.4 mm left at the thickest of 3 places", place),
+                row(deck, STANDS, place),
                 row(belly, "not cut: no run is pointed at it", None),
             ],
             elsewhere: Vec::new(),
         };
         let todo = Todo::of(&entries, &grouped, true);
         assert_eq!(todo.done(deck), Some(Done::Standing));
-        assert_eq!(
-            todo.why(deck),
-            Some("0.4 mm left at the thickest of 3 places")
-        );
+        assert_eq!((todo.why(deck), todo.place(deck)), (Some(STANDS), place));
+        assert_eq!(todo.place(belly), None);
         assert_eq!(todo.done(belly), Some(Done::NotCut));
         assert_eq!(todo.why(belly), Some("not cut: no run is pointed at it"));
         assert_eq!(todo.said(), "0 of 2 cut");
@@ -502,7 +528,7 @@ mod tests {
         let todo = Todo::of(&entries, &grouped, false);
         let belly = at(&entries, "Belly");
         let said = grouped.rows.iter().find(|row| row.statement == belly);
-        assert_eq!(todo.why(belly), said.map(|row| row.said[0].as_str()));
+        assert_eq!(todo.why(belly), said.and_then(Row::first));
         assert_eq!(todo.why(belly), Some("not cut: no run is pointed at it"));
     }
 }

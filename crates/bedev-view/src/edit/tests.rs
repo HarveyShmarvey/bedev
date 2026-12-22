@@ -953,6 +953,40 @@ fn a_statement_is_taken_out_and_the_one_in_its_place_is_chosen() {
 }
 
 #[test]
+fn a_setup_is_taken_out_with_the_fixtures_that_name_it() {
+    const SPARE: &str = "setup Spare(offset=G55, sits=0 0 0)
+fixture Jaw Box(setup=Spare, w=10, l=10, h=10, x=-40, y=0, z=0)
+";
+    let text = [two().as_str(), SPARE].concat();
+    let mut bench = Bench::open("setup-out", &text);
+    let spare = FIRST_RUN + 2;
+    // It goes as the core takes a setup out, its fixture with it, in
+    // one change.
+    bench.window.update(Message::Choose(spare));
+    bench.act(Act::Remove);
+    assert!(bench.work());
+    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(bench.disk(), two());
+    assert_eq!(
+        bedev_project::remove_setup(&text, spare).as_deref(),
+        Ok(two().as_str())
+    );
+    // And one step back puts both in again.
+    bench.act(Act::Undo);
+    assert!(bench.work());
+    assert_eq!(bench.disk(), text);
+
+    // A setup a run is cut in stays, and why is what the core says.
+    bench.reload();
+    bench.window.update(Message::Choose(SETUP));
+    bench.act(Act::Remove);
+    assert!(bench.work());
+    let why = bedev_project::remove_setup(&text, SETUP).unwrap_err();
+    assert_eq!(bench.window.edits.said, Some(why.to_string()));
+    assert_eq!(bench.disk(), text);
+}
+
+#[test]
 fn a_statement_is_written_again_under_itself_and_the_new_one_chosen() {
     let mut bench = Bench::open("duplicate", &two());
     bench.window.update(Message::Choose(FIRST_RUN + 1));

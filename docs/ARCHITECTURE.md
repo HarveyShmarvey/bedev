@@ -559,7 +559,9 @@ neither reads what is remembered nor writes it.
   text leaves as they were is kept and comes with the new part. A run's
   row in the outline counts what was found on it, the properties of a run
   say all of it, and the report pane and a row at the outline's foot say
-  what is left standing. Under `in air` the report pane lists the runs
+  what is left standing: under each surface, each place the core says
+  stands on it (`Report::stands`) in the core's sentence
+  (`Project::stands_said`), pressed to mark the place. Under `in air` the report pane lists the runs
   that cut air, and a run's properties say how much and its longest
   stretch; either, pressed, puts the playhead on that stretch's first
   step. How finely the check looked (`Report::fineness`)
@@ -635,10 +637,12 @@ neither reads what is remembered nor writes it.
   run and the turn that ends the program, which a run's time counts and
   which are no step of it, are the lead and the tail of its block and
   stand lower than the rest, so the bar is at the run's first step where
-  the lead ends and at its last where the tail begins. The longest stretch of a run's cutting
-  that meets no material (`Air::longest`) is washed out in its block
-  between the times its steps are played at, and the line over the bar
-  says how long the run cuts air.
+  the lead ends and at its last where the tail begins. Every stretch of
+  a run's cutting that meets no material (`AirStretches::stretches`,
+  asked with `Project::air_from` so that the runs that are what they
+  were are not measured again) is washed out in its block between the
+  times its steps are played at, and the line over the bar says how
+  long the run cuts air.
 - **The part is seen as it is held.** A stage with a run is drawn as the
   run's setup holds the part, the machine's Z up, so choosing a run of
   another setup turns it.

@@ -5,10 +5,11 @@
 //! 3D view or the outline, is the face: the eye turns to look down on it,
 //! as the spindle will, and it is offered to face up. Taken, the form
 //! that puts a setup in opens with the setup's `x` and `z` filled in so
-//! that the face's axis is the spindle's: the part turned the least way
-//! that brings it there. What else a setup says is filled in there, and
+//! that the face's axis can face the spindle: the part turned as little
+//! as the machine's joints that turn allow, as the core says. What else a setup says is filled in there, and
 //! the form writes it as it writes any statement.
 
+use bedev_machine::Machine;
 use bedev_math::V3;
 use bedev_project::Line;
 use iced::widget::text::Wrapping;
@@ -55,6 +56,22 @@ pub fn turned(axis: V3, spindle: V3) -> Option<(V3, V3)> {
     Some((turn(V3::X), turn(V3::Z)))
 }
 
+/// The fields of a setup that holds a part so that `axis`, a direction of
+/// it, can face the spindle. On a machine the part is turned as the core
+/// says ([`bedev_project::facing`]): as little as the machine's joints
+/// that turn allow. With no machine it is turned the least way that
+/// brings `axis` straight up.
+pub fn fields(machine: Option<&Machine>, axis: V3) -> Option<Vec<(&'static str, String)>> {
+    let (x, z) = match machine {
+        Some(machine) => {
+            let facing = bedev_project::facing(machine, axis)?;
+            (facing.x, facing.z)
+        }
+        None => turned(axis, V3::Z)?,
+    };
+    Some(vec![("x", said(x)), ("z", said(z))])
+}
+
 /// A direction as a setup's field says it: three numbers to nine places,
 /// without the zeros at their ends.
 pub fn said(direction: V3) -> String {
@@ -98,14 +115,12 @@ impl Window {
     }
 
     /// The fields of a setup that holds a surface or a hole, by its
-    /// statement, with its axis along the spindle of the machine the
-    /// project names, or straight up where none was read.
+    /// statement, so that its axis can face the spindle of the machine
+    /// the project names, or straight up where none was read.
     pub(crate) fn facing_fields(&self, statement: usize) -> Option<Vec<(&'static str, String)>> {
         let axis = self.face_axis(statement)?;
         let machine = self.part().and_then(|part| part.machine.as_deref());
-        let spindle = machine.map_or(V3::Z, |machine| machine.spindle);
-        let (x, z) = turned(axis, spindle)?;
-        Some(vec![("x", said(x)), ("z", said(z))])
+        fields(machine, axis)
     }
 
     /// Asks for the face that should face up, or no longer. One chosen
@@ -186,6 +201,30 @@ mod tests {
     /// The part's y on the machine, from its x and z there.
     fn third(x: V3, z: V3) -> V3 {
         z.cross(x)
+    }
+
+    #[test]
+    fn on_a_machine_the_part_is_turned_as_the_core_says_and_no_more() {
+        let text = include_str!("../../bedev-oracle/cases/vmc_a.machine");
+        let machine = bedev_project::machine(text).expect("reads");
+        let unturned = vec![("x", "1 0 0".to_string()), ("z", "0 0 1".to_string())];
+        // The machine's joint that turns brings the underside and both
+        // sides to the spindle with the part as it is drawn.
+        for axis in [V3::Z, V3::Z * -1.0, V3::Y, V3::Y * -1.0] {
+            assert_eq!(fields(Some(&machine), axis), Some(unturned.clone()));
+        }
+        // An end is not brought there by it: the part is turned, as the
+        // core turns it.
+        let end = bedev_project::facing(&machine, V3::X).expect("a direction");
+        let turned_so = vec![("x", said(end.x)), ("z", said(end.z))];
+        assert_eq!(fields(Some(&machine), V3::X), Some(turned_so.clone()));
+        assert_ne!(turned_so, unturned);
+        // With no machine the underside is turned straight up.
+        let (x, z) = turned(V3::Z * -1.0, V3::Z).unwrap();
+        let up = fields(None, V3::Z * -1.0);
+        assert_eq!(up, Some(vec![("x", said(x)), ("z", said(z))]));
+        assert_ne!(up, Some(unturned));
+        assert_eq!(fields(Some(&machine), V3::new(0.0, 0.0, 0.0)), None);
     }
 
     #[test]
