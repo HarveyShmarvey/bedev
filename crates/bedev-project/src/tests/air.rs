@@ -402,3 +402,67 @@ fn a_spring_pass_is_gone_round_whole_though_it_meets_no_material() {
         );
     }
 }
+
+#[test]
+fn a_pocket_is_trimmed_inside_its_passes_and_what_stands_is_what_stood() {
+    // The floor round a boss, finished after its walls were gone round:
+    // most of each loop is in air.
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../bedev-oracle/cases");
+    let text = std::fs::read_to_string(format!("{dir}/pocket_boss.part")).expect("the case");
+    let skipping = text.replace("sits=0 0 0)", "sits=0 0 0, skip=air)");
+    assert_ne!(skipping, text);
+    let (whole_project, whole) = planned(&skipping);
+    let (project, less) = planned(&trimming(&skipping));
+    let trimmed: Vec<usize> = (0..whole.len())
+        .filter(|&run| less[run].path != whole[run].path)
+        .collect();
+    assert_eq!(trimmed, [3]);
+    assert_eq!(project.runs[3].cut.word(), "Pocket");
+    let (short, long) = (&less[3].path, &whole[3].path);
+    assert!(short.steps.len() < long.steps.len());
+    // No pose that cuts is new but the ones come down onto, which the
+    // whole path has.
+    for step in &short.steps {
+        if step.motion != Motion::Reposition {
+            assert!(long.steps.iter().any(|had| had.pose == step.pose));
+        }
+    }
+    let blank = project.stock().expect("stock");
+    for (with, without) in less.iter().zip(&whole) {
+        let mut seen = 0;
+        without.after.rebuilt_since(&blank, &mut |centre, _, held| {
+            let other = with.after.value(centre);
+            if held < 0.0 || other < 0.0 {
+                seen += 1;
+                assert!(
+                    f64::from((held - other).abs()) <= TOLERANCE,
+                    "{centre:?}: {held} and {other}"
+                );
+            }
+        });
+        assert!(seen > 0);
+    }
+    let said = project
+        .report(&less, Checks::ALL, TOLERANCE)
+        .expect("report");
+    let was = whole_project
+        .report(&whole, Checks::ALL, TOLERANCE)
+        .expect("report");
+    for (now, then) in said.runs.iter().zip(&was.runs) {
+        assert_eq!(now.findings, then.findings);
+        assert_eq!(now.findings, Some(Vec::new()));
+        let touches = |run: &RunReport| run.body.as_ref().expect("followed").touches.len();
+        assert_eq!(touches(now), touches(then));
+        let most = |run: &RunReport| {
+            let engaged = run.engagement.expect("engaged");
+            let most = |worst: Option<bedev_verify::Worst>| worst.map_or(0.0, |w| w.amount);
+            (most(engaged.axial), most(engaged.radial))
+        };
+        let (bites, bit) = (most(now), most(then));
+        assert!(bites.0 <= bit.0 + TOLERANCE && bites.1 <= bit.1 + TOLERANCE);
+    }
+    let (left, stood) = (said.leftover.expect("left"), was.leftover.expect("left"));
+    assert_eq!((left.cells, left.volume), (stood.cells, stood.volume));
+    let (now, then) = (said.air.expect("air")[3], was.air.expect("air")[3]);
+    assert!(now.cuts.minutes < then.cuts.minutes, "{now:?} {then:?}");
+}
