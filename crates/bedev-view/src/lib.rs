@@ -31,6 +31,7 @@ mod palette;
 mod panes;
 mod part;
 mod play;
+mod pool;
 mod preview;
 mod program;
 mod properties;
