@@ -16,6 +16,7 @@
 mod edit;
 mod facts;
 mod fineness;
+mod fixture;
 mod given;
 mod header;
 mod kept;
@@ -64,6 +65,7 @@ pub use edit::{
 };
 pub use facts::{Bottom, FactsError, Heights, HoleFacts, InsideCorners, SurfaceFacts, WallFacts};
 pub use fineness::{Fineness, CELLS, TOLERANCE};
+pub use fixture::Fixture;
 pub use header::{fingerprint, Source, WrittenFrom};
 pub use kept::{kept_findings, kept_runs};
 pub use library::{
@@ -120,6 +122,9 @@ pub struct Setup {
     /// left, to within [`TOLERANCE`]. Ruled walls, a cutter on a neck
     /// and every other kind of run are cut whole.
     pub skips_air: bool,
+    /// What holds the part while the setup's runs are cut, in the order
+    /// it is written.
+    pub fixtures: Vec<Fixture>,
 }
 
 /// How a part is turned on a machine: the directions the part frame's
@@ -726,6 +731,7 @@ pub enum Line {
     Stock,
     Tool,
     Setup,
+    Fixture,
     Frame,
     Curve,
     Surface,
@@ -734,12 +740,13 @@ pub enum Line {
 
 impl Line {
     /// Every kind, in the order they are read.
-    pub const ALL: [Line; 9] = [
+    pub const ALL: [Line; 10] = [
         Line::Units,
         Line::Machine,
         Line::Stock,
         Line::Tool,
         Line::Setup,
+        Line::Fixture,
         Line::Frame,
         Line::Curve,
         Line::Surface,
@@ -754,6 +761,7 @@ impl Line {
             Line::Stock => "stock",
             Line::Tool => "tool",
             Line::Setup => "setup",
+            Line::Fixture => "fixture",
             Line::Frame => "frame",
             Line::Curve => "curve",
             Line::Surface => "surface",
@@ -965,6 +973,9 @@ pub enum Fault {
     Pointed,
     /// The stock's numbers do not describe a blank.
     Stock(StockError),
+    /// A fixture's numbers describe no solid: one of its sizes is
+    /// nothing or less. Holds its name.
+    NoSolid(String),
     /// A machine's file reads, and what it says is not a machine a
     /// program can be written for.
     Machine(MachineError),
@@ -1263,6 +1274,7 @@ impl fmt::Display for Fault {
                 "`point` is the cone a drill leaves under a hole: it goes with walls whose loop is a `Circle` and whose `side` is `inside`"
             ),
             Fault::Stock(e) => write!(f, "{e}"),
+            Fault::NoSolid(name) => write!(f, "fixture `{name}` has no volume"),
             Fault::Machine(e) => write!(f, "{e}"),
         }
     }
@@ -1273,7 +1285,8 @@ impl std::error::Error for ProjectError {}
 /// Why a project's paths could not be planned.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanError {
-    /// The line of the run that failed, from one. Nothing for the stock.
+    /// The line of the run that failed, from one, or of the fixture.
+    /// Nothing for the stock.
     pub line: usize,
     pub why: Why,
 }
@@ -1336,6 +1349,19 @@ pub enum Why {
     /// at. Planning knows no machine and never says this:
     /// [`Project::reached`] does.
     NotReached { setup: String, target: String },
+    /// A fixture stands where the finished part is. Holds its name, how
+    /// far inside both the deepest place found is, in millimetres, and
+    /// that place.
+    FixtureInPart { fixture: String, depth: f64, at: P3 },
+    /// A fixture of the setup the first run is cut in stands where the
+    /// blank is. Holds its name, its setup's, how far inside the blank
+    /// its deepest point is, in millimetres, and that point.
+    FixtureInBlank {
+        fixture: String,
+        setup: String,
+        depth: f64,
+        at: P3,
+    },
 }
 
 impl fmt::Display for PlanError {
@@ -1394,6 +1420,21 @@ impl fmt::Display for Why {
             Why::NotReached { setup, target } => write!(
                 f,
                 "setup `{setup}` does not reach `{target}`: the machine cannot hold the tool along its axis there"
+            ),
+            Why::FixtureInPart { fixture, depth, at } => write!(
+                f,
+                "fixture `{fixture}` is {depth:.3} mm inside the finished part at ({:.3}, {:.3}, {:.3}): what holds the part stands outside it",
+                at.x, at.y, at.z
+            ),
+            Why::FixtureInBlank {
+                fixture,
+                setup,
+                depth,
+                at,
+            } => write!(
+                f,
+                "fixture `{fixture}` is {depth:.3} mm inside the blank at ({:.3}, {:.3}, {:.3}), and setup `{setup}` begins with the blank: what holds the part stands outside it",
+                at.x, at.y, at.z
             ),
         }
     }
@@ -1551,6 +1592,7 @@ impl Project {
     /// after them are planned from the stock the last of them left.
     pub fn plan_from(&self, mut kept: Vec<Planned>) -> Result<Vec<Planned>, PlanError> {
         let fail = |line: usize, why: Why| PlanError { line, why };
+        self.fixtures_stand_clear()?;
         kept.truncate(self.runs.len());
         let mut stock = match kept.last() {
             Some(last) => last.after.clone(),

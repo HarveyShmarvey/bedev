@@ -687,8 +687,9 @@ neither reads what is remembered nor writes it.
   keeps, and `kept_findings` the ones whose reports
   `Project::report_from` keeps.
 - **A report is asked for in parts.** `Project::report` gives, for each
-  run, its findings, how much of the tool it put in the cut and where the
-  tool above its flutes went into material, and for the project what is
+  run, its findings, how much of the tool it put in the cut, where the
+  tool above its flutes went into material and where any part of it
+  went into a fixture of the run's setup, and for the project what is
   left standing. `Checks` says which of those to make, and
   `Project::report_from` makes the ones a report given back to it lacks,
   so each part can be shown as soon as it is known. A report of the
@@ -747,6 +748,7 @@ owner's to give.
 | Blank | The stock before any path. |
 | Stock | The material that remains. It starts as the blank and each path leaves a new one. |
 | Setup | How the part is held on the machine for a group of paths: its work offset, where its origin sits, and how it is turned. Its frame has the part's origin and the machine's directions. |
+| Fixture | A solid that holds the part in a setup, or stands by it there, in the setup's frame. It is no stock: nothing cuts it, and a tool that touches it is a finding. |
 | Frame | A plane to draw in: a point, the normal a tool stands along, and one direction across. |
 | Loop | A closed curve whose sides are straight lines or arcs, drawn in a frame. |
 | Surface | A face of the finished part. A path is pointed at surfaces, and the tool is on the side a surface's normal points to. There are no kinds of feature. |

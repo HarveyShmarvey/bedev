@@ -300,6 +300,7 @@ impl fmt::Display for Touches {
         let into = match self.into {
             Touched::Stock => "the stock",
             Touched::FinishedPart => "the finished part",
+            Touched::Fixture(_) => "a fixture",
         };
         if !self.flutes_reach {
             write!(f, "its flutes do not reach all the way down, and ")?;

@@ -176,11 +176,14 @@ impl Project {
     /// its drill's diameter, and whatever else each kind of run refuses
     /// first. With a machine, a run in a setup that does not reach what
     /// it is pointed at is refused as [`Project::reached`] refuses it.
-    /// The first run refused is the one said.
+    /// A fixture that stands where the part is is refused first, as
+    /// planning refuses it, and then the first run refused is the one
+    /// said.
     ///
     /// A project that passes may still not plan: what depends on the
     /// stock, or on going round the surface, is found by planning.
     pub fn sound(&self, machine: Option<&Machine>) -> Result<(), PlanError> {
+        self.fixtures_stand_clear()?;
         for (at, run) in self.runs.iter().enumerate() {
             let fail = |why| PlanError {
                 line: run.line,

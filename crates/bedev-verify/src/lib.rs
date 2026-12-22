@@ -25,11 +25,14 @@
 //! - [`engagement`]: how much of the tool each cut of a path puts in
 //!   material;
 //! - [`check_body`]: where the tool above its flutes, its neck, shank or
-//!   holder, goes into material.
+//!   holder, goes into material;
+//! - [`check_fixtures`]: where any part of the tool goes into what holds
+//!   the part.
 
 mod air;
 mod body;
 mod engagement;
+mod fixture;
 mod leftover;
 mod reached;
 #[cfg(test)]
@@ -38,6 +41,7 @@ mod testing;
 pub use air::{air, Air, AirStretch, Travel};
 pub use body::{check_body, BodyChecked, BodyPart, Touch, Touched};
 pub use engagement::{engagement, Engagement, Worst};
+pub use fixture::{check_fixtures, Solid};
 pub use leftover::{leftover, Leftover, Standing};
 
 use std::collections::BTreeMap;

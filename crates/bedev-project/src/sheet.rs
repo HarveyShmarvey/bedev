@@ -18,7 +18,7 @@ use bedev_tool::Kind;
 use bedev_verify::{BodyPart, Travel};
 
 use crate::header::{length, WrittenFrom};
-use crate::{Fineness, Once, Program, Project, Report, Turned, Warning};
+use crate::{Fineness, Fixture, Once, Program, Project, Report, Turned, Warning};
 
 /// The widest a line of a sheet's sentences is written.
 const WIDE: usize = 78;
@@ -142,6 +142,9 @@ pub struct Sheet {
     pub setup: SheetSetup,
     /// The blank, in the part's frame, in millimetres.
     pub blank: Blank,
+    /// What holds the part in the setup, each in the setup's frame, in
+    /// millimetres.
+    pub fixtures: Vec<Fixture>,
     /// The tools the program uses, in the order they are first used.
     pub tools: Vec<SheetTool>,
     /// The program's runs, in their order.
@@ -290,6 +293,7 @@ impl Project {
                 skips_air: setup.skips_air,
             },
             blank: self.stock.clone(),
+            fixtures: setup.fixtures.clone(),
             tools: tools.into_iter().map(|(_, tool)| tool).collect(),
             top: program.lines.first().map_or(0, |lines| lines.first - 1),
             lines: program.text.lines().count(),
@@ -516,6 +520,48 @@ impl Sheet {
                 vec![cell("axis"), direction(*axis)],
             ],
         };
+        table(&mut out, &rows, &[]);
+
+        out.push_str(&format!("\nFIXTURES, in the setup's frame, {unit}\n"));
+        if self.fixtures.is_empty() {
+            wrapped(
+                &mut out,
+                "none stated, so whether a tool touches what holds the part is not judged",
+                2,
+            );
+        }
+        let rows: Vec<Vec<String>> = self
+            .fixtures
+            .iter()
+            .map(|fixture| {
+                let name = plain(&fixture.name);
+                match &fixture.shape {
+                    Blank::Box { min, max } => vec![
+                        name,
+                        cell("Box"),
+                        self.lengths([max.x - min.x, max.y - min.y, max.z - min.z]),
+                        format!("from {}", point(*min)),
+                        format!("to {}", point(*max)),
+                    ],
+                    Blank::Cylinder {
+                        base,
+                        axis,
+                        radius,
+                        height,
+                    } => vec![
+                        name,
+                        cell("Cylinder"),
+                        format!(
+                            "dia {}, {} long",
+                            self.length(radius * 2.0),
+                            self.length(*height)
+                        ),
+                        format!("base {}", point(*base)),
+                        format!("axis {}", direction(*axis)),
+                    ],
+                }
+            })
+            .collect();
         table(&mut out, &rows, &[]);
 
         out.push_str(&format!(

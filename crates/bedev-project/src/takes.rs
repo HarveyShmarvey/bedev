@@ -185,7 +185,7 @@ const fn takes(
         kind,
         named: matches!(
             line,
-            Line::Setup | Line::Frame | Line::Curve | Line::Surface
+            Line::Setup | Line::Fixture | Line::Frame | Line::Curve | Line::Surface
         ),
         needs,
         may,
@@ -195,7 +195,7 @@ const fn takes(
 
 /// What every statement a project may hold is written with, the kinds in
 /// the order they are read.
-pub const TAKES: [Takes; 29] = [
+pub const TAKES: [Takes; 31] = [
     takes(Line::Units, None, &[], &[]),
     takes(Line::Machine, None, &[], &[]),
     takes(
@@ -240,6 +240,18 @@ pub const TAKES: [Takes; 29] = [
         None,
         &["offset", "sits"],
         &["x", "z", "once", "header", "skip"],
+    ),
+    takes(
+        Line::Fixture,
+        Some("Box"),
+        &["setup", "w", "l", "h", "x", "y", "z"],
+        &[],
+    ),
+    takes(
+        Line::Fixture,
+        Some("Cylinder"),
+        &["setup", "dia", "h", "base", "axis"],
+        &[],
     ),
     takes(Line::Frame, None, &["origin", "normal", "u"], &[]),
     Takes {
@@ -406,7 +418,8 @@ impl Takes {
             })
         };
         Some(match (self.line, field) {
-            (Line::Stock, "base" | "axis") => Holds::Triple,
+            (Line::Stock | Line::Fixture, "base" | "axis") => Holds::Triple,
+            (Line::Fixture, "setup") => names(Line::Setup, &[], false),
             (Line::Tool, "holder") => Holds::Quoted,
             (Line::Tool, "flute_count") | (Line::Run, "spring") => Holds::Count,
             (Line::Setup, "offset") => Holds::Offset,
@@ -497,7 +510,7 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
     /// A value a field of a statement may have.
     fn value(takes: &Takes, field: &str) -> &'static str {
         match (takes.line, takes.kind.unwrap_or(""), field) {
-            (Line::Stock, _, "x" | "y" | "z") => "0",
+            (Line::Stock | Line::Fixture, _, "x" | "y" | "z") => "0",
             (Line::Setup, _, "x") => "1 0 0",
             (Line::Setup, _, "z") => "0 0 1",
             (Line::Tool, "ChamferMill", "dia") => "12",

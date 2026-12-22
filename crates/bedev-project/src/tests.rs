@@ -5,6 +5,7 @@ mod drilled;
 mod edges;
 mod edits;
 mod facts;
+mod fixtures;
 mod foot;
 mod header;
 mod holes;
@@ -126,6 +127,7 @@ fn a_project_is_read_into_what_it_says() {
             once: Once::default(),
             header: true,
             skips_air: false,
+            fixtures: Vec::new(),
         }]
     );
     // Directions of any length are a frame of unit ones.
@@ -514,6 +516,7 @@ pub(crate) fn texts() -> Vec<String> {
         under::GROOVED.to_string(),
         foot::FOOTED.to_string(),
         ruled::CUP.to_string(),
+        fixtures::jawed(),
     ]);
     let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
@@ -945,6 +948,7 @@ fn a_statement_knows_which_of_its_kind_it_declares() {
             let name = match placed.line {
                 Line::Tool => Some(&project.tools[placed.index].name),
                 Line::Setup => Some(&project.setups[placed.index].name),
+                Line::Fixture => project.fixture(placed.index).map(|(_, f)| &f.name),
                 Line::Frame => Some(&project.frames[placed.index].name),
                 Line::Curve => Some(&project.curves[placed.index].name),
                 Line::Surface => Some(&project.surfaces[placed.index].name),
