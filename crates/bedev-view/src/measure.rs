@@ -4,8 +4,8 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use bedev_project::{Checks, Fineness, Planned, Project, Report, RunReport};
-use bedev_verify::{Air, BodyChecked, Engagement, Leftover, VerifyError};
+use bedev_project::{Checks, Fineness, Planned, Project, Report, RunReport, Stands};
+use bedev_verify::{AirStretches, BodyChecked, Engagement, Leftover, VerifyError};
 
 use crate::caught::{caught, Panicked};
 use crate::part::Part;
@@ -31,8 +31,9 @@ enum Piece {
     Body(usize),
     /// How much of this run's tool was in the cut.
     Engagement(usize),
-    /// How much of every run's cutting meets no material. The core says
-    /// it of all the runs it is given at once.
+    /// How much of every run's cutting meets no material, and where. The
+    /// core says it of all the runs at once, but for the first that it
+    /// is told it for.
     Air,
 }
 
@@ -59,8 +60,8 @@ impl std::error::Error for Unmeasured {}
 /// What a piece said once it was measured.
 enum Said {
     Run(usize, RunReport),
-    Leftover(Option<Leftover>),
-    Air(Option<Vec<Air>>),
+    Leftover(Option<Leftover>, Option<Vec<Stands>>),
+    Air(Vec<AirStretches>),
 }
 
 /// What is known so far, and what has yet to be measured.
@@ -69,8 +70,15 @@ struct Known {
     of: Arc<Part>,
     runs: Vec<RunReport>,
     leftover: Option<Leftover>,
-    /// How much of each run's cutting meets no material.
-    air: Option<Vec<Air>>,
+    /// Each place the leftover lists, with the surface it stands on and
+    /// why it was left, as the core says it.
+    stands: Option<Vec<Stands>>,
+    /// How much of each run's cutting meets no material, and every
+    /// stretch of it.
+    air: Option<Arc<Vec<AirStretches>>>,
+    /// That for the first runs, kept from a project whose stock and
+    /// first runs were these, until the rest is measured.
+    kept_air: Vec<AirStretches>,
     /// The setups' sheets, once all they say is known, of the programs
     /// of the part this is said of.
     sheets: Option<Arc<Sheets>>,
@@ -102,12 +110,15 @@ impl Sheet {
     /// how much of the tool was in the cut. What is left standing costs
     /// little, and is measured after the first. How much of the runs'
     /// cutting meets no material is measured last, and with it known
-    /// the setups' sheets are made.
+    /// the setups' sheets are made: `air` is that for the first runs,
+    /// as it was measured for a project whose stock and first runs were
+    /// what these are, and only the rest is measured.
     pub fn of(
         of: Arc<Part>,
         project: Arc<Project>,
         planned: Arc<Vec<Planned>>,
         runs: Vec<RunReport>,
+        air: Vec<AirStretches>,
     ) -> Arc<Sheet> {
         let lacks = |known: fn(&RunReport) -> bool, piece: fn(usize) -> Piece| {
             let lacking = runs.iter().enumerate().filter(move |(_, run)| !known(run));
@@ -127,7 +138,9 @@ impl Sheet {
                 of,
                 runs,
                 leftover: None,
+                stands: None,
                 air: None,
+                kept_air: air,
                 sheets: None,
                 fineness: None,
                 failed: None,
@@ -143,11 +156,19 @@ impl Sheet {
             of: known.of.clone(),
             runs: known.runs.clone(),
             leftover: known.leftover.clone(),
+            stands: known.stands.clone(),
             air: known.air.clone(),
             sheets: known.sheets.clone(),
             failed: known.failed.clone(),
             fineness: known.fineness,
         }
+    }
+
+    /// How much of the first runs' cutting meets no material, as it was
+    /// handed over to be kept, while the rest is not measured.
+    #[cfg(test)]
+    pub(crate) fn kept_air(&self) -> Vec<AirStretches> {
+        held(&self.known).kept_air.clone()
     }
 
     /// The same is said from now on of `part`, whose runs are the same.
@@ -177,8 +198,8 @@ impl Sheet {
             fineness: known.fineness?,
             runs: known.runs.clone(),
             leftover: known.leftover.clone(),
-            stands: None,
-            air: Some(known.air.clone()?),
+            stands: known.stands.clone(),
+            air: Some(known.air.as_ref()?.iter().map(|run| run.air).collect()),
         };
         let sheets = self.project.sheets(machine, &program.written, &report);
         // A sheet is given for each program, in the programs' order.
@@ -203,8 +224,9 @@ impl Sheet {
         }
     }
 
-    /// What a piece says, and how finely the report it is of looked.
-    fn made(&self, piece: Piece) -> Result<(Said, Fineness), VerifyError> {
+    /// What a piece says, and how finely the report it is of looked,
+    /// where it is of a report.
+    fn made(&self, piece: Piece) -> Result<(Said, Option<Fineness>), VerifyError> {
         #[cfg(test)]
         tests::trip(&self.project);
         let mut asked = Checks::NONE;
@@ -214,7 +236,8 @@ impl Sheet {
                 let report =
                     self.project
                         .report_from(&self.planned, Vec::new(), asked, TOLERANCE)?;
-                return Ok((Said::Leftover(report.leftover), report.fineness));
+                let said = Said::Leftover(report.leftover, report.stands);
+                return Ok((said, Some(report.fineness)));
             }
             Piece::Findings(run) => {
                 asked.findings = true;
@@ -229,11 +252,9 @@ impl Sheet {
                 run
             }
             Piece::Air => {
-                asked.air = true;
-                let report =
-                    self.project
-                        .report_from(&self.planned, Vec::new(), asked, TOLERANCE)?;
-                return Ok((Said::Air(report.air), report.fineness));
+                let kept = std::mem::take(&mut held(&self.known).kept_air);
+                let air = self.project.air_from(&self.planned, kept, TOLERANCE)?;
+                return Ok((Said::Air(air), None));
             }
         };
         // A report goes as far as the paths it is given, and makes what it
@@ -255,7 +276,7 @@ impl Sheet {
         let report = self
             .project
             .report_from(upto, vec![stands; run], asked, TOLERANCE)?;
-        let fineness = report.fineness;
+        let fineness = Some(report.fineness);
         let said = report.runs.into_iter().nth(run).unwrap_or_default();
         Ok((Said::Run(run, said), fineness))
     }
@@ -278,13 +299,13 @@ impl Sheet {
                 return true;
             }
             Ok((said, fineness)) => {
-                known.fineness = Some(fineness);
+                known.fineness = fineness.or(known.fineness);
                 said
             }
         };
         match said {
-            Said::Leftover(left) => known.leftover = left,
-            Said::Air(air) => known.air = air,
+            Said::Leftover(left, stands) => (known.leftover, known.stands) = (left, stands),
+            Said::Air(air) => known.air = Some(Arc::new(air)),
             Said::Run(run, said) => {
                 let run = &mut known.runs[run];
                 run.findings = said.findings.or(run.findings.take());

@@ -4,22 +4,24 @@
 //! It is measured after the part is shown, and shown as it becomes known.
 //! A place it names is pressed to be marked in the 3D view.
 //!
-//! What is left standing is said a surface at a time, in words: how much
-//! stands on it and why, where the core says why, that it is not cut,
-//! and what of the tools of its runs could not be judged. Which surface a
-//! place is on is asked of the project's surfaces, each how far the
-//! place is from it. A surface's row is pressed to look at it.
+//! What is left standing is said a surface at a time, in words: each
+//! place on it as the core says it, with how thick it stands and why,
+//! that it is not cut, and what of the tools of its runs could not be
+//! judged. Which surface a place is on is what the core says. A
+//! surface's row is pressed to look at it, and a place to mark it.
 
 use std::sync::Arc;
 
 use bedev_math::P3;
-use bedev_project::{Fineness, Line, Project, RunReport, SheetError};
-use bedev_verify::{Air, AirStretch, BodyPart, Finding, Leftover, Standing, Touch, Worst};
+use bedev_project::{Fineness, Line, Project, RunReport, SheetError, Stands};
+use bedev_verify::{
+    Air, AirStretch, AirStretches, BodyPart, Finding, Leftover, Standing, Touch, Worst,
+};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Element, Fill};
 
-use crate::facts::{self, length};
+use crate::facts;
 use crate::lines::Numbered;
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
@@ -37,9 +39,13 @@ pub struct Checked {
     /// What the stock holds after the last run that the finished part
     /// does not keep. Nothing until it is measured.
     pub leftover: Option<Leftover>,
-    /// How much of each run's cutting meets no material, in the runs'
-    /// order. Nothing until it is measured.
-    pub air: Option<Vec<Air>>,
+    /// Each place the leftover lists, in their order, with the surface
+    /// it stands on, how thick and why, as the core says it. Nothing
+    /// until the leftover is measured.
+    pub stands: Option<Vec<Stands>>,
+    /// How much of each run's cutting meets no material, and every
+    /// stretch of it, in the runs' order. Nothing until it is measured.
+    pub air: Option<Arc<Vec<AirStretches>>>,
     /// The setups' sheets, once all they say is known, or why the core
     /// makes none.
     pub sheets: Option<Arc<Sheets>>,
@@ -111,6 +117,14 @@ impl Found {
 }
 
 impl Checked {
+    /// How much of each run's cutting meets no material, as a report
+    /// says it.
+    #[cfg(test)]
+    pub(crate) fn air_said(&self) -> Option<Vec<Air>> {
+        let air = self.air.as_ref()?;
+        Some(air.iter().map(|run| run.air).collect())
+    }
+
     /// How finely checking looked, as it is said wherever the window
     /// says what checking found.
     pub(crate) fn how_fine(&self) -> Option<String> {
@@ -269,7 +283,8 @@ pub struct AirRow {
 /// the statements `entries` lists. Nothing until that is measured.
 pub fn in_air(entries: &[Entry], checked: Option<&Checked>) -> Option<Vec<AirRow>> {
     let air = checked?.air.as_ref()?;
-    let row = |(run, air): (usize, &Air)| {
+    let row = |(run, air): (usize, &AirStretches)| {
+        let air = &air.air;
         let longest = air.longest?;
         let statement = outline::nth(entries, Line::Run, run)?;
         Some(AirRow {
@@ -322,6 +337,15 @@ pub const NO_RUN: &str = "no run is pointed at it";
 /// known.
 pub const NO_PLACE: &str = "where it stands is not known";
 
+/// One place where material stands on a surface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    /// What the core says of it ([`Project::stands_said`]): how thick it
+    /// stands, on what, where, and why.
+    pub said: String,
+    pub at: P3,
+}
+
 /// What the report says of one surface or hole.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
@@ -330,10 +354,22 @@ pub struct Row {
     /// The kind of statement it is, and its name.
     pub word: &'static str,
     pub name: String,
-    /// What is said of it, a line each.
+    /// The places where material stands on it, the thickest first as
+    /// the core lists them.
+    pub places: Vec<Place>,
+    /// What else is said of it, a line each.
     pub said: Vec<String>,
     /// The thickest place found on it, where one was.
     pub at: Option<P3>,
+}
+
+impl Row {
+    /// What is said of it first: its thickest place, or else the first
+    /// of what else is said.
+    pub fn first(&self) -> Option<&str> {
+        let place = self.places.first().map(|place| &place.said);
+        place.or(self.said.first()).map(String::as_str)
+    }
 }
 
 /// What is left standing, a surface at a time.
@@ -360,46 +396,34 @@ fn why(entry: &Entry) -> Option<&'static str> {
     }
 }
 
-/// The surface a place of the finished part lies on: the one whose
-/// tool's side the place is nearest the edge of, by its place among the
-/// project's surfaces. Nothing when the nearest is farther than `within`,
-/// as a place on a face of the blank that no surface cuts is.
-pub(crate) fn surface_at(project: &Project, at: P3, within: f64) -> Option<usize> {
-    let off = |surface: &bedev_project::Surface| surface.distance_tool_side(at).abs();
-    let nearest = project
-        .surfaces
-        .iter()
-        .map(off)
-        .enumerate()
-        .min_by(|a, b| a.1.total_cmp(&b.1))?;
-    (nearest.1 <= within).then_some(nearest.0)
-}
-
 /// What checking says is left standing, a surface at a time. `entries`
 /// are the project's statements as the outline lists them, with what is
-/// told of each. A place is on a surface when it is within the size of a
-/// cell of it, for the places are found a cell at a time.
+/// told of each. A place is on the surface the core says it stands on.
 pub fn grouped(entries: &[Entry], project: &Project, checked: Option<&Checked>) -> Grouped {
-    let left = checked.and_then(|checked| checked.leftover.as_ref());
-    let within = checked
-        .and_then(|checked| checked.fineness)
-        .map_or(0.0, |fineness| fineness.cell.max(fineness.tolerance));
+    let stands = checked.and_then(|checked| checked.stands.as_deref());
     let statement_of = |surface: usize| {
         entries
             .iter()
             .position(|e| e.placed.line == Line::Surface && e.placed.index == surface)
     };
     // The places on each statement, the thickest first as they come.
-    let mut on: Vec<(usize, Vec<Standing>)> = Vec::new();
+    let mut on: Vec<(usize, Vec<Place>)> = Vec::new();
     let mut elsewhere = Vec::new();
-    for place in left.map_or(&[][..], |left| &left.places) {
-        let statement = surface_at(project, place.at, within).and_then(statement_of);
-        match statement {
+    for stands in stands.unwrap_or_default() {
+        let place = Place {
+            said: project.stands_said(stands),
+            at: stands.at,
+        };
+        match stands.surface.and_then(statement_of) {
             Some(statement) => match on.iter_mut().find(|(at, _)| *at == statement) {
-                Some((_, places)) => places.push(*place),
-                None => on.push((statement, vec![*place])),
+                Some((_, places)) => places.push(place),
+                None => on.push((statement, vec![place])),
             },
-            None => elsewhere.push(*place),
+            // On no surface, it is said by its least distance to air.
+            None => elsewhere.push(Standing {
+                at: stands.at,
+                thickness: stands.least,
+            }),
         }
     }
     let reports = checked.map_or(&[][..], |checked| &checked.runs);
@@ -426,28 +450,20 @@ pub fn grouped(entries: &[Entry], project: &Project, checked: Option<&Checked>) 
         }
         said
     };
-    let row = |statement: usize, places: &[Standing]| -> Option<Row> {
+    let row = |statement: usize, places: &[Place]| -> Option<Row> {
         let entry = entries.get(statement)?;
         // Only what a run may be pointed at is said anything of.
         entry.told.runs?;
-        let why = why(entry);
-        // The places on it are said as one: the thickest, and how many.
-        let left = places.first().map(|thickest| {
-            let left = format!("{} mm left", length(thickest.thickness));
-            match places.len() {
-                1 => left,
-                found => format!("{left} at the thickest of {found} places"),
-            }
-        });
+        // Each place says why it was left. With none, why the surface
+        // is not cut is said, and with some, that no setup reaches it.
         let mut said = Vec::new();
-        said.extend(match (left, why) {
-            (Some(left), Some(why)) => Some(format!("{left}: {why}")),
-            (Some(left), None) => Some(left),
-            (None, Some(why)) => Some(format!("not cut: {why}")),
-            (None, None) => None,
+        said.extend(match why(entry) {
+            Some(why) if places.is_empty() => Some(format!("not cut: {why}")),
+            Some(why) if entry.told.unreached() => Some(why.to_string()),
+            _ => None,
         });
         said.extend(unjudged(entry));
-        (!said.is_empty()).then(|| Row {
+        (!said.is_empty() || !places.is_empty()).then(|| Row {
             statement,
             word: if entry.told.is_hole() {
                 "hole"
@@ -455,6 +471,7 @@ pub fn grouped(entries: &[Entry], project: &Project, checked: Option<&Checked>) 
                 outline::word(entry.placed.line)
             },
             name: entry.placed.name.clone().unwrap_or_default(),
+            places: places.to_vec(),
             said,
             at: places.first().map(|place| place.at),
         })
@@ -502,9 +519,10 @@ fn quiet<'a>(said: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a,
 }
 
 /// What is said of one surface or hole, pressed to look at it: its name,
-/// and under it each thing said of it.
+/// and under it each thing said of it. Under that, each place where
+/// material stands on it, pressed to look at the surface with that
+/// place marked.
 fn surface<'a>(row: Row, marked: Option<P3>, palette: Palette) -> Element<'a, Message> {
-    let is_marked = row.at.is_some() && marked == row.at;
     let name = iced::widget::row![
         text(row.word).color(palette.quiet).wrapping(Wrapping::None),
         text(row.name).font(crate::STRONG).wrapping(Wrapping::None),
@@ -514,13 +532,26 @@ fn surface<'a>(row: Row, marked: Option<P3>, palette: Palette) -> Element<'a, Me
     for said in row.said {
         lines = lines.push(text(said).wrapping(Wrapping::WordOrGlyph));
     }
-    button(lines)
+    // With no place on it the row alone is what may be marked.
+    let is_marked = row.places.is_empty() && row.at.is_some() && marked == row.at;
+    let head = button(lines)
         .on_press(Message::Surface(row.statement, row.at))
         .padding([3, 6])
         .width(Fill)
         .clip(true)
-        .style(move |_, status| palette.place(is_marked, status))
-        .into()
+        .style(move |_, status| palette.place(is_marked, status));
+    let mut all = column![head].spacing(1);
+    for place in row.places {
+        let is_marked = marked == Some(place.at);
+        all = all.push(
+            button(text(place.said).wrapping(Wrapping::WordOrGlyph))
+                .on_press(Message::Surface(row.statement, Some(place.at)))
+                .padding([2, 6])
+                .width(Fill)
+                .style(move |_, status| palette.place(is_marked, status)),
+        );
+    }
+    all.into()
 }
 
 /// The report pane: what is left standing after the last run, a surface
@@ -747,6 +778,13 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
                 body: Some(body),
                 ..RunReport::default()
             }],
+            // Each place as the core says it stands in the blank.
+            stands: Some(
+                places
+                    .iter()
+                    .map(|place| project.stands(&blank, place, 0.01))
+                    .collect(),
+            ),
             leftover: Some(Leftover {
                 cells: places.len(),
                 volume: places.len() as f64,
@@ -795,21 +833,34 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         assert_eq!(
             rows,
             [
-                (
-                    "surface",
-                    "Shelf",
-                    vec!["2 mm left at the thickest of 2 places: no run is pointed at it"]
-                ),
+                ("surface", "Shelf", vec![]),
                 (
                     "surface",
                     "Top",
                     vec![
-                        "0.3 mm left",
                         "`T1` does not state its holder, so whether that touches anything is not judged"
                     ]
                 ),
             ]
         );
+        // Each place is said as the core says it, under the surface the
+        // core says it stands on, and is where pressing it marks.
+        let stands = checked.stands.as_ref().unwrap();
+        let core = |at: usize| Place {
+            said: part.project.stands_said(&stands[at]),
+            at: stands[at].at,
+        };
+        assert_eq!(grouped.rows[0].places, [core(0), core(1)]);
+        assert_eq!(grouped.rows[1].places, [core(2)]);
+        for (row, name) in grouped.rows.iter().zip(["Shelf", "Top"]) {
+            for place in &row.places {
+                assert!(place.said.contains(&format!("stands on `{name}` at")));
+            }
+        }
+        // The shelf has no run, and that is why, as the core says it.
+        let why = part.project.why_said(&bedev_project::WhyLeft::NoRun);
+        assert!(grouped.rows[0].places[0].said.ends_with(&why));
+        assert_eq!(grouped.rows[0].first(), Some(core(0).said.as_str()));
         // A row is pressed to look at its statement, with the thickest
         // place on it marked.
         let shelf = &grouped.rows[0];
@@ -869,7 +920,11 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
                 travel: travel(60.0, 0.3),
             }),
         };
-        checked.air = Some(vec![air]);
+        let all = |air: Air| AirStretches {
+            air,
+            stretches: air.longest.into_iter().collect(),
+        };
+        checked.air = Some(Arc::new(vec![all(air)]));
         let rows = in_air(&part.outline, Some(&checked)).unwrap();
         let run = outline::nth(&part.outline, Line::Run, 0).unwrap();
         assert_eq!(rows.len(), 1);
@@ -882,7 +937,7 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         assert_eq!(air_stretch(&longest), "60.000 mm, from step 42 to step 46");
         // A run all of whose cuts meet material is not listed.
         air.longest = None;
-        checked.air = Some(vec![air]);
+        checked.air = Some(Arc::new(vec![all(air)]));
         assert_eq!(in_air(&part.outline, Some(&checked)), Some(Vec::new()));
     }
 
