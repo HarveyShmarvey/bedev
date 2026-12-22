@@ -23,7 +23,10 @@
 //! A program is given with how long each of its paths takes, a
 //! [`PathTime`], from the moves it is written with and the rates the
 //! machine states. What the machine does not state is not known, and no
-//! rate is assumed.
+//! rate is assumed. It is given too with how long each step of each
+//! path takes, a [`StepTimes`], which a path's time is the sums of, and
+//! with where each step takes each joint as the program writes it, a
+//! [`StepJoints`].
 
 mod arcs;
 #[cfg(test)]
@@ -40,6 +43,8 @@ mod program;
 mod reach_tests;
 #[cfg(test)]
 mod setup_tests;
+#[cfg(test)]
+mod step_tests;
 #[cfg(test)]
 mod time_tests;
 #[cfg(test)]
@@ -59,9 +64,9 @@ use bedev_path::Pose;
 pub use arcs::Arc;
 pub use cycles::Cycles;
 pub use program::{
-    emit, emit_lines, emit_lines_in, emit_reached_in, emit_said_in, read, Differs, EmitError,
-    Emitted, Fault, LeftOut, Lines, Move, Once, PathTime, Reached, ReadError, Run, Says, Section,
-    Shift, Time, ToolChange,
+    clock, emit, emit_lines, emit_lines_in, emit_reached_in, emit_said_in, read, Differs,
+    EmitError, Emitted, Fault, JointValue, LeftOut, Lines, Move, Moved, Once, PathTime, Reached,
+    ReadError, Run, Says, Section, Shift, StepJoints, StepTime, StepTimes, Time, ToolChange,
 };
 pub use words::{
     ArcPlane, Arcs, Brake, Centre, Comment, Held, Turning, Unit, Wearing, Words, Writes,
