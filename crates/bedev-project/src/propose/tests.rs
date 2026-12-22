@@ -2,6 +2,8 @@ use super::*;
 use crate::machine;
 use bedev_ops::OpsError;
 
+mod holes;
+
 /// A mill with three slides, wide enough for anything here.
 const MILL: &str = "\
 units mm

@@ -15,12 +15,14 @@
 //! goes where the loops of a surface let a tool go, and whether a
 //! drill's flutes reach as deep as its hole. Proposing runs asks the
 //! same of every tool it tries, here, so a tool is offered to a run
-//! only where one would be proposed for it.
+//! only where one would be proposed for it. What else proposing asks of
+//! a tool that goes down a hole is here too: whether it is as wide as
+//! the hole, and whether its cone spots the hole and stays inside it.
 
 use std::fmt;
 
 use bedev_machine::Machine;
-use bedev_ops::{Direction, Entry, Pass, SpotTo};
+use bedev_ops::{spot_depth, Direction, Entry, Hole, Pass, SpotTo};
 use bedev_tool::Tool;
 
 use crate::propose::written;
@@ -152,6 +154,25 @@ pub(crate) fn drill_reaches(tool: &Tool, facts: &HoleFacts) -> Result<(), Unfit>
     match tool.flute_len {
         Some(flutes) if flutes >= depth - SAME => Ok(()),
         _ => Err(Unfit::TooDeep { depth }),
+    }
+}
+
+/// Whether two diameters are one: a tool's and the hole's it makes or
+/// goes into, or two holes'.
+pub(crate) fn as_wide(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SAME
+}
+
+/// Whether a tool spots a hole so: it has a cone that makes the spot, as
+/// planning asks, and where the hole ends in a point whose tip is
+/// `deepest` below its mouth, the cone's tip goes no deeper. The cone
+/// and such a hole both narrow all the way down from the mouth, so a
+/// cone no wider than the hole there with its tip inside it is inside
+/// it.
+pub(crate) fn spot_fits(tool: &Tool, hole: &Hole, to: SpotTo, deepest: Option<f64>) -> bool {
+    match spot_depth(hole, tool, to) {
+        Ok(depth) => deepest.is_none_or(|most| depth <= most + SAME),
+        Err(_) => false,
     }
 }
 

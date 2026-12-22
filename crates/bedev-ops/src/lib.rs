@@ -64,7 +64,7 @@ pub use drill::{drill, Drilling, Hole, Peck, DRILL_WITHIN};
 pub use edge::{edge, Feeds, ANGLE_WITHIN, ROUND_WITHIN};
 pub use entry::Entry;
 pub use face::{face, face_less_air, face_trimmed};
-pub use holes::{bore, spot, tap, tap_feed, Boring, SpotTo, Spotting, Tapping};
+pub use holes::{bore, spot, spot_depth, tap, tap_feed, Boring, SpotTo, Spotting, Tapping};
 pub use pocket::{pocket, pocket_entered, pocket_less_air, pocket_round, pocket_trimmed};
 pub use ruled::side_ruled;
 pub use side::{
