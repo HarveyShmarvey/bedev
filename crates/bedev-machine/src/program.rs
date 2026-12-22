@@ -135,6 +135,38 @@ pub struct Emitted {
     pub reached: Vec<Vec<Reached>>,
     /// How long each path takes, one for each path in their order.
     pub times: Vec<PathTime>,
+    /// What each path's lines leave out, one for each path in their
+    /// order.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// What the lines of one path leave out that the lines before them said,
+/// and so what a program begun at the path's first line would lack. The
+/// lines every program begins with are not counted: they are said once,
+/// at the program's top, for every path.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LeftOut {
+    /// The lines that ready the path's tool and were not written, since
+    /// [`Once`] let them be left out, as they would have been written.
+    pub ready: Vec<String>,
+    /// The words of the joints whose brake the path's lines do not let
+    /// go of before they give the joint its value: the brake is taken to
+    /// be as the lines before left it, and the joint where they left it.
+    pub brakes: Vec<String>,
+    /// The word for a feed in a length a minute, where the program has
+    /// lines fed in inverse time and no line that readies the path's
+    /// tool says the word: the path's feeds are read as the lines before
+    /// left the control reading them.
+    pub feed_mode: Option<String>,
+}
+
+impl LeftOut {
+    /// Whether the path's lines leave nothing out: begun at its first
+    /// line, the program says all that its `ready` lines and its brakes
+    /// say for the path.
+    pub fn nothing(&self) -> bool {
+        self.ready.is_empty() && self.brakes.is_empty() && self.feed_mode.is_none()
+    }
 }
 
 /// The lines of a program that one path wrote, counted from one: from
@@ -861,6 +893,7 @@ struct Written {
     text: String,
     lines: Vec<Lines>,
     stands: Vec<Vec<usize>>,
+    left_out: Vec<LeftOut>,
 }
 
 /// Writes the program.
@@ -872,6 +905,9 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
     let mut written = 0;
     let mut wrote = Vec::with_capacity(runs.len());
     let mut all_stand = Vec::with_capacity(runs.len());
+    let mut all_left: Vec<LeftOut> = Vec::with_capacity(runs.len());
+    // Whether any line of the program is fed in inverse time.
+    let mut any_inverse = false;
     let mut line = |text: &str| {
         out.push_str(text);
         out.push('\n');
@@ -931,10 +967,13 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
         // part has not been moved since, is left out if the path says
         // such lines once.
         let before = path.checked_sub(1).filter(|_| !moved).map(|b| &runs[b]);
+        let mut left = LeftOut::default();
         for text in &words.ready[skip..] {
             let filled = fill(machine, text, run);
             let said = before.is_some_and(|before| fill(machine, text, before) == filled);
-            if !(said && run.once.leaves(text)) {
+            if said && run.once.leaves(text) {
+                left.ready.push(filled);
+            } else {
                 line(&filled);
             }
         }
@@ -956,6 +995,8 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
                         line(text);
                     }
                     held[j] = told;
+                } else {
+                    left.brakes.push(brake.joint.clone());
                 }
             }
             line(&format!("{}{turn}", words.rapid));
@@ -1087,6 +1128,7 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
                     (_, Some(timed)) => {
                         if !std::mem::replace(&mut inverse, true) {
                             line(inverse_time.unwrap_or_default());
+                            any_inverse = true;
                         }
                         line(&format!("{}{all} {}{timed}", words.feed, words.feed_rate))
                     }
@@ -1125,6 +1167,18 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
             steps: step_lines,
         });
         all_stand.push(stands);
+        all_left.push(left);
+    }
+    // A path's feeds are read a length a minute only if the control was
+    // left reading them so, unless a line that readies its tool says it.
+    let readied = |word: &str| {
+        let says = |line: &String| line.split_whitespace().any(|w| w == word);
+        words.ready.iter().any(says)
+    };
+    if let Some(word) = per_minute.filter(|word| any_inverse && !readied(word)) {
+        for left in &mut all_left {
+            left.feed_mode = Some(word.to_string());
+        }
     }
     // The tool was taken clear by the last stop, so the part may turn.
     if let Some(ending) = machine.ending() {
@@ -1148,6 +1202,7 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
         text: out,
         lines: wrote,
         stands: all_stand,
+        left_out: all_left,
     }
 }
 
@@ -1964,6 +2019,7 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         text,
         lines: wrote,
         stands,
+        left_out,
     } = write(machine, runs, &values, says);
     let allowed = |path: usize| runs.get(path).map_or(Once::default(), |run| run.once);
     let sections = read_plain(machine, &text, &allowed).map_err(EmitError::Unreadable)?;
@@ -1987,6 +2043,7 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         lines: wrote,
         reached,
         times,
+        left_out,
     })
 }
 

@@ -329,3 +329,73 @@ fn a_program_says_what_it_was_written_from_or_emit_says_that_it_cannot() {
     assert_eq!(String::from_utf8_lossy(&plain.stdout), bare);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_sheet_is_given_where_its_program_is_and_refused_where_it_is_not() {
+    // With a finding neither is given: no sheet is of a program that
+    // is not written.
+    let dir = folder("sheet-gouge", &DRILLED.replace(WALLS, ""));
+    let nc = dir.join("nc");
+    let to = nc.to_str().expect("a path");
+    let out = emit(&dir, &["--setup", "Top", "--sheet"]);
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(out.stdout.is_empty());
+    let out = emit(&dir, &["--out", to, "--sheet"]);
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert_eq!(held(&nc), Vec::<String>::new());
+    // Written all the same, the sheet says what was found.
+    let out = emit(&dir, &["--setup", "Top", "--sheet", "--with-findings"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let sheet = String::from_utf8(out.stdout).expect("a sheet");
+    assert!(sheet.contains("FINDINGS: 4 findings, in run 1."), "{sheet}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // With none, the sheet is printed in the program's place, and in a
+    // folder each stands beside its program.
+    let dir = folder("sheet", DRILLED);
+    let nc = dir.join("nc");
+    let to = nc.to_str().expect("a path");
+    let out = emit(&dir, &["--setup", "Top", "--sheet"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let printed = String::from_utf8(out.stdout).expect("a sheet");
+    assert!(printed.starts_with("SETUP SHEET\n"), "{printed}");
+    assert!(printed.contains("findings: none"), "{printed}");
+    let out = emit(&dir, &["--out", to, "--sheet"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(
+        held(&nc),
+        [
+            "plate.Again.nc",
+            "plate.Again.sheet.txt",
+            "plate.Top.nc",
+            "plate.Top.sheet.txt"
+        ]
+    );
+    let names = String::from_utf8(out.stdout).expect("names");
+    let names: Vec<&str> = names.lines().collect();
+    assert_eq!(names.len(), 4);
+    assert!(names[0].ends_with("plate.Top.nc") && names[1].ends_with("plate.Top.sheet.txt"));
+    let read = |name: &str| std::fs::read_to_string(nc.join(name)).expect("written");
+    assert_eq!(read("plate.Top.sheet.txt"), printed);
+    // The sheet and the program name the same files by the same
+    // fingerprints, and the sheet names no folder.
+    let program = read("plate.Top.nc");
+    for word in ["PROJECT PLATE.PART ", "MACHINE MILL.MACHINE "] {
+        let comment = program.lines().find(|l| l[1..].starts_with(word));
+        let print = comment.expect("said").trim_end_matches(')');
+        let print = print.rsplit(' ').next().expect("a fingerprint");
+        assert_eq!(print.len(), 16);
+        assert!(printed.contains(print), "{print} in {printed}");
+    }
+    assert!(!printed.contains(dir.to_str().expect("a path")));
+    // Without `--sheet` the folder is given programs alone, as before.
+    let plain = dir.join("plain");
+    let out = emit(&dir, &["--out", plain.to_str().expect("a path")]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(held(&plain), ["plate.Again.nc", "plate.Top.nc"]);
+    assert_eq!(
+        std::fs::read_to_string(plain.join("plate.Top.nc")).expect("written"),
+        program
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

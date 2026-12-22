@@ -962,6 +962,83 @@ says as well, for each run, the most of the tool that was in the cut:
 how deep along its axis and how wide across its travel, each with the
 step of the path it happened on.
 
+## A setup's sheet
+
+```
+cargo bedev emit path/to/main.part --sheet
+cargo bedev emit path/to/main.part --sheet --out path/to/programs
+```
+
+`--sheet` gives each setup's sheet: what is read at the machine before
+the setup's program is run. It is printed in the program's place, for
+the one setup or the one `--setup` names. With `--out` each sheet is
+written beside its program, named as the program is with `.sheet.txt` in
+the place of `.nc`, as `main.Top.sheet.txt`, and the programs and sheets
+are all written or none is. A sheet is given exactly where its program
+is: with a finding neither is, and with `--with-findings` the sheet says
+how many were found and in which runs.
+
+A sheet is plain text, in the characters from the space to the tilde,
+and holds, in this order:
+
+- what it was written from, as the program's first comments say it: the
+  version, and the project's file and the machine's by name and
+  fingerprint, so that a sheet and a program can be held against each
+  other; how many lines the program has and the unit it is written in,
+  which the sheet's lengths are in. It says no date and no folder: the
+  same project gives the same sheet, byte for byte;
+- the setup: its name, its work offset, where it `sits`, and that this
+  is a stand-in where it is exactly `0 0 0`; how the part is turned; the
+  direction from a tool's tip toward the spindle in the part's frame,
+  with every joint at nothing; and what the setup says `once`;
+- the blank, in the part's frame: a `Box` by its three sizes and its two
+  corners, a `Cylinder` by its diameter, its length, the centre of its
+  base and its axis;
+- each tool the program uses, in the order they are first used: its
+  name, its kind, and its `dia`, `flute_len`, `stickout`, `gauge_len`
+  and `holder`, each `not stated` where the tool does not state it;
+- each run, in the program's order: its number, as the comment where its
+  lines begin has it, its kind, what it cuts, its tool, the spindle's
+  speed, where it takes each joint that turns, the program's line its
+  lines begin at, whether a restart there is whole, and its time: the
+  tool change before it, its cutting, its rapid, and their sum;
+- the program's whole time, as `emit` says it, with what is not known
+  and how many moves are not timed;
+- what a restart rests on, below;
+- the warnings of the setup's program, and what is not judged: the
+  parts above the flutes that a tool does not state;
+- how finely checking looked, and what it found.
+
+A time is minutes, seconds and tenths of a second. A time the machine's
+file gives no rate for is `not known`, and is never written as nothing.
+
+### Where a program may be begun again
+
+A run's line is the first line the run wrote: the line that takes the
+tool clear, where the machine's `stop` lines end with the one its
+`ready` lines begin with, then the run's comment, then the `ready`
+lines. A restart there is `whole` when the run's lines leave out nothing
+that the lines before them said:
+
+- every `ready` line of the machine's file is among them. A setup that
+  says `once=tool` or `once=offset` leaves lines out of a run that
+  follows one with the same tool or work offset, and such a run is `not
+  whole`: the sheet names the lines it does not say, as they would have
+  been written;
+- on a machine with a brake, the run lets go of the brake before it
+  turns the joint. A run that finds the joint where the run before left
+  it says nothing of the brake, and takes it to be as it was left;
+- on a machine that feeds in inverse time while the part turns, in a
+  program that has such a line, a line that readies the tool says the
+  word for a feed in a length a minute. Where none does, a control
+  stopped among lines fed in inverse time reads the run's first feed in
+  inverse time, and no run of that program is whole.
+
+The first run of a program is always whole in the first two. What the
+program begins with, the machine's `start` lines and the comments at its
+top, is said once and by no run: the sheet says which lines those are.
+Whether a control keeps what they said across a stop is the control's.
+
 ## The finished part
 
 The finished part is the blank less everything on the tool's side of each

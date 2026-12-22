@@ -252,3 +252,49 @@ fn a_line_missing_where_it_may_not_be_left_out_does_not_read() {
     let headless = text.replacen("M06 T7\n", "", 1);
     assert!(read(&machine, &headless).is_err());
 }
+
+#[test]
+fn a_program_says_what_each_path_leaves_out_and_it_is_what_its_lines_lack() {
+    let machine = upright();
+    let (a, b) = (path(0, 7), path(0, 8));
+    let runs = [
+        run(&a, Once::ALL),
+        run(&a, Once::ALL),
+        run(&b, TOOL),
+        run(&b, Once::default()),
+        run(&b, OFFSET),
+    ];
+    let emitted = crate::emit_reached_in(&machine, &runs, crate::Unit::Mm).expect("written");
+    let left: Vec<Vec<&str>> = emitted
+        .left_out
+        .iter()
+        .map(|left| left.ready.iter().map(String::as_str).collect())
+        .collect();
+    let none: Vec<&str> = Vec::new();
+    assert_eq!(
+        left,
+        [
+            none.clone(),
+            vec!["M06 T7", "G54", "G43 H7"],
+            none.clone(),
+            none,
+            vec!["G54"]
+        ]
+    );
+    let lines: Vec<&str> = emitted.text.lines().collect();
+    for ((run, wrote), left) in runs.iter().zip(&emitted.lines).zip(&emitted.left_out) {
+        // No joint has a brake and no line is fed in inverse time.
+        assert_eq!(left.nothing(), left.ready.is_empty());
+        let own = &lines[wrote.first - 1..wrote.last];
+        let tool = run.path.tool.0;
+        for line in [
+            format!("M06 T{tool}"),
+            "G54".to_string(),
+            format!("G43 H{tool}"),
+        ] {
+            let written = own.contains(&line.as_str());
+            assert_eq!(written, !left.ready.contains(&line), "{line}");
+        }
+        assert!(own.contains(&"M03 S3000.000"));
+    }
+}

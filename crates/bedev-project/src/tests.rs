@@ -10,6 +10,7 @@ mod islands;
 mod round;
 mod ruled;
 mod setups;
+mod sheet;
 mod sound;
 mod timed;
 mod under;
