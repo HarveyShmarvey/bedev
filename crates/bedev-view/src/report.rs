@@ -234,8 +234,8 @@ pub fn air_share(air: &Air) -> String {
         "{:.3} of {:.3} mm, {} of {}",
         air.air.length,
         air.cuts.length,
-        crate::timeline::clock(air.air.minutes),
-        crate::timeline::clock(air.cuts.minutes)
+        bedev_project::clock(air.air.minutes),
+        bedev_project::clock(air.cuts.minutes)
     )
 }
 
@@ -277,8 +277,8 @@ pub fn in_air(entries: &[Entry], checked: Option<&Checked>) -> Option<Vec<AirRow
             name: entries[statement].label.clone().unwrap_or_default(),
             said: format!(
                 "{} of {}",
-                crate::timeline::clock(air.air.minutes),
-                crate::timeline::clock(air.cuts.minutes)
+                bedev_project::clock(air.air.minutes),
+                bedev_project::clock(air.cuts.minutes)
             ),
             step: longest.first,
         })

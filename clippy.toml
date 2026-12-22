@@ -1,10 +1,11 @@
 # The operating system's math library differs between platforms in the last
 # bit, and a last bit can change a program. `bedev_math::Portable` computes
 # the same bits everywhere: `x.psin()`, never `x.sin()`.
-#
-# `sin`, `cos`, `sin_cos` and `acos` are not in the list: the window draws
-# with them. No core crate calls them.
 disallowed-methods = [
+    { path = "f64::sin", reason = "use bedev_math::Portable::psin" },
+    { path = "f64::cos", reason = "use bedev_math::Portable::pcos" },
+    { path = "f64::sin_cos", reason = "use bedev_math::Portable::psin_cos" },
+    { path = "f64::acos", reason = "use bedev_math::Portable::pacos" },
     { path = "f64::tan", reason = "use bedev_math::Portable::ptan" },
     { path = "f64::asin", reason = "use bedev_math::Portable::pasin" },
     { path = "f64::atan", reason = "use bedev_math::Portable::patan" },

@@ -151,6 +151,11 @@ neither reads what is remembered nor writes it.
   of them, to a thread of their own (`away.rs`), which keeps each a
   moment, so that its copy is the last, and then frees it: freeing a
   part takes longer than a frame may.
+- **What the thread that draws prints is printed elsewhere.** The lines
+  the window prints, its frames a second among them, are handed to a
+  thread of their own (`printed.rs`), which prints them in their order,
+  and the window waits for the last before it ends: a line written to a
+  terminal or a file can wait longer than a frame may.
 - **A frame says where its time went.** With `BEDEV_TIMING` set, each
   wait between two frames longer than the milliseconds it holds, or 12,
   is printed with how long each part of the frame before it took, the 3D
@@ -443,7 +448,9 @@ neither reads what is remembered nor writes it.
   window read, and made, as `Library::empty` gives it in the project's
   unit, where there is none yet.
   A library that does not read, or is written in another unit, says why
-  where it is used, quietly, and holds nothing else up.
+  where it is used, quietly, and holds nothing else up. Each statement
+  of it the core read past (`Library::unread`) is said there too, in the
+  core's words.
 - **What a field holds is the reader's to say.** The fields of each kind,
   what each holds and what a run cuts in come from `bedev_project::TAKES`,
   and where a fault stands from the fault. The window has no list of its
@@ -600,7 +607,9 @@ neither reads what is remembered nor writes it.
   Jumping to a view or nudging eases smoothly over a short transition
   that cancels immediately on pointer input. Hovering a drawing item
   shows a tooltip naming it, and the transport bar shows the playhead's
-  live tip coordinates and tool axis.
+  live tip coordinates and tool axis, and on a machine with joints that
+  turn, what the program takes them to at the step last passed
+  (`StepJoints::turned_at`).
 - **What holds the part is drawn where the core says it stands.**
   `fixtures.rs` makes each fixture's faces and edges of the solid
   `Setup::solids` gives, in the part's frame, and `part.rs` gives each
@@ -615,12 +624,18 @@ neither reads what is remembered nor writes it.
   setup shown along the window's bottom: each run a block as wide as
   `Program::times` says it takes, coloured by its tool, the tool changes
   between, and one bar that is dragged to any run and step. Every time
-  is the core's. What the core does not time has no width: a run of a
+  is the core's, said as the core says it (`clock`, and the `Display` of
+  a `PathTime`). What the core does not time has no width: a run of a
   machine with no `rapid_rate` is as wide as its cutting, and a tool
   change with no `tool_change_time` is a hollow mark of one fixed width.
-  A run is played in the time the core gives it (`play.rs`), and where
-  the core does not time its moves that do not cut, the transport says
-  the rate they are played at. The longest stretch of a run's cutting
+  A run is played by the time the core gives each of its steps
+  (`Program::step_times`, `play.rs`), a wait at the step it is made at,
+  and where the core does not time a move that does not cut, the
+  transport says the rate it is played at. The turn of the part before a
+  run and the turn that ends the program, which a run's time counts and
+  which are no step of it, are the lead and the tail of its block and
+  stand lower than the rest, so the bar is at the run's first step where
+  the lead ends and at its last where the tail begins. The longest stretch of a run's cutting
   that meets no material (`Air::longest`) is washed out in its block
   between the times its steps are played at, and the line over the bar
   says how long the run cuts air.
