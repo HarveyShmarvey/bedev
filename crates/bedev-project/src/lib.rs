@@ -25,6 +25,7 @@ mod nearby;
 mod propose;
 mod read;
 mod report;
+mod sheet;
 mod sound;
 mod takes;
 #[cfg(test)]
@@ -38,7 +39,7 @@ use std::ops::Range;
 
 use bedev_machine::{emit_said_in, EmitError, Emitted, Machine, MachineError, Says};
 
-pub use bedev_machine::{Lines, Once, PathTime, Time, ToolChange, Unit};
+pub use bedev_machine::{LeftOut, Lines, Once, PathTime, Reached, Time, ToolChange, Unit};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
     drill, drill_sound, edge, edge_sound, face, face_sound, pocket_entered, pocket_sound, side_led,
@@ -61,7 +62,7 @@ pub use edit::{
 };
 pub use facts::{Bottom, FactsError, Heights, HoleFacts, InsideCorners, SurfaceFacts, WallFacts};
 pub use fineness::{Fineness, CELLS, TOLERANCE};
-pub use header::fingerprint;
+pub use header::{fingerprint, Source, WrittenFrom};
 pub use kept::{kept_findings, kept_runs};
 pub use library::{
     library_place, settings_place, Library, LibraryError, LibraryFault, LibraryMachine,
@@ -74,6 +75,7 @@ pub use propose::{
     Tried,
 };
 pub use report::{Checks, Report, RunReport};
+pub use sheet::{Sheet, SheetError, SheetRun, SheetSetup, SheetTool, Turn};
 pub use sound::{sound, Unfit, Unsound};
 pub use takes::{Holds, Names, Takes, TAKES};
 pub use through::through;
@@ -1278,6 +1280,12 @@ pub struct Program {
     /// How long each of its runs takes, one for each in `runs`, from
     /// the moves the program is written with.
     pub times: Vec<PathTime>,
+    /// Where each of its runs takes each of the machine's joints, one
+    /// list for each in `runs`, each in the joints' order.
+    pub reached: Vec<Vec<Reached>>,
+    /// What the lines of each of its runs leave out that the lines
+    /// before them said, one for each in `runs`.
+    pub left_out: Vec<LeftOut>,
 }
 
 impl Program {
@@ -1798,6 +1806,8 @@ impl Project {
                 lines: emitted.lines,
                 warnings,
                 times: emitted.times,
+                reached: emitted.reached,
+                left_out: emitted.left_out,
                 versions: machine.words.comment.is_some(),
             });
         }

@@ -62,6 +62,14 @@ to one side: it may depend on any core crate and nothing depends on it.
   is comments, which `bedev-project` words (`header.rs`) and the machine's
   data says how to write: they change no other line, and are left out
   when the program is read back.
+- **A setup's sheet says what its program says.** `Project::sheets`
+  (`sheet.rs` of `bedev-project`) gives, for each setup's program, what
+  is read at the machine before it is run, as typed values: what it was
+  written from, as the program's comments say it, the setup, the blank,
+  the tools, each run with its time and the program's line it begins
+  at, and what the run's lines leave out that the lines before them
+  said, which the writer itself records (`LeftOut`) as it writes.
+  `Sheet::text` writes it, the same bytes for the same project.
 - **Stock is a distance field.** The display mesh is extracted from it and
   is never the source of truth.
 - **A check says how finely it looked.** The stock's cells say where a

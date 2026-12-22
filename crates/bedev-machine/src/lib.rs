@@ -54,8 +54,8 @@ use bedev_path::Pose;
 pub use arcs::Arc;
 pub use program::{
     emit, emit_lines, emit_lines_in, emit_reached_in, emit_said_in, read, Differs, EmitError,
-    Emitted, Fault, Lines, Move, Once, PathTime, Reached, ReadError, Run, Says, Section, Time,
-    ToolChange,
+    Emitted, Fault, LeftOut, Lines, Move, Once, PathTime, Reached, ReadError, Run, Says, Section,
+    Time, ToolChange,
 };
 pub use words::{ArcPlane, Arcs, Brake, Centre, Comment, Held, Turning, Unit, Words, Writes};
 

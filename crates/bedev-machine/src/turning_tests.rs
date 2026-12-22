@@ -780,3 +780,29 @@ fn words_for_cuts_that_turn_that_could_not_be_read_back_are_refused() {
         Err(MachineError::TurnRate("C".to_string()))
     );
 }
+
+#[test]
+fn a_program_fed_in_inverse_time_says_no_path_begins_by_saying_how_feeds_are_read() {
+    let machine = free();
+    let turned = sweep(&machine, -60.0, -60.0, 10.0, 40.0, 4);
+    let still = sweep(&machine, -60.0, -60.0, 10.0, 0.0, 1);
+    let emitted = |runs: &[Run]| crate::emit_reached_in(&machine, runs, Unit::Mm).expect("written");
+    // A control stopped among the lines fed in inverse time reads a feed
+    // so until a line says otherwise, and no path's first lines do.
+    for left in &emitted(&[run(&still), run(&turned)]).left_out {
+        assert_eq!(left.feed_mode.as_deref(), Some("G94"));
+        assert!(!left.nothing());
+    }
+    // A program with no such line leaves a control as it found it.
+    for left in &emitted(&[run(&still), run(&still)]).left_out {
+        assert!(left.nothing());
+    }
+    // Where a line that readies each tool says the word, every path
+    // begins by saying it.
+    let mut saying = free();
+    saying.words.ready.push("G90 G94".to_string());
+    let emitted = crate::emit_reached_in(&saying, &[run(&still), run(&turned)], Unit::Mm);
+    for left in &emitted.expect("written").left_out {
+        assert!(left.nothing());
+    }
+}

@@ -28,7 +28,7 @@ pub fn fingerprint(text: &str) -> u64 {
 
 /// A fingerprint as a program says it: sixteen digits of base sixteen,
 /// its letters capitals.
-fn digits(fingerprint: u64) -> String {
+pub(crate) fn digits(fingerprint: u64) -> String {
     format!("{fingerprint:016X}")
 }
 
@@ -40,12 +40,63 @@ pub(crate) fn file_name(path: &str) -> &str {
 
 /// A length as a header says it, in a unit `per` millimetres long: to
 /// four decimal places, without the noughts that end it.
-fn length(mm: f64, per: f64) -> String {
+pub(crate) fn length(mm: f64, per: f64) -> String {
     let text = format!("{:.4}", mm / per);
     let text = text.trim_end_matches('0').trim_end_matches('.');
     match text {
         "-0" => "0".to_string(),
         text => text.to_string(),
+    }
+}
+
+/// A file a program was written from: its name, without the folders it
+/// is in, and the fingerprint of its text, each where it is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub file: Option<String>,
+    pub fingerprint: Option<u64>,
+}
+
+impl Source {
+    /// The file's name and its fingerprint's digits, those that are
+    /// known, as a program says them.
+    pub(crate) fn words(&self) -> impl Iterator<Item = String> {
+        let print = self.fingerprint.map(digits);
+        self.file.clone().into_iter().chain(print)
+    }
+}
+
+/// What a program was written from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenFrom {
+    /// The version of what wrote it.
+    pub version: &'static str,
+    /// The project's file. Its fingerprint is always known.
+    pub project: Source,
+    /// The machine's file, where its name or its fingerprint is known.
+    pub machine: Option<Source>,
+}
+
+impl WrittenFrom {
+    /// What a program says of it, a comment for each.
+    fn said(&self) -> Vec<String> {
+        let line = |word: &str, source: &Source| {
+            let words: Vec<String> = [word.to_string()]
+                .into_iter()
+                .chain(source.words())
+                .collect();
+            words.join(" ")
+        };
+        let mut said = vec![
+            format!("bedev {}", self.version),
+            line("project", &self.project),
+        ];
+        said.extend(
+            self.machine
+                .as_ref()
+                .map(|machine| line("machine", machine)),
+        );
+        said
     }
 }
 
@@ -64,25 +115,20 @@ impl Project {
     /// written from: this version of what wrote it, and the project's
     /// and the machine's files, each by its name where that is known and
     /// by the fingerprint of its text.
-    fn written_from(&self, machine: &Machine) -> Vec<String> {
-        let mut said = vec![format!("bedev {}", env!("CARGO_PKG_VERSION"))];
-        let project: Vec<String> = ["project".to_string()]
-            .into_iter()
-            .chain(self.file.clone())
-            .chain([digits(self.fingerprint)])
-            .collect();
-        said.push(project.join(" "));
+    pub fn written_from(&self, machine: &Machine) -> WrittenFrom {
         let name = self.machine.as_deref().map(file_name).map(str::to_string);
-        let print = machine.fingerprint.map(digits);
-        if name.is_some() || print.is_some() {
-            let machine: Vec<String> = ["machine".to_string()]
-                .into_iter()
-                .chain(name)
-                .chain(print)
-                .collect();
-            said.push(machine.join(" "));
+        let known = name.is_some() || machine.fingerprint.is_some();
+        WrittenFrom {
+            version: env!("CARGO_PKG_VERSION"),
+            project: Source {
+                file: self.file.clone(),
+                fingerprint: Some(self.fingerprint),
+            },
+            machine: known.then_some(Source {
+                file: name,
+                fingerprint: machine.fingerprint,
+            }),
         }
-        said
     }
 
     /// What the program of these runs says of itself when it is written
@@ -94,7 +140,7 @@ impl Project {
     /// setup whose header is on says its place among the project's runs,
     /// its kind, what it cuts and its tool where its lines begin.
     pub(crate) fn said(&self, machine: &Machine, runs: Range<usize>) -> Said {
-        let mut first = self.written_from(machine);
+        let mut first = self.written_from(machine).said();
         let held = &self.runs[runs.clone()];
         let on = |setup: usize| self.setups[setup].header;
         if held.first().is_some_and(|run| on(run.setup)) {

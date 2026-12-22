@@ -230,3 +230,19 @@ fn a_brake_that_could_not_be_written_or_read_back_is_refused() {
         Err(MachineError::Blank("M10 {tool}".to_string()))
     );
 }
+
+#[test]
+fn a_path_that_does_not_let_go_of_the_brake_says_it_takes_it_as_it_was_left() {
+    let machine = braked();
+    let (a, b) = (tilted(&machine, -30.0), tilted(&machine, 0.0));
+    let runs = [run(&a), run(&a), run(&b)];
+    let emitted = emit_reached_in(&machine, &runs, Unit::Mm).expect("written");
+    let lines: Vec<&str> = emitted.text.lines().collect();
+    let taken: Vec<&[String]> = emitted.left_out.iter().map(|l| &l.brakes[..]).collect();
+    assert_eq!(taken, [&[][..], &["A".to_string()][..], &[][..]]);
+    for (wrote, left) in emitted.lines.iter().zip(&emitted.left_out) {
+        // A path that leaves nothing out lets go before it turns.
+        let own = &lines[wrote.first - 1..wrote.last];
+        assert_eq!(own.contains(&"M11"), left.nothing());
+    }
+}

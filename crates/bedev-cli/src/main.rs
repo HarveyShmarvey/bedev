@@ -18,7 +18,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("verify", "check gouges, leftover, collisions, engagement"),
     (
         "emit",
-        "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, `--report` says how much of the tool each run puts in the cut, and `--with-findings` writes the programs though a run cuts into the finished part, repositions through material or touches it above the flutes",
+        "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, `--sheet` gives each setup's sheet, what is read at the machine before its program is run, in the program's place or with `--out` beside it as <project>.<setup>.sheet.txt, `--report` says how much of the tool each run puts in the cut, and `--with-findings` writes the programs though a run cuts into the finished part, repositions through material or touches it above the flutes",
     ),
     (
         "propose",
@@ -35,13 +35,15 @@ const COMMANDS: &[(&str, &str)] = &[
 const FOUND: u8 = 3;
 
 /// What `emit` gives: the program of each setup asked for with the
-/// setup's name, how long each takes, the files they are to be written
-/// to when a folder was named, how finely the check looked, what
+/// setup's name, the sheet of each when sheets were asked for, how long
+/// each takes, the files they are to be written to when a folder was
+/// named, how finely the check looked, what
 /// checking found that no program is written with unless it is asked
 /// for, what it warns of besides, and how much of the tool each run put
 /// in the cut.
 struct Emitted {
     programs: Vec<(String, String)>,
+    sheets: Option<Vec<String>>,
     times: Vec<String>,
     files: Option<Vec<PathBuf>>,
     checked: String,
@@ -51,7 +53,7 @@ struct Emitted {
 }
 
 const EMIT_USAGE: &str =
-    "usage: cargo bedev emit <file.part> [--setup NAME] [--out DIR] [--report] [--with-findings]";
+    "usage: cargo bedev emit <file.part> [--setup NAME] [--out DIR] [--sheet] [--report] [--with-findings]";
 
 /// What follows `emit` on the command line.
 #[derive(Debug, Default, PartialEq)]
@@ -61,6 +63,9 @@ struct EmitAsked {
     setup: Option<String>,
     /// The folder each program is written to, as a file of its own.
     out: Option<PathBuf>,
+    /// Whether each setup's sheet is asked for: in its program's place,
+    /// or beside its program where a folder is named.
+    sheet: bool,
     report: bool,
     /// Whether the programs are written whatever checking found.
     with_findings: bool,
@@ -75,6 +80,7 @@ fn emit_words(words: &[String]) -> Option<EmitAsked> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--report" => asked.report = true,
+            "--sheet" => asked.sheet = true,
             "--with-findings" => asked.with_findings = true,
             "--setup" if asked.setup.is_none() => asked.setup = Some(words.next()?.clone()),
             "--out" if asked.out.is_none() => asked.out = Some(PathBuf::from(words.next()?)),
@@ -138,6 +144,14 @@ fn program_file(dir: &Path, project: &Path, setup: &str) -> Result<PathBuf, Stri
         .file_stem()
         .map_or_else(|| "program".into(), |s| s.to_string_lossy());
     Ok(dir.join(format!("{stem}.{setup}.nc")))
+}
+
+/// The file a setup's sheet is written to, beside its program's: the
+/// program's file's name with `.sheet.txt` in the place of `.nc`.
+fn sheet_file(program: &Path) -> PathBuf {
+    let mut name = program.file_stem().unwrap_or_default().to_os_string();
+    name.push(".sheet.txt");
+    program.with_file_name(name)
 }
 
 /// The files the programs of these setups are written to in a folder,
@@ -388,6 +402,16 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         ));
     }
     let asked_for = |p: &&bedev_project::Program| wanted.contains(&&project.setups[p.setup].name);
+    let sheets = match asked.sheet {
+        true => {
+            let sheets = project
+                .sheets(&machine, &written, &report)
+                .map_err(|e| format!("{at}: {e}"))?;
+            let asked_for = written.iter().zip(&sheets).filter(|(p, _)| asked_for(p));
+            Some(asked_for.map(|(_, sheet)| sheet.text()).collect())
+        }
+        false => None,
+    };
     let times = written
         .iter()
         .filter(asked_for)
@@ -403,6 +427,7 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         .collect();
     Ok(Emitted {
         programs,
+        sheets,
         times,
         files,
         checked: format!("{at}: {}", report.fineness),
@@ -670,8 +695,13 @@ fn main() -> ExitCode {
                 eprintln!("time: {time}");
             }
             let Some(files) = &emitted.files else {
-                for (_, text) in &emitted.programs {
-                    print!("{text}");
+                // Sheets asked for are printed in the programs' place.
+                match &emitted.sheets {
+                    Some(sheets) => sheets.iter().for_each(|text| print!("{text}")),
+                    None => emitted
+                        .programs
+                        .iter()
+                        .for_each(|(_, text)| print!("{text}")),
                 }
                 return ExitCode::SUCCESS;
             };
@@ -682,14 +712,24 @@ fn main() -> ExitCode {
                 }
                 None => Ok(()),
             };
-            let texts: Vec<(&Path, &str)> = files
-                .iter()
-                .zip(&emitted.programs)
-                .map(|(file, (_, text))| (file.as_path(), text.as_str()))
-                .collect();
+            // Each sheet is written beside its program, and with the
+            // programs all are written or none.
+            let sheet_files: Vec<PathBuf> = match &emitted.sheets {
+                Some(_) => files.iter().map(|file| sheet_file(file)).collect(),
+                None => Vec::new(),
+            };
+            let sheets = emitted.sheets.iter().flatten();
+            let mut texts: Vec<(&Path, &str)> = Vec::new();
+            let mut sheets = sheet_files.iter().zip(sheets);
+            for (file, (_, text)) in files.iter().zip(&emitted.programs) {
+                texts.push((file.as_path(), text.as_str()));
+                if let Some((file, text)) = sheets.next() {
+                    texts.push((file.as_path(), text.as_str()));
+                }
+            }
             match made.and_then(|()| write_whole(&texts)) {
                 Ok(()) => {
-                    for file in files {
+                    for (file, _) in &texts {
                         println!("{}", file.display());
                     }
                     ExitCode::SUCCESS
@@ -804,7 +844,8 @@ mod tests {
         let asked = read("--setup Top a.part --out nc --report").unwrap();
         assert_eq!(asked.setup.as_deref(), Some("Top"));
         assert_eq!(asked.out, Some(PathBuf::from("nc")));
-        assert!(asked.report && !asked.with_findings);
+        assert!(asked.report && !asked.with_findings && !asked.sheet);
+        assert!(read("a.part --sheet").unwrap().sheet);
         assert!(read("a.part --with-findings").unwrap().with_findings);
         for line in [
             "--setup Top",
@@ -871,6 +912,10 @@ mod tests {
         assert_eq!(
             program_file(Path::new("nc"), Path::new("parts/disc.part"), "Top"),
             Ok(Path::new("nc").join("disc.Top.nc"))
+        );
+        assert_eq!(
+            sheet_file(&Path::new("nc").join("disc.Top.nc")),
+            Path::new("nc").join("disc.Top.sheet.txt")
         );
         assert!(program_file(Path::new("nc"), Path::new("disc.part"), "../Top").is_err());
         let files = |setups: &[&str]| {
