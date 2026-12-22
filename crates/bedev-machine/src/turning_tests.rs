@@ -105,6 +105,8 @@ fn run(path: &Path) -> Run<'_> {
         cutting: Some(0.0),
         gauge: None,
         once: Once::default(),
+        dwells: &[],
+        pitch: None,
     }
 }
 
@@ -405,6 +407,8 @@ fn a_move_that_does_not_cut_and_turns_the_part_is_fed_as_the_path_cuts() {
         cutting: None,
         gauge: None,
         once: Once::default(),
+        dwells: &[],
+        pitch: None,
         ..run(&path)
     };
     assert_eq!(
@@ -480,6 +484,8 @@ fn flutes_stray(machine: &Machine, path: &Path, text: &str, cutting: f64, up: f6
         cutting: Some(cutting),
         gauge: None,
         once: Once::default(),
+        dwells: &[],
+        pitch: None,
         ..run(path)
     }];
     let read = moves(machine, text);
@@ -539,6 +545,8 @@ fn every_point_of_the_flutes_keeps_near_where_the_path_means_it() {
         cutting: Some(FLUTES),
         gauge: None,
         once: Once::default(),
+        dwells: &[],
+        pitch: None,
         ..run(&path)
     };
     let text = emit(&machine, &[flutes]).expect("written");
@@ -579,6 +587,8 @@ fn every_point_of_the_flutes_keeps_near_where_the_path_means_it() {
                 cutting: Some(cutting),
                 gauge: None,
                 once: Once::default(),
+                dwells: &[],
+                pitch: None,
                 ..run(&path)
             }],
         )

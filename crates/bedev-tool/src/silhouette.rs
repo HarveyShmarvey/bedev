@@ -189,7 +189,7 @@ impl Silhouette {
     /// The silhouette of a tool that passed `Tool::check`. The ground forms
     /// decide first, then a drawn outline, then the kind.
     pub fn of(tool: &Tool) -> Silhouette {
-        let r = tool.dia / 2.0;
+        let r = tool.solid_dia() / 2.0;
         let shank_or = |default: f64| tool.shank_dia.map_or(default, |d| d / 2.0);
         let holder = HolderRungs::of(tool);
         // A declared shank on a ground tool is at least as wide as its

@@ -11,6 +11,8 @@
 //!   appear only inside `bedev-machine`.
 //! - Arcs do not exist here. They are a compression `bedev-machine` may
 //!   apply on output.
+//! - A step is motion and nothing else. A wait is a [`Dwell`], said
+//!   beside a path by the step it follows.
 
 use bedev_math::{Portable as _, P3, V3};
 
@@ -60,6 +62,20 @@ pub struct Path {
     pub setup: SetupId,
     pub tool: ToolId,
     pub steps: Vec<Step>,
+}
+
+/// A wait in a path: once the move that arrives at a step is done, the
+/// tool stays at that step's pose, the spindle turning, for a time.
+///
+/// A path's steps are its motion and nothing else, so a wait is said
+/// beside them, as the spindle's speed and the coolant are said beside a
+/// path where a program is written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dwell {
+    /// Which of the path's steps the tool waits at, from zero.
+    pub step: usize,
+    /// How long it waits, in seconds.
+    pub seconds: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

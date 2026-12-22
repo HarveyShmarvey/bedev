@@ -653,7 +653,7 @@ fn preset(
             LibraryFault::Read(Fault::Kind {
                 what: "run",
                 name: run.to_string(),
-                kinds: "`Face`, `Pocket`, `Side`, `Edge` and `Drill`",
+                kinds: crate::read::RUN_KINDS,
             }),
         );
     };

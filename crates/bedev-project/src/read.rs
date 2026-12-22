@@ -1,7 +1,7 @@
 //! Reading a project's statements into a [`Project`].
 
 use bedev_math::{Portable, P3, V3};
-use bedev_ops::{Entry, Pass, Peck};
+use bedev_ops::{tap_feed, Entry, Pass, Peck, SpotTo};
 use bedev_path::ToolId;
 use bedev_stock::Blank;
 use bedev_surface::{
@@ -10,7 +10,7 @@ use bedev_surface::{
 };
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
-use crate::given::{has_arc, may_point, within, APART, PECKED, TURNED};
+use crate::given::{has_arc, may_point, within, APART, PECKED, SPOT_DEEP, TURNED};
 use crate::takes::{chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES};
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::{
@@ -62,7 +62,11 @@ fn midway(centre: [f64; 2], from: [f64; 2], to: [f64; 2]) -> [f64; 2] {
 
 /// The kinds of tool there are, as a fault names them.
 const TOOL_KINDS: &str =
-    "`Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `CornerRounder` and `ChamferMill`";
+    "`Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `CornerRounder`, `ChamferMill`, `Tap`, `Reamer` and `BoringBar`";
+
+/// The kinds of run there are, as a fault names them.
+pub(crate) const RUN_KINDS: &str =
+    "`Face`, `Pocket`, `Side`, `Edge`, `Drill`, `Spot`, `Tap`, `Ream` and `Bore`";
 
 /// Everything read so far.
 #[derive(Default)]
@@ -288,6 +292,8 @@ impl Reading {
         tool.holder_body_dia = length("holder_body_dia")?;
         // An angle, whatever unit the lengths are in.
         tool.point = body.number("point")?;
+        tool.pitch = body.number("pitch")?.map(|v| v * per);
+        tool.hole_dia = body.number("hole_dia")?.map(|v| v * per);
         tool.corner_radius = body.number("corner_radius")?.map(|v| v * per);
         // What is ground into a tool that cuts with its form. An error
         // or a trail-off that is not stated is none.
@@ -868,9 +874,13 @@ impl Reading {
 
     fn run(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
         const WAY: &str =
-            "run Face(...), run Pocket(...), run Side(...), run Edge(...) or run Drill(...)";
+            "run Face(...), run Pocket(...), run Side(...), run Edge(...), run Drill(...), run Spot(...), run Tap(...), run Ream(...) or run Bore(...)";
         let kind = match words(s, WAY)? {
-            ["Drill"] => return self.drill(s, WAY),
+            ["Drill"] => return self.down_holes(s, WAY, "Drill"),
+            ["Spot"] => return self.down_holes(s, WAY, "Spot"),
+            ["Tap"] => return self.down_holes(s, WAY, "Tap"),
+            ["Ream"] => return self.down_holes(s, WAY, "Ream"),
+            ["Bore"] => return self.down_holes(s, WAY, "Bore"),
             ["Face"] => "Face",
             ["Pocket"] => "Pocket",
             ["Side"] => "Side",
@@ -881,7 +891,7 @@ impl Reading {
                     Fault::Kind {
                         what: "run",
                         name: other.to_string(),
-                        kinds: "`Face`, `Pocket`, `Side`, `Edge` and `Drill`",
+                        kinds: RUN_KINDS,
                     },
                 )
             }
@@ -1081,8 +1091,14 @@ impl Reading {
         Ok(())
     }
 
-    /// A run that drills holes: the circles it names, in their order.
-    fn drill(&mut self, s: &mut Statement, way: &'static str) -> Result<(), ProjectError> {
+    /// A run that goes down holes, of the kind this word says: the
+    /// circles it names, in their order, and how it goes down them.
+    fn down_holes(
+        &mut self,
+        s: &mut Statement,
+        way: &'static str,
+        kind: &'static str,
+    ) -> Result<(), ProjectError> {
         let line = s.line;
         let per = self.per();
         let mut body = bracket(s, way)?;
@@ -1090,10 +1106,41 @@ impl Reading {
         let tool_at = body.need(line, "tool")?.0;
         let tool = named(&mut body, line, "tool", "tool", &self.tools, |t| &t.name)?;
         let with = &self.tools[tool];
-        if with.tool.kind != Kind::Drill {
-            let (tool, kind) = (with.name.clone(), with.tool.kind.name());
-            return fail(tool_at, Fault::NotDrill { tool, kind });
+        let takes = Cut::tools(kind).unwrap_or_default();
+        if !takes.contains(&with.tool.kind) {
+            let (tool, is) = (with.name.clone(), with.tool.kind.name());
+            return fail(
+                tool_at,
+                match kind {
+                    "Drill" => Fault::NotDrill { tool, kind: is },
+                    "Spot" => Fault::NotTool {
+                        run: kind,
+                        takes: "a `Drill` or a `ChamferMill`",
+                        tool,
+                        kind: with.tool.kind,
+                    },
+                    "Tap" => Fault::NotTool {
+                        run: kind,
+                        takes: "a `Tap`",
+                        tool,
+                        kind: with.tool.kind,
+                    },
+                    "Ream" => Fault::NotTool {
+                        run: kind,
+                        takes: "a `Reamer`",
+                        tool,
+                        kind: with.tool.kind,
+                    },
+                    _ => Fault::NotTool {
+                        run: kind,
+                        takes: "a `BoringBar`",
+                        tool,
+                        kind: with.tool.kind,
+                    },
+                },
+            );
         }
+        let pitch = with.tool.pitch;
         let (at, names) = body.need(line, "holes")?;
         if names.is_empty() {
             return fail(at, Fault::Value("holes"));
@@ -1112,18 +1159,78 @@ impl Reading {
             }
             holes.push(found);
         }
-        let depth = body.need_number(line, "depth")? * per;
-        let peck = if body.all_or_none(line, &PECKED)? {
-            Some(Peck {
-                takes: body.need_number(line, "peck")? * per,
-                back: body.need_number(line, "back")? * per,
-            })
-        } else {
-            None
+        // A length or a feed, in millimetres.
+        let scaled = |v: Option<f64>| v.map(|v| v * per);
+        let cut = match kind {
+            "Drill" => {
+                let depth = body.need_number(line, "depth")? * per;
+                let peck = if body.all_or_none(line, &PECKED)? {
+                    Some(Peck {
+                        takes: body.need_number(line, "peck")? * per,
+                        back: body.need_number(line, "back")? * per,
+                    })
+                } else {
+                    None
+                };
+                Cut::Drill { holes, depth, peck }
+            }
+            "Spot" => {
+                // How deep is said once: the depth, or in its place
+                // the mouth or the chamfer.
+                let mut said = Vec::new();
+                for (field, to) in SPOT_DEEP.into_iter().zip([
+                    SpotTo::Depth as fn(f64) -> SpotTo,
+                    SpotTo::Mouth,
+                    SpotTo::Chamfer,
+                ]) {
+                    let at = body.line_of(field).unwrap_or(line);
+                    if let Some(length) = scaled(body.number(field)?) {
+                        said.push((field, at, to(length)));
+                    }
+                }
+                let to = match said[..] {
+                    [] => return body.missing(line, "depth"),
+                    [(_, _, to)] => to,
+                    [(one, _, _), (other, at, _), ..] => {
+                        return fail(at, Fault::SpotTwice { one, other })
+                    }
+                };
+                let dwell = body.number("dwell")?;
+                Cut::Spot { holes, to, dwell }
+            }
+            "Tap" => Cut::Tap {
+                holes,
+                depth: body.need_number(line, "depth")? * per,
+            },
+            _ => {
+                let depth = body.need_number(line, "depth")? * per;
+                let out = scaled(body.number("out")?);
+                // A time, whatever unit the lengths are in.
+                let dwell = body.number("dwell")?;
+                match kind {
+                    "Ream" => Cut::Ream {
+                        holes,
+                        depth,
+                        out,
+                        dwell,
+                    },
+                    _ => Cut::Bore {
+                        holes,
+                        depth,
+                        out,
+                        dwell,
+                    },
+                }
+            }
         };
-        let feed = body.need_number(line, "feed")? * per;
+        // A tap states no feed: it goes its pitch for each turn.
+        let stated = match kind {
+            "Tap" => None,
+            _ => Some(body.need_number(line, "feed")? * per),
+        };
         let lift = body.need_number(line, "lift")? * per;
         let spindle = body.need_number(line, "spindle")?;
+        let feed = stated.unwrap_or_else(|| tap_feed(pitch.unwrap_or(0.0), spindle));
         let (at, said) = body.need(line, "coolant")?;
         let Some(coolant) = chosen(&COOLANTS, said) else {
             return fail(at, Fault::Value("coolant"));
@@ -1133,11 +1240,11 @@ impl Reading {
             line,
             setup,
             tool,
-            cut: Cut::Drill { holes, depth, peck },
+            cut,
             how: Pass {
                 feed,
-                // A drill has no feed coming down but its feed, and
-                // takes no levels.
+                // A tool that goes down a hole has no feed coming down
+                // but its feed, and takes no levels.
                 plunge: 0.0,
                 lift,
                 stepdown: 0.0,

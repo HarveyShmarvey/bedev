@@ -1,7 +1,7 @@
 //! Drilling: a drill fed down the axis of each of a row of round holes.
 
 use bedev_math::{Portable as _, P3, V3};
-use bedev_path::{Contact, Motion, Path, Pose, SetupId, Step, ToolId};
+use bedev_path::{Contact, Dwell, Motion, Path, Pose, SetupId, Step, ToolId};
 use bedev_stock::Stock;
 use bedev_tool::{Kind, Tool};
 
@@ -106,124 +106,239 @@ pub fn drill(
     id: ToolId,
 ) -> Result<Path, OpsError> {
     let point_len = sound(holes, tool, how)?;
-    let first = &holes[0];
-    let axis = first.axis;
     let r = tool.dia / 2.0;
-    let (u, v) = across(axis);
-    // How high a point is along the axis, above the first mouth.
-    let height = |p: P3| (p - first.mouth).dot(axis);
-    // The lowest any tip goes.
-    let low = holes
-        .iter()
-        .map(|hole| height(hole.mouth) - how.depth - point_len)
-        .fold(f64::INFINITY, f64::min);
-    // How high the stock's top is over a point, if anything stands over
-    // or under it there.
-    let top_over = |p: P3| {
-        let from = p + axis * (low - height(p));
-        let stands = stock.top_above(from, axis);
-        (stands > EPS).then_some(low + stands)
+    let down = Down {
+        r,
+        depth: &|_| how.depth,
+        past: point_len,
+        stands: Stands::Cut {
+            rise: &|off| point_len * off / r,
+            cuts: tool.flute_len.unwrap_or(point_len),
+        },
+        peck: how.peck,
+        feed: how.feed,
+        out: None,
+        dwell: None,
+        lift: how.lift,
     };
+    let (path, _) = down.path(holes, stock, setup, id)?;
+    Ok(path)
+}
 
-    // For each hole, how high its material begins.
-    let mut begins = Vec::with_capacity(holes.len());
-    // The highest of every top the drill travels over and every mouth.
-    let mut highest = f64::NEG_INFINITY;
-    for (hole, at) in holes.iter().enumerate() {
-        let bottom = height(at.mouth) - how.depth - point_len;
-        // The stock's top over the hole, and whether any of it is above
-        // the drill's point where that ends.
-        let (mut top, mut meets) = (f64::NEG_INFINITY, false);
-        let mut look = |off: f64, turn: f64| {
-            let p = at.mouth + u * (off * turn.pcos()) + v * (off * turn.psin());
-            if let Some(found) = top_over(p) {
-                top = top.max(found);
-                meets |= found > bottom + point_len * off / r + EPS;
-            }
+/// What the stock must hold where a tool goes down a hole.
+pub(crate) enum Stands<'a> {
+    /// Something stands that the tool's end meets, and no more of it
+    /// above where the tip ends than the tool cuts.
+    Cut {
+        /// How far above its tip the tool's end is, a distance from
+        /// its axis.
+        rise: &'a dyn Fn(f64) -> f64,
+        /// How deep the tool cuts, in millimetres.
+        cuts: f64,
+    },
+    /// Nothing stands on the hole's axis or near it: the hole was
+    /// opened by a run before.
+    Opened,
+    /// Nothing is asked of it.
+    Any,
+}
+
+/// How a tool goes down each of a row of holes along their axis: what
+/// every path down a hole is made of.
+pub(crate) struct Down<'a> {
+    /// The radius the tool is looked under and travels as wide as, in
+    /// millimetres.
+    pub r: f64,
+    /// How far below its mouth the tool is taken down a hole, before
+    /// what is `past`.
+    pub depth: &'a dyn Fn(&Hole) -> f64,
+    /// How much deeper than that the tip ends, in millimetres.
+    pub past: f64,
+    pub stands: Stands<'a>,
+    /// With none the tool feeds down in one go.
+    pub peck: Option<Peck>,
+    /// The feed going down, in millimetres a minute.
+    pub feed: f64,
+    /// The feed coming out of a hole, once the tip is as deep as it
+    /// goes. With none the tool comes out as it travels, not at a feed.
+    pub out: Option<f64>,
+    /// How long the tool waits where its tip is deepest, in seconds.
+    pub dwell: Option<f64>,
+    /// How far above the stock's top the tool travels, in millimetres.
+    pub lift: f64,
+}
+
+impl Down<'_> {
+    /// The path down these holes, which stand along one direction, in
+    /// the order they are given, and where the tool waits in it.
+    pub(crate) fn path(
+        &self,
+        holes: &[Hole],
+        stock: &Stock,
+        setup: SetupId,
+        id: ToolId,
+    ) -> Result<(Path, Vec<Dwell>), OpsError> {
+        let how = self;
+        let r = self.r;
+        let Some(first) = holes.first() else {
+            return Err(OpsError::NoHoles);
         };
-        look(0.0, 0.0);
-        for ring in [0.5 * r, 0.95 * r] {
-            for k in 0..ROUND {
-                look(ring, std::f64::consts::TAU * k as f64 / ROUND as f64);
+        let axis = first.axis;
+        let (u, v) = across(axis);
+        // How high a point is along the axis, above the first mouth.
+        let height = |p: P3| (p - first.mouth).dot(axis);
+        // The lowest any tip goes.
+        let low = holes
+            .iter()
+            .map(|hole| height(hole.mouth) - (how.depth)(hole) - how.past)
+            .fold(f64::INFINITY, f64::min);
+        // How high the stock's top is over a point, if anything stands over
+        // or under it there.
+        let top_over = |p: P3| {
+            let from = p + axis * (low - height(p));
+            let stands = stock.top_above(from, axis);
+            (stands > EPS).then_some(low + stands)
+        };
+
+        // For each hole, how high its material begins.
+        let mut begins = Vec::with_capacity(holes.len());
+        // The highest of every top the drill travels over and every mouth.
+        let mut highest = f64::NEG_INFINITY;
+        for (hole, at) in holes.iter().enumerate() {
+            let bottom = height(at.mouth) - (how.depth)(at) - how.past;
+            // The stock's top over the hole, whether any of it is above
+            // the tool's end where that ends, and its top on the hole's
+            // axis and near it.
+            let (mut top, mut meets, mut inner) = (f64::NEG_INFINITY, false, f64::NEG_INFINITY);
+            let mut look = |off: f64, turn: f64| {
+                let p = at.mouth + u * (off * turn.pcos()) + v * (off * turn.psin());
+                if let Some(found) = top_over(p) {
+                    top = top.max(found);
+                    if let Stands::Cut { rise, .. } = how.stands {
+                        meets |= found > bottom + rise(off) + EPS;
+                    }
+                    if off <= 0.5 * r {
+                        inner = inner.max(found);
+                    }
+                }
+            };
+            look(0.0, 0.0);
+            for ring in [0.5 * r, 0.95 * r] {
+                for k in 0..ROUND {
+                    look(ring, std::f64::consts::TAU * k as f64 / ROUND as f64);
+                }
             }
-        }
-        if !meets {
-            return Err(OpsError::NothingStands);
-        }
-        let cuts = tool.flute_len.unwrap_or(point_len);
-        if top - bottom > cuts + EPS {
-            return Err(OpsError::TooDeep {
-                level: top - bottom,
-                cuts,
-            });
-        }
-        begins.push(top);
-        highest = highest.max(top).max(height(at.mouth));
-        // The straight way to the next hole, under the drill's width.
-        if let Some(next) = holes.get(hole + 1) {
-            let way = next.mouth - at.mouth;
-            let way = way - axis * way.dot(axis);
-            let side = axis
-                .cross(way)
-                .unit()
-                .map_or(V3::new(0.0, 0.0, 0.0), |s| s * r);
-            let stops = (way.length() / stock.cell()).ceil().max(1.0) as usize;
-            for k in 0..=stops {
-                let on = at.mouth + way * (k as f64 / stops as f64);
-                for p in [on, on + side, on + side * -1.0] {
-                    highest = highest.max(top_over(p).unwrap_or(f64::NEG_INFINITY));
+            match how.stands {
+                Stands::Cut { cuts, .. } => {
+                    if !meets {
+                        return Err(OpsError::NothingStands);
+                    }
+                    if top - bottom > cuts + EPS {
+                        return Err(OpsError::TooDeep {
+                            level: top - bottom,
+                            cuts,
+                        });
+                    }
+                }
+                Stands::Opened => {
+                    if inner > bottom + EPS {
+                        return Err(OpsError::NotOpened {
+                            hole,
+                            stands: inner - bottom,
+                        });
+                    }
+                }
+                Stands::Any => {}
+            }
+            // Where nothing stands, nothing begins above where the tip ends.
+            let top = top.max(bottom);
+            begins.push(top);
+            highest = highest.max(top).max(height(at.mouth));
+            // The straight way to the next hole, under the drill's width.
+            if let Some(next) = holes.get(hole + 1) {
+                let way = next.mouth - at.mouth;
+                let way = way - axis * way.dot(axis);
+                let side = axis
+                    .cross(way)
+                    .unit()
+                    .map_or(V3::new(0.0, 0.0, 0.0), |s| s * r);
+                let stops = (way.length() / stock.cell()).ceil().max(1.0) as usize;
+                for k in 0..=stops {
+                    let on = at.mouth + way * (k as f64 / stops as f64);
+                    for p in [on, on + side, on + side * -1.0] {
+                        highest = highest.max(top_over(p).unwrap_or(f64::NEG_INFINITY));
+                    }
                 }
             }
         }
-    }
-    let travel = highest + how.lift;
+        let travel = highest + how.lift;
 
-    let mut steps: Vec<Step> = Vec::new();
-    for (at, top) in holes.iter().zip(begins) {
-        let mouth = height(at.mouth);
-        let bottom = mouth - how.depth - point_len;
-        let pose = |h: f64| Pose {
-            tip: at.mouth + axis * (h - mouth),
-            axis,
-        };
-        let go = |steps: &mut Vec<Step>, h: f64| {
-            steps.push(Step {
-                pose: pose(h),
-                motion: Motion::Reposition,
-            })
-        };
-        let stands = top - bottom;
-        let bites = match how.peck {
-            Some(peck) => (stands / peck.takes - EPS).ceil().max(1.0) as usize,
-            None => 1,
-        };
-        go(&mut steps, travel);
-        for k in 1..=bites {
-            let to = if k == bites {
-                bottom
-            } else {
-                top - stands * k as f64 / bites as f64
+        let mut steps: Vec<Step> = Vec::new();
+        let mut dwells: Vec<Dwell> = Vec::new();
+        for (at, top) in holes.iter().zip(begins) {
+            let mouth = height(at.mouth);
+            let bottom = mouth - (how.depth)(at) - how.past;
+            let pose = |h: f64| Pose {
+                tip: at.mouth + axis * (h - mouth),
+                axis,
             };
-            steps.push(Step {
-                pose: pose(to),
-                motion: Motion::Cut {
-                    contact: Contact::Tip,
-                    feed: how.feed,
-                },
-            });
+            let go = |steps: &mut Vec<Step>, h: f64| {
+                steps.push(Step {
+                    pose: pose(h),
+                    motion: Motion::Reposition,
+                })
+            };
+            let stands = top - bottom;
+            let bites = match how.peck {
+                Some(peck) => (stands / peck.takes - EPS).ceil().max(1.0) as usize,
+                None => 1,
+            };
             go(&mut steps, travel);
-            // Back down, unless `back` above where it left off is no
-            // lower than where it travels.
-            if let Some(peck) = how.peck.filter(|p| k < bites && to + p.back < travel) {
-                go(&mut steps, to + peck.back);
+            for k in 1..=bites {
+                let to = if k == bites {
+                    bottom
+                } else {
+                    top - stands * k as f64 / bites as f64
+                };
+                steps.push(Step {
+                    pose: pose(to),
+                    motion: Motion::Cut {
+                        contact: Contact::Tip,
+                        feed: how.feed,
+                    },
+                });
+                if k == bites {
+                    if let Some(seconds) = how.dwell {
+                        dwells.push(Dwell {
+                            step: steps.len() - 1,
+                            seconds,
+                        });
+                    }
+                }
+                match how.out.filter(|_| k == bites) {
+                    Some(feed) => steps.push(Step {
+                        pose: pose(travel),
+                        motion: Motion::Cut {
+                            contact: Contact::Flank,
+                            feed,
+                        },
+                    }),
+                    None => go(&mut steps, travel),
+                }
+                // Back down, unless `back` above where it left off is no
+                // lower than where it travels.
+                if let Some(peck) = how.peck.filter(|p| k < bites && to + p.back < travel) {
+                    go(&mut steps, to + peck.back);
+                }
             }
         }
+        let path = Path {
+            setup,
+            tool: id,
+            steps,
+        };
+        Ok((path, dwells))
     }
-    Ok(Path {
-        setup,
-        tool: id,
-        steps,
-    })
 }
 
 /// What [`drill`] refuses before it looks at the stock: a tool that is
@@ -256,14 +371,7 @@ pub(crate) fn sound(holes: &[Hole], tool: &Tool, how: &Drilling) -> Result<f64, 
             return Err(OpsError::Back);
         }
     }
-    let Some(first) = holes.first() else {
-        return Err(OpsError::NoHoles);
-    };
-    let axis = first.axis;
-    for (hole, at) in holes.iter().enumerate() {
-        if (at.axis - axis).length() > EPS || (axis.length() - 1.0).abs() > EPS {
-            return Err(OpsError::Axes { hole });
-        }
+    row(holes, |hole, at| {
         // A diameter that is no number is not the drill's either.
         let fits = (at.dia - tool.dia).abs() <= DRILL_WITHIN;
         if !fits {
@@ -273,23 +381,44 @@ pub(crate) fn sound(holes: &[Hole], tool: &Tool, how: &Drilling) -> Result<f64, 
                 drill: tool.dia,
             });
         }
-    }
+        Ok(())
+    })?;
     Ok(point_len)
 }
 
+/// Refuses a row of no holes, a hole that does not stand along the
+/// direction the first does, and a hole that is not `sound`, which is
+/// asked of each with its number, from zero.
+pub(crate) fn row(
+    holes: &[Hole],
+    sound: impl Fn(usize, &Hole) -> Result<(), OpsError>,
+) -> Result<(), OpsError> {
+    let Some(first) = holes.first() else {
+        return Err(OpsError::NoHoles);
+    };
+    let axis = first.axis;
+    for (hole, at) in holes.iter().enumerate() {
+        if (at.axis - axis).length() > EPS || (axis.length() - 1.0).abs() > EPS {
+            return Err(OpsError::Axes { hole });
+        }
+        sound(hole, at)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tests::{findings, leaning};
     use bedev_stock::Blank;
     use bedev_tool::Silhouette;
 
-    fn ids() -> (SetupId, ToolId) {
+    pub(crate) fn ids() -> (SetupId, ToolId) {
         (SetupId(0), ToolId(3))
     }
 
     /// A drill with a 118 degree point and flutes 40 long.
-    fn bit(dia: f64) -> Tool {
+    pub(crate) fn bit(dia: f64) -> Tool {
         Tool {
             point: Some(118.0),
             flute_len: Some(40.0),
@@ -316,16 +445,16 @@ mod tests {
     /// 40 across, from `under` below the frame's plane to `over` above
     /// it. With it, a hole of a diameter at two distances across the
     /// frame.
-    struct Plate {
-        origin: P3,
-        u: V3,
-        v: V3,
-        axis: V3,
-        stock: Stock,
+    pub(crate) struct Plate {
+        pub(crate) origin: P3,
+        pub(crate) u: V3,
+        pub(crate) v: V3,
+        pub(crate) axis: V3,
+        pub(crate) stock: Stock,
     }
 
     impl Plate {
-        fn new(under: f64, over: f64) -> Plate {
+        pub(crate) fn new(under: f64, over: f64) -> Plate {
             let (origin, u, v) = leaning();
             let axis = u.cross(v);
             let blank = Blank::Cylinder {
@@ -343,11 +472,11 @@ mod tests {
             }
         }
 
-        fn at(&self, a: f64, b: f64, h: f64) -> P3 {
+        pub(crate) fn at(&self, a: f64, b: f64, h: f64) -> P3 {
             self.origin + self.u * a + self.v * b + self.axis * h
         }
 
-        fn hole(&self, a: f64, b: f64, dia: f64) -> Hole {
+        pub(crate) fn hole(&self, a: f64, b: f64, dia: f64) -> Hole {
             Hole {
                 mouth: self.at(a, b, 0.0),
                 axis: self.axis,
@@ -356,12 +485,12 @@ mod tests {
         }
 
         /// How high a point is above the frame's plane.
-        fn height(&self, p: P3) -> f64 {
+        pub(crate) fn height(&self, p: P3) -> f64 {
             (p - self.origin).dot(self.axis)
         }
 
         /// How far a point is from a hole's axis.
-        fn off(&self, hole: &Hole, p: P3) -> f64 {
+        pub(crate) fn off(&self, hole: &Hole, p: P3) -> f64 {
             let d = p - hole.mouth;
             (d - self.axis * d.dot(self.axis)).length()
         }
@@ -371,7 +500,7 @@ mod tests {
     /// `depth` deep from a mouth with nothing above it: the round of the
     /// hole down to its depth and the cone of the point under that.
     /// Never farther than is so.
-    fn drilled(hole: &Hole, depth: f64, point_len: f64, p: P3) -> f64 {
+    pub(crate) fn drilled(hole: &Hole, depth: f64, point_len: f64, p: P3) -> f64 {
         let d = p - hole.mouth;
         let down = -d.dot(hole.axis);
         let off = (d + hole.axis * down).length();

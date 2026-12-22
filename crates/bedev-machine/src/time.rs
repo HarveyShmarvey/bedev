@@ -5,6 +5,8 @@
 //! takes as long as its slowest joint, each at the rate the machine's
 //! file states for it, and a tool change the time the file states. A
 //! file that states neither leaves both not known: no rate is assumed.
+//! A wait takes the time the path says, and is counted with the moves
+//! that cut, as the tool is in the cut while it waits.
 //!
 //! Not counted, since no file says them: how long a joint takes to come
 //! to its rate and to rest, and the machine's own lines, which start the
@@ -37,7 +39,7 @@ pub enum ToolChange {
 pub struct PathTime {
     /// The tool change before the path.
     pub tool_change: ToolChange,
-    /// The minutes of its moves that cut.
+    /// The minutes of its moves that cut, and of its waits.
     pub cutting: f64,
     /// The minutes of its moves that do not cut, from the turn of the
     /// part before it to its last, and for a program's last path the
@@ -189,6 +191,7 @@ pub(super) fn times(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Vec<P
                 at_rates += rapid(rates, from, &values[step], &|_| true);
             }
         }
+        cutting += run.dwells.iter().map(|d| d.seconds / 60.0).sum::<f64>();
         stood = values.last().or(stood);
         all.push(PathTime {
             tool_change,

@@ -90,6 +90,8 @@ fn a_wall_cut_with_the_tools_side_turns_the_trunnion_as_it_cuts() {
         cutting: Some(FLUTES),
         gauge: None,
         once: Once::default(),
+        dwells: &[],
+        pitch: None,
     };
     let text = emit(&machine, &[run]).expect("written");
     println!("{text}");

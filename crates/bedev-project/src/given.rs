@@ -17,6 +17,9 @@ pub(crate) const TURNED: [&str; 2] = ["x", "z"];
 /// it comes back down to: both, or neither.
 pub(crate) const PECKED: [&str; 2] = ["peck", "back"];
 
+/// How deep a spot is: its depth, or in its place one of the others.
+pub(crate) const SPOT_DEEP: [&str; 3] = ["depth", "mouth", "chamfer"];
+
 /// Fields a statement has all of or none of, by its kind of statement
 /// and its kind word.
 const TOGETHER: [(Line, Option<&str>, &[&str]); 2] = [
@@ -228,6 +231,17 @@ impl Takes {
                 if let (Some(surface), true) = (surface, self.may.contains(&"chord")) {
                     let helix = said("entry") == Some("helix");
                     rules.extend(has_arc(run, &surface.kind, helix).map(|has| ("chord", has)));
+                }
+                if run == "Spot" {
+                    // Where one way of saying how deep is given, the
+                    // others have no place.
+                    match SPOT_DEEP.iter().find(|field| said(field).is_some()) {
+                        Some(given) => {
+                            let others = SPOT_DEEP.iter().filter(|field| *field != given);
+                            rules.extend(others.map(|field| (*field, false)));
+                        }
+                        None => rules.push(("depth", true)),
+                    }
                 }
             }
             (Line::Surface, Some("Extrude")) => {

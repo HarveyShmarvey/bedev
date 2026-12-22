@@ -26,6 +26,14 @@ fn same_but(a: &Project, b: &Project, at: usize) -> bool {
             .all(|i| says(&a.statements[i]) == says(&b.statements[i]))
 }
 
+/// Whether a statement's kind is one of these.
+fn kind(placed: &Placed, of: &[&str]) -> bool {
+    placed
+        .kind
+        .as_ref()
+        .is_some_and(|k| of.contains(&k.text.as_str()))
+}
+
 /// A field a statement may have and does not, if there is one.
 fn spare(placed: &Placed) -> Option<(&'static str, &'static str)> {
     let lacks = |name: &str| placed.fields.iter().all(|f| f.name != name);
@@ -34,6 +42,11 @@ fn spare(placed: &Placed) -> Option<(&'static str, &'static str)> {
         // A run that drills leaves no stock, and has no field that may
         // stand alone.
         Line::Run if placed.kind.as_ref().is_some_and(|k| k.text == "Drill") => None,
+        // A run down a hole that may wait at its depth.
+        Line::Run if kind(placed, &["Spot", "Ream", "Bore"]) => {
+            lacks("dwell").then_some(("dwell", "0.25"))
+        }
+        Line::Run if kind(placed, &["Tap"]) => None,
         // A run along an edge leaves none either, and may be led in.
         Line::Run if placed.kind.as_ref().is_some_and(|k| k.text == "Edge") => {
             lacks("lead").then_some(("lead", "0.5"))

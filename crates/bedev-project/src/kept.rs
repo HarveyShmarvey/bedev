@@ -32,6 +32,13 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
             (frame.origin, frame.normal, frame.u),
         )
     };
+    let same_holes = |ha: &[usize], hb: &[usize]| {
+        ha.len() == hb.len()
+            && ha
+                .iter()
+                .zip(hb)
+                .all(|(&x, &y)| hole(old, x) == hole(new, y))
+    };
     // The surfaces are the same. What is left is the kind of cut and its
     // own choices, wherever each project keeps the surface.
     match (&a.cut, &b.cut) {
@@ -98,15 +105,57 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                 depth: db,
                 peck: pb,
             },
-        ) => {
-            da == db
-                && pa == pb
-                && ha.len() == hb.len()
-                && ha
-                    .iter()
-                    .zip(hb)
-                    .all(|(&x, &y)| hole(old, x) == hole(new, y))
-        }
+        ) => da == db && pa == pb && same_holes(ha, hb),
+        (
+            Cut::Spot {
+                holes: ha,
+                to: ta,
+                dwell: wa,
+            },
+            Cut::Spot {
+                holes: hb,
+                to: tb,
+                dwell: wb,
+            },
+        ) => ta == tb && wa == wb && same_holes(ha, hb),
+        (
+            Cut::Tap {
+                holes: ha,
+                depth: da,
+            },
+            Cut::Tap {
+                holes: hb,
+                depth: db,
+            },
+        ) => da == db && same_holes(ha, hb),
+        (
+            Cut::Ream {
+                holes: ha,
+                depth: da,
+                out: oa,
+                dwell: wa,
+            },
+            Cut::Ream {
+                holes: hb,
+                depth: db,
+                out: ob,
+                dwell: wb,
+            },
+        )
+        | (
+            Cut::Bore {
+                holes: ha,
+                depth: da,
+                out: oa,
+                dwell: wa,
+            },
+            Cut::Bore {
+                holes: hb,
+                depth: db,
+                out: ob,
+                dwell: wb,
+            },
+        ) => da == db && oa == ob && wa == wb && same_holes(ha, hb),
         // The tool is set on an edge where it keeps out of the finished
         // part, which every surface shapes.
         (

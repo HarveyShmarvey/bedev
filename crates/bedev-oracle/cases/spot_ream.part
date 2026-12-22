@@ -1,0 +1,37 @@
+# spot_ream: a plate 60 by 40 and 12 thick with two holes through it.
+#
+# Both are spotted first, 1.5 deep, with a drill ground to 90 degrees
+# that is as wide as neither. One is drilled 5 across and its mouth
+# chamfered 0.5 wide with the same spotting drill, taken down to where
+# its cone is 6 across at the mouth. The other is drilled 5.8 across, in
+# a circle of its own, and reamed to 6: the reamer is pointed at the
+# circle of the diameter it leaves, and feeds out as it fed in.
+units mm
+machine "mill.machine"
+
+stock Box(w=60, l=40, h=12, x=0, y=0, z=0)
+tool T1 Drill(dia=10, point=90, flute_len=12)
+tool T2 Drill(dia=5, point=118, flute_len=30)
+tool T3 Drill(dia=5.8, point=118, flute_len=30)
+tool T5 Reamer(dia=6, flute_len=20)
+
+setup Top(offset=G54, sits=100 170 -220)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Plain Circle(frame=Deck, centre=15 20, dia=5)
+curve Pilot Circle(frame=Deck, centre=45 20, dia=5.8)
+curve Fit Circle(frame=Deck, centre=45 20, dia=6)
+
+surface Broken Extrude(loop=Plain, low=-12, high=0, side=inside, chamfer=0.5)
+surface Fitted Extrude(loop=Fit, low=-12, high=0, side=inside)
+
+run Spot(setup=Top, tool=T1, holes=Plain Fit, depth=1.5, feed=100, lift=5,
+         spindle=2000, coolant=on)
+run Drill(setup=Top, tool=T2, holes=Plain, depth=14, feed=120, lift=5,
+          spindle=3000, coolant=on)
+run Drill(setup=Top, tool=T3, holes=Pilot, depth=14, feed=120, lift=5,
+          spindle=3000, coolant=on)
+run Spot(setup=Top, tool=T1, holes=Plain, chamfer=0.5, feed=100, lift=5,
+         spindle=2000, coolant=on)
+run Ream(setup=Top, tool=T5, holes=Fit, depth=12.5, feed=80, lift=5,
+         spindle=600, coolant=on)

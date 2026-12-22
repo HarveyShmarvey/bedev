@@ -58,6 +58,8 @@ fn run(path: &Path, once: Once) -> Run<'_> {
         cutting: Some(0.0),
         gauge: None,
         once,
+        dwells: &[],
+        pitch: None,
     }
 }
 

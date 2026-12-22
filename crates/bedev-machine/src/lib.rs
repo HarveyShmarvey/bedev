@@ -29,6 +29,8 @@ mod arcs;
 #[cfg(test)]
 mod ending_tests;
 #[cfg(test)]
+mod hole_tests;
+#[cfg(test)]
 mod once_tests;
 mod program;
 #[cfg(test)]

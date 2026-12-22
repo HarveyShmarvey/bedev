@@ -6,6 +6,7 @@ mod edits;
 mod facts;
 mod foot;
 mod header;
+mod holes;
 mod islands;
 mod passes;
 mod round;
@@ -502,6 +503,7 @@ pub(crate) fn texts() -> Vec<String> {
         arcs::rounded(LEANING),
         drilled::DRILLED.to_string(),
         drilled::leaning(),
+        holes::HOLES.to_string(),
         edges::BOSS.to_string(),
         edges::rounded(),
         bounded::BOSSED.to_string(),
@@ -2095,7 +2097,7 @@ setup Top(offset=G54,
         (
             "Endmill",
             "Endmil",
-            "line 3: there is no tool `Endmil`: the kinds are `Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `CornerRounder` and `ChamferMill`",
+            "line 3: there is no tool `Endmil`: the kinds are `Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `CornerRounder`, `ChamferMill`, `Tap`, `Reamer` and `BoringBar`",
         ),
         ("offset", "ofset", "line 4: there is no `ofset` here: is it `offset`?"),
         // The field's own line, where it is not the statement's.
@@ -2200,7 +2202,7 @@ fn the_machine_is_told_how_far_up_each_runs_tool_cuts() {
             steps: Vec::new(),
         };
         project
-            .told(&mill(), &project.runs[0], &path)
+            .told(&mill(), &project.runs[0], &path, &[])
             .expect("told")
             .cutting
     };

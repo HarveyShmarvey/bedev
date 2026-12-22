@@ -9,6 +9,9 @@
 //!
 //! A drill is given no surface. It is given holes, each a circle on a
 //! plane with the direction out of the material, and stands along that.
+//! So is every tool that goes down a hole: one that spots it, a tap, a
+//! reamer and a boring bar. Where such a tool waits at its depth is given
+//! beside its path, since a path's steps are motion.
 //!
 //! Two things are read from the stock and never asked for: how much
 //! material stands where the tool goes, over a flat region or above the
@@ -35,6 +38,7 @@ mod entry;
 mod face;
 #[cfg(test)]
 mod feet;
+mod holes;
 #[cfg(test)]
 mod islands;
 mod open;
@@ -59,12 +63,13 @@ pub use drill::{drill, Drilling, Hole, Peck, DRILL_WITHIN};
 pub use edge::{edge, Feeds, ANGLE_WITHIN, ROUND_WITHIN};
 pub use entry::Entry;
 pub use face::face;
+pub use holes::{bore, spot, tap, tap_feed, Boring, SpotTo, Spotting, Tapping};
 pub use pocket::{pocket, pocket_entered, pocket_round};
 pub use ruled::side_ruled;
 pub use side::{side, side_led, side_passes};
 pub use sound::{
-    drill_sound, edge_sound, face_sound, pocket_sound, side_ruled_sound, side_sound,
-    side_under_sound,
+    bore_sound, drill_sound, edge_sound, face_sound, pocket_sound, side_ruled_sound, side_sound,
+    side_under_sound, spot_sound, tap_sound,
 };
 pub use under::side_under;
 
@@ -233,6 +238,27 @@ pub enum OpsError {
     /// The hole with this number, from zero, is `dia` across and the
     /// drill is `drill`.
     Diameter { hole: usize, dia: f64, drill: f64 },
+    /// A dwell is not a positive time.
+    Dwell,
+    /// The spindle's speed is not a positive number of turns a minute.
+    Speed,
+    /// How wide a spot is at a hole's mouth, or the chamfer it leaves,
+    /// is not a positive length, or is no wider than the flat at the
+    /// tool's tip.
+    Mouth,
+    /// A spot is `depth` deep and the tool's cone is `cone` long, so the
+    /// tool's body would go into the hole.
+    SpotPastCone { depth: f64, cone: f64 },
+    /// A spot is to be `mouth` across at a hole's mouth and the tool's
+    /// cone is `reaches` across where it is widest.
+    SpotTooWide { mouth: f64, reaches: f64 },
+    /// The hole with this number, from zero, has `stands` millimetres of
+    /// material on its axis or near it above where the tool's end goes,
+    /// and the tool does not cut at its end.
+    NotOpened { hole: usize, stands: f64 },
+    /// The hole with this number, from zero, is `dia` across, and the
+    /// tool goes into a hole that is `needs`.
+    Fits { hole: usize, dia: f64, needs: f64 },
     /// The tool cannot stand a lead off the pass's start, or go from
     /// there to the start, without cutting the walls.
     NoLead,
@@ -389,6 +415,30 @@ impl fmt::Display for OpsError {
             OpsError::Diameter { hole, dia, drill } => write!(
                 f,
                 "hole {} is {dia} mm across and the drill is {drill} mm: a drill makes a hole of its own diameter",
+                hole + 1
+            ),
+            OpsError::Dwell => write!(f, "a dwell must be a positive time"),
+            OpsError::Speed => write!(f, "the spindle's speed must be positive"),
+            OpsError::Mouth => write!(
+                f,
+                "a spot's mouth or chamfer must be a positive length, and its mouth wider than the flat at the tool's tip"
+            ),
+            OpsError::SpotPastCone { depth, cone } => write!(
+                f,
+                "the spot is {depth:.3} mm deep and the tool's cone is {cone:.3} mm long: a spot is cut with the cone alone"
+            ),
+            OpsError::SpotTooWide { mouth, reaches } => write!(
+                f,
+                "the spot is to be {mouth:.3} mm across at the hole's mouth and the tool's cone reaches {reaches:.3} mm across"
+            ),
+            OpsError::NotOpened { hole, stands } => write!(
+                f,
+                "hole {} is not opened: {stands:.3} mm stands on its axis above where the tool's end goes, and the tool does not cut there",
+                hole + 1
+            ),
+            OpsError::Fits { hole, dia, needs } => write!(
+                f,
+                "hole {} is {dia} mm across and the tool goes into a hole of {needs} mm",
                 hole + 1
             ),
             OpsError::NoLead => write!(

@@ -63,7 +63,7 @@ that, in one level.
 | `machine "file"` | The machine's data file, looked for beside the project's. `docs/MACHINE.md` says what one holds. A project with none still reads, and no program is written for it. |
 | `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
 | `stock Cylinder(dia=, h=, base=x y z, axis=x y z)` | The blank, round: a cylinder `dia` across that stands on the centre of its base and runs `h` along `axis`, a direction of any length. In place of the box. |
-| `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. An `Endmill` may have `corner_radius` as well, the radius of the round between its flat end and its side, which leaves some of the end flat. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. |
+| `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `Tap`, `Reamer` and `BoringBar` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. An `Endmill` may have `corner_radius` as well, the radius of the round between its flat end and its side, which leaves some of the end flat. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. A `Tap` has `pitch` and `hole_dia` as well, how far it goes along its axis in one turn and the diameter of the hole it goes into, which is less than its `dia`. A `Reamer` and a `BoringBar` leave a hole of their `dia`; a boring bar's `flute_len` is how high its cutting edge is, and the bar above it is its neck. |
 | `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the cone, from where the cone stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the arc, from where the arc stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `once=`, which says what its program does not say again for each run, and `header=off`, which leaves its program without a header. |
@@ -78,6 +78,10 @@ that, in one level.
 | `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. It may have `stepover=`, and with it `width=`, to walk in to the walls in several times round; `spring=`, to go round the last pass again; `entry=`, as a `Pocket` has it, with `ramp=` and `helix=`; and `leave_floor=`. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and of these it may have `stepover=` alone. |
 | `run Edge(setup=, tool=, walls=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that breaks the edge at the high end of walls, as the walls state it, in one pass along it with a `ChamferMill` or a `CornerRounder`. It may have `lead=` as well, and it has `chord=` where a `Side` run round the same walls has it. It has no `stepdown` and no `leave`. |
 | `run Drill(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that drills round holes, each down its own axis. `holes` names one or more `Circle` curves, with spaces between them. It may have `peck=` as well, and with it `back=`. |
+| `run Spot(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that takes the cone of a `Drill` or a `ChamferMill` a little way down each hole's axis: a spot before drilling, or the chamfer of a hole's mouth. In place of `depth=` it may have `mouth=` or `chamfer=`, and it may have `dwell=` as well. |
+| `run Tap(setup=, tool=, holes=, depth=, lift=, spindle=, coolant=)` | A path that taps a thread into holes with a `Tap`. It has no `feed`. |
+| `run Ream(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that reams the walls of holes with a `Reamer`, feeding in and feeding out. It may have `out=` and `dwell=` as well. |
+| `run Bore(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that bores the walls of holes with a `BoringBar`, as a `Ream` run reams them, with the same fields. |
 
 `lift` is how far above the stock's top the tool travels between cuts,
 along its own axis. `direction` is `climb` or `conventional`. `coolant` is
@@ -87,7 +91,8 @@ A `Face` or a `Pocket` run is pointed at a `Region`, a `Side` run at an
 `Extrude` or a `Ruled`, and an `Edge` run at an `Extrude`. A run pointed
 at another kind is refused. A
 `Drill` run is pointed at curves, each a `Circle`, and has no `plunge`,
-`stepdown` or `leave`.
+`stepdown` or `leave`. So are a `Spot`, a `Tap`, a `Ream` and a `Bore`
+run.
 
 `stepdown` is the most a run takes along the tool's axis in one level.
 What stands where the tool goes, over a region or above the
@@ -655,6 +660,148 @@ drill starts its bites from the stock's top.
 The program has a straight move for each of these. No machine is given a
 drilling cycle of its own.
 
+### Spots and chamfered mouths
+
+```
+tool T1 Drill(dia=10, point=90, flute_len=12)
+
+surface Broken Extrude(loop=Plain, low=-12, high=0, side=inside, chamfer=0.5)
+
+run Spot(setup=Top, tool=T1, holes=Plain Fit, depth=1.5, feed=100, lift=5,
+         spindle=2000, coolant=on)
+run Spot(setup=Top, tool=T1, holes=Plain, chamfer=0.5, feed=100, lift=5,
+         spindle=2000, coolant=on)
+```
+
+Two holes spotted 1.5 deep before they are drilled, and the mouth of one
+chamfered 0.5 wide once it is.
+
+A `Spot` run is a kind of its own and no field of a `Drill` run, because
+a `Drill` run's two rules are not a spot's: its tool is as wide as its
+hole, and its `depth` is how deep the hole is at that width. A spot's
+tool is as wide as it likes, and only its cone goes in. So a drill still
+makes a hole of its own diameter, with nothing let pass.
+
+The tool is one with a cone at its end: a `Drill` that states its
+`point`, or a `ChamferMill`. It stands on each hole's axis, feeds down
+from where it travels, and comes out, as a drill does without `peck`.
+How deep is said once, one of three ways:
+
+- `depth=` is how far below the hole's mouth the tool's tip goes, along
+  the hole's axis.
+- `mouth=` is how wide the cone is at the hole's mouth. The tip goes as
+  deep as makes it so, which the cone's angle gives: half the mouth for
+  a cone of 90 degrees with no flat at its tip.
+- `chamfer=` is the width of the chamfer the cone leaves round the
+  hole's mouth: the cone is that much wider than the hole on every side
+  at the mouth. A chamfer is a flat at 45 degrees, so the tool's cone is
+  90 degrees, as an `Edge` run's `ChamferMill` is.
+
+A spot with none of the three is refused as lacking `depth`, and one
+with two of them as saying it twice. The tool never goes deeper than
+this says. A spot is cut with the cone alone: one deeper than the cone
+is long, or wider at the mouth than the cone is, is refused, since the
+tool's body would then be drilling a hole of its own.
+
+`dwell=` is how long the tool waits at its depth before it comes out,
+in seconds, whatever unit the file is written in.
+
+An `Edge` run breaks the edge of a hole too, where its walls state
+`chamfer=`, but by going round the walls with the tool's axis set off
+them, so it needs a `ChamferMill` narrower than the hole. A `Spot` run
+with `chamfer=` is the one plunge on the hole's axis, with a tool wider
+than the hole.
+
+What a spot cuts is checked as any cut is. The cone of a spot narrower
+than its hole is inside the hole. A chamfer is the part's where the
+hole's walls state `chamfer=` with the same width, and until it is cut
+checking says the sharp edge is left standing there. A spot wider than
+its hole whose walls state no chamfer, or a narrower one, is found as a
+gouge. Walls that state a `point` state no chamfer, so the mouth of a
+hole that does not go through cannot yet be said to be chamfered.
+
+Nothing is asked of what stands where a spot goes: the chamfer of a
+hole already drilled is a ring thinner than the stock's cells.
+
+### Threads
+
+```
+tool T2 Drill(dia=5, point=118, flute_len=30)
+tool T4 Tap(dia=6, pitch=1, hole_dia=5, flute_len=15)
+
+curve Thread Circle(frame=Deck, centre=15 20, dia=5)
+
+run Drill(setup=Top, tool=T2, holes=Thread, depth=14, feed=120, lift=5,
+          spindle=3000, coolant=on)
+run Tap(setup=Top, tool=T4, holes=Thread, depth=11, lift=5, spindle=400,
+        coolant=on)
+```
+
+A hole drilled 5 across and tapped M6 by 1, 11 deep.
+
+A `Tap` states its `dia`, the thread's own diameter, its `pitch`, how
+far it goes along its axis in one turn, and `hole_dia`, the diameter of
+the hole it goes into. A hole's circle is the hole as it is drilled, so
+the circle a `Tap` run is pointed at has the tap's `hole_dia`, to
+within 0.001 mm, and one that has the tap's `dia` is refused. The thread
+is cut into the walls between the two diameters and is no shape of the
+part or of the stock: as a solid the tap is `hole_dia` across, so in the
+hole it is made for it takes nothing and gouges nothing.
+
+`depth` is how far below the mouth the tap's end goes. A `Tap` run
+states no `feed`: a tap goes its pitch for each turn of the spindle, so
+its feed is `pitch` times `spindle`, 400 mm a minute above, in and out,
+and a run that states one is refused. The path is the tap fed down each
+hole's axis to its depth and fed out again to where it travels.
+
+A hole is refused when anything stands on its axis or near it above
+where the tap's end goes, since a tap does not cut there: the hole is
+drilled first, and deeper than it is tapped.
+
+The spindle turns the other way on the way out, which is the machine's
+to do, in a tapping cycle of its own. No machine's file states one yet,
+so `cargo bedev emit` refuses a project with a `Tap` run: it is never
+written as plain moves, which would break the tap.
+
+### Reamed and bored holes
+
+```
+tool T3 Drill(dia=5.8, point=118, flute_len=30)
+tool T5 Reamer(dia=6, flute_len=20)
+
+curve Pilot Circle(frame=Deck, centre=45 20, dia=5.8)
+curve Fit Circle(frame=Deck, centre=45 20, dia=6)
+surface Fitted Extrude(loop=Fit, low=-12, high=0, side=inside)
+
+run Drill(setup=Top, tool=T3, holes=Pilot, depth=14, feed=120, lift=5,
+          spindle=3000, coolant=on)
+run Ream(setup=Top, tool=T5, holes=Fit, depth=12.5, feed=80, lift=5,
+         spindle=600, coolant=on)
+```
+
+A hole drilled 5.8 across and reamed to 6.
+
+A `Reamer` and a `BoringBar` leave a hole of their own `dia`, so the
+circle a `Ream` or a `Bore` run is pointed at has that diameter, to
+within 0.001 mm, and the hole's walls are drawn on it. The drill before
+is narrower, and a drill is as wide as its hole: so the hole it drills
+is a circle of its own, at the same centre.
+
+The tool feeds down each hole's axis until its end is `depth` below the
+mouth, and feeds out again to where it travels, so that it does not mark
+the walls it has cut. `out=` is the feed coming out; without it the tool
+comes out at `feed`. `dwell=` is how long it waits at its depth, in
+seconds. Neither tool comes out any other way: a boring bar taken off
+the walls before it comes out is a cycle of the machine's, which is not
+read.
+
+A hole is refused when anything stands on its axis or near it above
+where the tool's end goes: neither tool cuts at its centre. How much
+they take off the walls is not judged.
+
+No machine's file states how a wait is written yet, so `cargo bedev
+emit` refuses a project with a `dwell`.
+
 ### What the finished part has of a hole
 
 A run does not make a hole part of the finished part. A surface does:
@@ -803,8 +950,9 @@ With `units inch` every length written in the file is inches: the stock,
 the tools, where a setup sits, a frame's origin, a curve's corners, a
 surface's heights and its `chamfer`, `round` or `foot_round`, and a run's `stepover`,
 `width`, `stepdown`, `leave`, `leave_floor`, `chord`, `lead`, `helix`, `lift`, `depth`,
-`peck` and `back`. `feed` and `plunge` are inches a minute. Directions, `ramp`,
-`spring`, `point`, `spindle` and a tool's `angle`, `angle_error`, `trail_wall` and
+`peck`, `back`, `mouth` and `chamfer`, and a tap's `pitch` and `hole_dia`. `feed`,
+`plunge` and `out` are inches a minute. Directions, `ramp`,
+`spring`, `point`, `spindle`, `dwell` and a tool's `angle`, `angle_error`, `trail_wall` and
 `trail_face` are what they are in any unit.
 
 Each of them is turned into millimetres once, where the file is read, by

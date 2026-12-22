@@ -198,8 +198,8 @@ fn a_run_is_offered_the_tools_planning_would_not_refuse_for_what_it_is_pointed_a
     assert!(walls.contains(&2) && !walls.contains(&0) && !walls.contains(&1));
     // What is asked of nothing the project has says so.
     assert_eq!(
-        project.tools_for("Bore", &[0]),
-        Err(Unfit::NoRun("Bore".to_string()))
+        project.tools_for("Thread", &[0]),
+        Err(Unfit::NoRun("Thread".to_string()))
     );
     assert_eq!(project.tools_for("Side", &[]), Err(Unfit::NoTarget));
     assert_eq!(project.tools_for("Side", &[9]), Err(Unfit::NoSurface(9)));
