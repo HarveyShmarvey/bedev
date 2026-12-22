@@ -33,7 +33,7 @@ impl Window {
     /// How many of the shown ladder's blocks are handed to the graphics
     /// card.
     pub(crate) fn handed(&self) -> usize {
-        let before = usize::from(self.tinted.is_some());
+        let before = usize::from(self.tinted.is_some() || self.painted.is_some());
         match (&self.shapes, self.part()) {
             (Some(shapes), Some(part)) => {
                 let held = shapes.0.len().saturating_sub(part.shapes.0.len());
@@ -44,16 +44,23 @@ impl Window {
     }
 
     /// Hands the graphics card the part's shapes, then the shown stage's
-    /// stock coloured, when it is, and then the first `held` blocks of
-    /// the shown run's ladder.
+    /// stock coloured, or the finished part in the order of its surfaces,
+    /// when one is shown, and then the first `held` blocks of the shown
+    /// run's ladder.
     pub(crate) fn hand(&mut self, held: usize) {
         let blocks = self.ladder().map_or(&[][..], |ladder| &ladder.blocks);
         let blocks = &blocks[..held.min(blocks.len())];
         let tinted = self.coloured().cloned();
+        // The part is coloured by one thing at a time.
+        let painted = self.by_surface().filter(|_| tinted.is_none()).cloned();
+        let between = match (&tinted, &painted) {
+            (Some(coloured), _) => Some(&coloured.shape),
+            (None, Some(faced)) => Some(&faced.shape),
+            (None, None) => None,
+        };
         let shapes = match self.part() {
-            Some(part) if !blocks.is_empty() || tinted.is_some() => {
-                let tinted = tinted.iter().map(|coloured| &coloured.shape);
-                let all = part.shapes.0.iter().chain(tinted).chain(blocks).cloned();
+            Some(part) if !blocks.is_empty() || between.is_some() => {
+                let all = part.shapes.0.iter().chain(between).chain(blocks).cloned();
                 Some(Arc::new(Shapes(all.collect())))
             }
             _ => None,
@@ -62,6 +69,7 @@ impl Window {
             crate::away::away(gone);
         }
         self.tinted = tinted.filter(|_| self.shapes.is_some());
+        self.painted = painted.filter(|_| self.shapes.is_some());
     }
 
     /// Looks at the stage's run from its end, as it was left, which is

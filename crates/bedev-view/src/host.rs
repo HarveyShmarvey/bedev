@@ -854,7 +854,7 @@ impl ApplicationHandler<Update> for Host {
                     saver.send(text);
                 }
                 // The finished part is made only while it may be shown.
-                self.watching.want(standing.window.layers.finished);
+                self.watching.want(standing.window.finished_wanted());
                 // The view turns without being asked, so every frame asks
                 // for the next.
                 standing.shown.request_redraw();

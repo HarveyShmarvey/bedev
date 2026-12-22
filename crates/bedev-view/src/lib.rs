@@ -45,6 +45,7 @@ mod solid;
 mod theme;
 mod timeline;
 mod timing;
+mod todo;
 mod topbar;
 mod transport;
 mod viewport;
@@ -246,14 +247,25 @@ struct Window {
     /// The ladders of the runs that have been played, the latest last.
     ladders: Vec<Ladder>,
     /// The part's shapes, and after them the blocks of the shown run's
-    /// ladder that are handed to the graphics card. Nothing while the
-    /// part's shapes are all there is to draw from.
+    /// ladder that are handed to the graphics card. Between them stands
+    /// the stock coloured, or the finished part in the order of its
+    /// surfaces, when one is shown. Nothing while the part's shapes are
+    /// all there is to draw from.
     shapes: Option<Arc<Shapes>>,
     /// The stock of a stage being coloured by how far it stands off the
     /// finished part, or coloured, while the leftover is shown.
     leftover: Option<leftover::Colouring>,
     /// The stock coloured that stands among `shapes`, when one does.
     tinted: Option<Arc<leftover::Coloured>>,
+    /// How far each surface and hole of the part shown is done, while
+    /// the part is shown as its to-do list.
+    listed: Option<todo::Listed>,
+    /// The finished part being put in the order of its surfaces, or put,
+    /// while the part is shown as its to-do list.
+    painting: Option<todo::Painting>,
+    /// The finished part in that order that stands among `shapes`, when
+    /// one does.
+    painted: Option<Arc<todo::Faced>>,
     /// A ladder that has yet to be asked for.
     asked: Option<ladder::Job>,
     /// The pane that was last pressed, if one has been.
@@ -493,6 +505,9 @@ impl Window {
             shapes: None,
             leftover: None,
             tinted: None,
+            listed: None,
+            painting: None,
+            painted: None,
             asked: None,
             pressed: None,
             checked: None,
@@ -640,6 +655,16 @@ impl Window {
         }
     }
 
+    /// How the finished part is switched, as what makes it is told: on
+    /// while the part is shown as its to-do list, whose colours stand on
+    /// the finished part's faces.
+    pub(crate) fn finished_wanted(&self) -> Option<bool> {
+        match self.layers.seen {
+            views::Seen::ToDo => Some(true),
+            _ => self.layers.finished,
+        }
+    }
+
     /// The 3D view's layers as they are shown on the part shown.
     fn shown_layers(&self) -> views::Layers {
         self.layers
@@ -650,9 +675,9 @@ impl Window {
     fn remembered(&self) -> Remembered {
         Remembered {
             look: self.look.clone(),
-            // Whether the stock is coloured is not remembered.
+            // What the part is coloured by is not remembered.
             layers: views::Layers {
-                leftover: false,
+                seen: views::Seen::Plain,
                 ..self.layers
             },
             nudge: self.nudge,
@@ -949,6 +974,7 @@ impl Window {
                 let seconds = f64::from(waited) / 1000.0;
                 self.played(seconds);
                 self.colour();
+                self.list();
                 self.glided(seconds.min(LONGEST) as f32);
                 self.followed(seconds.min(LONGEST) as f32);
                 self.counting.frames += 1;

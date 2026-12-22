@@ -675,7 +675,7 @@ mod tests {
                 path: false,
                 tool: true,
                 drawing: false,
-                leftover: false,
+                seen: crate::views::Seen::Plain,
             },
             nudge: 5.5,
             saved_views: vec![Saved {

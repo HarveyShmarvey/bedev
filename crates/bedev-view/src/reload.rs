@@ -98,6 +98,8 @@ impl Window {
         away(self.shapes.take());
         self.tinted = None;
         away(self.leftover.take());
+        self.painted = None;
+        away(self.painting.take());
         self.asked = None;
         away(self.checked.take());
         self.marked = None;
@@ -138,6 +140,8 @@ impl Window {
             away(self.shapes.take());
             self.tinted = None;
             away(self.leftover.take());
+            self.painted = None;
+            away(self.painting.take());
             self.asked = None;
             away(self.checked.take());
             self.marked = None;

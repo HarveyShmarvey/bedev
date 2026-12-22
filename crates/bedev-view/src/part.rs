@@ -23,6 +23,7 @@ use crate::play::{Played, Playhead};
 use crate::program::{self, NoProgram, Program};
 use crate::revolved::{self, Of};
 use crate::scene::{Blocks, Drawn, Eye, Matrix, Shape, Shapes};
+use crate::todo::{Done, Faced, Todo};
 use crate::viewport::Frame;
 use crate::views::{self, Aim, Hover, Layers};
 
@@ -54,6 +55,11 @@ pub enum Paint {
     MachineZero,
     /// The stock where it stands this far off the finished part.
     Off(Band),
+    /// The lines of a surface or a hole in the colour of how far it is
+    /// done.
+    Did(Done, Regard),
+    /// The finished part where it lies on a surface that far done.
+    Done(Done),
 }
 
 /// How much a frame, a curve or a surface is attended to.
@@ -75,19 +81,21 @@ impl Paint {
     /// between them.
     fn width(self) -> f32 {
         match self {
-            Paint::Cuts | Paint::Drawn(Regard::Hovered) => 2.0,
+            Paint::Cuts | Paint::Drawn(Regard::Hovered) | Paint::Did(_, Regard::Hovered) => 2.0,
             Paint::Rotary(true) | Paint::MachineZero => 2.2,
             Paint::Marker => 1.6,
             Paint::Drawn(Regard::Chosen) => 2.75,
             Paint::Repositions
             | Paint::Drawn(Regard::Quiet)
             | Paint::Rotary(false)
+            | Paint::Did(..)
             | Paint::Envelope => 1.25,
             Paint::Stock
             | Paint::Glass
             | Paint::Finished
             | Paint::Faces(_)
             | Paint::Tool(_)
+            | Paint::Done(_)
             | Paint::Off(_)
             | Paint::Drawn(Regard::Idle) => 1.0,
         }
@@ -122,6 +130,7 @@ impl Paint {
             Paint::Envelope => palette.quiet.scale_alpha(0.38),
             Paint::MachineZero => palette.accent,
             Paint::Off(band) => palette.off(band),
+            Paint::Did(done, _) | Paint::Done(done) => palette.done(done),
         })
     }
 }
@@ -1072,6 +1081,13 @@ pub struct Showing<'a, Message> {
     /// whose shape is among `shapes`, when one is, and whether it is the
     /// stock of this stage: one that is not is not drawn.
     pub leftover: Option<(&'a Coloured, bool)>,
+    /// How far each surface and hole is done, while the part is shown as
+    /// its to-do list: each is drawn in the colour of that, on the
+    /// finished part.
+    pub todo: Option<&'a Todo>,
+    /// The finished part in the order of its surfaces, whose shape is
+    /// among `shapes` where the stock coloured would be, when it is.
+    pub faced: Option<&'a Faced>,
     /// Which of the part's stages.
     pub stage: usize,
     /// Where along the stage's run the view is looking.
@@ -1170,11 +1186,18 @@ impl<Message> Showing<'_, Message> {
         self.at(camera, bounds, cursor.position_over(bounds)?)
     }
 
-    /// The finished part's shape, when it is made and its layer is on.
+    /// The finished part's shape, when it is made and its layer is on,
+    /// or the part is shown as its to-do list.
     fn finished(&self) -> Option<usize> {
-        self.part
-            .finished
-            .filter(|_| self.layers.get(views::Layer::Finished))
+        let shown = self.todo.is_some() || self.layers.get(views::Layer::Finished);
+        self.part.finished.filter(|_| shown)
+    }
+
+    /// True while the part is shown as its to-do list and nothing is
+    /// chosen: then no path and no tool is drawn, and the stock is what
+    /// the stage's run left.
+    fn listing(&self) -> bool {
+        self.todo.is_some() && self.chosen.is_none() && self.also.is_empty()
     }
 
     /// How the stock is painted: seen through while the finished part is
@@ -1189,7 +1212,7 @@ impl<Message> Showing<'_, Message> {
     /// Where among the shapes the first block of the ladder is: after
     /// the part's, and the stock coloured when it is among them.
     fn blocks_from(&self) -> usize {
-        self.part.shapes.0.len() + usize::from(self.leftover.is_some())
+        self.part.shapes.0.len() + usize::from(self.leftover.is_some() || self.faced.is_some())
     }
 
     /// A stage's stock, whole, as a frame shows it: coloured by how far
@@ -1390,16 +1413,28 @@ impl<Message> Showing<'_, Message> {
                 some: None,
             }
         };
+        // While the part is its to-do list, what a run may be pointed at
+        // is in the colour of how far it is done, but for what is chosen.
+        let did = |item: usize| {
+            let done = self.todo?.done(drawing.items[item].statement)?;
+            (regard(item) != Regard::Chosen).then_some(done)
+        };
         let lines = |item: usize, through: bool| {
-            one(
-                drawing.items[item].lines,
-                Paint::Drawn(regard(item)),
-                through,
-            )
+            let paint = match did(item) {
+                Some(done) => Paint::Did(done, regard(item)),
+                None => Paint::Drawn(regard(item)),
+            };
+            one(drawing.items[item].lines, paint, through)
         };
         let faces = |item: usize, through: bool| {
             let shape = drawing.items[item].faces?;
-            Some(one(shape, Paint::Faces(regard(item)), through))
+            // The finished part itself says how far a surface is done:
+            // a face over it would hide that, but under the cursor.
+            let over = regard(item) == Regard::Hovered;
+            match did(item) {
+                Some(_) if through || !over => None,
+                _ => Some(one(shape, Paint::Faces(regard(item)), through)),
+            }
         };
         // Only what is shown: the idle items, the quiet ones, then the
         // hovered one, then the chosen one.
@@ -1536,13 +1571,32 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
         let mut blocks = None;
         let mut drawn = Vec::new();
         let mut tool = Vec::new();
-        // The finished part is drawn before the stock it shows through.
-        drawn.extend(
-            self.finished()
-                .map(|shape| self.one(shape, Paint::Finished)),
-        );
+        // The finished part is drawn before the stock it shows through:
+        // as the to-do list, once its triangles are in the order of
+        // their surfaces, each surface's in the colour of how far it is
+        // done, and what lies on no surface in its own.
+        match (self.finished(), self.todo.zip(self.faced)) {
+            (Some(_), Some((todo, faced))) => {
+                let shape = self.part.shapes.0.len();
+                let groups = faced.from.len().saturating_sub(1);
+                for group in 0..groups {
+                    let statement = faced.statements.get(group).copied().flatten();
+                    let paint = match statement.and_then(|at| todo.done(at)) {
+                        Some(done) => Paint::Done(done),
+                        None => Paint::Finished,
+                    };
+                    drawn.extend(faced.of(group).map(|some| Drawn {
+                        some: Some(some),
+                        ..self.one(shape, paint)
+                    }));
+                }
+            }
+            (Some(shape), _) => drawn.push(self.one(shape, Paint::Finished)),
+            (None, _) => {}
+        }
         if let Some(stage) = self.part.stages.get(self.stage) {
-            match self.head.filter(|head| stage.plays(head)) {
+            let listing = self.listing();
+            match self.head.filter(|head| stage.plays(head) && !listing) {
                 Some(head) => {
                     blocks = self.played(stage, head, &mut drawn);
                     if self.layers.tool {
@@ -1552,7 +1606,7 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
                 None => {
                     let whole = stage.drawn.iter().filter(|(_, paint)| match paint {
                         Paint::Stock => self.layers.stock,
-                        Paint::Cuts | Paint::Repositions => self.layers.path,
+                        Paint::Cuts | Paint::Repositions => self.layers.path && !listing,
                         _ => true,
                     });
                     for (shape, paint) in whole {
@@ -1958,6 +2012,8 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
             part,
             shapes,
             leftover,
+            todo: None,
+            faced: None,
             stage: 0,
             head: None,
             ladder: None,
@@ -2069,6 +2125,127 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
         hidden.toggle(Layer::Stock, false);
         let drawn = frame_with(&part, hidden, &shapes, Some((&made, true)));
         assert!(drawn.iter().all(|d| d.shape != 0 && d.shape != among));
+    }
+
+    #[test]
+    fn as_its_to_do_list_the_finished_part_is_drawn_in_the_colour_of_how_far_each_surface_is_done()
+    {
+        let project = Project::read(TEXT).unwrap();
+        let blank = project.stock().unwrap();
+        let part = Part::bare("a.part".to_string(), TEXT, &project, Some(&blank));
+        let solid = Arc::new(crate::solid::shape());
+        let part = part.with_finished(solid.clone());
+        let finished = part.finished.unwrap();
+        let item = part.drawing.items.iter().find(|item| item.faces.is_some());
+        let item = item.expect("the surface has a face");
+        let (faces, lines) = (item.faces.unwrap(), item.lines);
+        // The half of the finished part with x over nought lies on the
+        // one surface, and the rest on none.
+        let on = |at: P3| (at.x > 0.0).then_some(0);
+        let (shape, from) = crate::todo::faced(&solid, 1, &on);
+        assert_eq!(from[0], 0);
+        assert!(from[1] > 0 && from[1] < from[2]);
+        assert_eq!(from[2] as usize, solid.indices.len());
+        let faced = Faced {
+            shape: shape.clone(),
+            from,
+            statements: vec![Some(item.statement)],
+        };
+        // Every triangle is there once, with its corners in their order.
+        let sorted = |shape: &Shape| {
+            let mut all: Vec<[u32; 3]> = shape.indices.as_chunks::<3>().0.to_vec();
+            all.sort_unstable();
+            all
+        };
+        assert_eq!(sorted(&shape), sorted(&solid));
+        assert_eq!(shape.vertices, solid.vertices);
+        let mut shapes = part.shapes.0.clone();
+        shapes.push(shape);
+        let (among, shapes) = (shapes.len() - 1, Arc::new(Shapes(shapes)));
+
+        let listed = |done: Done| {
+            let mut of = vec![None; part.outline.len()];
+            of[item.statement] = Some((done, None));
+            Todo { of, measured: true }
+        };
+        let frame = |todo: Option<&Todo>, faced: Option<&Faced>, chosen: Option<usize>| {
+            let showing: Showing<'_, ()> = Showing {
+                part: &part,
+                shapes: if faced.is_some() {
+                    &shapes
+                } else {
+                    &part.shapes
+                },
+                leftover: None,
+                todo,
+                faced,
+                stage: 0,
+                head: None,
+                ladder: None,
+                chosen,
+                also: Vec::new(),
+                aim: Aim::default(),
+                aim_epoch: 0,
+                layers: Layers::default().of(true),
+                geometry: false,
+                marked: None,
+                palette: Palette::default(),
+                choose: |_| (),
+                choose_also: |_| (),
+                view: |_| (),
+            };
+            let bounds = Rectangle::new(Point::ORIGIN, Size::new(400.0, 300.0));
+            let cursor = mouse::Cursor::Unavailable;
+            shader::Program::draw(&showing, &Camera::default(), cursor, bounds).drawn
+        };
+        let palette = Palette::default();
+        let of = |drawn: &[Drawn], shape: usize| -> Vec<[f32; 4]> {
+            let of = drawn.iter().filter(|d| d.shape == shape && !d.through);
+            of.map(|d| d.colour).collect()
+        };
+        // Plain, the finished part is not drawn while its layer is off,
+        // and the face is in the drawing's colour.
+        let plain = frame(None, None, None);
+        assert!(plain
+            .iter()
+            .all(|d| d.shape != finished && d.shape != among));
+        assert_eq!(
+            of(&plain, faces),
+            [Paint::Faces(Regard::Quiet).colour(&palette)]
+        );
+        for done in Done::ALL {
+            let todo = listed(done);
+            // Until its triangles are in the order of their surfaces the
+            // finished part is drawn in its own colour, whatever its
+            // layer, and the surface's lines say how far it is done.
+            let drawn = frame(Some(&todo), None, None);
+            assert_eq!(drawn[0].shape, finished);
+            let colour = crate::palette::floats(palette.done(done));
+            assert_eq!(of(&drawn, lines), [colour]);
+            // No face stands over the finished part to hide it.
+            assert!(drawn.iter().all(|d| d.shape != faces));
+
+            // Once they are, what lies on the surface is drawn in the
+            // colour of how far it is done, whole, and the rest in the
+            // finished part's own.
+            let drawn = frame(Some(&todo), Some(&faced), None);
+            assert!(drawn.iter().all(|d| d.shape != finished));
+            let bands: Vec<&Drawn> = drawn.iter().filter(|d| d.shape == among).collect();
+            assert_eq!(bands.len(), 2, "{done:?}");
+            assert_eq!((bands[0].some, bands[0].colour), (faced.of(0), colour));
+            let own = Paint::Finished.colour(&palette);
+            assert_eq!((bands[1].some, bands[1].colour), (faced.of(1), own));
+            assert_eq!(colour[3], 1.0);
+        }
+        // The three are three colours, and none the finished part's own.
+        let [a, b, c] = Done::ALL.map(|done| palette.done(done));
+        assert!(a != b && b != c && a != c);
+        assert!([a, b, c].iter().all(|colour| *colour != palette.stock));
+        // What is chosen is lit as it is when the part is plain.
+        let todo = listed(Done::NotCut);
+        let drawn = frame(Some(&todo), Some(&faced), Some(item.statement));
+        let lit = Paint::Faces(Regard::Chosen).colour(&palette);
+        assert!(of(&drawn, faces).contains(&lit));
     }
 
     #[test]
