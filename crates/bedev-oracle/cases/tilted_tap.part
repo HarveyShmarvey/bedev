@@ -1,0 +1,37 @@
+# tilted_tap: the bevel of `tilted_face` with a hole down its normal,
+# spotted, drilled 4.2 across and tapped M5 by 0.8.
+#
+# The machine states its own cycles, so each hole is one line of one: the
+# spot with a wait at its depth, the drill, and the tap, whose feed is its
+# pitch for each turn of the spindle. The table turns the part, and every
+# depth is along the hole's axis.
+units mm
+machine "tilting_mill.machine"
+
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+tool T2 Drill(dia=4.2, point=118, flute_len=22)
+tool T3 Drill(dia=8, point=90, flute_len=10)
+tool T4 Tap(dia=5, pitch=0.8, hole_dia=4.2, flute_len=12)
+
+setup Top(offset=G54, sits=100 170 -220)
+
+frame Bevel(origin=0 0 -3.4641016151, normal=0 -1 1.7320508076, u=1 0 0)
+curve Edge Loop(frame=Bevel
+    0 0
+    60 0
+    60 6.9282032303
+    0 6.9282032303
+)
+surface Chamfer Region(loop=Edge)
+curve Hole Circle(frame=Bevel, centre=30 3.4641016151, dia=4.2)
+surface Bore Extrude(loop=Hole, low=-8, high=0, side=inside, point=118)
+
+run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Spot(setup=Top, tool=T3, holes=Hole, depth=1, dwell=0.2, feed=100,
+         lift=5, spindle=2000, coolant=on)
+run Drill(setup=Top, tool=T2, holes=Hole, depth=8, feed=120, lift=5,
+          spindle=4000, coolant=on)
+run Tap(setup=Top, tool=T4, holes=Hole, depth=6, lift=5, spindle=500,
+        coolant=on)

@@ -2,6 +2,7 @@
 
 use bedev_math::snap;
 
+use crate::cycles::Cycles;
 use crate::MachineError;
 
 /// The most decimal places a number is written with.
@@ -144,6 +145,14 @@ pub struct Words {
     /// How a line the control does not act on is written. `None` on a
     /// machine that states no way, and then no program of it holds one.
     pub comment: Option<Comment>,
+    /// The line that has the tool wait where it is, with `{seconds}` or
+    /// `{milliseconds}` where how long is written. `None` on a machine
+    /// that states none, and then a path that waits is written only
+    /// where a cycle says its wait.
+    pub dwell: Option<String>,
+    /// The machine's own cycles that go down a hole. `None` on a machine
+    /// that states none, which is given every hole move by move.
+    pub cycles: Option<Cycles>,
 }
 
 /// How a comment is written: a line of a program that the control does
@@ -755,7 +764,7 @@ impl Words {
 
 /// A number as it is written with so many decimal places: snapped, then
 /// cut to them. Nothing is never written with a sign.
-fn with_places(places: usize, v: f64) -> String {
+pub(crate) fn with_places(places: usize, v: f64) -> String {
     let text = format!("{:.*}", places, snap(v));
     match text.strip_prefix('-') {
         Some(digits) if digits.chars().all(|c| c == '0' || c == '.') => digits.to_string(),

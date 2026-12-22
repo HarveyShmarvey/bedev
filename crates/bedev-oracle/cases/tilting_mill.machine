@@ -31,6 +31,15 @@ ready "G43 H{tool}"
 
 coolant "M08"
 
+# A wait, and the cycles that go down a hole: drilled, drilled with a
+# wait at the bottom, and tapped. Each comes down from R and goes back
+# to it.
+dwell "G04 P{seconds}"
+cycle_drill "G98 G81 {hole} Z{bottom} R{clear} F{feed}"
+cycle_dwell "G98 G82 {hole} Z{bottom} R{clear} P{milliseconds} F{feed}"
+cycle_tap "G98 G84 {hole} Z{bottom} R{clear} F{feed}"
+cycle_cancel "G80"
+
 stop "M09"
 stop "M05"
 stop "G53 G00 Z0"

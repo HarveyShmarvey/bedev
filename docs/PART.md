@@ -759,9 +759,11 @@ where the tap's end goes, since a tap does not cut there: the hole is
 drilled first, and deeper than it is tapped.
 
 The spindle turns the other way on the way out, which is the machine's
-to do, in a tapping cycle of its own. No machine's file states one yet,
-so `cargo bedev emit` refuses a project with a `Tap` run: it is never
-written as plain moves, which would break the tap.
+to do, in a cycle of its own that taps. A `Tap` run is written with that
+cycle, a line for each hole, on a machine whose file states one with
+`cycle_tap`. On any other `cargo bedev emit` refuses the project: a tap
+is never written as plain moves, which would break it. `docs/MACHINE.md`
+says how a machine states its cycles.
 
 ### Reamed and bored holes
 
@@ -799,8 +801,10 @@ A hole is refused when anything stands on its axis or near it above
 where the tool's end goes: neither tool cuts at its centre. How much
 they take off the walls is not judged.
 
-No machine's file states how a wait is written yet, so `cargo bedev
-emit` refuses a project with a `dwell`.
+A wait is written with the machine's own line for one, which its file
+states with `dwell`, or in its cycle that drills and waits. A machine
+that states no way to write a run's wait is given no program with it:
+`cargo bedev emit` refuses the project.
 
 ### What the finished part has of a hole
 

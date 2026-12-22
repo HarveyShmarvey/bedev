@@ -589,6 +589,10 @@ impl End {
 /// tool has been found sound.
 fn flat_end(tool: &Tool) -> Result<End, OpsError> {
     tool.check().map_err(OpsError::BadTool)?;
+    // A tool that goes down a hole cuts nothing with its end or across.
+    if matches!(tool.kind, Kind::Tap | Kind::Reamer | Kind::BoringBar) {
+        return Err(OpsError::Tool(tool.kind));
+    }
     match Silhouette::of(tool) {
         Silhouette::Flat { r, .. } => Ok(End { r, corner: 0.0 }),
         Silhouette::Cornered { r, corner, .. } => Ok(End { r, corner }),
@@ -1040,6 +1044,22 @@ pub(crate) mod tests {
             flat_radius(&Tool::new(Kind::Ballmill, 6.0), &HOW),
             Err(OpsError::Tool(Kind::Ballmill))
         );
+        // A tool that goes down a hole is flat at its end as a solid,
+        // and mills nothing.
+        let tap = Tool {
+            pitch: Some(1.0),
+            hole_dia: Some(5.0),
+            flute_len: Some(10.0),
+            ..Tool::new(Kind::Tap, 6.0)
+        };
+        assert_eq!(flat_end(&tap).err(), Some(OpsError::Tool(Kind::Tap)));
+        for kind in [Kind::Reamer, Kind::BoringBar] {
+            let tool = Tool {
+                flute_len: Some(10.0),
+                ..Tool::new(kind, 6.0)
+            };
+            assert_eq!(flat_end(&tool).err(), Some(OpsError::Tool(kind)));
+        }
         assert!(matches!(
             flat_radius(&endmill(-6.0), &HOW),
             Err(OpsError::BadTool(_))

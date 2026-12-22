@@ -78,6 +78,9 @@ end "%"
 | `turn_rate Word degrees` | The most degrees a minute the joint that turns which the word names is turned at while the tool moves along a path. Once for a joint, or left out. |
 | `rapid_rate Word rate` | How fast the joint the word names moves in a move that does not cut: millimetres a minute for a slide, degrees a minute for a joint that turns. Once for every joint, or for none. See below. |
 | `tool_change_time seconds` | The seconds a tool change takes. Once, or left out. See below. |
+| `dwell "line"` | The line that has the tool wait where it is. It holds `{seconds}` or `{milliseconds}` once. Once, or left out. See below. |
+| `cycle_drill "line"`, `cycle_dwell "line"`, `cycle_tap "line"` | The machine's own cycles that go down a hole: one that drills, one that drills and waits at the bottom, and one that taps. Each holds `{hole}`, `{bottom}`, `{clear}` and `{feed}`, and `cycle_dwell` holds `{seconds}` or `{milliseconds}` as well. Each once, or left out. See below. |
+| `cycle_cancel "line"` | The line that ends a cycle. Once, on a machine that states a cycle. |
 | `comment "line"` | How a comment is written: a line the control does not act on. The line holds `{text}` once, where what the comment says is written, and something before it. Once, or left out on a machine whose programs hold no comment. See below. |
 | `comment_longest n` | The most characters one line of a comment holds, with what stands round `{text}` counted. Once, or left out, which is any length. |
 | `comment_capitals yes` or `comment_capitals no` | Whether a comment's letters are all written as capitals. Once, or left out, which is `no`. |
@@ -502,6 +505,79 @@ written from as it always is. So no `start`, `ready`, `coolant`,
 `setup_change`, `stop`, `end`, `clamp` or `release` line may itself be
 written as a comment is: a file with one is refused. A line may still
 end with a comment of its own, as `"M06 T{tool} (CHANGE)"` does.
+
+## Waits and cycles
+
+```
+dwell "G04 P{seconds}"
+cycle_drill "G98 G81 {hole} Z{bottom} R{clear} F{feed}"
+cycle_dwell "G98 G82 {hole} Z{bottom} R{clear} P{milliseconds} F{feed}"
+cycle_tap "G98 G84 {hole} Z{bottom} R{clear} F{feed}"
+cycle_cancel "G80"
+```
+
+A run down a hole may have the tool wait at its depth, and a control has
+cycles of its own for holes. Both are the control's words, so they are
+said here, each as a whole line with blanks.
+
+`dwell` is the line that has the tool wait where it is. It holds
+`{seconds}`, written with the file's decimal places, or `{milliseconds}`,
+written whole. It is written after the move the wait follows.
+
+A cycle is one line that stands for the steps of a path at one hole. Its
+blanks are:
+
+- `{hole}`: the slides across the spindle, each with its word and its
+  value at the hole, as a move writes them: `X15.000 Y20.000`.
+- `{bottom}`: the value of the slide along the spindle where the tool is
+  deepest. The slide's own word stands before it in the line.
+- `{clear}`: the value of that slide where the tool comes down from and
+  goes back to.
+- `{feed}`: the feed.
+- `{seconds}` or `{milliseconds}`: how long the tool waits at the bottom,
+  in `cycle_dwell` alone.
+
+What steps each cycle stands for is fixed, and a control's cycle must be
+those steps for its line to be stated here:
+
+- `cycle_drill`: across to the hole without cutting, where the tool is
+  not over it already; fed to the bottom; out to `{clear}` without
+  cutting.
+- `cycle_dwell`: the same, with a wait at the bottom.
+- `cycle_tap`: across; fed to the bottom; the spindle turned the other
+  way and the tap fed out to `{clear}` at the same feed, then turned back.
+
+The tool is at `{clear}` when a cycle begins and when it ends, so a line
+that says where the control goes back to, as `G98` or `G99` does, says
+the same place either way. Every hole is written as the whole line,
+nothing of it left to what the line before said, and `cycle_cancel` is
+written once after the last, before the next line that is not of a
+cycle.
+
+A cycle is fitted where the program is written, as an arc is: the path
+is poses, and where the steps at a hole are exactly a cycle's they are
+written as its line. Read back, the line is those steps again, and the
+program is held against the path as it always is. Steps that are no
+cycle's are written move by move: a drill that comes out between pecks
+and goes in again, and a reamer or a boring bar, which is fed out. So a
+machine that states no cycle, or none for a run, is given the same moves
+as before.
+
+A tap is the one tool that is never written move by move: only the
+control can turn the spindle back at the bottom. A project with a `Tap`
+run is refused for a machine with no `cycle_tap`. A project with a wait
+is refused for a machine that states no way to write that wait: no
+`dwell` line, and no `cycle_dwell` where the wait is not at the bottom
+of a drilled hole.
+
+The feed of a cycle that taps is the tap's pitch for each turn of the
+spindle, in the program's unit a minute, as every feed is. A control
+that wants the pitch itself, or a word before the cycle that holds the
+spindle to the feed, is not yet written for.
+
+A machine needs one slide alone along its spindle, and another across
+it, to state a cycle. No cycle line may begin as another does, or as
+the `dwell` line does, and none may begin with a word that moves.
 
 ## A joint's limits
 

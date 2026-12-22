@@ -99,6 +99,10 @@
 //! and the slot of `profile_pocket` twice as deep, come down to by a ramp
 //! and stopped short of its floor and its walls.
 //!
+//! `tilted_tap` is no project of the previous engine's either: the hole of
+//! `tilted_drill` spotted, drilled and tapped, on a machine that states
+//! its own cycles, so that each hole is one line of one.
+//!
 //! `spot_ream` is no project of the previous engine's: two holes spotted,
 //! one drilled and chamfered at its mouth by a second spot, the other
 //! drilled and reamed.
@@ -261,7 +265,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 17] = [
+pub const OWN: [&str; 18] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
@@ -279,6 +283,7 @@ pub const OWN: [&str; 17] = [
     "spot_ream",
     "tilted_drill",
     "tilted_face",
+    "tilted_tap",
 ];
 
 /// The cases that are a project's case cut another way, each with the
@@ -412,6 +417,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             tilting_machine(),
         ),
         "tilted_face" => (include_str!("../cases/tilted_face.part"), tilting_machine()),
+        "tilted_tap" => (include_str!("../cases/tilted_tap.part"), tilting_machine()),
         _ => return None,
     };
     Some(Case::of(text, machine))

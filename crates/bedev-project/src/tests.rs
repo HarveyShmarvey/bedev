@@ -92,6 +92,8 @@ fn mill() -> Machine {
             rapid_rates: Vec::new(),
             tool_change_time: None,
             comment: None,
+            dwell: None,
+            cycles: None,
         },
         fingerprint: None,
     }

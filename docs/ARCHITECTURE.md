@@ -813,6 +813,7 @@ owner's to give.
 | Work offset | The machine's word for where a setup's origin is. |
 | Program | The G-code written for a project's runs on one machine: one for each setup, as `cargo bedev emit` writes them, or one for the whole part that stops between setups, as the window shows it. |
 | Arc | A move round part of a circle, written in a program in place of the chords that lie on it, on a machine whose words have one. |
+| Cycle | One line of a program that stands for the steps of a path at one hole: across to it, fed down it and out again. It is the machine's own, written in place of those steps on a machine whose words have one, and read back as them. |
 | Helix | An arc during which the slide that is not of its plane moves evenly. |
 | Spindle swap | Putting a different tool in the spindle during a program. |
 | Tool replacement | Retiring a worn tool for a fresh one of the same kind. |

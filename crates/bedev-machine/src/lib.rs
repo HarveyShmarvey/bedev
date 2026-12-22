@@ -27,6 +27,9 @@
 
 mod arcs;
 #[cfg(test)]
+mod cycle_tests;
+mod cycles;
+#[cfg(test)]
 mod ending_tests;
 #[cfg(test)]
 mod hole_tests;
@@ -54,6 +57,7 @@ use bedev_math::{Portable, P3, V3};
 use bedev_path::Pose;
 
 pub use arcs::Arc;
+pub use cycles::Cycles;
 pub use program::{
     emit, emit_lines, emit_lines_in, emit_reached_in, emit_said_in, read, Differs, EmitError,
     Emitted, Fault, LeftOut, Lines, Move, Once, PathTime, Reached, ReadError, Run, Says, Section,
@@ -260,6 +264,17 @@ pub enum MachineError {
     /// This line of the table is written as a comment is, and would be
     /// left out when a program is read.
     CommentLine(String),
+    /// The line a wait is written with does not hold `{seconds}` or
+    /// `{milliseconds}` once, after something that is no move.
+    Dwell,
+    /// This line of a cycle cannot be written with and told from the
+    /// others: it lacks a blank, holds one it has no place for or one
+    /// twice, begins with a blank, begins as another line of a cycle or
+    /// the line a wait is written with does, or is a move.
+    Cycle(String),
+    /// Cycles are stated, and the machine has not one slide alone along
+    /// its spindle and another across it.
+    CycleSlide,
 }
 
 impl fmt::Display for MachineError {
@@ -364,6 +379,18 @@ impl fmt::Display for MachineError {
             MachineError::ToolChangeTime => write!(
                 f,
                 "the time a tool change takes must be seconds, nothing or more"
+            ),
+            MachineError::Dwell => write!(
+                f,
+                "the line a wait is written with holds {{seconds}} or {{milliseconds}} once, after something that is no move"
+            ),
+            MachineError::Cycle(line) => write!(
+                f,
+                "`{line}` cannot be written with and told from the other lines of the cycles: a cycle's line begins with its own words and holds {{hole}}, {{bottom}}, {{clear}} and {{feed}} once each, and the one that waits {{seconds}} or {{milliseconds}} as well"
+            ),
+            MachineError::CycleSlide => write!(
+                f,
+                "a cycle goes down one slide along the spindle and across with another, and the machine has not both"
             ),
         }
     }
@@ -531,7 +558,8 @@ impl Machine {
             .filter(|j| !j.turns())
             .map(Joint::word)
             .collect();
-        self.words.check(&words, &slides)
+        self.words.check(&words, &slides)?;
+        self.check_cycles()
     }
 
     /// The same machine measured in one of the units its programs may be
@@ -986,6 +1014,8 @@ pub(crate) mod tests {
             rapid_rates: Vec::new(),
             tool_change_time: None,
             comment: None,
+            dwell: None,
+            cycles: None,
         }
     }
 
