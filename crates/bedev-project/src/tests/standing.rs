@@ -358,3 +358,28 @@ fn what_stands_between_walls_a_side_run_goes_round_is_said_as_beyond_its_reach()
         }
     }
 }
+
+#[test]
+fn a_place_a_hair_under_nothing_is_never_said_as_negative_nothing() {
+    let project = Project::read(LEFT).expect("reads");
+    let stands = Stands {
+        at: P3::new(-0.0001, -4.0, -0.0),
+        surface: Some(0),
+        thickness: 0.25,
+        least: 0.25,
+        why: WhyLeft::NoRun,
+    };
+    assert_eq!(
+        project.stands_said(&stands),
+        "0.250 mm stands on `Window` at (0.000, -4.000, 0.000): no run is pointed at it"
+    );
+    let off = Stands {
+        surface: None,
+        why: WhyLeft::NotKnown,
+        ..stands
+    };
+    assert_eq!(
+        project.stands_said(&off),
+        "0.250 mm stands on the finished part at (0.000, -4.000, 0.000)"
+    );
+}

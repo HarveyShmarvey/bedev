@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use bedev_math::{Portable as _, P3, V3};
+use bedev_math::{Portable as _, Said, P3, V3};
 use bedev_stock::Stock;
 use bedev_surface::{Outline, ToolSide};
 use bedev_verify::Standing;
@@ -59,15 +59,21 @@ impl fmt::Display for WhyLeft {
         match self {
             WhyLeft::NoRun => write!(f, "no run is pointed at it"),
             WhyLeft::Leave { leave, .. } => {
-                write!(f, "the last run pointed at it leaves {leave:.3} mm")
+                write!(
+                    f,
+                    "the last run pointed at it leaves {:.3} mm",
+                    Said(*leave)
+                )
             }
             WhyLeft::Corner { dia, .. } => write!(
                 f,
-                "the tool of the last run pointed at it is {dia:.3} mm across and does not fit the corner"
+                "the tool of the last run pointed at it is {:.3} mm across and does not fit the corner",
+                Said(*dia)
             ),
             WhyLeft::Beyond { reach, .. } => write!(
                 f,
-                "the last run pointed at it goes round the walls and clears nothing farther than {reach:.3} mm from them"
+                "the last run pointed at it goes round the walls and clears nothing farther than {:.3} mm from them",
+                Said(*reach)
             ),
             WhyLeft::NotKnown => write!(f, "why is not known"),
         }
@@ -389,18 +395,20 @@ impl Project {
         let line = |run: usize| self.runs.get(run).map(|run| run.line);
         match *why {
             WhyLeft::Leave { run, leave } => match line(run) {
-                Some(line) => format!("the run at line {line} leaves {leave:.3} mm"),
+                Some(line) => format!("the run at line {line} leaves {:.3} mm", Said(leave)),
                 None => why.to_string(),
             },
             WhyLeft::Corner { run, dia } => match line(run) {
                 Some(line) => format!(
-                    "the tool of the run at line {line} is {dia:.3} mm across and does not fit the corner"
+                    "the tool of the run at line {line} is {:.3} mm across and does not fit the corner",
+                    Said(dia)
                 ),
                 None => why.to_string(),
             },
             WhyLeft::Beyond { run, reach } => match line(run) {
                 Some(line) => format!(
-                    "the run at line {line} goes round the walls and clears nothing farther than {reach:.3} mm from them"
+                    "the run at line {line} goes round the walls and clears nothing farther than {:.3} mm from them",
+                    Said(reach)
                 ),
                 None => why.to_string(),
             },
@@ -417,11 +425,11 @@ impl Project {
         match stands.surface.and_then(|s| self.surfaces.get(s)) {
             Some(surface) => format!(
                 "{:.3} mm stands on `{}` at ({:.3}, {:.3}, {:.3}): {}",
-                stands.thickness,
+                Said(stands.thickness),
                 surface.name,
-                at.x,
-                at.y,
-                at.z,
+                Said(at.x),
+                Said(at.y),
+                Said(at.z),
                 self.why_said(&stands.why)
             ),
             None => Standing {

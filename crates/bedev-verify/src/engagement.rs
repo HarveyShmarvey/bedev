@@ -66,10 +66,17 @@ impl fmt::Display for Engagement {
         write!(
             f,
             "the tool is at most {:.3} mm deep in the cut, at step {}, and {:.3} mm wide, at step {}",
-            axial.amount, axial.step, radial.amount, radial.step
+            bedev_math::Said(axial.amount),
+            axial.step,
+            bedev_math::Said(radial.amount),
+            radial.step
         )?;
         match self.flute_length {
-            Some(length) => write!(f, ", with flutes {length:.3} mm long"),
+            Some(length) => write!(
+                f,
+                ", with flutes {length:.3} mm long",
+                length = bedev_math::Said(length)
+            ),
             None => Ok(()),
         }
     }

@@ -371,7 +371,9 @@ impl fmt::Display for OpsError {
             OpsError::NothingStands => write!(f, "no material stands over the surface"),
             OpsError::TooDeep { level, cuts } => write!(
                 f,
-                "one level of the path is {level:.3} mm deep and the tool cuts {cuts:.3} mm deep"
+                "one level of the path is {level:.3} mm deep and the tool cuts {cuts:.3} mm deep",
+                level = Said(*level),
+                cuts = Said(*cuts)
             ),
             OpsError::NoRoom => write!(f, "the tool does not fit inside the outline"),
             OpsError::Ramp => write!(
@@ -432,16 +434,20 @@ impl fmt::Display for OpsError {
             ),
             OpsError::SpotPastCone { depth, cone } => write!(
                 f,
-                "the spot is {depth:.3} mm deep and the tool's cone is {cone:.3} mm long: a spot is cut with the cone alone"
+                "the spot is {depth:.3} mm deep and the tool's cone is {cone:.3} mm long: a spot is cut with the cone alone",
+                depth = Said(*depth),
+                cone = Said(*cone)
             ),
             OpsError::SpotTooWide { mouth, reaches } => write!(
                 f,
-                "the spot is to be {mouth:.3} mm across at the hole's mouth and the tool's cone reaches {reaches:.3} mm across"
+                "the spot is to be {mouth:.3} mm across at the hole's mouth and the tool's cone reaches {reaches:.3} mm across",
+                mouth = Said(*mouth),
+                reaches = Said(*reaches)
             ),
             OpsError::NotOpened { hole, stands } => write!(
                 f,
                 "hole {} is not opened: {stands:.3} mm stands on its axis above where the tool's end goes, and the tool does not cut there",
-                hole + 1
+                hole + 1, stands = Said(*stands)
             ),
             OpsError::Fits { hole, dia, needs } => write!(
                 f,
@@ -471,47 +477,57 @@ impl fmt::Display for OpsError {
             ),
             OpsError::ChamferTooWide { width, reaches } => write!(
                 f,
-                "the chamfer is {width:.3} mm wide and the tool's cone reaches {reaches:.3} mm across, from its tip flat to its body"
+                "the chamfer is {width:.3} mm wide and the tool's cone reaches {reaches:.3} mm across, from its tip flat to its body",
+                width = Said(*width),
+                reaches = Said(*reaches)
             ),
             OpsError::RoundRadius { tool, edge } => write!(
                 f,
                 "the tool's arc has a radius of {tool:.3} mm and the round is {edge:.3} mm, and the two must be within {} mm of each other",
-                edge::ROUND_WITHIN
+                edge::ROUND_WITHIN, tool = Said(*tool), edge = Said(*edge)
             ),
             OpsError::Touches { depth, at } => write!(
                 f,
                 "set on the edge, the tool goes {depth:.3} mm into the finished part at ({:.3}, {:.3}, {:.3})",
-                Said(at.x), Said(at.y), Said(at.z)
+                Said(at.x), Said(at.y), Said(at.z), depth = Said(*depth)
             ),
             OpsError::Gap { at, gap, needs, .. } => write!(
                 f,
                 "the gap between the walls and a loop that bounds their space is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
-                Said(at.x), Said(at.y), Said(at.z)
+                Said(at.x), Said(at.y), Said(at.z), gap = Said(*gap), needs = Said(*needs)
             ),
             OpsError::Foot { corner, foot } => write!(
                 f,
-                "the round at the foot of the walls has a radius of {foot:.3} mm and the corner of the tool's end one of {corner:.3} mm, so the tool would cut into the round"
+                "the round at the foot of the walls has a radius of {foot:.3} mm and the corner of the tool's end one of {corner:.3} mm, so the tool would cut into the round",
+                foot = Said(*foot),
+                corner = Said(*corner)
             ),
             OpsError::FacedFoot { foot } => write!(
                 f,
-                "a facing path runs past the region's edge, and walls with a round of {foot:.3} mm at their foot stand on it"
+                "a facing path runs past the region's edge, and walls with a round of {foot:.3} mm at their foot stand on it",
+                foot = Said(*foot)
             ),
             OpsError::Thick { cutter, walls } => write!(
                 f,
-                "the cutter is {cutter:.3} mm thick and the walls are {walls:.3} mm high, so it would cut into the part over them"
+                "the cutter is {cutter:.3} mm thick and the walls are {walls:.3} mm high, so it would cut into the part over them",
+                cutter = Said(*cutter),
+                walls = Said(*walls)
             ),
             OpsError::Bite { cutter, stepdown } => write!(
                 f,
-                "the cutter is {cutter:.3} mm thick and takes that at once, and the stepdown is {stepdown:.3} mm"
+                "the cutter is {cutter:.3} mm thick and takes that at once, and the stepdown is {stepdown:.3} mm",
+                cutter = Said(*cutter),
+                stepdown = Said(*stepdown)
             ),
             OpsError::Overhang { depth, clears, at } => write!(
                 f,
                 "the part stands {depth:.3} mm out over the walls at ({:.3}, {:.3}, {:.3}), and the tool's neck goes {clears:.3} mm from them",
-                Said(at.x), Said(at.y), Said(at.z)
+                Said(at.x), Said(at.y), Said(at.z), depth = Said(*depth), clears = Said(*clears)
             ),
             OpsError::NoWayDown { lead: Some(lead) } => write!(
                 f,
-                "a lead of {lead:.3} mm off the walls does not bring the tool clear of the stock to come down beside it"
+                "a lead of {lead:.3} mm off the walls does not bring the tool clear of the stock to come down beside it",
+                lead = Said(*lead)
             ),
             OpsError::NoWayDown { lead: None } => write!(
                 f,
@@ -520,7 +536,7 @@ impl fmt::Display for OpsError {
             OpsError::InsideCorner { radius, needs, at } => write!(
                 f,
                 "an inside corner of the walls is rounded to {radius:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool's radius and the stock to leave come to {needs:.3} mm",
-                Said(at.x), Said(at.y), Said(at.z)
+                Said(at.x), Said(at.y), Said(at.z), radius = Said(*radius), needs = Said(*needs)
             ),
         }
     }
@@ -985,6 +1001,18 @@ pub(crate) mod tests {
                 above = at;
             }
         }
+    }
+
+    #[test]
+    fn a_refusal_never_says_a_number_is_negative_nothing() {
+        let refused = OpsError::TooDeep {
+            level: -0.0001,
+            cuts: -0.0,
+        };
+        assert_eq!(
+            refused.to_string(),
+            "one level of the path is 0.000 mm deep and the tool cuts 0.000 mm deep"
+        );
     }
 
     #[test]

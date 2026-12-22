@@ -723,7 +723,9 @@ impl fmt::Display for EmitError {
             ),
             EmitError::Travel { word, needs, has } => write!(
                 f,
-                "the program moves {word} over {needs:.3} mm and the joint travels {has:.3} mm"
+                "the program moves {word} over {needs:.3} mm and the joint travels {has:.3} mm",
+                needs = bedev_math::Said(*needs),
+                has = bedev_math::Said(*has)
             ),
             EmitError::NoDwell { path } => write!(
                 f,
@@ -756,7 +758,9 @@ impl fmt::Display for EmitError {
                 least,
             } => write!(
                 f,
-                "path {path}, step {step}: wear compensation comes on or goes off during a move {long:.3} mm long, and the machine needs one that goes somewhere and is {least:.3} mm or more"
+                "path {path}, step {step}: wear compensation comes on or goes off during a move {long:.3} mm long, and the machine needs one that goes somewhere and is {least:.3} mm or more",
+                long = bedev_math::Said(*long),
+                least = bedev_math::Said(*least)
             ),
             EmitError::Unreadable(e) => write!(f, "the program written does not read back: {e}"),
             EmitError::ReadBack { path, differs } => {
@@ -775,7 +779,8 @@ impl fmt::Display for EmitError {
                         )
                     }
                     Differs::Pose { step, by } => {
-                        write!(f, "step {step} is {by:.6} mm from its move")
+                        write!(f, "step {step} is {by:.6} mm from its move",
+                        by = bedev_math::Said(*by))
                     }
                     Differs::Feed { step } => write!(f, "step {step} has another feed"),
                     Differs::Dwell { step } => write!(f, "step {step} has another wait"),
@@ -784,7 +789,8 @@ impl fmt::Display for EmitError {
                         "step {step} is made with wear compensation not as its path says"
                     ),
                     Differs::Arc { step, by } => {
-                        write!(f, "step {step} is {by:.6} mm from its arc")
+                        write!(f, "step {step} is {by:.6} mm from its arc",
+                        by = bedev_math::Said(*by))
                     }
                     Differs::Order { step } => {
                         write!(f, "step {step} is out of order round its arc")
@@ -799,7 +805,8 @@ impl fmt::Display for EmitError {
                     ),
                     Differs::Stray { step, by } => write!(
                         f,
-                        "the tip strays {by:.6} mm from the straight line to step {step}"
+                        "the tip strays {by:.6} mm from the straight line to step {step}",
+                        by = bedev_math::Said(*by)
                     ),
                     Differs::Leaps { step } => write!(
                         f,

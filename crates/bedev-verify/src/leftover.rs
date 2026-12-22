@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use bedev_math::P3;
+use bedev_math::{Said, P3};
 use bedev_stock::{Inside, Stock};
 
 use crate::{inward, Target, VerifyError, PROBE_MOVES};
@@ -51,7 +51,10 @@ impl fmt::Display for Standing {
         write!(
             f,
             "{:.3} mm stands on the finished part at ({:.3}, {:.3}, {:.3})",
-            self.thickness, self.at.x, self.at.y, self.at.z
+            Said(self.thickness),
+            Said(self.at.x),
+            Said(self.at.y),
+            Said(self.at.z)
         )
     }
 }
@@ -89,13 +92,16 @@ impl fmt::Display for Leftover {
         write!(
             f,
             "{:.1} cubic mm is left standing that the finished part does not keep",
-            self.volume
+            Said(self.volume)
         )?;
         if let Some(deepest) = self.deepest {
             write!(
                 f,
                 ", the thickest {:.3} mm at ({:.3}, {:.3}, {:.3})",
-                deepest.thickness, deepest.at.x, deepest.at.y, deepest.at.z
+                Said(deepest.thickness),
+                Said(deepest.at.x),
+                Said(deepest.at.y),
+                Said(deepest.at.z)
             )?;
         }
         if self.unprobed > 0 {
@@ -302,6 +308,29 @@ fn foot(target: &dyn Target, from: P3, h: f64, tolerance: f64) -> Option<P3> {
 mod tests {
     use super::*;
     use crate::testing::Bench;
+
+    #[test]
+    fn a_place_a_hair_under_nothing_is_never_said_as_negative_nothing() {
+        let place = Standing {
+            at: P3::new(-0.0001, -4.0, -0.0),
+            thickness: 0.25,
+        };
+        assert_eq!(
+            place.to_string(),
+            "0.250 mm stands on the finished part at (0.000, -4.000, 0.000)"
+        );
+        let left = Leftover {
+            cells: 1,
+            volume: 2.0,
+            deepest: Some(place),
+            places: vec![place],
+            unprobed: 0,
+        };
+        assert_eq!(
+            left.to_string(),
+            "2.0 cubic mm is left standing that the finished part does not keep, the thickest 0.250 mm at (0.000, -4.000, 0.000)"
+        );
+    }
 
     #[test]
     fn what_is_left_standing_is_said_in_one_line() {

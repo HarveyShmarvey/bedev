@@ -141,7 +141,7 @@ impl Project {
                 "step {} takes the tool's {} {:.3} mm into fixture `{}` at ({:.3}, {:.3}, {:.3})",
                 touch.step,
                 touch.part,
-                touch.depth,
+                Said(touch.depth),
                 fixture.name,
                 Said(touch.at.x),
                 Said(touch.at.y),

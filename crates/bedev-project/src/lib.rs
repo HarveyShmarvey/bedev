@@ -1437,7 +1437,8 @@ impl fmt::Display for Why {
             ),
             Why::NotOpened { hole, stands } => write!(
                 f,
-                "`{hole}` is not opened: {stands:.3} mm stands on its axis above where the tool's end goes, and the tool does not cut there"
+                "`{hole}` is not opened: {stands:.3} mm stands on its axis above where the tool's end goes, and the tool does not cut there",
+                stands = Said(*stands)
             ),
             Why::Normals { hole, first } => write!(
                 f,
@@ -1451,7 +1452,7 @@ impl fmt::Display for Why {
             } => write!(
                 f,
                 "the gap between the walls and `{bound}` is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
-                Said(at.x), Said(at.y), Said(at.z)
+                Said(at.x), Said(at.y), Said(at.z), gap = Said(*gap), needs = Said(*needs)
             ),
             Why::NotReached { setup, target } => write!(
                 f,
@@ -1460,7 +1461,7 @@ impl fmt::Display for Why {
             Why::FixtureInPart { fixture, depth, at } => write!(
                 f,
                 "fixture `{fixture}` is {depth:.3} mm inside the finished part at ({:.3}, {:.3}, {:.3}): what holds the part stands outside it",
-                Said(at.x), Said(at.y), Said(at.z)
+                Said(at.x), Said(at.y), Said(at.z), depth = Said(*depth)
             ),
             Why::FixtureInBlank {
                 fixture,
@@ -1470,7 +1471,7 @@ impl fmt::Display for Why {
             } => write!(
                 f,
                 "fixture `{fixture}` is {depth:.3} mm inside the blank at ({:.3}, {:.3}, {:.3}), and setup `{setup}` begins with the blank: what holds the part stands outside it",
-                Said(at.x), Said(at.y), Said(at.z)
+                Said(at.x), Said(at.y), Said(at.z), depth = Said(*depth)
             ),
         }
     }
