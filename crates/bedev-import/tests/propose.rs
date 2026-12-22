@@ -7,10 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bedev_import::{propose_from, Allowance, Model};
-use bedev_project::{machine, propose, Asked, Library, Project, Proposal, Scope};
-
-/// How deep a gouge must be to be found, in millimetres.
-const TOLERANCE: f64 = 0.01;
+use bedev_project::{machine, propose, Asked, Library, Project, Proposal, Scope, TOLERANCE};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sidecar/fixtures")

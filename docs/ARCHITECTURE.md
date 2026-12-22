@@ -61,6 +61,12 @@ to one side: it may depend on any core crate and nothing depends on it.
   and held against the poses it stands for.
 - **Stock is a distance field.** The display mesh is extracted from it and
   is never the source of truth.
+- **A check says how finely it looked.** The stock's cells say where a
+  check looks and the tolerance what it reports. `bedev-project` states
+  both (`fineness.rs`): the cells along the blank's longest edge and the
+  tolerance. `Project::fineness` gives the cell's size and the tolerance,
+  every `Report` carries them, and whatever says what a check found says
+  them with it.
 - **OpenCascade stays in the sidecar.** A Python process that exchanges
   files. No kernel type crosses into Rust.
 - **The window holds no state.** It reads and writes the same project files

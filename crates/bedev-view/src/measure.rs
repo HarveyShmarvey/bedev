@@ -13,7 +13,7 @@ use crate::watch::Update;
 
 /// How deep a gouge or a reposition through material must be to be found,
 /// in millimetres.
-pub const TOLERANCE: f64 = 0.01;
+pub use bedev_project::TOLERANCE;
 
 /// The most pieces that are measured at once, under the most threads core
 /// work takes at once, which leaves the rest for drawing.

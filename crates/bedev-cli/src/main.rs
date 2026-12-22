@@ -30,22 +30,19 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
 ];
 
-/// How deep a gouge or a reposition through material must be to be
-/// warned of, in millimetres.
-const TOLERANCE: f64 = 0.01;
-
 /// How `emit` ends when checking found what no program is written with,
 /// and it was not asked to write one all the same.
 const FOUND: u8 = 3;
 
 /// What `emit` gives: the program of each setup asked for with the
 /// setup's name, the files they are to be written to when a folder was
-/// named, what checking found that no program is written with unless it
-/// is asked for, what it warns of besides, and how much of the tool each
-/// run put in the cut.
+/// named, how finely the check looked, what checking found that no
+/// program is written with unless it is asked for, what it warns of
+/// besides, and how much of the tool each run put in the cut.
 struct Emitted {
     programs: Vec<(String, String)>,
     files: Option<Vec<PathBuf>>,
+    checked: String,
     findings: Vec<String>,
     warnings: Vec<String>,
     engagement: Vec<String>,
@@ -291,7 +288,7 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         ..Checks::ALL
     };
     let report = project
-        .report(&planned, checks, TOLERANCE)
+        .report(&planned, checks, bedev_project::TOLERANCE)
         .map_err(|e| format!("{at}: {e}"))?;
     let mut findings = Vec::new();
     let mut warnings = Vec::new();
@@ -343,6 +340,7 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
     Ok(Emitted {
         programs,
         files,
+        checked: format!("{at}: {}", report.fineness),
         findings,
         warnings,
         engagement,
@@ -582,6 +580,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            eprintln!("checked: {}", emitted.checked);
             for finding in &emitted.findings {
                 eprintln!("finding: {finding}");
             }
@@ -868,5 +867,23 @@ mod tests {
         ] {
             assert_eq!(read(line), Err(Unread::Usage), "{line}");
         }
+    }
+
+    #[test]
+    fn an_emit_says_how_finely_its_check_looked() {
+        // A blank 100 long, so 256 cells of 0.390625.
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../bedev-oracle/cases/step.part"
+        );
+        let asked = EmitAsked {
+            file: PathBuf::from(file),
+            ..EmitAsked::default()
+        };
+        let emitted = emit(&asked).expect("emitted");
+        assert_eq!(
+            emitted.checked,
+            format!("{file}: cells of 0.391 mm, tolerance 0.01 mm")
+        );
     }
 }
