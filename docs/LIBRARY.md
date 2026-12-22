@@ -135,16 +135,22 @@ fact of the project or a value of a preset. None is made up.
   edges, in that order, the higher of each before the lower. The setups
   come in the project's order.
 - **The tool.** For a pocket or walls, the widest end mill whose radius
-  fits the narrowest inside arc of what it cuts, that is no wider than
-  the narrowest gap between its loops, and whose flutes reach as far
-  below the blank's top as that goes; one with no corner before one with
-  a corner as wide. The gap of a region is between any two of its loop
-  and its islands, and of walls between their loop and each loop that
+  fits the narrowest inside arc of what it cuts and that is no wider
+  than the narrowest gap between its loops; one with no corner before
+  one with a corner as wide. Of those, the ones whose flutes reach as
+  far below the blank's top as that goes come before the rest. How long
+  flutes must be is planning's to say: as long as one level of the run
+  is deep, as `docs/PART.md` says. So a tool with shorter flutes is
+  proposed where none that reaches is planned, planning takes it, and
+  its neck, shank and holder go into nothing: its run is checked above
+  the flutes, and one that goes deeper than checking looks for into
+  the stock or the finished part there gives way to the next tool. The
+  gap of a region is between any two of its loop and its islands, and of walls between their loop and each loop that
   bounds the space on the tool's side, as `Project::surface_facts` says.
   A wider tool would leave material standing there, so none is chosen
   for speed. Walls with a `foot_round` take one whose corner
   is that round. A `TSlotCutter` is no thicker than the walls are high,
-  and its flutes and neck reach that far down. A face takes the widest
+  and one whose flutes and neck reach that far down comes first. A face takes the widest
   end mill that it can run past the region's edges with. A hole takes a
   drill of its diameter whose point leaves the cone the hole ends in to
   within 0.005, and whose flutes reach from the blank's top to its depth
@@ -160,13 +166,18 @@ fact of the project or a value of a preset. None is made up.
   and of each those for the tool by its name, then its kind, then any. A
   field the run has no place for, given its others, is left out of it: a
   `chord` round a loop with no corner to go round. A drill's `depth` is
-  the hole's, whatever the preset says.
+  the hole's, whatever the preset says. Where the roughing preset or
+  the finishing one gives no value for a field its run needs, neither
+  run is proposed with that tool: a finishing run is never proposed
+  without the roughing run it was to follow.
 - **Read and planned.** What is proposed is read and planned with the
   project's own runs, in the order the text will cut them. A run the text
   or the planner refuses is proposed with the next tool that fits, and
   with none left it is left out with the refusal of the first tool it was
   tried with: the one that would have been proposed. A narrower tool is
-  as often refused only because a preset's values do not suit it.
+  as often refused only because a preset's values do not suit it. Where a
+  tool was refused for what it touches above its flutes, that is said
+  first: its run was planned, the nearest to being proposed.
 
 What is left out, and why:
 
@@ -178,12 +189,13 @@ What is left out, and why:
 | ``there is no `Endmill` `` | Neither the library nor the project has a tool of the kind that cuts it. |
 | `every tool that would cut it is wider than its inside arc` | No end mill's radius fits its narrowest inside arc. Ruled walls with a sharp inside corner say that no tool goes into it. |
 | `every tool that would cut it is wider than the gap of ... between its loops` | No end mill that fits its inside arcs is as narrow as the narrowest gap between its loops. |
-| `no tool that fits it has flutes ... long` | It goes deeper below the blank's top than the flutes of any tool that fits it reach. |
+| `no drill that fits it has flutes ... long` | The hole and its point go deeper below the blank's top than the flutes of any drill that fits it reach. |
 | `no drill is ... across with a point that leaves its bottom` | No drill is the hole's diameter, or its point does not leave the cone the hole ends in. |
 | `no walls say how deep the hole goes` | A `Circle` no surface is made from. |
-| ``the part stands over them and no `TSlotCutter` fits them`` | The walls are overhung and no cutter on a neck is thin enough for them, or reaches as far down as they go. |
+| ``the part stands over them and no `TSlotCutter` fits them`` | The walls are overhung and no cutter on a neck is thin enough for them. |
 | `no end mill has a corner of radius ...` | No end mill's corner is the walls' `foot_round`. |
 | ``no `ChamferMill` ...``, ``no `CornerRounder` ...`` | No tool cuts the walls' break. |
 | `no preset is for a ... run with ...` | No preset fits the run, its tool and the material. Where presets for other materials would, it names them. |
-| `preset ... gives a ... run no ...` | The preset gives no value for a field the run needs. |
-| `the text refuses it`, `it cannot be planned` | It is refused with every tool that fits. |
+| `preset ... gives a ... run no ...` | The preset gives no value for a field the run needs. A roughing preset that does leaves the finishing run out too. |
+| `the text refuses it as ...`, `it cannot be planned as ...` | It is refused with every tool that fits. What follows is the run that was tried, by its kind, its tool and its preset, and why it was refused; a tool said to be the library's goes by the library's name for it. |
+| `it cannot be cut as ...` | It is planned only with tools whose flutes do not reach as far down as it goes, and the tool above its flutes goes into material. What follows is the run that was tried, the part of the tool, how deep it goes and into what. |

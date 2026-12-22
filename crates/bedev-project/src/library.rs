@@ -172,7 +172,11 @@ impl fmt::Display for LibraryError {
                     ),
                     LibraryFault::Lacks => write!(f, "the library has no `units` line"),
                     LibraryFault::NotFor { tool, run } => {
-                        write!(f, "a `{run}` run does not cut with `{tool}`")
+                        write!(
+                            f,
+                            "{} `{run}` run does not cut with `{tool}`",
+                            crate::article(run)
+                        )
                     }
                     LibraryFault::NotOneValue(value) => {
                         write!(f, "`{value}` is not written as one value")

@@ -6,7 +6,9 @@
 //! Nothing is made up. A tool is one of the library's or the project's
 //! own, chosen by what the project's facts say of what it cuts, and every
 //! value of a run is a fact of the project or a value a preset gives. A
-//! run a preset gives too little for is left out, not filled in. What is
+//! run a preset gives too little for is left out, not filled in, and with
+//! it the runs proposed beside it for the same surface: a finishing run
+//! is never proposed without the roughing run it was to follow. What is
 //! proposed is read and planned before it is given, so it reads and plans
 //! as it is written: a run the text or the planner refuses is proposed
 //! with the next tool that fits, or left out with the refusal.
@@ -17,10 +19,13 @@ use bedev_machine::Machine;
 use bedev_math::{Portable as _, P3};
 use bedev_surface::{Break, Outline, ToolSide};
 use bedev_tool::{Kind, Tool};
+use bedev_verify::{BodyChecked, BodyPart, Touched, VerifyError};
 
+use crate::report::{Checks, RunReport};
 use crate::{
-    insert_after, Bottom, EditError, Library, Line, PlanError, Planned, Preset, PresetTool,
-    Project, ProjectError, Run, SurfaceFacts, SurfaceKind, Takes, UnitsDiffer, TAKES,
+    article, insert_after, Bottom, EditError, Fault, Library, Line, PlanError, Planned, Preset,
+    PresetTool, Project, ProjectError, Run, SurfaceFacts, SurfaceKind, Takes, UnitsDiffer, Why,
+    TAKES, TOLERANCE,
 };
 
 /// How far past a surface the finished part is looked for, in
@@ -103,6 +108,9 @@ pub struct ProposedRun {
     pub setup: String,
     /// The kind of run, as `Pocket`.
     pub kind: &'static str,
+    /// The tool it is cut with, by the name its text gives it: the
+    /// project's own, or the one a library tool is given in `tools`.
+    pub tool: String,
     /// The preset its values are taken from, by its name.
     pub preset: String,
     /// The surfaces it cuts, by their names: for a `Drill`, the walls of
@@ -146,8 +154,8 @@ pub enum Skip {
     /// gap between its loops, of this width, which a tool goes through to
     /// cut all of it.
     Gap { gap: f64 },
-    /// The flutes of every tool that fits it are shorter than it is deep
-    /// below the blank's top, or plus its point for a hole.
+    /// The flutes of every drill that fits the hole are shorter than it
+    /// and its point go below the blank's top, which is this deep.
     TooDeep { depth: f64 },
     /// No drill is of the hole's diameter, or with a point that leaves
     /// the cone the hole states.
@@ -172,14 +180,18 @@ pub enum Skip {
         materials: Vec<String>,
     },
     /// The preset for the run gives no value for fields the run needs.
+    /// Where it is a roughing run's, the finishing run is left out with
+    /// it.
     PresetLacks {
         run: &'static str,
         preset: String,
         fields: Vec<&'static str>,
     },
-    /// The text or the planner refuses the run with every tool that fits,
-    /// and this is why it refuses the first: the widest, which would have
-    /// been proposed.
+    /// The run is refused with every tool that fits, by the text, by the
+    /// planner, or because the tool above its flutes goes into material.
+    /// This is why the first whose run was planned is refused, if one
+    /// was, for what it touches; and otherwise why the first is: the
+    /// widest, which would have been proposed.
     Refused(Refusal),
 }
 
@@ -187,9 +199,72 @@ pub enum Skip {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refusal {
     /// The text with it does not read.
-    Read(ProjectError),
+    Read(Tried<Fault>),
     /// It reads, and its path cannot be planned.
-    Plan(PlanError),
+    Plan(Tried<Why>),
+    /// It is planned, with a tool whose flutes do not reach as far down
+    /// as it cuts, and the tool above its flutes goes into material.
+    Touches(Tried<Touches>),
+}
+
+/// The tool above its flutes going into material in a run that was
+/// tried: the deepest it went.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Touches {
+    /// Which part of the tool.
+    pub part: BodyPart,
+    /// What it went into.
+    pub into: Touched,
+    /// How deep, in millimetres.
+    pub depth: f64,
+}
+
+impl fmt::Display for Touches {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let into = match self.into {
+            Touched::Stock => "the stock",
+            Touched::FinishedPart => "the finished part",
+        };
+        write!(
+            f,
+            "its flutes do not reach all the way down, and the tool's {} goes {:.3} mm into {into}",
+            self.part, self.depth
+        )
+    }
+}
+
+/// A run that was tried and refused, and why. It is said by what it was,
+/// since it stands on no line of the project's file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tried<E> {
+    /// The kind of run, as `Pocket`.
+    pub run: &'static str,
+    /// The tool it was tried with: by its name in the project, or by the
+    /// library's name for it where it is the library's.
+    pub tool: String,
+    /// Whether the tool is the library's and not the project's.
+    pub library: bool,
+    /// The preset its values were taken from, by its name.
+    pub preset: String,
+    pub why: E,
+}
+
+impl<E: fmt::Display> fmt::Display for Tried<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let whose = match self.library {
+            true => "the library's ",
+            false => "",
+        };
+        write!(
+            f,
+            "{} `{}` run with {whose}{} and preset {}: {}",
+            article(self.run),
+            self.run,
+            self.tool,
+            self.preset,
+            self.why
+        )
+    }
 }
 
 /// Why nothing could be proposed.
@@ -204,6 +279,9 @@ pub enum ProposeError {
     Plan(PlanError),
     /// What is proposed could not be put into the text.
     Edit(EditError),
+    /// A run that was planned could not be checked above its tool's
+    /// flutes.
+    Check(VerifyError),
     /// The setup the scope names is not the project's.
     NoSetup(String),
 }
@@ -228,7 +306,7 @@ impl fmt::Display for Skip {
             ),
             Skip::TooDeep { depth } => write!(
                 f,
-                "no tool that fits it has flutes {} long, as deep as it goes",
+                "no drill that fits it has flutes {} long, as deep as it and its point go",
                 written(*depth)
             ),
             Skip::NoDrill { dia } => write!(
@@ -259,7 +337,11 @@ impl fmt::Display for Skip {
                 tool,
                 materials,
             } => {
-                write!(f, "no preset is for a `{run}` run with {tool}")?;
+                write!(
+                    f,
+                    "no preset is for {} `{run}` run with {tool}",
+                    article(run)
+                )?;
                 match materials.as_slice() {
                     [] => Ok(()),
                     _ => write!(
@@ -275,15 +357,17 @@ impl fmt::Display for Skip {
                 fields,
             } => write!(
                 f,
-                "preset {preset} gives a `{run}` run no {}",
+                "preset {preset} gives {} `{run}` run no {}",
+                article(run),
                 fields
                     .iter()
                     .map(|field| format!("`{field}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Skip::Refused(Refusal::Read(e)) => write!(f, "the text refuses it: {e}"),
-            Skip::Refused(Refusal::Plan(e)) => write!(f, "it cannot be planned: {e}"),
+            Skip::Refused(Refusal::Read(tried)) => write!(f, "the text refuses it as {tried}"),
+            Skip::Refused(Refusal::Plan(tried)) => write!(f, "it cannot be planned as {tried}"),
+            Skip::Refused(Refusal::Touches(tried)) => write!(f, "it cannot be cut as {tried}"),
         }
     }
 }
@@ -295,6 +379,7 @@ impl fmt::Display for ProposeError {
             ProposeError::Units(e) => write!(f, "{e}"),
             ProposeError::Plan(e) => write!(f, "the project's own runs cannot be planned: {e}"),
             ProposeError::Edit(e) => write!(f, "{e}"),
+            ProposeError::Check(e) => write!(f, "{e}"),
             ProposeError::NoSetup(name) => write!(f, "the project has no setup `{name}`"),
         }
     }
@@ -331,6 +416,22 @@ struct Kept {
 impl Kept {
     fn name(&self) -> String {
         format!("T{}", self.number)
+    }
+
+    /// A run of a draft that was refused with this tool, and why.
+    fn tried<E>(&self, draft: &Draft, why: E) -> Tried<E> {
+        let library = self.given.is_some();
+        let tool = match (&self.library, library) {
+            (Some(name), true) => name.clone(),
+            _ => self.name(),
+        };
+        Tried {
+            run: draft.kind,
+            tool,
+            library,
+            preset: draft.preset.clone(),
+            why,
+        }
     }
 
     fn line(&self) -> Option<String> {
@@ -403,6 +504,9 @@ struct Draft {
     /// What the preset gives.
     fields: Vec<(&'static str, String)>,
     surfaces: Vec<usize>,
+    /// Whether the tool's flutes do not reach as far below the blank's
+    /// top as the run cuts, so that what it has above them is checked.
+    short: bool,
 }
 
 /// Something runs are proposed for: a surface, or holes alike drilled by
@@ -456,11 +560,15 @@ fn run_takes(kind: &str) -> &'static Takes {
 /// are cut in that order of kinds, the higher before the lower.
 ///
 /// An end mill is the widest whose radius fits the narrowest inside arc
-/// of what it cuts, that is no wider than the narrowest gap between its
-/// loops, and whose flutes reach as far below the blank's top as that
-/// goes, a drill one of the hole's diameter and point whose flutes
-/// reach its depth and point. Of two alike, the project's own comes
-/// first, then the library's in its order.
+/// of what it cuts and that is no wider than the narrowest gap between
+/// its loops: of those, the widest whose flutes reach as far below the
+/// blank's top as what it cuts goes, and where planning takes none of
+/// them, the widest of the rest. How long flutes must be is planning's
+/// to say, which asks that they be as long as one level of the run is
+/// deep: a tool planning refuses gives way to the next. A drill is one of
+/// the hole's diameter and point whose flutes reach its depth and point.
+/// Of two alike, the project's own comes first, then the library's in its
+/// order.
 ///
 /// What is proposed is read and planned, the project's own runs with it,
 /// in the order the text will cut them. So the proposal plans: planning
@@ -756,7 +864,10 @@ impl Ask<'_> {
     /// The runs that cut one target with each tool, in the order the
     /// tools are given, and why none does where none of them can: each
     /// tool's presets, a roughing one that leaves stock where there is
-    /// one, and a finishing one that leaves none.
+    /// one, and a finishing one that leaves none. A tool whose roughing
+    /// or finishing preset gives too little for its run cuts nothing:
+    /// the finishing run alone would cut all the roughing run was to
+    /// take, at values chosen for what that would have left.
     fn tries(
         &self,
         kind: &'static str,
@@ -794,15 +905,10 @@ impl Ask<'_> {
                     }
                 }
             }
-            // A finishing run is needed; a roughing run the preset gives
-            // too little for is left out.
-            let finished = runs.last().is_some_and(|d| d.preset == finish.name);
-            match finished {
-                true => tries.push(runs),
-                false => {
-                    if let Some(lacking) = lacking {
-                        why.get_or_insert(lacking);
-                    }
+            match lacking {
+                None => tries.push(runs),
+                Some(lacking) => {
+                    why.get_or_insert(lacking);
                 }
             }
         }
@@ -851,6 +957,7 @@ impl Ask<'_> {
             facts: Vec::new(),
             fields: preset.fields.clone(),
             surfaces,
+            short: false,
         }
     }
 
@@ -892,7 +999,10 @@ impl Ask<'_> {
             _ => self.fitting(&mills, facts, false),
         };
         let draft = |tool: usize, preset: &Preset| {
-            self.draft(kind, setup, tool, preset, (field, name.clone()), vec![at])
+            let mut made = self.draft(kind, setup, tool, preset, (field, name.clone()), vec![at]);
+            // A face is given any tool, however long its flutes.
+            made.short = kind == "Pocket" && !self.reaches(tool, facts, false);
+            made
         };
         let (tries, lacking) = self.tries(kind, &fitting, &draft, false);
         Job {
@@ -904,10 +1014,17 @@ impl Ask<'_> {
     }
 
     /// The tools of a list that fit what the facts say: whose radius fits
-    /// the narrowest inside arc, which are no wider than the narrowest gap
-    /// between its loops, and whose flutes, and the neck for a cutter on
-    /// one, reach as far below the blank's top as it goes. And why none
-    /// does where none of them does.
+    /// the narrowest inside arc and which are no wider than the narrowest
+    /// gap between its loops. And why none does where none of them does.
+    ///
+    /// Those whose flutes, and the neck for a cutter on one, reach as far
+    /// below the blank's top as it goes come first, in the order given,
+    /// and the rest after them: none is left out for its flutes, since
+    /// planning refuses a run with a level deeper than they are long and
+    /// nothing else of how deep it goes, but a tool that cuts all the way
+    /// down with its flutes is the better one where both are planned, and
+    /// a run with one that does not is kept only where the tool above
+    /// its flutes touches nothing.
     fn fitting(
         &self,
         tools: &[usize],
@@ -933,20 +1050,20 @@ impl Ask<'_> {
         if fits.is_empty() {
             return (fits, Some(Skip::Gap { gap }));
         }
-        let depth = facts.heights.below_top;
-        let reaches = |tool: &Tool| {
-            let neck = tool.neck_len.filter(|_| neck).unwrap_or(0.0);
-            tool.flute_len
-                .is_some_and(|flutes| flutes + neck >= depth - SAME)
-        };
-        let deep: Vec<usize> = fits
+        let (mut ordered, short): (Vec<usize>, Vec<usize>) = fits
             .into_iter()
-            .filter(|&k| reaches(&self.kept[k].tool))
-            .collect();
-        match deep.is_empty() {
-            true => (deep, Some(Skip::TooDeep { depth })),
-            false => (deep, None),
-        }
+            .partition(|&k| self.reaches(k, facts, neck));
+        ordered.extend(short);
+        (ordered, None)
+    }
+
+    /// Whether a tool's flutes, and its neck where it is a cutter on one,
+    /// reach as far below the blank's top as what the facts are of goes.
+    fn reaches(&self, tool: usize, facts: &SurfaceFacts, neck: bool) -> bool {
+        let tool = &self.kept[tool].tool;
+        let neck = tool.neck_len.filter(|_| neck).unwrap_or(0.0);
+        tool.flute_len
+            .is_some_and(|flutes| flutes + neck >= facts.heights.below_top - SAME)
     }
 
     /// The runs that cut walls: a `Side` with an end mill, or with a
@@ -1008,14 +1125,16 @@ impl Ask<'_> {
             false => why,
         };
         let draft = |tool: usize, preset: &Preset| {
-            self.draft(
+            let mut made = self.draft(
                 "Side",
                 setup,
                 tool,
                 preset,
                 ("walls", name.clone()),
                 vec![at],
-            )
+            );
+            made.short = !self.reaches(tool, facts, overhung);
+            made
         };
         let (tries, lacking) = self.tries("Side", &fitting, &draft, false);
         job(tries, why.or(lacking).unwrap_or(missing))
@@ -1343,33 +1462,105 @@ fn statement(with: &Project, kept: &[Kept], draft: &Draft, tool: &str) -> String
     format!("run {}({})", draft.kind, fields.join(", "))
 }
 
+/// What was planned of the runs tried last, and what was found of each
+/// where it was looked for.
+#[derive(Default)]
+struct Plans {
+    /// The runs, as planning sees them.
+    runs: Vec<Run>,
+    planned: Vec<Planned>,
+    /// Where each run's tool went into material above its flutes, for
+    /// those it was asked of.
+    bodies: Vec<Option<BodyChecked>>,
+}
+
 /// Plans a project's runs, keeping what was planned for the first of
-/// them that are still what they were. Each run is planned from the stock
-/// the one before it left. Where one cannot be, which of the project's
-/// runs it is and why.
-fn plan_runs(p: &Project, planned: &mut Vec<(Run, Planned)>) -> Result<(), (usize, PlanError)> {
-    let same = planned
+/// them that are still what they were, and what was found of those. Each
+/// run is planned from the stock the one before it left. Where one cannot
+/// be, which of the project's runs it is and why.
+fn plan_runs(p: &Project, plans: &mut Plans) -> Result<(), (usize, PlanError)> {
+    let same = plans
+        .runs
         .iter()
         .zip(&p.runs)
-        .take_while(|((was, _), run)| *was == unplaced(run))
+        .take_while(|(was, run)| **was == unplaced(run))
         .count();
-    planned.truncate(same);
+    plans.runs.truncate(same);
+    plans.planned.truncate(same);
+    plans.bodies.truncate(same);
     let mut one = p.clone();
     for i in same..p.runs.len() {
-        let kept: Vec<Planned> = planned
-            .last()
-            .map(|(_, last)| last.clone())
-            .into_iter()
-            .collect();
+        let kept: Vec<Planned> = plans.planned.last().cloned().into_iter().collect();
         one.runs = match kept.is_empty() {
             true => vec![p.runs[i].clone()],
             false => vec![p.runs[i - 1].clone(), p.runs[i].clone()],
         };
         let mut made = one.plan_from(kept).map_err(|e| (i, e))?;
         let last = made.pop().expect("a run planned");
-        planned.push((unplaced(&p.runs[i]), last));
+        plans.runs.push(unplaced(&p.runs[i]));
+        plans.planned.push(last);
+        plans.bodies.push(None);
     }
     Ok(())
+}
+
+/// Those of a project's planned runs, of the ones `short` says are cut
+/// with flutes that do not reach all the way down, whose tool goes into
+/// material above its flutes, each with the deepest it goes. What is
+/// found of a run is kept with its plan, so it is looked for once.
+fn touching(
+    p: &Project,
+    plans: &mut Plans,
+    short: &dyn Fn(usize) -> bool,
+) -> Result<Vec<(usize, Touches)>, VerifyError> {
+    // A run that is not asked about is given as looked at already.
+    let unasked = || BodyChecked {
+        touches: Vec::new(),
+        unjudged: Vec::new(),
+    };
+    let asked: Vec<bool> = (0..plans.planned.len()).map(short).collect();
+    if asked
+        .iter()
+        .zip(&plans.bodies)
+        .any(|(a, b)| *a && b.is_none())
+    {
+        let kept: Vec<RunReport> = asked
+            .iter()
+            .zip(&plans.bodies)
+            .map(|(asked, body)| RunReport {
+                body: match asked {
+                    true => body.clone(),
+                    false => Some(unasked()),
+                },
+                ..RunReport::default()
+            })
+            .collect();
+        let checks = Checks {
+            findings: false,
+            engagement: false,
+            body: true,
+            leftover: false,
+        };
+        let report = p.report_from(&plans.planned, kept, checks, TOLERANCE)?;
+        for (i, said) in report.runs.into_iter().enumerate() {
+            if asked[i] {
+                plans.bodies[i] = said.body;
+            }
+        }
+    }
+    let found = (0..asked.len()).filter(|&i| asked[i]).filter_map(|i| {
+        let touches = &plans.bodies[i].as_ref()?.touches;
+        let deepest = touches.iter().max_by(|a, b| a.depth.total_cmp(&b.depth))?;
+        Some((
+            i,
+            Touches {
+                part: deepest.part,
+                into: deepest.into,
+                depth: deepest.depth,
+            },
+        ))
+    });
+    Ok(found.collect())
 }
 
 /// Leaves out every surface and hole of a job.
@@ -1393,6 +1584,14 @@ fn push_skips(skipped: &mut Vec<(usize, Skipped)>, job: &Job, why: Skip) {
 /// the first it was tried with. That is the tool that would have been
 /// proposed; a narrower one is as often refused only because a preset's
 /// values do not suit it, as a stepover wider than it is.
+///
+/// Runs that are planned with a tool whose flutes do not reach as far
+/// down as they cut are checked above the flutes, and refused where the
+/// tool goes into material there: every job with such a run at once, so
+/// that the rest are planned again once and not once for each. Such a
+/// refusal is the one a job is
+/// left out with, before one of the text or the planner: its run was the
+/// nearest to being proposed.
 fn tried(
     tooled: &str,
     kept: &[Kept],
@@ -1402,41 +1601,76 @@ fn tried(
     let with = Project::read(tooled).map_err(ProposeError::Read)?;
     let mut at: Vec<usize> = vec![0; jobs.len()];
     let mut refused: Vec<Option<Refusal>> = vec![None; jobs.len()];
-    let mut planned: Vec<(Run, Planned)> = Vec::new();
+    let mut plans = Plans::default();
     loop {
         // The runs each job proposes now, in the order they are cut, each
-        // with its setup, its text and its job.
-        let mut runs: Vec<(usize, String, usize)> = Vec::new();
+        // with its text, its job and what it is.
+        let mut runs: Vec<(String, usize, &Draft)> = Vec::new();
         for (j, job) in jobs.iter().enumerate() {
             for d in job.tries.get(at[j]).into_iter().flatten() {
                 let tool = kept[d.tool].name();
-                runs.push((d.setup, statement(&with, kept, d, &tool), j));
+                runs.push((statement(&with, kept, d, &tool), j, d));
             }
         }
-        let placed: Vec<(usize, String)> = runs.iter().map(|(s, t, _)| (*s, t.clone())).collect();
-        let (j, refusal) = match with_runs(tooled, &placed) {
-            Err((run, EditError::Read(e))) => (runs[run].2, Refusal::Read(e)),
+        let placed: Vec<(usize, String)> =
+            runs.iter().map(|(t, _, d)| (d.setup, t.clone())).collect();
+        // The jobs whose runs are refused, each with why.
+        let refusals: Vec<(usize, Refusal)> = match with_runs(tooled, &placed) {
+            Err((run, EditError::Read(e))) => {
+                let (_, j, d) = &runs[run];
+                vec![(*j, Refusal::Read(kept[d.tool].tried(d, e.fault)))]
+            }
             Err((_, e)) => return Err(ProposeError::Edit(e)),
             Ok(text) => {
                 let p = Project::read(&text).map_err(ProposeError::Read)?;
-                match plan_runs(&p, &mut planned) {
-                    Ok(()) => break,
-                    Err((run, e)) => {
-                        // Which job the run is, by the line it is written
-                        // on: none for a run the project already has.
-                        let first = p.statement(Line::Run, run).map(|s| p.statements[s].first);
-                        let line = first.and_then(|n| text.lines().nth(n - 1));
-                        let job = runs.iter().find(|(_, t, _)| Some(t.as_str()) == line);
-                        match job {
-                            Some((_, _, j)) => (*j, Refusal::Plan(e)),
-                            None => return Err(ProposeError::Plan(e)),
+                // Which of the runs tried a run of the project is, by the
+                // line it is written on: none for one the project already
+                // has.
+                let tried = |run: usize| {
+                    let first = p.statement(Line::Run, run).map(|s| p.statements[s].first);
+                    let line = first.and_then(|n| text.lines().nth(n - 1));
+                    runs.iter().find(|(t, _, _)| Some(t.as_str()) == line)
+                };
+                match plan_runs(&p, &mut plans) {
+                    Err((run, e)) => match tried(run) {
+                        Some((_, j, d)) => {
+                            vec![(*j, Refusal::Plan(kept[d.tool].tried(d, e.why)))]
                         }
+                        None => return Err(ProposeError::Plan(e)),
+                    },
+                    Ok(()) => {
+                        let short = |run: usize| tried(run).is_some_and(|(_, _, d)| d.short);
+                        let found =
+                            touching(&p, &mut plans, &short).map_err(ProposeError::Check)?;
+                        // Every job with a run that touches gives way at
+                        // once, by the first of its runs that does.
+                        let mut refusals: Vec<(usize, Refusal)> = Vec::new();
+                        for (run, touch) in found {
+                            let Some((_, j, d)) = tried(run) else {
+                                continue;
+                            };
+                            if !refusals.iter().any(|(other, _)| other == j) {
+                                refusals.push((*j, Refusal::Touches(kept[d.tool].tried(d, touch))));
+                            }
+                        }
+                        refusals
                     }
                 }
             }
         };
-        refused[j].get_or_insert(refusal);
-        at[j] += 1;
+        if refusals.is_empty() {
+            break;
+        }
+        for (j, refusal) in refusals {
+            let stands = matches!(
+                (&refused[j], &refusal),
+                (Some(Refusal::Touches(_)), _) | (Some(_), Refusal::Read(_) | Refusal::Plan(_))
+            );
+            if !stands {
+                refused[j] = Some(refusal);
+            }
+            at[j] += 1;
+        }
     }
     let mut chosen = Vec::new();
     for (j, job) in jobs.iter().enumerate() {
@@ -1493,6 +1727,7 @@ fn finished(
         .map(|d| ProposedRun {
             setup: project.setups[d.setup].name.clone(),
             kind: d.kind,
+            tool: names[d.tool].clone(),
             preset: d.preset.clone(),
             surfaces: d
                 .surfaces
