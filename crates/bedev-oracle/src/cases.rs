@@ -399,6 +399,24 @@ mod tests {
     use bedev_machine::Held;
     use bedev_math::{P3, V3};
     use bedev_path::Motion;
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+
+    /// A case by its name, planned once for all the tests that ask for
+    /// it: planning gives the same paths each time, and the tests run
+    /// side by side, so one that asks while another plans waits for it.
+    fn planned(name: &str) -> &'static Case {
+        static CASES: Mutex<BTreeMap<String, &'static OnceLock<Case>>> =
+            Mutex::new(BTreeMap::new());
+        // The lock is let go before planning, so a case that does not
+        // plan fails its own tests and no others.
+        let cell = *CASES
+            .lock()
+            .expect("nothing panics holding the lock")
+            .entry(name.to_string())
+            .or_insert_with(|| Box::leak(Box::new(OnceLock::new())));
+        cell.get_or_init(|| case(name).expect("a case").expect("plans"))
+    }
 
     /// The cases written from the previous engine's projects.
     const FROM_OLD: [&str; 29] = [
@@ -444,7 +462,7 @@ mod tests {
 
     #[test]
     fn the_step_is_entered_from_the_air_and_never_comes_down_into_material() {
-        let case = case("step").expect("a case").expect("plans");
+        let case = planned("step");
         let path = case.paths().next().expect("one path");
         // Every move down is over the air beyond the block, which is 100
         // by 80, with all of a tool of 10 clear of it.
@@ -477,7 +495,7 @@ mod tests {
     #[test]
     fn every_case_plans_a_path() {
         for name in FROM_OLD {
-            let case = case(name).expect("a case").expect("plans");
+            let case = planned(name);
             assert!(case.paths().all(|p| p.steps.len() > 4), "{name}");
         }
         assert!(case("no_such_project").is_none());
@@ -490,7 +508,7 @@ mod tests {
                 "floor_work_offset" => "G55",
                 _ => "G54",
             };
-            let case = case(name).expect("a case").expect("plans");
+            let case = planned(name);
             let text = case.program().expect("written");
             assert!(text.contains(&format!("\n{offset}\n")), "{name}");
             assert_eq!(text.contains("\nM00\n"), held(name).is_some(), "{name}");
@@ -504,7 +522,7 @@ mod tests {
             } else {
                 assert_eq!(steps, moves.count(), "{name}");
             }
-            programs_of(name, &case, &text);
+            programs_of(name, case, &text);
         }
     }
 
@@ -553,7 +571,7 @@ mod tests {
 
     #[test]
     fn the_tilted_face_goes_through_every_stage_on_a_turned_table() {
-        let case = case("tilted_face").expect("a case").expect("plans");
+        let case = planned("tilted_face");
         let path = case.paths().next().expect("one path");
         // The tool leans 30 degrees toward the block's side and never
         // along an axis of the frame.
@@ -587,7 +605,7 @@ mod tests {
 
     #[test]
     fn the_compound_face_tilts_and_turns_the_table_and_holds_both_through_the_path() {
-        let case = case("compound_face").expect("a case").expect("plans");
+        let case = planned("compound_face");
         let path = case.paths().next().expect("one path");
         // The tool leans from every axis of the frame.
         let axis = path.steps[0].pose.axis;
@@ -617,7 +635,7 @@ mod tests {
 
     #[test]
     fn the_compound_face_ends_with_both_joints_that_turn_where_the_machine_says() {
-        let mut case = case("compound_face").expect("a case").expect("plans");
+        let mut case = planned("compound_face").clone();
         let text = format!(
             "{}\nend_at C 0\nend_at A 0\n",
             include_str!("../cases/trunnion_mill.machine")
@@ -636,7 +654,7 @@ mod tests {
 
     #[test]
     fn each_brake_of_the_compound_face_lets_go_only_for_its_own_joints_turns() {
-        let mut case = case("compound_face").expect("a case").expect("plans");
+        let mut case = planned("compound_face").clone();
         let text = format!(
             "{}\nend_at A 0\nend_at C 0\nclamp A \"M10\"\nrelease A \"M11\"\nclamp C \"M12\"\nrelease C \"M13\"\n",
             include_str!("../cases/trunnion_mill.machine")
@@ -666,7 +684,7 @@ mod tests {
     #[test]
     #[ignore = "slow"]
     fn the_tube_is_cut_through_both_ends_tilted_a_quarter_turn_and_its_held_end_faced_after() {
-        let case = case("cad_demo_three").expect("a case").expect("plans");
+        let case = planned("cad_demo_three");
         let found = case.findings(0.01).expect("checked");
         assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
         let programs = case.programs().expect("written");
@@ -709,7 +727,7 @@ mod tests {
     #[test]
     #[ignore = "slow"]
     fn the_ribbed_disc_is_cut_in_one_setup_leaving_only_the_tools_radius_in_the_bosses_corners() {
-        let case = case("disc_ribs").expect("a case").expect("plans");
+        let case = planned("disc_ribs");
         let project = &case.project;
         let report = reported(project, &case.planned);
         for (run, said) in report.runs.iter().enumerate() {
@@ -774,7 +792,7 @@ mod tests {
 
     #[test]
     fn the_plate_is_drilled_through_at_its_corners_and_part_way_in_its_middle() {
-        let case = case("drilled_plate").expect("a case").expect("plans");
+        let case = planned("drilled_plate");
         let found = case.findings(0.01).expect("checked");
         assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
         let (pecked, plain) = (&case.planned[0], &case.planned[1]);
@@ -794,7 +812,7 @@ mod tests {
         for (hole, bites) in holes.iter().zip(cuts.chunks(cuts.len() / 4)) {
             let mut reached = 0.0;
             for &tip in bites {
-                let (off, up) = in_hole(&case, *hole, tip);
+                let (off, up) = in_hole(case, *hole, tip);
                 assert!(off < 1e-9);
                 assert!(-up > reached && -up - reached <= 3.4 + 1e-9);
                 reached = -up;
@@ -816,7 +834,7 @@ mod tests {
         // The middle hole ends in the plate, under the cone its walls
         // say.
         let tip = plain.path.steps[1].pose.tip;
-        let (off, up) = in_hole(&case, case.project.runs[1].cut.holes()[0], tip);
+        let (off, up) = in_hole(case, case.project.runs[1].cut.holes()[0], tip);
         let point = case.project.tools[1].tool.point_len().expect("a point");
         assert!(off < 1e-9 && (up + 8.0 + point).abs() < 1e-9);
         assert!(plain.after.distance_at(tip + V3::Z * -0.3) < 0.0);
@@ -832,7 +850,7 @@ mod tests {
 
     #[test]
     fn a_hole_square_to_the_bevel_is_drilled_with_the_table_turned() {
-        let case = case("tilted_drill").expect("a case").expect("plans");
+        let case = planned("tilted_drill");
         let found = case.findings(0.01).expect("checked");
         assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
         let path = &case.planned[1].path;
@@ -845,7 +863,7 @@ mod tests {
         let point = case.project.tools[1].tool.point_len().expect("a point");
         let mut deepest = 0.0_f64;
         for s in &path.steps {
-            let (off, up) = in_hole(&case, hole, s.pose.tip);
+            let (off, up) = in_hole(case, hole, s.pose.tip);
             assert!(off < 1e-9);
             // The drill comes out to a lift above the bevel the face
             // left, and no higher.
@@ -862,12 +880,12 @@ mod tests {
 
     #[test]
     fn the_boss_on_a_machine_that_takes_arcs_is_the_same_path_in_fewer_lines() {
-        let chords = case("profile_boss").expect("a case").expect("plans");
-        let arcs = case("profile_boss_arcs").expect("a case").expect("plans");
+        let chords = planned("profile_boss");
+        let arcs = planned("profile_boss_arcs");
         let steps = |case: &Case| -> Vec<bedev_path::Step> {
             case.paths().flat_map(|p| p.steps.clone()).collect()
         };
-        assert_eq!(steps(&chords), steps(&arcs));
+        assert_eq!(steps(chords), steps(arcs));
         let (long, short) = (
             chords.program().expect("written"),
             arcs.program().expect("written"),
@@ -904,12 +922,12 @@ mod tests {
 
     #[test]
     fn a_round_boss_is_gone_round_in_chords_or_in_one_arc_at_each_level_as_the_machine_takes() {
-        let chords = case("cylinder_boss").expect("a case").expect("plans");
-        let arcs = case("cylinder_boss_arcs").expect("a case").expect("plans");
+        let chords = planned("cylinder_boss");
+        let arcs = planned("cylinder_boss_arcs");
         let steps = |case: &Case| -> Vec<bedev_path::Step> {
             case.paths().flat_map(|p| p.steps.clone()).collect()
         };
-        assert_eq!(steps(&chords), steps(&arcs));
+        assert_eq!(steps(chords), steps(arcs));
         // Every cut that follows the wall ends on one circle about the
         // boss's axis, a tool's radius and no more than the chord
         // tolerance off the wall.
@@ -935,32 +953,32 @@ mod tests {
         assert!(short.lines().count() < 30, "{short}");
         assert!(long.lines().count() > 1000);
         assert!(!long.contains("G02") && !long.contains("G03"));
-        assert_eq!(read_back(&arcs, &short), 3);
-        assert_eq!(read_back(&chords, &long), 0);
+        assert_eq!(read_back(arcs, &short), 3);
+        assert_eq!(read_back(chords, &long), 0);
     }
 
     #[test]
     fn a_boss_with_corners_is_gone_round_in_an_arc_at_each_corner() {
-        let case = case("profile_boss_arc").expect("a case").expect("plans");
+        let case = planned("profile_boss_arc");
         let text = case.program().expect("written");
         assert_eq!(text.lines().filter(|l| l.starts_with("G02 ")).count(), 4);
-        assert_eq!(read_back(&case, &text), 4);
+        assert_eq!(read_back(case, &text), 4);
     }
 
     #[test]
     fn a_round_bore_and_a_pocket_round_a_round_post_keep_to_their_circles() {
         // The bore's tool is inside a circle of 40 about 50 50, and its
         // centre never farther from the axis than 15.
-        let bore = case("cylinder_bore").expect("a case").expect("plans");
+        let bore = planned("cylinder_bore");
         for s in bore.paths().flat_map(|p| &p.steps) {
             let far = ((s.pose.tip.x - 50.0).powi(2) + (s.pose.tip.y - 50.0).powi(2)).sqrt();
             assert!(far <= 15.0 + 1e-9, "{far}");
         }
         let text = bore.program().expect("written");
-        assert_eq!(read_back(&bore, &text), 0);
+        assert_eq!(read_back(bore, &text), 0);
         // The pocket's tool never comes nearer the post's axis than the
         // post's radius and its own, at any height it cuts at.
-        let post = case("pocket_post").expect("a case").expect("plans");
+        let post = planned("pocket_post");
         let mut nearest = f64::INFINITY;
         for s in post.paths().flat_map(|p| &p.steps) {
             if s.motion != Motion::Reposition {
@@ -976,7 +994,7 @@ mod tests {
 
     #[test]
     fn the_block_stood_on_its_side_is_cut_as_the_machine_sees_it() {
-        let case = case("side_slot_setups").expect("a case").expect("plans");
+        let case = planned("side_slot_setups");
         let (top, side) = (&case.planned[0], &case.planned[1]);
         // In the part's frame the slot's tool lies along -x, and it
         // comes in over the step the first run cut.
@@ -1022,15 +1040,15 @@ mod tests {
 
     #[test]
     fn the_part_written_in_inches_is_the_same_paths_and_a_program_in_inches() {
-        let mm = case("pocket_levels").expect("a case").expect("plans");
-        let inch = case("pocket_levels_inch").expect("a case").expect("plans");
+        let mm = planned("pocket_levels");
+        let inch = planned("pocket_levels_inch");
         assert_eq!(inch.project.units, bedev_project::Unit::Inch);
         // The same steps, each pose within a billionth of a millimetre
         // and each feed the same to as near.
         let steps = |case: &Case| -> Vec<bedev_path::Step> {
             case.paths().flat_map(|p| p.steps.clone()).collect()
         };
-        let (a, b) = (steps(&mm), steps(&inch));
+        let (a, b) = (steps(mm), steps(inch));
         assert_eq!(a.len(), b.len());
         for (a, b) in a.iter().zip(&b) {
             assert!((a.pose.tip - b.pose.tip).length() < 1e-9);
@@ -1072,7 +1090,7 @@ mod tests {
 
     #[test]
     fn the_disc_is_round_and_the_pass_round_its_pad_runs_off_it() {
-        let case = case("disc_step").expect("a case").expect("plans");
+        let case = planned("disc_step");
         let blank = case.project.stock().expect("stock");
         // Inside the round, and at a corner of the box about it.
         assert!(blank.material_at(P3::new(0.0, 59.0, -5.0)));
@@ -1118,7 +1136,7 @@ mod tests {
     #[test]
     fn an_edge_that_is_broken_leaves_nothing_standing_and_one_that_is_not_stands_at_the_edge() {
         for (name, edge) in BROKEN {
-            let case = case(name).expect("a case").expect("plans");
+            let case = planned(name);
             let project = &case.project;
             assert_eq!(project.runs.last().map(|r| r.cut.word()), Some("Edge"));
             let walls = project
@@ -1166,12 +1184,12 @@ mod tests {
 
     #[test]
     fn a_round_edge_is_broken_in_chords_or_in_an_arc_as_the_machine_takes() {
-        let chords = case("chamfer_post").expect("a case").expect("plans");
-        let arcs = case("chamfer_post_arcs").expect("a case").expect("plans");
+        let chords = planned("chamfer_post");
+        let arcs = planned("chamfer_post_arcs");
         let steps = |case: &Case| -> Vec<bedev_path::Step> {
             case.paths().flat_map(|p| p.steps.clone()).collect()
         };
-        assert_eq!(steps(&chords), steps(&arcs));
+        assert_eq!(steps(chords), steps(arcs));
         // Every cut of the pass ends on one circle about the post's
         // axis: as far from its wall as the chamfer mill is set, and no
         // more than the chord tolerance farther.
@@ -1187,9 +1205,9 @@ mod tests {
             arcs.program().expect("written"),
         );
         assert!(!long.contains("G02 ") && !long.contains("G03 "));
-        assert_eq!(read_back(&chords, &long), 0);
+        assert_eq!(read_back(chords, &long), 0);
         // One arc round the wall and one round the edge.
-        assert_eq!(read_back(&arcs, &short), 2);
+        assert_eq!(read_back(arcs, &short), 2);
         assert!(short.lines().count() * 8 < long.lines().count());
     }
 
@@ -1200,7 +1218,7 @@ mod tests {
             ("chamfer_whole", vec!["Boss"]),
             ("edge_round_whole", vec!["Boss"]),
         ] {
-            let case = case(name).expect("a case").expect("plans");
+            let case = planned(name);
             let project = &case.project;
             for walls in walls {
                 let walls = project
@@ -1225,7 +1243,7 @@ mod tests {
         }
         // The boss stands, the bore beside it is empty, and the block
         // between the bore and the moat is kept.
-        let whole = case("chamfer_whole").expect("a case").expect("plans");
+        let whole = planned("chamfer_whole");
         let last = &whole.planned.last().expect("a run").after;
         assert!(last.material_at(P3::new(90.0, 50.0, -6.0)));
         assert!(!last.material_at(P3::new(30.0, 50.0, -6.0)));
@@ -1237,7 +1255,7 @@ mod tests {
     #[test]
     #[ignore = "slow"]
     fn rounds_at_the_foot_of_walls_are_kept_out_of_and_then_cut_with_nothing_left() {
-        let case = case("pocket_foot").expect("a case").expect("plans");
+        let case = planned("pocket_foot");
         let report = reported(&case.project, &case.planned);
         for run in &report.runs {
             assert_eq!(run.findings.as_deref(), Some(&[][..]));
@@ -1281,7 +1299,7 @@ mod tests {
 
     #[test]
     fn a_groove_under_the_part_is_cut_from_beside_the_block_and_nothing_is_left() {
-        let case = case("side_groove").expect("a case").expect("plans");
+        let case = planned("side_groove");
         let report = reported(&case.project, &case.planned);
         for run in &report.runs {
             assert_eq!(run.findings.as_deref(), Some(&[][..]));
@@ -1311,7 +1329,7 @@ mod tests {
     #[test]
     fn every_case_is_checked_and_nothing_is_found() {
         for name in FROM_OLD {
-            let case = case(name).expect("a case").expect("plans");
+            let case = planned(name);
             let found = case.findings(0.01).expect("checked");
             assert!(found.iter().all(|f| f.is_empty()), "{name}: {found:?}");
         }
