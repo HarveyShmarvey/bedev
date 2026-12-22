@@ -319,15 +319,17 @@ pub fn axis_label(axis: bedev_math::V3) -> String {
     )
 }
 
-/// Formats a tool pose for the transport bar: tip coordinates and tool axis,
-/// in the part's frame.
-pub fn pose_readout(pose: Pose) -> String {
-    format!(
-        "tip ({:.2}, {:.2}, {:.2})    axis {}",
-        clean(pose.tip.x),
-        clean(pose.tip.y),
-        clean(pose.tip.z),
-        axis_label(pose.axis),
+/// Formats a tool pose for the transport bar as `(tip, axis)` in the part's
+/// frame, so narrow views can wrap them cleanly without clipping.
+pub fn pose_readout(pose: Pose) -> (String, String) {
+    (
+        format!(
+            "tip ({:.2}, {:.2}, {:.2})",
+            clean(pose.tip.x),
+            clean(pose.tip.y),
+            clean(pose.tip.z),
+        ),
+        format!("axis {}", axis_label(pose.axis)),
     )
 }
 
@@ -600,14 +602,23 @@ pub(crate) mod tests {
             tip: P3::new(12.5, -0.0001, -5.0),
             axis: V3::Z,
         };
-        assert_eq!(pose_readout(upright), "tip (12.50, 0.00, -5.00)    axis +Z");
+        assert_eq!(
+            pose_readout(upright),
+            (
+                "tip (12.50, 0.00, -5.00)".to_string(),
+                "axis +Z".to_string()
+            )
+        );
         let tilted = Pose {
             tip: P3::new(0.0, 3.0, -1.732),
             axis: V3::new(0.0, -0.5, 0.8660254),
         };
         assert_eq!(
             pose_readout(tilted),
-            "tip (0.00, 3.00, -1.73)    axis (0.00, -0.50, 0.87)"
+            (
+                "tip (0.00, 3.00, -1.73)".to_string(),
+                "axis (0.00, -0.50, 0.87)".to_string()
+            )
         );
     }
 }

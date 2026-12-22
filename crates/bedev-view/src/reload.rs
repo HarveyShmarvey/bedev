@@ -167,6 +167,9 @@ impl Window {
                     }
                     None => {}
                 }
+                if self.chosen.is_some() && self.properties_auto_hidden {
+                    self.bring_front(Kind::Properties);
+                }
             }
             // The playhead stays on a run whose path is what it
             // was, and the ladders of the runs that are what they

@@ -2,8 +2,8 @@
 //! presets, the normal, saved views, glides, hover and the viewport toast.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, shader, stack, text};
-use iced::{Center, Element, Fill};
+use iced::widget::{button, column, container, opaque, row, shader, stack, text};
+use iced::{Center, Element, Fill, Padding};
 
 use crate::{import, outline, palette, part, viewport, views, Message, Show, Window, STATUS};
 
@@ -139,6 +139,8 @@ impl Window {
                         self.palette,
                     )
                 });
+                let actions = self.actions();
+                let has_actions = actions.is_some();
                 let banner = self.retarget.map(|retarget| {
                     let palette = self.palette;
                     let kinds = retarget.names.kinds().join(" / ");
@@ -156,11 +158,11 @@ impl Window {
                     ]
                     .spacing(8)
                     .align_y(Center);
-                    container(
+                    container(opaque(
                         container(bar)
                             .padding([5, 10])
                             .style(move |_| palette.card()),
-                    )
+                    ))
                     .padding(10)
                     .width(Fill)
                     .align_x(Center)
@@ -173,14 +175,19 @@ impl Window {
                             .padding([4, 10])
                             .style(move |_| palette.toast(alpha)),
                     )
-                    .padding(12)
+                    .padding(Padding {
+                        top: 12.0,
+                        right: 12.0,
+                        bottom: if has_actions { 48.0 } else { 12.0 },
+                        left: 12.0,
+                    })
                     .width(Fill)
                     .height(Fill)
                     .align_x(Center)
                     .align_y(iced::Bottom)
                 });
                 let mut scene = stack![view];
-                if let Some(actions) = self.actions() {
+                if let Some(actions) = actions {
                     scene = scene.push(actions);
                 }
                 if let Some(banner) = banner {

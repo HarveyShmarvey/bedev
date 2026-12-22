@@ -4,7 +4,7 @@
 
 use bedev_project::Line;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, row, text};
+use iced::widget::{button, container, opaque, row, text};
 use iced::{Bottom, Center, Element, Fill, Left};
 
 use crate::outline::Entry;
@@ -109,11 +109,11 @@ impl Window {
                 .style(move |_, status| palette.small(normal, status)),
         );
         Some(
-            container(
+            container(opaque(
                 container(strip)
                     .padding([4, 8])
                     .style(move |_| palette.card()),
-            )
+            ))
             .padding(10)
             .width(Fill)
             .height(Fill)

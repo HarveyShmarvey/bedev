@@ -149,7 +149,7 @@ pub fn view<'a>(
         );
     }
 
-    let mut clouds = row![].spacing(4).align_y(Center);
+    let mut clouds = row![].spacing(4);
     for kind in Clouds::ALL {
         clouds = clouds.push(switch(
             kind.word(),
@@ -158,12 +158,12 @@ pub fn view<'a>(
             palette,
         ));
     }
-    let drifting = switch(
+    clouds = clouds.push(switch(
         "drifting",
         look.drifting,
         Act::Drift(!look.drifting),
         palette,
-    );
+    ));
 
     let mut colours = column![].spacing(4);
     for role in Role::ALL {
@@ -179,8 +179,8 @@ pub fn view<'a>(
             .on_input(move |typed| Message::Look(Act::Typed(role, typed)))
             .font(Font::MONOSPACE)
             .size(12)
-            .padding([2, 6])
-            .width(96)
+            .padding([2, 5])
+            .width(82)
             .style(move |_, status| palette.input(wrong, status));
         let mut line = row![
             text(role.word().replace('-', " "))
@@ -190,13 +190,13 @@ pub fn view<'a>(
             patch(colour, PATCH, palette),
             typed,
         ]
-        .spacing(6)
+        .spacing(5)
         .align_y(Center);
         if theirs {
             line = line.push(
                 button(text("theme's").size(HEADING).wrapping(Wrapping::None))
                     .on_press(Message::Look(Act::Back(role)))
-                    .padding([2, 6])
+                    .padding([2, 5])
                     .style(move |_, status| palette.small(true, status)),
             );
         }
@@ -208,7 +208,7 @@ pub fn view<'a>(
         themes,
         space::vertical().height(6),
         heading("clouds", palette),
-        row![clouds, drifting].spacing(10).align_y(Center),
+        clouds.wrap().vertical_spacing(4),
         space::vertical().height(6),
         heading("colours", palette),
         colours,

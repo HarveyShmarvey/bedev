@@ -484,7 +484,7 @@ fn doing<'a>(word: &'a str, act: Option<Act>, palette: Palette) -> Element<'a, M
     let can = act.is_some();
     button(text(word).wrapping(Wrapping::None))
         .on_press_maybe(act.map(Message::Edit))
-        .padding([4, 8])
+        .padding([3, 6])
         .style(move |_, status| palette.small(can, status))
         .into()
 }
@@ -536,11 +536,18 @@ fn section<'a>(
 
 /// What stands over the surfaces and holes that a setup is the first to
 /// reach, or that none reaches. A setup's offers to propose runs for what
-/// it reaches.
+/// it reaches while anything under it is uncut.
 fn reached<'a>(setup: Option<usize>, entries: &[Entry], palette: Palette) -> Element<'a, Message> {
     let named = setup.and_then(|setup| {
         let at = nth(entries, Line::Setup, setup)?;
         entries[at].placed.name.clone()
+    });
+    let has_uncut = setup.is_some_and(|setup| {
+        entries.iter().any(|e| {
+            Group::listing(e) == Group::Surfaces
+                && e.told.setup().flatten() == Some(setup)
+                && e.told.runs == Some(0)
+        })
     });
     let said = match (setup, &named) {
         (Some(_), named) => format!(
@@ -560,7 +567,7 @@ fn reached<'a>(setup: Option<usize>, entries: &[Entry], palette: Palette) -> Ele
     .clip(true)]
     .spacing(6)
     .align_y(Center);
-    if let Some(named) = named {
+    if let Some(named) = named.filter(|_| has_uncut) {
         line = line.push(propose_for(named, palette));
     }
     container(line).padding([2, 10]).into()
@@ -656,15 +663,15 @@ pub fn view<'a>(
         let mut line = row![text(word(entry.placed.line))
             .color(beside)
             .wrapping(Wrapping::None)]
-        .spacing(8)
+        .spacing(6)
         .align_y(Center);
         // A name too long for the row is cut off, and not what stands at
         // the row's right.
         let label = text(entry.label.as_deref().unwrap_or("")).wrapping(Wrapping::None);
-        let mut name = row![label].spacing(8);
+        let mut name = row![label].spacing(6);
         if let Some(tool) = entry.tool() {
             name = name.push(text(tool).color(beside).wrapping(Wrapping::None));
-        } else if let Some(kind) = entry.kind_tag() {
+        } else if let Some(kind) = entry.kind_tag().filter(|_| !is_chosen) {
             name = name.push(
                 text(kind)
                     .size(NUMBER)
@@ -681,20 +688,23 @@ pub fn view<'a>(
             let said = text(runs_said(runs)).size(NUMBER).color(beside);
             line = line.push(said.wrapping(Wrapping::None));
         }
-        // The chosen row has its buttons there, and its properties say it.
+        // The chosen row has its action buttons beside it and its lines lit
+        // in Text, so drop the trailing line number there to keep the name legible.
         if let Some(setup) = entry.setup().filter(|_| several && !lit) {
             let setup = text(setup).size(NUMBER).color(beside);
             line = line.push(setup.wrapping(Wrapping::None));
         }
-        line = line.push(
-            text(entry.placed.first)
-                .size(NUMBER)
-                .color(beside)
-                .wrapping(Wrapping::None),
-        );
+        if !is_chosen {
+            line = line.push(
+                text(entry.placed.first)
+                    .size(NUMBER)
+                    .color(beside)
+                    .wrapping(Wrapping::None),
+            );
+        }
         let chooses = button(line)
             .on_press(Message::Row(at))
-            .padding([4, 10])
+            .padding([4, 8])
             .width(Fill)
             .clip(true)
             .style(move |_, status| {
@@ -705,7 +715,7 @@ pub fn view<'a>(
                 }
             });
         if is_chosen {
-            let mut line = row![chooses].spacing(4);
+            let mut line = row![chooses].spacing(3);
             if moves(entry.placed.line) {
                 let nth = entry.placed.index;
                 let up = (nth > 0).then_some(Act::Move { down: false });

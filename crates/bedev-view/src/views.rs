@@ -42,7 +42,7 @@ pub const VIEW_GLIDE: f32 = 0.22;
 pub const NUDGE_GLIDE: f32 = 0.12;
 
 /// Width of the Views & Layers overlay card.
-const CARD: f32 = 232.0;
+const CARD: f32 = 264.0;
 
 /// Maximum height of the saved views list inside the overlay card.
 const SAVED_HEIGHT: f32 = 136.0;
@@ -630,16 +630,15 @@ pub fn overlay<'a>(
             button(
                 text(layer.word())
                     .size(STATUS)
-                    .width(Fill)
                     .align_x(Center)
                     .wrapping(Wrapping::None),
             )
             .on_press(Message::View(Act::Layer(layer)))
-            .padding([3, 4])
-            .width(Fill)
+            .padding([3, 6])
             .style(move |_, status| palette.switch(on, status)),
         );
     }
+    let layer_row = layer_row.wrap().vertical_spacing(4);
 
     let mut saved_rows = column![].spacing(3);
     if saved.is_empty() {

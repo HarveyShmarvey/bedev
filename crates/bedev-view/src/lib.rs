@@ -959,6 +959,8 @@ impl Window {
                 ),
             ]
             .spacing(4)
+            .wrap()
+            .vertical_spacing(4)
             .into(),
         )
     }
@@ -967,6 +969,9 @@ impl Window {
     /// after the last run, once that is known and when anything is. It is
     /// pressed to bring the report to the front.
     fn left(&self) -> Option<Element<'_, Message>> {
+        if self.part()?.runs == 0 {
+            return None;
+        }
         let palette = self.palette;
         let left = self.checked()?.leftover.as_ref().filter(|l| l.cells > 0)?;
         let line = row![
@@ -1012,8 +1017,9 @@ impl Window {
             None => "counting frames".to_string(),
         };
         let glass = match &self.glass {
-            Some(glass) => glass.to_string(),
-            None => "asking for the glass".to_string(),
+            Some(Glass::NotHere) => None,
+            Some(glass) => Some(glass.to_string()),
+            None => Some("asking for the glass".to_string()),
         };
         let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
         let mut strip = row![].spacing(14).align_y(Center);
@@ -1031,10 +1037,10 @@ impl Window {
         if let Some(toast) = &self.toast {
             strip = strip.push(small(toast.text.clone()).color(palette.quiet));
         }
-        strip = strip
-            .push(space::horizontal())
-            .push(small(frames))
-            .push(small(glass));
+        strip = strip.push(space::horizontal()).push(small(frames));
+        if let Some(glass) = glass {
+            strip = strip.push(small(glass));
+        }
         let strip = container(strip)
             .padding([4, 12])
             .width(Fill)

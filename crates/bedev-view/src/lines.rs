@@ -271,7 +271,11 @@ const ABOVE: f32 = 2.0;
 
 /// The room left past the end of the longest line and under the last one,
 /// where the bars the text is scrolled by lie over it.
-const UNDER_BARS: f32 = 12.0;
+const UNDER_BARS: f32 = 14.0;
+
+/// Width reserved along the right or bottom edge of the viewport when a
+/// scrollbar is present, so text never paints underneath the track.
+const BAR_INSET: f32 = 10.0;
 
 /// What the widget keeps between frames.
 #[derive(Debug, Default)]
@@ -375,15 +379,28 @@ where
         let Some(letter) = tree.state.downcast_ref::<Measured>().letter else {
             return;
         };
+        let bar_right = if bounds.height > viewport.height {
+            BAR_INSET
+        } else {
+            0.0
+        };
+        let bar_bottom = if bounds.width > viewport.width {
+            BAR_INSET
+        } else {
+            0.0
+        };
+        let visible_width = (viewport.width - bar_right).max(0.0);
+        let visible_bottom = (viewport.y + viewport.height - bar_bottom).max(viewport.y);
         let top = viewport.y.max(bounds.y);
-        let bottom = (viewport.y + viewport.height).min(bounds.y + bounds.height);
-        if bottom <= top {
+        let bottom = visible_bottom.min(bounds.y + bounds.height);
+        if bottom <= top || visible_width <= 0.0 {
             return;
         }
         let seen = Rectangle {
+            x: viewport.x,
             y: top,
+            width: visible_width,
             height: bottom - top,
-            ..*viewport
         };
         if let Some((first, last)) = self.lit {
             // The lit lines stand on one strip, as wide as what is in sight.
@@ -395,7 +412,7 @@ where
                         bounds: Rectangle {
                             x: viewport.x,
                             y: from,
-                            width: viewport.width,
+                            width: visible_width,
                             height: to - from,
                         },
                         ..Quad::default()
@@ -426,7 +443,7 @@ where
                         bounds: Rectangle {
                             x: viewport.x,
                             y: from,
-                            width: viewport.width,
+                            width: visible_width,
                             height: to - from,
                         },
                         ..Quad::default()

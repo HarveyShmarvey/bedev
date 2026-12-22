@@ -177,6 +177,18 @@ impl Window {
                 Message::ProgramLine,
             ),
             Ok(None) => space::vertical().into(),
+            // Planning in progress is already shown by the quiet note below.
+            Err(crate::program::NoProgram::Unplanned) if self.planning.is_some() => {
+                space::vertical().into()
+            }
+            // A project with no runs has nothing wrong with it yet.
+            Err(crate::program::NoProgram::Written(_)) if part.runs == 0 => column![
+                text("no program yet: the project has no runs")
+                    .color(palette.quiet)
+                    .wrapping(Wrapping::WordOrGlyph),
+                space::vertical()
+            ]
+            .into(),
             Err(why) => column![
                 text(why.to_string())
                     .color(if why.quiet() {
