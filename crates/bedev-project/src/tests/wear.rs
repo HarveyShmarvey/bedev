@@ -284,3 +284,237 @@ fn a_setup_that_skips_air_cuts_what_meets_material_with_the_shift_it_had() {
     let old = Project::read(&deep).expect("read");
     assert_eq!(crate::kept_runs(&old, &project), 0);
 }
+
+/// The mill that is told the unit of its program, taking arcs and wear
+/// compensation as `arc_mill.machine` does: its lengths, the least lead
+/// among them, are millimetres.
+fn inch_wearing_mill(lead: &str) -> Machine {
+    let arcs = file("arc_mill.machine");
+    let from = arcs.find("arc_clockwise").expect("its arcs");
+    let tail = arcs[from..].replace("wear_lead 1\n", &format!("wear_lead {lead}\n"));
+    assert!(tail.contains(&format!("wear_lead {lead}\n")));
+    machine(&format!("{}\n{tail}", file("inch_mill.machine"))).expect("a machine")
+}
+
+/// A boss 3 by 3 gone round outside its walls with wear compensation,
+/// led in and out a quarter of an inch, every length in inches.
+const INCH_WORN: &str = "\
+units inch
+machine \"inch_mill.machine\"
+stock Box(w=4, l=4, h=1, x=0, y=0, z=0)
+tool T5 Endmill(dia=0.375)
+setup Top(offset=G54, sits=4 4 -8)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Edge Loop(frame=Deck
+    0.5 0.5
+    0.5 3.5
+    3.5 3.5
+    3.5 0.5
+)
+surface Outline Extrude(loop=Edge, low=-0.125, high=0, side=outside)
+run Side(setup=Top, tool=T5, walls=Outline, direction=climb, stepdown=0.125,
+         lead=0.25, wear=on, chord=0.0005, feed=30, plunge=12, lift=0.25,
+         spindle=3000, coolant=on)
+";
+
+#[test]
+fn a_project_in_inches_is_written_with_the_shift_in_inches_and_reads_back() {
+    let mill = inch_wearing_mill("1");
+    let project = Project::read(INCH_WORN).expect("read");
+    let planned = project.plan().expect("planned");
+    let written = project.programs(&mill, &planned).expect("written");
+    let text = &written[0].text;
+    assert!(text.starts_with("%\nG20\n"), "{text}");
+    // On during the lead in and off during the lead out, each a quarter
+    // of an inch long as it is written.
+    assert_eq!(
+        turns(text),
+        [
+            "G01 G41 D5 X0.5000 Y0.3125 Z-0.1250 F30.0000",
+            "G01 G40 X0.5000 Y0.0625 Z-0.1250"
+        ]
+    );
+    assert_eq!(written[0].worn, vec![vec!["G41 D5".to_string()]]);
+    // Read back it is millimetres, where the path is to half of the
+    // last place written, with the shift from the step it comes on at
+    // to the one before it goes off.
+    let read = bedev_machine::read(&mill, text).expect("read back");
+    let (steps, wear) = (&planned[0].path.steps, planned[0].wear[0]);
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].moves.len(), steps.len());
+    for (at, (m, s)) in read[0].moves.iter().zip(steps).enumerate() {
+        let pose = mill.pose(&m.values, project.setups[0].sits);
+        assert!((pose.tip - s.pose.tip).length() < 0.0023, "step {at}");
+        assert_eq!(m.shift.is_some(), wear.on <= at && at < wear.off, "{at}");
+    }
+    // But for the words of the shift it is the program with none.
+    let plain = Project::read(&INCH_WORN.replace(" wear=on,", "")).expect("read");
+    let unworn = plain.plan().expect("planned");
+    let plain = &plain.programs(&mill, &unworn).expect("written")[0];
+    let bare = |text: &str| -> Vec<String> {
+        let moves = text.lines().filter(|l| !l.starts_with('(') && *l != "G17");
+        moves
+            .map(|l| l.replace(" G41 D5", "").replace(" G40", ""))
+            .collect()
+    };
+    assert_eq!(bare(text), bare(&plain.text));
+    assert_eq!(written[0].times, plain.times);
+}
+
+#[test]
+fn the_least_lead_is_judged_in_millimetres_whatever_unit_the_program_is_in() {
+    let project = Project::read(INCH_WORN).expect("read");
+    let planned = project.plan().expect("planned");
+    // The lead is a quarter of an inch: 6.35 mm. A machine that needs
+    // as much writes it, and so does one that needs 0.26 mm, which is
+    // more than the 0.25 the program says.
+    for least in ["0.26", "6.3", "6.35"] {
+        let mill = inch_wearing_mill(least);
+        assert!(project.programs(&mill, &planned).is_ok(), "{least}");
+    }
+    // One that needs more refuses it, and says both in millimetres.
+    let refused = project
+        .programs(&inch_wearing_mill("6.4"), &planned)
+        .expect_err("too short");
+    let ProgramError::Emit(EmitError::WearLead {
+        path,
+        step,
+        long,
+        least,
+    }) = &refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!((*path, *step), (0, planned[0].wear[0].on));
+    assert!((long - 6.35).abs() < 1e-9 && (least - 6.4).abs() < 1e-9);
+    let said = refused.to_string();
+    assert!(
+        said.contains("during a move 6.350 mm long") && said.contains("is 6.400 mm or more"),
+        "{said}"
+    );
+    // The same machine with no word for inches, which is written for in
+    // millimetres, judges the same lead the same way.
+    let metric = |least: &str| {
+        let text =
+            file("arc_mill.machine").replace("wear_lead 1\n", &format!("wear_lead {least}\n"));
+        machine(&text).expect("a machine")
+    };
+    assert!(project.programs(&metric("6.35"), &planned).is_ok());
+    let ProgramError::Emit(EmitError::WearLead {
+        long: long_mm,
+        least: least_mm,
+        ..
+    }) = project
+        .programs(&metric("6.4"), &planned)
+        .expect_err("too short")
+    else {
+        panic!("refused for its lead");
+    };
+    assert!((long_mm - long).abs() < 1e-9 && (least_mm - least).abs() < 1e-9);
+}
+
+/// A boss whose walls a first run cuts 2 deep and a second run, with
+/// wear compensation, cuts 6 deep in levels of 2: the second's first
+/// level goes where the first run went.
+const TWICE: &str = "\
+units mm
+machine \"arc_mill.machine\"
+stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+setup Top(offset=G54, sits=0 0 0, skip=air)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Edge Loop(frame=Deck
+    10 10
+    10 90
+    90 90
+    90 10
+)
+surface Shallow Extrude(loop=Edge, low=-2, high=0, side=outside)
+surface Deep Extrude(loop=Edge, low=-6, high=0, side=outside)
+run Side(setup=Top, tool=T5, walls=Shallow, direction=climb, stepdown=2,
+         lead=6, chord=0.001, feed=800, plunge=300, lift=5, spindle=3000,
+         coolant=on)
+run Side(setup=Top, tool=T5, walls=Deep, direction=climb, stepdown=2,
+         lead=6, wear=on, chord=0.001, feed=800, plunge=300, lift=5,
+         spindle=3000, coolant=on)
+";
+
+#[test]
+fn a_level_that_meets_no_material_is_left_out_with_its_shift_and_the_rest_reads_back() {
+    let mill = wearing_mill();
+    let plan = |text: &str| {
+        let project = Project::read(text).expect("read");
+        let planned = project.plan().expect("planned");
+        (project, planned)
+    };
+    let (_, whole) = plan(&TWICE.replace(", skip=air", ""));
+    let (project, less) = plan(TWICE);
+    assert!(project.setups[0].skips_air);
+    // Without the word the second run has three levels, and with it the
+    // two the first run did not cut: every step kept, in its order.
+    assert_eq!(less[0].path, whole[0].path);
+    assert_eq!((whole[1].wear.len(), less[1].wear.len()), (3, 2));
+    let (short, long) = (&less[1].path.steps, &whole[1].path.steps);
+    let dropped = long.len() - short.len();
+    assert_eq!(&short[2..], &long[dropped + 2..]);
+    for (kept, was) in less[1].wear.iter().zip(&whole[1].wear[1..]) {
+        assert_eq!(
+            (kept.on + dropped, kept.off + dropped, kept.side),
+            (was.on, was.off, was.side)
+        );
+    }
+    // Each stretch comes on during the lead in, the first cut after the
+    // way down, and goes off during the lead out, the last before the
+    // tool lifts: each as long as the lead and at the level's depth.
+    for (wear, depth) in less[1].wear.iter().zip([-4.0, -6.0]) {
+        let tip = |step: usize| short[step].pose.tip;
+        for step in [wear.on, wear.off] {
+            assert_ne!(short[step].motion, bedev_path::Motion::Reposition);
+            assert!(((tip(step) - tip(step - 1)).length() - 6.0).abs() < 1e-9);
+            assert_eq!((tip(step).z, tip(step - 1).z), (depth, depth));
+        }
+        assert!(tip(wear.on - 2).z > depth);
+        assert_eq!(short[wear.off + 1].motion, bedev_path::Motion::Reposition);
+    }
+    // Written, the shift is on and off once a level kept, on the lines
+    // of those moves, and none of it at the level left out.
+    let written = project.programs(&mill, &less).expect("written");
+    assert_eq!(
+        turns(&written[0].text),
+        [
+            "G01 G41 D5 X10.000 Y5.000 Z-4.000 F800.000",
+            "G01 G40 X10.000 Y-1.000 Z-4.000",
+            "G01 G41 D5 X10.000 Y5.000 Z-6.000 F800.000",
+            "G01 G40 X10.000 Y-1.000 Z-6.000",
+        ]
+    );
+    assert_eq!(
+        written[0].worn,
+        vec![Vec::<String>::new(), vec!["G41 D5".to_string()]]
+    );
+    // It reads back as the program with no shift does, move for move,
+    // with the shift from each lead in to the move before its lead out.
+    let read = bedev_machine::read(&mill, &written[0].text).expect("read back");
+    let (unworn, plain) = plan(&TWICE.replace(" wear=on,", ""));
+    let plain = unworn.programs(&mill, &plain).expect("written");
+    let plain = bedev_machine::read(&mill, &plain[0].text).expect("read back");
+    assert_eq!(read.len(), 2);
+    assert!(read[0].moves.iter().all(|m| m.shift.is_none()));
+    let moves = &read[1].moves;
+    assert_eq!(moves.len(), plain[1].moves.len());
+    for (m, p) in moves.iter().zip(&plain[1].moves) {
+        assert_eq!((&m.values, m.feed, &m.arc), (&p.values, p.feed, &p.arc));
+    }
+    let comes_on: Vec<usize> = (1..moves.len())
+        .filter(|&i| moves[i].shift.is_some() && moves[i - 1].shift.is_none())
+        .collect();
+    let goes_off: Vec<usize> = (1..moves.len())
+        .filter(|&i| moves[i].shift.is_none() && moves[i - 1].shift.is_some())
+        .collect();
+    assert_eq!((comes_on.len(), goes_off.len()), (2, 2));
+    for ((on, off), depth) in comes_on.iter().zip(&goes_off).zip([-4.0, -6.0]) {
+        assert_eq!(moves[*on].values, [10.0, 5.0, depth]);
+        assert_eq!(moves[*off].values, [10.0, -1.0, depth]);
+        assert!(moves[*on].arc.is_none() && moves[*off].arc.is_none());
+    }
+}
