@@ -439,37 +439,9 @@ impl Checked {
 /// What a cut that meets no material is held to.
 const AIR_HELD_TO: &str = "a cut meets no material where it takes no more than the tolerance from any cell of the stock the runs before left, and stock thinner than a cell may go unseen";
 
-/// Minutes as they are said: minutes, seconds and tenths of a second.
-fn clock(minutes: f64) -> String {
-    let tenths = (minutes.max(0.0) * 600.0).round() as u64;
-    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
-}
-
-/// How long a program takes, as it is said: what is known of it and
-/// what that leaves out, then each part of it.
+/// How long a program takes, as the core says it.
 pub fn time_said(time: &Time) -> String {
-    let known = clock(time.known());
-    let whole = match (time.repositioning, time.tool_changing) {
-        (Some(_), Some(_)) => known,
-        (None, None) => format!("{known}, cutting only"),
-        (None, Some(_)) => format!("{known}, less rapid"),
-        (Some(_), None) => format!("{known}, less tool changes"),
-    };
-    let part = |minutes: Option<f64>| minutes.map_or("not known".to_string(), clock);
-    let changes = match time.tool_changes {
-        1 => "1 tool change".to_string(),
-        n => format!("{n} tool changes"),
-    };
-    let moves = match time.untimed {
-        1 => "1 move".to_string(),
-        n => format!("{n} moves"),
-    };
-    format!(
-        "{whole}: cutting {}, rapid {}, {changes} {}; {moves} from where the machine's own lines leave the tool not timed",
-        clock(time.cutting),
-        part(time.repositioning),
-        part(time.tool_changing),
-    )
+    time.to_string()
 }
 
 /// A JSON value whose fields keep the order they are given in.

@@ -217,6 +217,7 @@ fn what_was_put_in_is_said_with_its_time_and_what_was_left_out_and_why() {
         left: (0..left)
             .map(|at| (format!("H{at}"), why(&Skip::NoWalls)))
             .collect(),
+        leaves: Vec::new(),
     };
     let time = Time::of(&[PathTime {
         tool_change: ToolChange::Changed(None),
@@ -285,6 +286,95 @@ fn a_proposal_for_a_text_the_file_no_longer_holds_is_not_applied() {
     window.update(Message::Propose(Act::Again));
     let job = window.take_proposal().unwrap();
     assert_eq!(job.text, window.held().unwrap());
+}
+
+/// What the core notes a run leaves standing over a surface, 2 thick at
+/// one place.
+fn leaves(run: usize, surface: &str) -> Left {
+    let deepest = bedev_verify::Standing {
+        at: bedev_math::P3::new(50.0, 20.0, -4.0),
+        thickness: 2.0,
+    };
+    Left {
+        run,
+        surface: surface.to_string(),
+        standing: bedev_verify::Leftover {
+            cells: 12,
+            volume: 96.5,
+            deepest: Some(deepest),
+            places: vec![deepest],
+            unprobed: 0,
+        },
+    }
+}
+
+#[test]
+fn what_a_proposed_run_leaves_standing_is_kept_under_it_and_said_once_it_is_put_in() {
+    let run = |kind: &'static str, surface: &str| ProposedRun {
+        setup: "Top".to_string(),
+        kind,
+        tool: "T3".to_string(),
+        preset: "Clearing".to_string(),
+        surfaces: vec![surface.to_string()],
+        text: format!("run {kind}(setup=Top, tool=T3)"),
+    };
+    let proposal = Proposal {
+        tools: Vec::new(),
+        runs: vec![run("Pocket", "Floor"), run("Side", "Rim")],
+        skipped: Vec::new(),
+    };
+    let (floor, rim) = (leaves(0, "Floor"), leaves(1, "Rim"));
+    let drafted = Arc::new(Drafted {
+        uses: uses(&proposal),
+        proposal,
+        left: vec![floor.clone(), rim.clone()],
+        took: Duration::ZERO,
+    });
+    let mut window = window(Some(LIBRARY));
+    window.update(Message::Propose(Act::Ask(Scope::Project)));
+    let job = window.take_proposal().expect("a proposal is asked for");
+    window.update(Message::Proposed(job.serial, Ok(drafted)));
+    // Each note stands under its own run.
+    let under =
+        |window: &Window, at: usize| -> Vec<Left> { review(window).left_by(at).cloned().collect() };
+    assert_eq!(under(&window, 0), std::slice::from_ref(&floor));
+    assert_eq!(under(&window, 1), std::slice::from_ref(&rim));
+    // The pane is drawn with them, and a note pressed marks its thickest
+    // place.
+    let _ = window.properties();
+    let at = floor.standing.deepest.unwrap().at;
+    window.update(Message::Mark(report::Mark::place(at)));
+    assert_eq!(window.marked, Some(at));
+    // What is put in says what the runs kept leave, in the core's
+    // sentence, and nothing of a run dropped.
+    window.update(Message::Propose(Act::Keep(0)));
+    let applied = review(&window).applied();
+    let landing = window.landing_of(&applied, "text");
+    assert_eq!(landing.leaves, [rim.to_string()]);
+    let said = landed_said(&landing, 1, None);
+    assert!(
+        said.ends_with(&format!("; nothing left out; {rim}")),
+        "{said}"
+    );
+    assert!(
+        said.contains("96.5 cubic mm is left standing over `Rim`"),
+        "{said}"
+    );
+}
+
+#[test]
+fn what_is_drafted_is_what_the_core_proposes_with_its_notes() {
+    let mut window = window(Some(LIBRARY));
+    window.update(Message::Propose(Act::Ask(Scope::Project)));
+    let mut job = window.take_proposal().expect("a proposal is asked for");
+    job.file = plate_file();
+    let drafted = draft(&job).unwrap();
+    let project = Project::read(&job.text).unwrap();
+    let machine = program::load_machine(&job.file, &project).unwrap();
+    let noted = bedev_project::propose_noted(&job.text, &machine, &job.library, &job.asked);
+    let noted = noted.unwrap();
+    assert_eq!(drafted.proposal, noted.proposal);
+    assert_eq!(drafted.left, noted.left);
 }
 
 #[test]

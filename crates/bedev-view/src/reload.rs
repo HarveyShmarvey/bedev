@@ -36,7 +36,10 @@ impl Window {
     /// the file holds.
     pub(crate) fn stale(&self, kind: Kind) -> Option<Cow<'static, str>> {
         if let Some((done, of)) = self.planning {
-            let planned = matches!(kind, Kind::View | Kind::Program | Kind::Report);
+            let planned = matches!(
+                kind,
+                Kind::View | Kind::Program | Kind::Report | Kind::Sheet
+            );
             return planned.then(|| format!("planning the runs: {done} of {of}").into());
         }
         let fault = self.fault.as_deref()?;
@@ -50,7 +53,7 @@ impl Window {
             Kind::Text => unread && self.faulty.is_none(),
             Kind::View | Kind::Report => true,
             // A part with nothing planned has no program, and says so.
-            Kind::Program => !part.bare,
+            Kind::Program | Kind::Sheet => !part.bare,
         };
         let never = part.bare && !unread;
         said.then_some(if never { UNPLANNED } else { STALE }.into())

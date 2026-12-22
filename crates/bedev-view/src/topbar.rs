@@ -373,6 +373,9 @@ pub(crate) fn unbegun(entries: &[outline::Entry]) -> Option<String> {
 /// Height of the slim top bar in logical pixels.
 pub(crate) const TOPBAR_HEIGHT: f32 = 32.0;
 
+/// The room the sheet's toggle takes among the panes' toggles.
+const SHEET_TOGGLE: f32 = 46.0;
+
 /// Which optional top-bar clusters fit at a given inner width while keeping
 /// the file crumb, drag handle, and caption buttons unclipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,16 +406,16 @@ impl TopbarFit {
             };
         }
         Self {
-            recents: if avail >= 1140.0 {
+            recents: if avail >= 1140.0 + SHEET_TOGGLE {
                 RECENT_SHOWN
-            } else if avail >= 980.0 {
+            } else if avail >= 980.0 + SHEET_TOGGLE {
                 1
             } else {
                 0
             },
-            history: avail >= 860.0,
-            file_actions: avail >= 760.0,
-            panes: avail >= 560.0,
+            history: avail >= 860.0 + SHEET_TOGGLE,
+            file_actions: avail >= 760.0 + SHEET_TOGGLE,
+            panes: avail >= 560.0 + SHEET_TOGGLE,
             badge: avail >= 300.0,
         }
     }

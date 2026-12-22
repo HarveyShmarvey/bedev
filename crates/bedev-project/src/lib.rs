@@ -40,7 +40,10 @@ use std::ops::Range;
 
 use bedev_machine::{emit_said_in, EmitError, Emitted, Machine, MachineError, Says};
 
-pub use bedev_machine::{LeftOut, Lines, Once, PathTime, Reached, Time, ToolChange, Unit};
+pub use bedev_machine::{
+    clock, JointValue, LeftOut, Lines, Moved, Once, PathTime, Reached, StepJoints, StepTime,
+    StepTimes, Time, ToolChange, Unit,
+};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
     bore, bore_sound, drill, drill_sound, edge, edge_sound, face, face_less_air, face_sound,
@@ -71,7 +74,7 @@ pub use header::{fingerprint, Source, WrittenFrom};
 pub use kept::{kept_findings, kept_runs};
 pub use library::{
     library_place, settings_place, Library, LibraryError, LibraryFault, LibraryMachine,
-    LibraryTool, Preset, PresetTool, UnitsDiffer, EMPTY_LIBRARY, LIBRARY_PLACE,
+    LibraryTool, Preset, PresetTool, UnitsDiffer, LIBRARY_PLACE,
 };
 pub use machine::machine;
 use nearby::Nearby;
@@ -793,9 +796,9 @@ impl Line {
     }
 }
 
-/// The text of the smallest project there is: its units and a block of
-/// stock, which every project has. It reads, and has nothing to plan.
-pub const NEW: &str = "units mm\nstock Box(w=100, l=100, h=20, x=0, y=0, z=0)\n";
+/// The text of the smallest project there is: its version, its units and
+/// a block of stock, which every project has. It reads, and has nothing to plan.
+pub const NEW: &str = "version 1\nunits mm\nstock Box(w=100, l=100, h=20, x=0, y=0, z=0)\n";
 
 /// A piece of a project's text that is one value.
 #[derive(Debug, Clone, PartialEq)]
@@ -883,6 +886,9 @@ pub enum Fault {
     NotRead(String),
     /// A field, or a line a project has one of, is given twice.
     Twice(String),
+    /// A `version` line names a version later than the newest this
+    /// build reads. Holds the version as it is written, and that newest.
+    Newer { version: String, newest: u32 },
     /// A field the statement must have is absent.
     Missing(&'static str),
     /// A field's value is not what the field holds.
@@ -1142,6 +1148,10 @@ impl fmt::Display for Fault {
             Fault::Written(way) => write!(f, "this is written `{way}`"),
             Fault::NotRead(word) => write!(f, "`{word}` is not read yet"),
             Fault::Twice(name) => write!(f, "`{name}` is given twice"),
+            Fault::Newer { version, newest } => write!(
+                f,
+                "this is written as version {version}, and this build reads no later than version {newest}"
+            ),
             Fault::Missing(name) => write!(f, "`{name}` is not given"),
             Fault::Value(name) => write!(f, "the value of `{name}` is not what it holds"),
             Fault::Field(name) => write!(f, "there is no `{name}` here"),
@@ -1510,6 +1520,13 @@ pub struct Program {
     /// How long each of its runs takes, one for each in `runs`, from
     /// the moves the program is written with.
     pub times: Vec<PathTime>,
+    /// How long each step of each of its runs takes, one for each in
+    /// `runs`, with the turns of the part that a run's time counts and
+    /// that are no step of it: what `times` holds the sums of.
+    pub step_times: Vec<StepTimes>,
+    /// Where each step of each of its runs takes each of the machine's
+    /// joints, as the program writes it, one for each in `runs`.
+    pub joints: Vec<StepJoints>,
     /// Where each of its runs takes each of the machine's joints, one
     /// list for each in `runs`, each in the joints' order.
     pub reached: Vec<Vec<Reached>>,
@@ -1524,6 +1541,32 @@ pub struct Program {
 
 impl Program {
     /// How long the whole program takes: the sum of its runs' times.
+    pub fn time(&self) -> Time {
+        Time::of(&self.times)
+    }
+}
+
+/// The program of the whole part: the G-code for every run of a
+/// project, which stops between two setups for the part to be moved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WholeProgram {
+    pub text: String,
+    /// The lines of it each run wrote, one for each run in their order.
+    pub lines: Vec<Lines>,
+    /// How long each run takes, one for each run in their order, from
+    /// the moves the program is written with.
+    pub times: Vec<PathTime>,
+    /// How long each step of each run takes, one for each run in their
+    /// order: what `times` holds the sums of.
+    pub step_times: Vec<StepTimes>,
+    /// Where each step of each run takes each of the machine's joints,
+    /// as the program writes it, one for each run in their order.
+    pub joints: Vec<StepJoints>,
+}
+
+impl WholeProgram {
+    /// How long the whole program takes: the sum of its runs' times.
+    /// How long the part takes to be moved between setups is not in it.
     pub fn time(&self) -> Time {
         Time::of(&self.times)
     }
@@ -2141,6 +2184,18 @@ impl Project {
         machine: &Machine,
         planned: &[Planned],
     ) -> Result<(String, Vec<Lines>), ProgramError> {
+        self.program_whole(machine, planned)
+            .map(|whole| (whole.text, whole.lines))
+    }
+
+    /// The program [`Project::program_lines`] writes, with how long
+    /// each run and each step of it takes and where each step takes the
+    /// machine's joints.
+    pub fn program_whole(
+        &self,
+        machine: &Machine,
+        planned: &[Planned],
+    ) -> Result<WholeProgram, ProgramError> {
         let seen = self.seen(planned)?;
         let mut runs = Vec::with_capacity(planned.len());
         let mut before = None;
@@ -2156,7 +2211,13 @@ impl Project {
             runs.push(self.told(machine, run, path, &cut.dwells, &cut.wear)?);
         }
         self.emit(machine, 0..self.runs.len(), &runs)
-            .map(|emitted| (emitted.text, emitted.lines))
+            .map(|emitted| WholeProgram {
+                text: emitted.text,
+                lines: emitted.lines,
+                times: emitted.times,
+                step_times: emitted.step_times,
+                joints: emitted.joints,
+            })
             .map_err(ProgramError::Emit)
     }
 
@@ -2216,6 +2277,8 @@ impl Project {
                 lines: emitted.lines,
                 warnings,
                 times: emitted.times,
+                step_times: emitted.step_times,
+                joints: emitted.joints,
                 reached: emitted.reached,
                 left_out: emitted.left_out,
                 worn: emitted.worn,

@@ -22,10 +22,13 @@ pub enum Kind {
     /// What checking says of the whole project, and what an import could
     /// not say.
     Report,
+    /// The sheet of a setup's program: what is read at the machine
+    /// before it is run.
+    Sheet,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Outline,
         Kind::Properties,
         Kind::View,
@@ -33,17 +36,19 @@ impl Kind {
         Kind::Program,
         Kind::Look,
         Kind::Report,
+        Kind::Sheet,
     ];
 
     /// The kinds the chosen statement is lit in.
     pub const LIT: [Kind; 3] = [Kind::Outline, Kind::Text, Kind::Program];
 
     /// Every pane other than the 3D view, in top-bar toggle order.
-    pub const TOGGLEABLE: [Kind; 6] = [
+    pub const TOGGLEABLE: [Kind; 7] = [
         Kind::Outline,
         Kind::Properties,
         Kind::Text,
         Kind::Program,
+        Kind::Sheet,
         Kind::Report,
         Kind::Look,
     ];
@@ -58,6 +63,7 @@ impl Kind {
             Kind::Program => "program",
             Kind::Look => "look",
             Kind::Report => "report",
+            Kind::Sheet => "sheet",
         }
     }
 
@@ -77,7 +83,7 @@ impl Kind {
 
 /// Which non-view panes are hidden. The 3D view is never hidden.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Hidden([bool; 7]);
+pub struct Hidden([bool; 8]);
 
 impl Hidden {
     pub fn is(self, kind: Kind) -> bool {
@@ -184,7 +190,8 @@ impl Arrangement {
     /// On a project: the outline on the left with the look behind it, and
     /// the properties alone under them so auto-collapsing properties gives
     /// the outline the full column; the 3D view in the middle; and on the
-    /// right the text over the program, with the report behind that. With
+    /// right the text over the program, with the sheet and the report
+    /// behind that. With
     /// no project there is nothing for the others to show, and only the
     /// outline, the look and the 3D view are opened.
     pub fn first(project: bool) -> Self {
@@ -204,7 +211,7 @@ impl Arrangement {
                         Axis::Horizontal,
                         0.5,
                         tabs(&[Kind::Text]),
-                        tabs(&[Kind::Program, Kind::Report]),
+                        tabs(&[Kind::Program, Kind::Sheet, Kind::Report]),
                     ),
                 ),
             )
@@ -258,8 +265,9 @@ impl Arrangement {
     /// The arrangement made whole, so that a window can open with it:
     /// every share within what a divider can be dragged back from, every
     /// tab in front one that is there, and a kind of pane it lacks behind
-    /// the first tabs. Nothing when a place has no tab, or a kind of pane
-    /// stands twice.
+    /// the first tabs, but the sheet, which goes behind the program it is
+    /// of, where that is. Nothing when a place has no tab, or a kind of
+    /// pane stands twice.
     pub fn whole(mut self) -> Option<Self> {
         fn shares(arrangement: &mut Arrangement) {
             if let Arrangement::Split { ratio, a, b, .. } = arrangement {
@@ -285,6 +293,18 @@ impl Arrangement {
                     return None;
                 }
                 seen.push(*kind);
+            }
+        }
+        if !seen.contains(&Kind::Sheet) {
+            let program = |tabs: &&mut &mut Tabs| tabs.kinds.contains(&Kind::Program);
+            if let Some(tabs) = places.iter_mut().find(program) {
+                let after = tabs.kinds.iter().position(|kind| *kind == Kind::Program);
+                let at = after.map_or(tabs.kinds.len(), |at| at + 1);
+                tabs.kinds.insert(at, Kind::Sheet);
+                if tabs.front >= at {
+                    tabs.front += 1;
+                }
+                seen.push(Kind::Sheet);
             }
         }
         let lacking = Kind::ALL.into_iter().filter(|kind| !seen.contains(kind));
@@ -522,7 +542,10 @@ mod tests {
         assert_eq!(state.len(), 4);
         assert_eq!(
             kinds(&state, text),
-            (vec![Kind::Text, Kind::Program, Kind::Report], Kind::Program)
+            (
+                vec![Kind::Text, Kind::Program, Kind::Sheet, Kind::Report],
+                Kind::Program
+            )
         );
         assert!(state.get(program).is_none());
 
@@ -536,6 +559,7 @@ mod tests {
                 vec![
                     Kind::Text,
                     Kind::Program,
+                    Kind::Sheet,
                     Kind::Report,
                     Kind::Outline,
                     Kind::Look
@@ -651,9 +675,31 @@ mod tests {
                     Kind::Properties,
                     Kind::Program,
                     Kind::Look,
-                    Kind::Report
+                    Kind::Report,
+                    Kind::Sheet
                 ],
                 front: 1,
+            })
+        );
+        // The sheet an arrangement lacks goes behind the program it is
+        // of, and the tab in front stays in front.
+        let before = split(
+            Axis::Vertical,
+            0.5,
+            tabs(&[Kind::View, Kind::Outline, Kind::Properties, Kind::Look]),
+            Arrangement::Tabs(Tabs {
+                kinds: vec![Kind::Text, Kind::Program, Kind::Report],
+                front: 2,
+            }),
+        );
+        let Some(Arrangement::Split { b, .. }) = before.whole() else {
+            panic!("it is still divided");
+        };
+        assert_eq!(
+            *b,
+            Arrangement::Tabs(Tabs {
+                kinds: vec![Kind::Text, Kind::Program, Kind::Sheet, Kind::Report],
+                front: 3,
             })
         );
 
@@ -690,6 +736,7 @@ mod tests {
         assert!(hidden.set(Kind::Text, true));
         assert!(hidden.set(Kind::Program, true));
         assert!(hidden.set(Kind::Report, true));
+        assert!(hidden.set(Kind::Sheet, true));
         let vis = full.visible(hidden).unwrap();
         let state = vis.state();
         assert_eq!(state.len(), 3);

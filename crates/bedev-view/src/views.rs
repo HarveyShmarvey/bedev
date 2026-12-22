@@ -427,6 +427,8 @@ pub enum Layer {
     Path,
     Tool,
     Drawing,
+    /// What holds the part in the setup that is shown.
+    Fixtures,
 }
 
 /// What the part in the 3D view is coloured by: one of these at a time.
@@ -455,12 +457,13 @@ impl Seen {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 5] = [
+    pub const ALL: [Layer; 6] = [
         Layer::Stock,
         Layer::Finished,
         Layer::Path,
         Layer::Tool,
         Layer::Drawing,
+        Layer::Fixtures,
     ];
 
     pub fn word(self) -> &'static str {
@@ -470,6 +473,7 @@ impl Layer {
             Layer::Path => "path",
             Layer::Tool => "tool",
             Layer::Drawing => "drawing",
+            Layer::Fixtures => "fixtures",
         }
     }
 }
@@ -484,6 +488,9 @@ pub struct Layers {
     pub path: bool,
     pub tool: bool,
     pub drawing: bool,
+    /// Whether what holds the part is shown. It is not remembered: a
+    /// window opens with the fixtures shown.
+    pub fixtures: bool,
     /// What the part is coloured by. It is not remembered: a window
     /// opens with the part plain.
     pub seen: Seen,
@@ -497,6 +504,7 @@ impl Default for Layers {
             path: true,
             tool: true,
             drawing: true,
+            fixtures: true,
             seen: Seen::Plain,
         }
     }
@@ -521,6 +529,7 @@ impl Layers {
             Layer::Path => self.path,
             Layer::Tool => self.tool,
             Layer::Drawing => self.drawing,
+            Layer::Fixtures => self.fixtures,
         }
     }
 
@@ -531,6 +540,7 @@ impl Layers {
             Layer::Path => self.path = on,
             Layer::Tool => self.tool = on,
             Layer::Drawing => self.drawing = on,
+            Layer::Fixtures => self.fixtures = on,
         }
     }
 

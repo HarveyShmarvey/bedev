@@ -63,7 +63,7 @@ cut in, when there are some:
 
 ## What is written
 
-- `units mm`.
+- `version 1`, the first line, and `units mm`.
 - `stock Box(...)`: the box that bounds the model, with the allowance past
   it. It is a proposal. The blank is its owner's to say.
 - A `setup` for each direction the part is cut from.

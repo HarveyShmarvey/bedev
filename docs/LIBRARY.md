@@ -39,6 +39,7 @@ comment.
 
 | Line | Says |
 |---|---|
+| `version 1` | The version of this format the library is written in. It may be left out, and a library without it is of the first version. Once. |
 | `units mm` or `units inch` | The unit the library's lengths and feeds are written in. Once. |
 | `machine Name "file"` | A machine: a name for it and its `.machine` file, a whole path or one from the folder the library is in. |
 | `tool T1 Kind(dia=, ...)` | A tool, written as a project's `tool` line is and read by the same reader. It may have `note="..."` as well, which the library keeps and a project is never given. |
@@ -46,6 +47,49 @@ comment.
 
 A name is letters, digits, `_` and `-`, and no two machines, tools or
 presets share one.
+
+## A line that does not read
+
+A line that does not read does not take the library with it. It is left
+out, the rest is read, and `Library::unread` says each line left out
+with its line number and why, as
+
+```
+line 3: there is no `dai` here
+```
+
+A statement that runs over several lines is left out whole. A preset
+for a tool that was left out is left out too, and said: it names a tool
+the library does not have. `cargo bedev propose` prints each on the
+error stream, after the library's file, and proposes from the rest.
+
+The library's text keeps what was left out as it is written, and what
+is added goes in beside it.
+
+Three things still refuse the whole library, for with any of them no
+length in it is known: no `units` line, a `units` line that says no
+unit or is given twice, and a `version` line that does not read or
+names a version later than this build reads:
+
+```
+line 1: this is written as version 2, and this build reads no later than version 1
+```
+
+## The version, and old words
+
+A library may say which version of this format it is written in:
+`version` and one whole number, from 1. One that does not say is of
+version 1. What is added to a library keeps the line where it has one
+and puts none in where it has none. A library newly made begins with
+it.
+
+When a word of this format is given a new name, the old one is still
+read. `bedev-project` keeps the library's own old words in one table
+(`OLD` in `library.rs`); a `tool` line is read with the old words of a
+project's `tool` as well, and a preset's fields with those of a
+project's `run` (`docs/PART.md`). The tables are empty: no word has been
+renamed yet. Adding to a library writes every old word it holds as the
+word that took its place, and no other byte but what is added.
 
 ## Presets
 
@@ -86,9 +130,13 @@ given across units.
 ## Adding to it
 
 A machine, a tool or a preset put into the library is written as one
-line, after the last of its kind or at the end when there is none, with
-the text's own line ends. Every other byte stays as it was, comments and
-all, and what would not read is not put in.
+line, after the last of its kind that reads or at the end when there is
+none, with the text's own line ends. Every other byte stays as it was,
+comments and all, and what would not read is not put in.
+
+A library made where there is none yet, to put the first thing into, is
+written in the unit of the project it is made for (`Library::empty`):
+its `version` line and its `units` line.
 
 ## Proposing runs
 
@@ -103,7 +151,8 @@ project cuts yet, from what the library keeps, and under them a comment
 for each surface or hole it leaves out, with why. With `--write` they are
 put into the file as well: the tools after the project's last tool, or
 after its stock, and each run after the last run of its setup, or at the
-end. Nothing else in the file changes. A file that was changed after
+end. Nothing else in the file changes, but that an old word in it is
+written as the word that took its place (`docs/PART.md`). A file that was changed after
 `propose` read it is left as it is, and the command says so.
 `bedev_project::propose` gives the
 same to the window, and `Proposal::applied` puts it in as one change.

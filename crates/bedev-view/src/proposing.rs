@@ -3,7 +3,8 @@
 //! which takes seconds, so it is asked for on a thread of its own and the
 //! window draws while it works. What comes is shown in the place of the
 //! properties: the tools to add, the runs to add by their setups, each to
-//! keep or drop, and what was left out, with why. Nothing is written until
+//! keep or drop with what the core notes it leaves standing over its own
+//! surface under it, and what was left out, with why. Nothing is written until
 //! `apply`, which puts in the runs kept and the tools they use as one
 //! change, undone as any other. A proposal being looked over is how the
 //! window looks at a change it may make, and none of it is the project's.
@@ -15,8 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bedev_project::{
-    propose, Asked, Library, Line, Project, ProjectError, Proposal, ProposeError, ProposedRun,
-    Scope, Skip, Skipped,
+    propose_noted, Asked, Left, Library, Line, Noted, Project, ProjectError, Proposal,
+    ProposeError, ProposedRun, Scope, Skip, Skipped,
 };
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, opaque, row, scrollable, space, text};
@@ -46,6 +47,10 @@ const CHANGED: &str = "the project has changed since these were proposed";
 
 /// What is said where nothing is proposed and nothing left out.
 const NOTHING: &str = "nothing to propose: every surface and hole is cut";
+
+/// What stands before what a proposed run leaves standing, as the core
+/// writes it in a proposal's text.
+const LEAVES: &str = "leaves";
 
 /// What a run kept and one dropped are marked with.
 const KEEP: &str = "\u{2713}";
@@ -145,6 +150,10 @@ impl std::error::Error for Unproposed {}
 #[derive(Debug)]
 pub struct Drafted {
     pub proposal: Proposal,
+    /// What the core notes a `Pocket` or `Side` run proposed leaves
+    /// standing over its own surface, each with its run's place among
+    /// the proposal's.
+    pub left: Vec<Left>,
     /// For each run, the tools of the proposal it needs: none when it is
     /// cut with one of the project's own.
     pub uses: Vec<Vec<usize>>,
@@ -156,17 +165,19 @@ pub struct Drafted {
 pub type Came = Result<Arc<Drafted>, Arc<Unproposed>>;
 
 /// Proposes what a job asks, off the thread that draws: the machine is
-/// read from beside the project's file, and runs are proposed.
+/// read from beside the project's file, and runs are proposed, with what
+/// each pocket and side of them leaves standing noted.
 pub fn draft(job: &Job) -> Came {
     let began = Instant::now();
     let project = Project::read(&job.text).map_err(|e| Arc::new(Unproposed::Read(e)))?;
     let machine =
         program::load_machine(&job.file, &project).map_err(|e| Arc::new(Unproposed::Machine(e)))?;
-    let proposal = propose(&job.text, &machine, &job.library, &job.asked)
+    let Noted { proposal, left } = propose_noted(&job.text, &machine, &job.library, &job.asked)
         .map_err(|e| Arc::new(Unproposed::Propose(e)))?;
     let uses = uses(&proposal);
     Ok(Arc::new(Drafted {
         proposal,
+        left,
         uses,
         took: began.elapsed(),
     }))
@@ -230,6 +241,18 @@ impl Review {
         let uses = self.drafted.uses.iter().zip(&self.kept);
         uses.filter(|(_, kept)| **kept)
             .any(|(uses, _)| uses.contains(&at))
+    }
+
+    /// What the core notes the run at `at` leaves standing over its own
+    /// surface.
+    pub fn left_by(&self, at: usize) -> impl Iterator<Item = &Left> {
+        self.drafted.left.iter().filter(move |left| left.run == at)
+    }
+
+    /// What the runs kept leave standing, in the proposal's order.
+    pub fn left_by_kept(&self) -> impl Iterator<Item = &Left> {
+        let kept = |left: &&Left| self.kept.get(left.run).copied().unwrap_or(false);
+        self.drafted.left.iter().filter(kept)
     }
 
     /// What `apply` puts in: the runs kept, and the tools they use, each
@@ -314,6 +337,9 @@ pub struct Landing {
     pub dropped: usize,
     /// What was left out, by its name, and why in the core's words.
     pub left: Vec<(String, String)>,
+    /// What the runs put in leave standing over their own surfaces, each
+    /// in the core's sentence for it.
+    pub leaves: Vec<String>,
 }
 
 /// How many of what was left out are said by name with why.
@@ -326,7 +352,8 @@ const LANDED: f32 = 560.0;
 const DISMISS: &str = "dismiss";
 
 /// What is said of what `apply` put in, in one line: the runs and tools,
-/// how long the core says the runs take, and what was left out and why.
+/// how long the core says the runs take, what was left out and why, and
+/// what the runs put in leave standing.
 pub fn landed_said(landing: &Landing, runs: usize, time: Option<&bedev_project::Time>) -> String {
     let mut said = format!("added {}", facts::counted(runs, "run", "runs"));
     if landing.tools > 0 {
@@ -344,13 +371,26 @@ pub fn landed_said(landing: &Landing, runs: usize, time: Option<&bedev_project::
         said += &format!("; {dropped} proposed dropped");
     }
     if landing.left.is_empty() {
-        return said + "; nothing left out";
+        said += "; nothing left out";
+    } else {
+        let whys = landing.left.iter().take(LEFT_SAID);
+        let whys: Vec<String> = whys.map(|(name, why)| format!("{name}: {why}")).collect();
+        said += &format!("; left out: {}", whys.join("; "));
+        if let Some(more) = landing.left.len().checked_sub(LEFT_SAID).filter(|m| *m > 0) {
+            said += &format!("; and {more} more");
+        }
     }
-    let whys = landing.left.iter().take(LEFT_SAID);
-    let whys: Vec<String> = whys.map(|(name, why)| format!("{name}: {why}")).collect();
-    said += &format!("; left out: {}", whys.join("; "));
-    if let Some(more) = landing.left.len().checked_sub(LEFT_SAID).filter(|m| *m > 0) {
-        said += &format!("; and {more} more");
+    // What a run put in leaves standing is said as the core notes it.
+    for leaves in landing.leaves.iter().take(LEFT_SAID) {
+        said += &format!("; {leaves}");
+    }
+    if let Some(more) = landing
+        .leaves
+        .len()
+        .checked_sub(LEFT_SAID)
+        .filter(|m| *m > 0)
+    {
+        said += &format!("; and {more} more left standing");
     }
     said
 }
@@ -600,17 +640,23 @@ impl Window {
     /// What `apply` puts into the text it writes as `text`, with what the
     /// proposal looked over left out.
     pub(crate) fn landing_of(&self, applied: &Applied, text: &str) -> Landing {
-        let proposal = match self.proposing.as_ref().map(|p| &p.state) {
-            Some(State::Came(review)) => Some(&review.drafted.proposal),
+        let review = match self.proposing.as_ref().map(|p| &p.state) {
+            Some(State::Came(review)) => Some(review),
             _ => None,
         };
+        let proposal = review.map(|review| &review.drafted.proposal);
         let left = |skipped: &Skipped| (skipped.name.clone(), why(&skipped.why));
+        let leaves = review.map_or_else(Vec::new, |review| {
+            let kept = review.left_by_kept();
+            kept.map(Left::to_string).collect()
+        });
         Landing {
             text: text.to_string(),
             runs: applied.runs.iter().map(|run| run.text.clone()).collect(),
             tools: applied.tools.len(),
             dropped: proposal.map_or(0, |p| p.runs.len().saturating_sub(applied.runs.len())),
             left: proposal.map_or_else(Vec::new, |p| p.skipped.iter().map(left).collect()),
+            leaves,
         }
     }
 
@@ -907,8 +953,9 @@ impl Window {
     }
 
     /// A run proposed: what keeps or drops it, and what lights its
-    /// targets, with its kind, its targets and its preset; lit, its
-    /// statement in full.
+    /// targets, with its kind, its targets and its preset; under it what
+    /// it leaves standing over its own surface; lit, its statement in
+    /// full.
     fn proposed_run<'a>(
         &'a self,
         review: &'a Review,
@@ -955,6 +1002,35 @@ impl Window {
             .clip(true)
             .style(move |_, status| palette.outline_row(lit, status));
         let mut shown = column![row![keeps, looks].spacing(4).align_y(Center)].spacing(2);
+        // What the run leaves standing over its own surface, as the core
+        // notes it: pressed, the thickest place of it is marked.
+        for left in review.left_by(at) {
+            let at = left.standing.deepest.map(|deepest| deepest.at);
+            let marked = at.is_some() && self.marked == at;
+            let note = row![
+                text(LEAVES)
+                    .size(STATUS)
+                    .color(palette.quiet)
+                    .wrapping(Wrapping::None),
+                text(left.to_string())
+                    .size(STATUS)
+                    .color(colour)
+                    .width(Fill)
+                    .wrapping(Wrapping::WordOrGlyph),
+            ]
+            .spacing(6);
+            let place = at.map(|at| Message::Mark(report::Mark::place(at)));
+            shown = shown.push(
+                container(
+                    button(note)
+                        .on_press_maybe(place)
+                        .padding([2, 6])
+                        .width(Fill)
+                        .style(move |_, status| palette.place(marked, status)),
+                )
+                .padding([0, 26]),
+            );
+        }
         if lit {
             shown = shown.push(
                 container(

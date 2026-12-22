@@ -36,7 +36,9 @@ use bedev_machine::{
 };
 use bedev_math::{P3, V3};
 
-use crate::text::{number, numbers, statements, Body, Statement};
+#[cfg(test)]
+use crate::text::Of;
+use crate::text::{number, numbers, versioned, Body, Old, Statement, Swaps};
 use crate::{Fault, ProjectError};
 
 fn fail<T>(line: usize, fault: Fault) -> Result<T, ProjectError> {
@@ -271,6 +273,38 @@ fn writes(s: &mut Statement) -> Result<Writes, ProjectError> {
     })
 }
 
+/// The version of a machine's text this build writes, and the newest it
+/// reads. A text that says none is of the first.
+const VERSION: u32 = 1;
+
+/// The old words of a machine's text: none yet.
+#[cfg(not(test))]
+const OLD: &[Old] = &[];
+
+/// Old words made up for the tests, which no machine was ever written
+/// with: a line word, a kind word and a field.
+#[cfg(test)]
+const OLD: &[Old] = &[
+    Old {
+        was: "was_rapid",
+        now: "rapid",
+        of: Of::Line,
+    },
+    Old {
+        was: "WasLinear",
+        now: "Linear",
+        of: Of::Kind { line: "joint" },
+    },
+    Old {
+        was: "was_min",
+        now: "min",
+        of: Of::Field {
+            line: "joint",
+            kind: None,
+        },
+    },
+];
+
 /// Reads a machine's text.
 pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let mut units = false;
@@ -299,7 +333,13 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let (mut cycle_drill, mut cycle_dwell, mut cycle_tap, mut cycle_cancel) =
         (None, None, None, None);
     let (mut wear_left, mut wear_right, mut wear_off, mut wear_lead) = (None, None, None, None);
-    for mut s in statements(text)? {
+    for mut s in versioned(text, VERSION)? {
+        // An old word is read as the word that took its place. Nothing
+        // writes a machine's text, so where it stands is not kept.
+        let mut swaps = Swaps::new();
+        s.new_line(OLD, None, &mut swaps);
+        let line = s.word.clone();
+        s.new_words(OLD, &line, &mut swaps)?;
         let twice = |s: &Statement| fail(s.line, Fault::Twice(s.word.clone()));
         match s.word.as_str() {
             "units" => {
@@ -765,6 +805,64 @@ end \"M30\"
         machine(&MILL.replacen(from, to, 1))
             .err()
             .map(|e| (e.line, e.fault))
+    }
+
+    #[test]
+    fn a_machine_with_its_version_is_the_machine_without() {
+        let without = machine(MILL).expect("read");
+        let with = format!("version 1\n{MILL}");
+        let mut read = machine(&with).expect("read");
+        // Its fingerprint is its text's, which a file with no version
+        // line keeps.
+        assert_eq!(without.fingerprint, Some(fingerprint(MILL)));
+        assert_eq!(read.fingerprint, Some(fingerprint(&with)));
+        read.fingerprint = without.fingerprint;
+        assert_eq!(read, without);
+        let refused = |text: &str| machine(text).err().map(|e| (e.line, e.fault));
+        let newer = Fault::Newer {
+            version: "2".to_string(),
+            newest: 1,
+        };
+        // A later version is refused before any line this build may not
+        // know.
+        assert_eq!(
+            refused(&format!("version 2\nhead Fork(\n{MILL}")),
+            Some((1, newer))
+        );
+        assert_eq!(
+            refused(&format!("version two\n{MILL}")),
+            Some((1, Fault::Written("version 1")))
+        );
+        assert_eq!(
+            refused(&format!("{MILL}version 1\nversion 1\n")),
+            Some((
+                MILL.lines().count() + 2,
+                Fault::Twice("version".to_string())
+            ))
+        );
+    }
+
+    #[test]
+    fn a_machines_old_words_are_read_as_the_words_that_took_their_place() {
+        let old = MILL
+            .replacen("rapid G00", "was_rapid G00", 1)
+            .replacen("joint X Linear(", "joint X WasLinear(", 1)
+            .replacen("min=0, max=400", "was_min=0, max=400", 1);
+        assert_ne!(old, MILL);
+        let mut read = machine(&old).expect("read");
+        let now = machine(MILL).expect("read");
+        read.fingerprint = now.fingerprint;
+        assert_eq!(read, now);
+        // Said under both names, a line or a field is said twice.
+        let refused = |text: &str| machine(text).err().map(|e| e.fault);
+        assert_eq!(
+            refused(&old.replacen("feed G01", "rapid G00", 1)),
+            Some(Fault::Twice("rapid".to_string()))
+        );
+        assert_eq!(
+            refused(&old.replacen("was_min=0, max=400", "was_min=0, min=0, max=400", 1)),
+            Some(Fault::Twice("min".to_string()))
+        );
     }
 
     #[test]

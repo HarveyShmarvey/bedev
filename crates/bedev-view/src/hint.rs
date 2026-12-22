@@ -32,6 +32,7 @@ pub const FIT: &str = "see the whole project (F)";
 pub const VIEWS: &str = "the views to look from";
 pub const AUTO: &str = "open properties when a statement is chosen, close it when none is";
 pub const SAVE: &str = "write each setup's program to a file";
+pub const SAVE_SHEET: &str = "write each setup's sheet to a file";
 pub const SPLIT: &str = "give this tab a pane of its own";
 pub const ADD: &str = "put a new statement in (+)";
 pub const DUPLICATE: &str = "write the chosen run again";

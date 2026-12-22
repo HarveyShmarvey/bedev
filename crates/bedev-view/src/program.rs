@@ -5,6 +5,7 @@
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bedev_machine::Machine;
 use bedev_project::{Lines, PathTime, Planned, ProgramError, Project, ProjectError, Time, Warning};
@@ -16,6 +17,9 @@ use crate::lines::Numbered;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
     pub setups: Vec<SetupProgram>,
+    /// The programs as the core wrote them, in the same order: what a
+    /// setup's sheet is made from.
+    pub written: Arc<Vec<bedev_project::Program>>,
 }
 
 /// The program of one setup: the runs it holds and the lines each wrote.
@@ -147,6 +151,7 @@ impl Program {
         let programs = project
             .programs(machine, planned)
             .map_err(NoProgram::Written)?;
+        let written = Arc::new(programs.clone());
         let setups = programs.into_iter().map(|program| {
             // What is not judged is said after what is warned of, so that
             // it does not stand before it.
@@ -169,6 +174,7 @@ impl Program {
         });
         Ok(Program {
             setups: setups.collect(),
+            written,
         })
     }
 
@@ -420,6 +426,7 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
         assert!(program.lines_of(2).is_none() && program.lines_of(6).is_none());
 
         let programs = Program {
+            written: Arc::default(),
             setups: vec![
                 SetupProgram {
                     setup: 0,

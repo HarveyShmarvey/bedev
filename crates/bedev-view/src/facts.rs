@@ -40,6 +40,9 @@ pub struct Told {
     /// The setup the first run pointed at it is cut in, by its place
     /// among the project's setups.
     pub cut_in: Option<usize>,
+    /// For a fixture, the setup it is of, by its place among the
+    /// project's setups.
+    pub holds_in: Option<usize>,
     /// For a run, whether the setup it is cut in reaches all it is
     /// pointed at. Nothing for any other statement, and where which
     /// setups reach what is not known.
@@ -122,6 +125,10 @@ pub fn tell(entries: &mut [Entry], project: &Project, machine: Option<&Machine>)
                         told.facts = Some(Facts::Hole(hole));
                         pointed(&|cut| drills(cut) || bores.is_some_and(|b| b(cut)))
                     })
+            }
+            Line::Fixture => {
+                told.holds_in = project.fixture(index).map(|(setup, _)| setup);
+                None
             }
             _ => None,
         };
@@ -607,6 +614,7 @@ run Face(setup=Top, tool=T1, on=Belly, stepover=6.0, stepdown=5,
             runs: Some(0),
             comment: Vec::new(),
             cut_in: None,
+            holds_in: None,
             reached: None,
         };
         let setups = |told: &Told| said(told, &["Top", "Back"])[3].1.clone();

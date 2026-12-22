@@ -32,8 +32,17 @@ fn kept() -> Library {
     Library::read(KEPT).expect("the library reads")
 }
 
+/// The first thing wrong with a library's text: what refuses it whole,
+/// or why the first statement left out of it was.
+fn wrong(text: &str) -> LibraryError {
+    match Library::read(text) {
+        Err(e) => e,
+        Ok(library) => library.unread.first().expect("a line is wrong").clone(),
+    }
+}
+
 fn fault(text: &str) -> (usize, LibraryFault) {
-    let e = Library::read(text).expect_err("refused");
+    let e = wrong(text);
     (e.line, e.fault)
 }
 
@@ -165,7 +174,7 @@ fn a_preset_holds_only_what_its_kind_of_run_takes() {
 }
 
 #[test]
-fn a_library_is_refused_whole_where_a_line_is_wrong() {
+fn a_line_that_is_wrong_is_said_with_its_line() {
     assert_eq!(
         fault("machine Mill \"m.machine\""),
         (1, LibraryFault::Lacks)
@@ -201,12 +210,12 @@ fn a_library_is_refused_whole_where_a_line_is_wrong() {
         fault("units mm\ntool T1 Endmill(dia=1, note=carbide)"),
         (2, LibraryFault::Read(Fault::Value("note")))
     );
-    let e = Library::read("units mm\nrun Face(feed=1)").expect_err("refused");
+    let e = wrong("units mm\nrun Face(feed=1)");
     assert_eq!(
         e.to_string(),
         "line 2: no line of a library begins with `run`"
     );
-    let e = Library::read("units mm\ntool T1 Endmill(dia=1, dai=2)").expect_err("refused");
+    let e = wrong("units mm\ntool T1 Endmill(dia=1, dai=2)");
     assert_eq!(e.to_string(), "line 2: there is no `dai` here");
 }
 
@@ -254,8 +263,203 @@ fn what_is_added_stands_after_its_kind_and_the_rest_stays_byte_for_byte() {
     let bare = Library::read("units mm").expect("reads");
     let added = bare.add_machine("Mill", "vmc.machine").expect("added");
     assert_eq!(added, "units mm\nmachine Mill \"vmc.machine\"\n");
-    let empty = Library::read(EMPTY_LIBRARY).expect("reads");
-    assert!(empty.tools.is_empty() && empty.presets.is_empty());
+}
+
+#[test]
+fn a_new_library_is_written_in_the_unit_it_is_made_for() {
+    for units in [Unit::Mm, Unit::Inch] {
+        let empty = Library::empty(units);
+        assert_eq!(empty.units, units);
+        assert_eq!(empty.text(), format!("version 1\nunits {}\n", units.word()));
+        // It is what reading its text gives.
+        assert_eq!(Library::read(empty.text()).expect("reads"), empty);
+        // So a project in that unit is given what is put into it.
+        let project = Project::read(&PROJECT.replacen("mm", units.word(), 1)).expect("reads");
+        let added = empty
+            .add_tool("T1", "Endmill", &[("dia", "0.25")], None)
+            .expect("added");
+        assert_eq!(
+            added,
+            format!(
+                "version 1\nunits {}\ntool T1 Endmill(dia=0.25)\n",
+                units.word()
+            )
+        );
+        let library = Library::read(&added).expect("reads");
+        assert!(library.tool_text(&library.tools[0], &project).is_ok());
+    }
+}
+
+/// A library with three lines that do not read among those that do.
+const PARTLY: &str = "\
+units mm
+tool T5 Endmill(dia=10, flute_len=22)
+tool T6 Endmill(dia=6, dai=2)
+preset Rough Pocket(tool=T5, stepover=4, feed=800)
+preset Odd Pocket(tool=T5, stepover=4, feed=fast,
+                  plunge=300)
+shelf Top
+preset Six Pocket(tool=T6, feed=500)
+preset Holes Drill(tool=Drill, feed=200
+preset Walls Side(tool=Endmill, feed=600)
+machine Mill \"vmc.machine\"
+";
+
+#[test]
+fn a_line_that_does_not_read_is_left_out_and_the_rest_is_read() {
+    let library = Library::read(PARTLY).expect("the rest reads");
+    assert_eq!(library.text(), PARTLY);
+    let tools: Vec<&str> = library.tools.iter().map(|t| t.tool.name.as_str()).collect();
+    assert_eq!(tools, ["T5"]);
+    let presets: Vec<&str> = library.presets.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(presets, ["Rough", "Walls"]);
+    assert_eq!(library.machines.len(), 1);
+    // Each line left out is said with its line, from the first: a tool,
+    // a preset, a line that begins no line of a library, a preset for
+    // the tool left out, and a bracket left open.
+    let said: Vec<String> = library.unread.iter().map(|e| e.to_string()).collect();
+    assert_eq!(
+        said,
+        [
+            "line 3: there is no `dai` here",
+            "line 5: the value of `feed` is not what it holds",
+            "line 7: no line of a library begins with `shelf`",
+            "line 8: no tool or kind of tool named `T6` is declared",
+            "line 9: the bracket that opens here is not closed before line 10 opens another",
+        ]
+    );
+    // A project is given what was read as from any library.
+    let project = Project::read(PROJECT).expect("reads");
+    assert!(library.tool_text(&library.tools[0], &project).is_ok());
+}
+
+#[test]
+fn a_library_with_lines_left_out_is_added_to_and_keeps_them() {
+    let library = Library::read(PARTLY).expect("the rest reads");
+    let added = library
+        .add_tool("T6", "Endmill", &[("dia", "6")], None)
+        .expect("added");
+    let line = "tool T6 Endmill(dia=6)\n";
+    assert_eq!(added.replacen(line, "", 1), PARTLY);
+    // The tool stands after the last that reads, and the preset for it
+    // reads now.
+    let read = Library::read(&added).expect("reads");
+    assert_eq!(read.tools[1].line, 3);
+    assert_eq!(read.unread.len(), library.unread.len() - 1);
+    assert!(read.presets.iter().any(|p| p.name == "Six"));
+    // What would be one more line left out is not put in.
+    let e = library
+        .add_tool("T5", "Endmill", &[("dia", "3")], None)
+        .expect_err("refused");
+    assert_eq!(
+        (e.line, e.fault),
+        (3, LibraryFault::Read(Fault::Named("T5".to_string())))
+    );
+    let e = library
+        .add_preset("Rough", "Face", None, None, &[("feed", "1")])
+        .expect_err("refused");
+    assert_eq!(
+        e.fault,
+        LibraryFault::Read(Fault::Named("Rough".to_string()))
+    );
+}
+
+#[test]
+fn a_library_is_refused_whole_only_where_no_length_in_it_is_known() {
+    let refused = |text: &str| {
+        let e = Library::read(text).expect_err("refused");
+        (e.line, e.fault)
+    };
+    assert_eq!(
+        refused("tool T5 Endmill(dia=10)\n"),
+        (1, LibraryFault::Lacks)
+    );
+    assert_eq!(
+        refused("units furlong\ntool T5 Endmill(dia=10)\n"),
+        (
+            1,
+            LibraryFault::Read(Fault::Written("units mm or units inch"))
+        )
+    );
+    assert_eq!(
+        refused("units mm\nunits inch\n"),
+        (2, LibraryFault::Read(Fault::Twice("units".to_string())))
+    );
+    let newer = Fault::Newer {
+        version: "2".to_string(),
+        newest: 1,
+    };
+    assert_eq!(
+        refused("version 2\nunits mm\nshelf Top(\n"),
+        (1, LibraryFault::Read(newer))
+    );
+    assert_eq!(
+        refused("version two\nunits mm\n"),
+        (1, LibraryFault::Read(Fault::Written("version 1")))
+    );
+    assert_eq!(
+        refused("version 1\nunits mm\nversion 1\n"),
+        (3, LibraryFault::Read(Fault::Twice("version".to_string())))
+    );
+}
+
+#[test]
+fn a_library_with_its_version_says_what_it_says_without() {
+    let with = Library::read(&format!("version 1\n{KEPT}")).expect("reads");
+    let without = kept();
+    assert_eq!(with.tools.len(), without.tools.len());
+    assert_eq!(with.presets.len(), without.presets.len());
+    assert_eq!(with.tools[0].tool, without.tools[0].tool);
+    assert_eq!(with.tools[0].line, without.tools[0].line + 1);
+    assert!(with.unread.is_empty());
+    // What is added keeps the line, and puts none into a text without.
+    let added = with.add_machine("Lathe", "l.machine").expect("added");
+    assert!(added.starts_with("version 1\n# The tools"), "{added}");
+    let added = without.add_machine("Lathe", "l.machine").expect("added");
+    assert!(added.starts_with("# The tools"), "{added}");
+    assert!(!added.contains("version"));
+}
+
+#[test]
+fn a_librarys_old_words_are_read_as_new_and_written_new_when_it_is_added_to() {
+    // Its own, a line word and a field, and a project's: a tool's line
+    // word, kind word and field, and a field of a `Face` run.
+    let old = "\
+units mm
+was_tool T5 WasEndmill(was_dia=10, flute_len=22)  # kept
+was_preset Rough Face(was_material=\"6061\", tool=T5, stepover=4, was_feed=800)
+preset Deep Pocket(tool=T5, stepover=4)
+";
+    let new = "\
+units mm
+tool T5 Endmill(dia=10, flute_len=22)  # kept
+preset Rough Face(material=\"6061\", tool=T5, stepover=4, feed=800)
+preset Deep Pocket(tool=T5, stepover=4)
+";
+    let (read, now) = (
+        Library::read(old).expect("reads"),
+        Library::read(new).expect("reads"),
+    );
+    assert!(read.unread.is_empty(), "{:?}", read.unread);
+    assert_eq!(read.text(), old);
+    assert_eq!(read.tools, now.tools);
+    assert_eq!(read.presets, now.presets);
+    assert_eq!(read.presets[0].material.as_deref(), Some("6061"));
+    assert_eq!(read.presets[0].fields[1], ("feed", "800".to_string()));
+    // Added to, its text holds the new words and is else what it was.
+    let added = read.add_machine("Mill", "vmc.machine").expect("added");
+    assert_eq!(
+        added,
+        now.add_machine("Mill", "vmc.machine").expect("added")
+    );
+    // A field old for one kind of run is no field of another's preset:
+    // it is left out, and the rest is read.
+    let other = Library::read(&new.replacen("stepover=4)", "was_feed=4)", 1)).expect("reads");
+    assert_eq!(other.presets.len(), 1);
+    assert_eq!(
+        other.unread[0].fault,
+        LibraryFault::Read(Fault::Field("was_feed".to_string()))
+    );
 }
 
 #[test]
