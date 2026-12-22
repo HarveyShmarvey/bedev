@@ -1077,7 +1077,9 @@ fn underside() -> String {
         "setup Under(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)\n",
         "",
     );
-    let (kept, _) = text.split_once("run Face(setup=Top, tool=T1, on=Belly").unwrap();
+    let (kept, _) = text
+        .split_once("run Face(setup=Top, tool=T1, on=Belly")
+        .unwrap();
     kept.to_string()
 }
 
@@ -1129,7 +1131,10 @@ fn a_setup_is_made_from_the_face_that_should_face_up() {
     field(&mut bench, "sits", "0 0 0");
     assert!(put(&mut bench));
     let disk = bench.disk();
-    assert!(disk.contains("(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)"), "{disk}");
+    assert!(
+        disk.contains("(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)"),
+        "{disk}"
+    );
     let entries = crate::facts::tests::told_on_mill(&disk);
     let belly = entries
         .iter()

@@ -173,7 +173,10 @@ mod tests {
         let [(offer, adding::Act::SetupFacing(facing))] = &runs[..] else {
             panic!("{runs:?}");
         };
-        assert_eq!((offer.as_str(), *facing), ("add a setup facing this", belly));
+        assert_eq!(
+            (offer.as_str(), *facing),
+            ("add a setup facing this", belly)
+        );
         let (said, runs) = offered(&[at(&entries, "Deck")], &entries).unwrap();
         assert_eq!(said, "Deck");
         assert!(runs.iter().any(|(said, _)| said == "+ Face"), "{runs:?}");

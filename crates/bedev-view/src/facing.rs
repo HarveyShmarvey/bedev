@@ -167,14 +167,11 @@ impl Window {
             None => bar = bar.push(small(PRESS.to_string())),
         }
         bar = bar.push(does("cancel", Message::Facing(false)));
-        Some(
-            opaque(
-                container(bar)
-                    .padding([5, 10])
-                    .style(move |_| palette.card()),
-            )
-            .into(),
-        )
+        Some(opaque(
+            container(bar)
+                .padding([5, 10])
+                .style(move |_| palette.card()),
+        ))
     }
 }
 

@@ -144,7 +144,10 @@ impl Window {
                     shapes: self.shapes.as_ref().unwrap_or(&part.shapes),
                     leftover: self.tinted.as_deref().map(|tinted| {
                         let shown = self.coloured().map(|coloured| &**coloured);
-                        (tinted, shown.is_some_and(|shown| std::ptr::eq(shown, tinted)))
+                        (
+                            tinted,
+                            shown.is_some_and(|shown| std::ptr::eq(shown, tinted)),
+                        )
                     }),
                     stage: self.stage,
                     head: self.head.as_ref(),

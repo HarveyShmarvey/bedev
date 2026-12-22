@@ -20,10 +20,10 @@ use iced::widget::text::Wrapping;
 use iced::widget::{column, container, opaque, row, text, Space};
 use iced::{Center, Element, Fill};
 
+use crate::away::away;
 use crate::caught::{caught, joined, Panicked};
 use crate::facts::length;
 use crate::palette::Palette;
-use crate::away::away;
 use crate::part::Paint;
 use crate::scene::Shape;
 use crate::{report, Message, Window, STATUS};
@@ -305,9 +305,7 @@ impl Window {
     /// leftover is shown and the part has runs planned.
     fn colouring_of(&self) -> Option<Of> {
         let part = self.part().filter(|part| !part.bare)?;
-        self.layers
-            .leftover
-            .then_some((part.reading, self.stage))
+        self.layers.leftover.then_some((part.reading, self.stage))
     }
 
     /// The shape of the stock of the stage shown.

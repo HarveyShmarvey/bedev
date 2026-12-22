@@ -411,9 +411,7 @@ fn quiet<'a>(said: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a,
 fn surface<'a>(row: Row, marked: Option<P3>, palette: Palette) -> Element<'a, Message> {
     let is_marked = row.at.is_some() && marked == row.at;
     let name = iced::widget::row![
-        text(row.word)
-            .color(palette.quiet)
-            .wrapping(Wrapping::None),
+        text(row.word).color(palette.quiet).wrapping(Wrapping::None),
         text(row.name).font(crate::STRONG).wrapping(Wrapping::None),
     ]
     .spacing(6);
@@ -672,7 +670,10 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         // A row is pressed to look at its statement, with the thickest
         // place on it marked.
         let shelf = &grouped.rows[0];
-        assert_eq!(part.outline[shelf.statement].placed.name.as_deref(), Some("Shelf"));
+        assert_eq!(
+            part.outline[shelf.statement].placed.name.as_deref(),
+            Some("Shelf")
+        );
         assert_eq!(shelf.at, Some(P3::new(30.0, 10.0, -4.0)));
         // What stands on no surface is said by where it is.
         assert_eq!(grouped.elsewhere, [under]);

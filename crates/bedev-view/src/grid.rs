@@ -164,11 +164,7 @@ impl Window {
                 hinted(switch, says, Side::Under, palette)
             };
             let layers = self.layers;
-            controls = controls.push(switch(
-                views::Layer::Drawing,
-                layers.drawing,
-                hint::DRAWING,
-            ));
+            controls = controls.push(switch(views::Layer::Drawing, layers.drawing, hint::DRAWING));
             // The stock is coloured only where runs are planned.
             if !part.bare {
                 controls = controls.push(switch(
