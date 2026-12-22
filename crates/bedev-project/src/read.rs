@@ -11,7 +11,9 @@ use bedev_surface::{
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
 use crate::given::{has_arc, may_point, within, APART, PECKED, SPOT_DEEP, TURNED};
-use crate::takes::{chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES, SKIPS};
+use crate::takes::{
+    chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES, SKIPS, WEARS,
+};
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::{
     wrong_kind, Bounded, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed,
@@ -995,8 +997,24 @@ impl Reading {
                 },
                 entry: entry(&mut body, false)?,
                 leave_floor: scaled(body.number("leave_floor")?),
+                wear: match body.take("wear") {
+                    None => false,
+                    Some((at, said)) => match chosen(&WEARS, said) {
+                        Some(wear) => wear,
+                        None => return fail(at, Fault::Value("wear")),
+                    },
+                },
             },
         };
+        // Wear compensation comes on and goes off during a lead.
+        if let Cut::Side {
+            wear: true,
+            lead: None,
+            ..
+        } = cut
+        {
+            return fail(line, Fault::Missing("lead"));
+        }
         // An edge is broken in one pass at one height: it has no
         // stepdown and leaves no stock, and neither is read for it.
         let levelled = !matches!(cut, Cut::Edge { .. });

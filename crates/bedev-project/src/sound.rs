@@ -285,6 +285,7 @@ impl Project {
                 spring: None,
                 entry: None,
                 leave_floor: None,
+                wear: false,
             },
             "Edge" => Cut::Edge {
                 walls: surface()?,

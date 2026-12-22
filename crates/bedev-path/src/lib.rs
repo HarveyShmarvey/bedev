@@ -13,6 +13,9 @@
 //!   apply on output.
 //! - A step is motion and nothing else. A wait is a [`Dwell`], said
 //!   beside a path by the step it follows.
+//! - A pose is where the tool's own axis is. A shift the machine may add
+//!   to one side of a stretch of a path, by a length entered at the
+//!   machine, is a [`Wear`], said beside the path and never in its poses.
 
 use bedev_math::{Portable as _, P3, V3};
 
@@ -76,6 +79,46 @@ pub struct Dwell {
     pub step: usize,
     /// How long it waits, in seconds.
     pub seconds: f64,
+}
+
+/// Which side of the way the tool goes a machine shifts it to, seen from
+/// where the tool's axis points to: from the spindle's end of the tool,
+/// looking toward its tip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shifted {
+    Left,
+    Right,
+}
+
+impl Shifted {
+    /// The other side.
+    pub fn other(self) -> Shifted {
+        match self {
+            Shifted::Left => Shifted::Right,
+            Shifted::Right => Shifted::Left,
+        }
+    }
+}
+
+/// Wear compensation over a stretch of a path: the machine shifts the
+/// tool to one side of the way it goes by a length the operator enters
+/// at the machine, which is nothing until they do, so that walls can be
+/// brought to size without the program being written again.
+///
+/// The path's poses are where the tool's axis goes with nothing entered,
+/// and are not changed by it. Like a [`Dwell`], it is said beside a path.
+/// The shift comes on during the move that arrives at step `on` and goes
+/// off during the move that arrives at step `off`; the cuts between the
+/// two are made with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wear {
+    /// The step whose move the shift comes on during, from zero.
+    pub on: usize,
+    /// The step whose move the shift goes off during.
+    pub off: usize,
+    /// The side the tool is shifted to by a length more than nothing:
+    /// the side away from the walls the stretch cuts.
+    pub side: Shifted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

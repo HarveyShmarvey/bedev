@@ -41,7 +41,10 @@ to one side: it may depend on any core crate and nothing depends on it.
   form. What is no motion is said beside a path and not in it: the
   spindle's speed and the coolant where a program is written, and where
   the tool waits (`bedev_path::Dwell`), by the step it waits at, which
-  planning gives with the path.
+  planning gives with the path; and where the machine shifts the tool
+  by what a wear register holds (`bedev_path::Wear`), by the steps the
+  shift comes on and goes off during and the side it is to, about the
+  tool's axis.
 - **Millimetres inside.** A project written in inches is turned into
   millimetres once, where its text is read, and a program in inches is
   turned once, where it is written. Everything between is millimetres.
@@ -804,6 +807,7 @@ owner's to give.
 | Lift | How far above the stock's top, along the tool axis, the tool travels between cuts. A drill comes out to it between pecks. |
 | Climb, conventional | Which way the cutting edge meets the material: entering at full chip and leaving at none, or the reverse. |
 | Stock to leave | Material deliberately left on a surface for a later path: how far short of the surface a run stops. A pass round walls leaves it on the walls, and may state what it leaves on the floor apart. |
+| Wear compensation | A shift of the tool to one side of the way it goes, made by the machine, by the length the operator enters in a register of the tool's: nothing until they enter one. The poses are where the tool's axis goes with nothing entered. It brings walls to size without the program being written again. |
 
 ### Checking
 

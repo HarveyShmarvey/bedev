@@ -99,6 +99,11 @@
 //! and the slot of `profile_pocket` twice as deep, come down to by a ramp
 //! and stopped short of its floor and its walls.
 //!
+//! `profile_wear` is no project of the previous engine's: a boss gone
+//! round outside its walls and a window in it inside them, on a machine
+//! that states words for wear compensation, which the pass at each's
+//! walls is written with.
+//!
 //! `tilted_tap` is no project of the previous engine's either: the hole of
 //! `tilted_drill` spotted, drilled and tapped, on a machine that states
 //! its own cycles, so that each hole is one line of one.
@@ -265,7 +270,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 18] = [
+pub const OWN: [&str; 19] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
@@ -278,6 +283,7 @@ pub const OWN: [&str; 18] = [
     "profile_boss_arcs",
     "profile_boss_passes",
     "profile_pocket_ramp",
+    "profile_wear",
     "round_pocket",
     "side_groove",
     "spot_ream",
@@ -407,6 +413,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             include_str!("../cases/profile_pocket_rough_lead.part"),
             machine(),
         ),
+        "profile_wear" => (include_str!("../cases/profile_wear.part"), arc_machine()),
         "round_pocket" => (include_str!("../cases/round_pocket.part"), machine()),
         "side_groove" => (include_str!("../cases/side_groove.part"), machine()),
         "side_slot_setups" => (include_str!("../cases/side_slot_setups.part"), machine()),

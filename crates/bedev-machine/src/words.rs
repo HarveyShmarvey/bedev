@@ -153,6 +153,90 @@ pub struct Words {
     /// The machine's own cycles that go down a hole. `None` on a machine
     /// that states none, which is given every hole move by move.
     pub cycles: Option<Cycles>,
+    /// How the machine is told to shift the tool to one side of its way
+    /// by what its wear register holds. `None` on a machine that states
+    /// no way, which is given no path that asks for it.
+    pub wear: Option<Wearing>,
+}
+
+/// How a machine is told of wear compensation: to shift the tool to one
+/// side of the way it goes, in the plane arcs lie in, by the length the
+/// operator has entered in a register, and to stop.
+///
+/// Each is words written on the line of a straight move that cuts, after
+/// the word that begins it. The shift comes on, or goes off, as that
+/// move is made. The two that turn it on may hold `{tool}`, filled with
+/// the tool's number: the register is the tool's own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wearing {
+    /// The words that shift the tool to the left of the way it goes,
+    /// seen from the side the rising values of the plane's third slide
+    /// take the tool to.
+    pub left: String,
+    /// The words that shift it to the right.
+    pub right: String,
+    /// The words that end the shift.
+    pub off: String,
+    /// The least length of the move the shift comes on during, and of
+    /// the one it goes off during, in millimetres. `None` where the
+    /// machine's file states none, and then each need only go somewhere.
+    pub lead: Option<f64>,
+}
+
+impl Wearing {
+    /// The three, in the order left, right, off.
+    fn all(&self) -> [&String; 3] {
+        [&self.left, &self.right, &self.off]
+    }
+
+    /// One of the three with the tool's number where it holds `{tool}`.
+    pub(crate) fn filled(text: &str, tool: u32) -> String {
+        // The table was checked, so each cuts into pieces.
+        let filled = |piece: Piece| match piece {
+            Piece::Text(text) => text,
+            Piece::Blank(_) => tool.to_string(),
+        };
+        pieces(text)
+            .unwrap_or_default()
+            .into_iter()
+            .map(filled)
+            .collect()
+    }
+
+    /// Whether the three can be written on a move's line and told from
+    /// its other words and from one another: each is words with a space
+    /// at neither end, holds no blank but `{tool}`, and begins with a
+    /// word that is its own, no word of a move and none that `valued`,
+    /// the words a number follows on a line that moves, begins. The
+    /// least length, where one is stated, is more than nothing.
+    fn check(&self, whole: &[&String], valued: &[&str]) -> Result<(), MachineError> {
+        let first = |text: &String| text.split(' ').next().unwrap_or("").to_string();
+        for (i, text) in self.all().into_iter().enumerate() {
+            let wrong = || MachineError::Wear(text.clone());
+            let only_tool = pieces(text).is_some_and(|pieces| {
+                let other = |p: &Piece| matches!(p, Piece::Blank(b) if *b != Blank::Tool);
+                !pieces.iter().any(other)
+            });
+            let begins = first(text);
+            let plain = !text.is_empty()
+                && text.trim() == text
+                && !text.contains(['\n', '\r'])
+                && !begins.contains('{');
+            let own = !whole.contains(&&begins)
+                && !valued.iter().any(|word| begins.starts_with(word))
+                && !self.all()[..i].iter().any(|other| first(other) == begins);
+            if !(only_tool && plain && own) {
+                return Err(wrong());
+            }
+        }
+        if self
+            .lead
+            .is_some_and(|lead| !(lead.is_finite() && lead > 0.0))
+        {
+            return Err(MachineError::WearLead);
+        }
+        Ok(())
+    }
 }
 
 /// How a comment is written: a line of a program that the control does
@@ -524,6 +608,14 @@ impl Words {
         }
         if let Some(arcs) = &self.arcs {
             arcs.check(slides)?;
+        }
+        if let Some(wear) = &self.wear {
+            wear.check(&whole, &valued)?;
+            // The shift is made in the plane arcs lie in, which only
+            // the lines that say the planes tell.
+            if self.arcs.is_none() {
+                return Err(MachineError::WearPlane);
+            }
         }
         let distinct = |i: usize| !self.offsets[..i].contains(&self.offsets[i]);
         if self.offsets.is_empty()

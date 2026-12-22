@@ -79,6 +79,7 @@ fn run<'a>(path: &'a Path, dwells: &'a [Dwell]) -> Run<'a> {
         once: Once::default(),
         dwells,
         pitch: None,
+        wear: &[],
     }
 }
 
@@ -183,6 +184,7 @@ fn a_tap_is_written_with_the_cycle_that_taps_and_never_without() {
         let path = two_holes(&machine, Some(100.0));
         let tapped = |path| Run {
             pitch: Some(0.2),
+            wear: &[],
             ..run(path, &[])
         };
         let text = emit(&machine, &[tapped(&path)]).expect("written");

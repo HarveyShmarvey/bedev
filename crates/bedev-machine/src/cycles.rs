@@ -380,6 +380,7 @@ impl Machine {
             held: Vec::new(),
             inverse: false,
             dwell,
+            shift: None,
         };
         let mut top = at.to_vec();
         for &(j, value) in &hole.across {

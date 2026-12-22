@@ -3,7 +3,7 @@
 use std::fmt;
 
 use bedev_math::P3;
-use bedev_path::{Dwell, Motion, Path, Pose, ToolId};
+use bedev_path::{Dwell, Motion, Path, Pose, ToolId, Wear};
 
 use crate::arcs::{strays, Arc, Chain, Round};
 use crate::cycles::Said;
@@ -16,6 +16,12 @@ use crate::{scaled, Machine, MachineError, DIR_EPS};
 mod time;
 
 pub use time::{PathTime, Time, ToolChange};
+
+#[path = "wear.rs"]
+mod wear;
+
+pub use wear::Shift;
+use wear::{worn_at, Stretch};
 
 /// Slack for arithmetic when a written number is compared with the one it
 /// was written from.
@@ -59,6 +65,9 @@ pub struct Run<'a> {
     /// turning the other way, which only the machine's own cycle does.
     /// `None` for every other tool.
     pub pitch: Option<f64>,
+    /// Where in the path the machine shifts the tool to one side of its
+    /// way by what the tool's wear register holds, in the path's order.
+    pub wear: &'a [Wear],
 }
 
 /// What the lines that ready a tool say once and not again: a path whose
@@ -147,6 +156,12 @@ pub struct Emitted {
     /// What each path's lines leave out, one for each path in their
     /// order.
     pub left_out: Vec<LeftOut>,
+    /// The words each path turns wear compensation on with, as they are
+    /// written, the tool's number in them, one list for each path in
+    /// their order: each of the words once, and none for a path that
+    /// asks for no shift. They say which register of the machine the
+    /// path's size is changed in.
+    pub worn: Vec<Vec<String>>,
 }
 
 /// What the lines of one path leave out that the lines before them said,
@@ -228,6 +243,10 @@ pub struct Move {
     /// The seconds the tool waits once the move is made. `None` where
     /// it does not wait.
     pub dwell: Option<f64>,
+    /// The shift the move is made with, where the lines before it or
+    /// its own have turned one on. `None` for a move made with none,
+    /// and for the move the shift goes off during.
+    pub shift: Option<Shift>,
 }
 
 /// What a program says between readying a tool and stopping it.
@@ -292,6 +311,13 @@ pub enum Fault {
     /// wait before a cycle is ended; an end with no cycle to end; a wait
     /// before any move or after another.
     Cycle,
+    /// Words for wear compensation stand where they cannot: on a line
+    /// that is no straight move that cuts; to turn the shift on where
+    /// it is on, or off where it is off. Or something stands where the
+    /// shift is on that cannot: a move that does not cut, a cycle, a
+    /// wait, a line that chooses a plane or switches how a feed is
+    /// given, or the lines that stop the tool.
+    Wear,
 }
 
 impl fmt::Display for ReadError {
@@ -326,6 +352,10 @@ impl fmt::Display for ReadError {
             Fault::Cycle => write!(
                 f,
                 "a cycle, its end or a wait stands where the lines before it leave no place for it"
+            ),
+            Fault::Wear => write!(
+                f,
+                "wear compensation is turned on or off where it cannot be, or is on where this line cannot be"
             ),
         }
     }
@@ -372,6 +402,10 @@ pub enum Differs {
     /// The tool waits after a step's move and the path does not at that
     /// step, or the other way round, or not as long.
     Dwell { step: usize },
+    /// A step's move is made with the tool shifted to a side by wear
+    /// compensation where the path says no shift or the other side, or
+    /// with none where the path says one.
+    Wear { step: usize },
 }
 
 /// Why no program was written.
@@ -474,6 +508,37 @@ pub enum EmitError {
     NoTapping {
         path: usize,
     },
+    /// A path asks for wear compensation, and the machine's file states
+    /// no words for it.
+    NoWear {
+        path: usize,
+    },
+    /// A path's wear compensation is not a stretch of its steps: it
+    /// comes on at this step, which is none of the path's, is not
+    /// before the step it goes off at or is not after the stretch
+    /// before it; or this step, within it, does not cut.
+    WearSteps {
+        path: usize,
+        step: usize,
+    },
+    /// Wear compensation cannot be right at this step of a path: the
+    /// tool does not stand square to a plane the machine states for
+    /// arcs, or between coming on and going off the step moves a joint
+    /// that is not one of that plane's two slides, so the tool leaves
+    /// the plane or the part turns.
+    WearPlane {
+        path: usize,
+        step: usize,
+    },
+    /// The move to this step, which wear compensation comes on or goes
+    /// off during, is `long` millimetres, and the machine needs it to
+    /// go somewhere and be `least` or more.
+    WearLead {
+        path: usize,
+        step: usize,
+        long: f64,
+        least: f64,
+    },
     /// The program written could not be read back.
     Unreadable(ReadError),
     /// The program written reads back as something else.
@@ -554,6 +619,27 @@ impl fmt::Display for EmitError {
                 f,
                 "path {path} is cut with a tap, and the machine has no cycle that taps: as plain moves the spindle would not turn back on the way out"
             ),
+            EmitError::NoWear { path } => write!(
+                f,
+                "path {path} asks for wear compensation, and the machine's file states no `wear_left`, `wear_right` and `wear_off` to write it with"
+            ),
+            EmitError::WearSteps { path, step } => write!(
+                f,
+                "path {path}, step {step}: wear compensation is not over a stretch of cuts in the path's order"
+            ),
+            EmitError::WearPlane { path, step } => write!(
+                f,
+                "path {path}, step {step}: wear compensation cannot be right here: the tool does not stay in one plane the machine states an `arc_plane` for, square to its own axis"
+            ),
+            EmitError::WearLead {
+                path,
+                step,
+                long,
+                least,
+            } => write!(
+                f,
+                "path {path}, step {step}: wear compensation comes on or goes off during a move {long:.3} mm long, and the machine needs one that goes somewhere and is {least:.3} mm or more"
+            ),
             EmitError::Unreadable(e) => write!(f, "the program written does not read back: {e}"),
             EmitError::ReadBack { path, differs } => {
                 write!(f, "path {path} reads back differently: ")?;
@@ -575,6 +661,10 @@ impl fmt::Display for EmitError {
                     }
                     Differs::Feed { step } => write!(f, "step {step} has another feed"),
                     Differs::Dwell { step } => write!(f, "step {step} has another wait"),
+                    Differs::Wear { step } => write!(
+                        f,
+                        "step {step} is made with wear compensation not as its path says"
+                    ),
                     Differs::Arc { step, by } => {
                         write!(f, "step {step} is {by:.6} mm from its arc")
                     }
@@ -652,6 +742,26 @@ impl EmitError {
                 step,
             },
             EmitError::NoTapping { path } => EmitError::NoTapping { path: on(path) },
+            EmitError::NoWear { path } => EmitError::NoWear { path: on(path) },
+            EmitError::WearSteps { path, step } => EmitError::WearSteps {
+                path: on(path),
+                step,
+            },
+            EmitError::WearPlane { path, step } => EmitError::WearPlane {
+                path: on(path),
+                step,
+            },
+            EmitError::WearLead {
+                path,
+                step,
+                long,
+                least,
+            } => EmitError::WearLead {
+                path: on(path),
+                step,
+                long,
+                least,
+            },
             EmitError::ReadBack { path, differs } => EmitError::ReadBack {
                 path: on(path),
                 differs,
@@ -964,13 +1074,20 @@ struct Written {
     lines: Vec<Lines>,
     stands: Vec<Vec<usize>>,
     left_out: Vec<LeftOut>,
+    worn: Vec<Vec<String>>,
     /// The first thing a path needs said that the machine's words cannot
     /// say. The text is then no program of the paths.
     unsaid: Option<EmitError>,
 }
 
 /// Writes the program.
-fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Written {
+fn write(
+    machine: &Machine,
+    runs: &[Run],
+    solved: &[Solved],
+    shifts: &[Vec<Stretch>],
+    says: &Says,
+) -> Written {
     let words = &machine.words;
     let along = machine.along_spindle();
     let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
@@ -979,6 +1096,7 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
     let mut wrote = Vec::with_capacity(runs.len());
     let mut all_stand = Vec::with_capacity(runs.len());
     let mut all_left: Vec<LeftOut> = Vec::with_capacity(runs.len());
+    let mut all_worn: Vec<Vec<String>> = Vec::with_capacity(runs.len());
     // Whether any line of the program is fed in inverse time.
     let mut any_inverse = false;
     let mut unsaid: Option<EmitError> = None;
@@ -1131,6 +1249,23 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
         let mut step_lines = Vec::with_capacity(steps.len());
         // The plane the lines of this path have chosen.
         let mut chosen = None;
+        // The words for wear compensation each step's line holds, a
+        // space before them, with the plane the shift comes on in. A
+        // step whose line holds some is written as a straight move.
+        let mut turns_wear: Vec<Option<(String, Option<usize>)>> = vec![None; steps.len()];
+        let mut worn: Vec<String> = Vec::new();
+        let no_shifts = Vec::new();
+        for stretch in shifts.get(path).unwrap_or(&no_shifts) {
+            let Some(wearing) = &words.wear else {
+                continue;
+            };
+            let (on, off) = wear::said(wearing, stretch, run.path.tool.0);
+            if !worn.contains(&on) {
+                worn.push(on.clone());
+            }
+            turns_wear[stretch.on] = Some((format!(" {on}"), Some(stretch.plane)));
+            turns_wear[stretch.off] = Some((format!(" {off}"), None));
+        }
         // Whether the line last written is of a cycle that is not ended.
         let mut cycling = false;
         // The line a step's wait is written with, after the step's own.
@@ -1169,8 +1304,14 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
             // The steps after the one before this that cut at this one's
             // feed may be an arc from where that one ended.
             let fit = match (&words.arcs, &feeds[step]) {
-                (Some(_), Some(feed)) if step > 0 => {
-                    chain.longest(step - 1, stops[step]).map(|fit| (fit, feed))
+                (Some(_), Some(feed)) if step > 0 && turns_wear[step].is_none() => {
+                    // An arc ends before a step whose line turns wear
+                    // compensation on or off.
+                    let stop = (step..=stops[step])
+                        .take_while(|s| turns_wear[*s].is_none())
+                        .last()
+                        .unwrap_or(step);
+                    chain.longest(step - 1, stop).map(|fit| (fit, feed))
                 }
                 _ => None,
             };
@@ -1226,6 +1367,20 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
             let mut from = step.checked_sub(1).map(|before| &values[before]);
             let turns = from.is_some_and(|from| turns_between(machine, from, &values[step]));
             let mut at = 0;
+            // The shift comes on in the plane it is made in.
+            let shifted = match &turns_wear[step] {
+                None => "",
+                Some((said, plane)) => {
+                    let select = plane
+                        .filter(|plane| chosen != Some(*plane))
+                        .and_then(|plane| words.arcs.as_ref()?.planes[plane].select.as_ref());
+                    if let Some(select) = select {
+                        line(select);
+                    }
+                    chosen = plane.or(chosen);
+                    said.as_str()
+                }
+            };
             for (k, to) in on_way[step].iter().chain([&values[step]]).enumerate() {
                 let all = joints_at(to, &|_| true);
                 let timed = match from {
@@ -1250,10 +1405,14 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
                         }
                         match feed {
                             None => line(&format!("{}{all}", words.rapid)),
-                            Some(feed) if *feed == fed => line(&format!("{}{all}", words.feed)),
+                            Some(feed) if *feed == fed => {
+                                line(&format!("{}{shifted}{all}", words.feed))
+                            }
                             Some(feed) => {
-                                let at =
-                                    line(&format!("{}{all} {}{feed}", words.feed, words.feed_rate));
+                                let at = line(&format!(
+                                    "{}{shifted}{all} {}{feed}",
+                                    words.feed, words.feed_rate
+                                ));
                                 fed.clone_from(feed);
                                 at
                             }
@@ -1285,6 +1444,7 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
         });
         all_stand.push(stands);
         all_left.push(left);
+        all_worn.push(worn);
     }
     // A path's feeds are read a length a minute only if the control was
     // left reading them so, unless a line that readies its tool says it.
@@ -1320,6 +1480,7 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Wri
         lines: wrote,
         stands: all_stand,
         left_out: all_left,
+        worn: all_worn,
         unsaid,
     }
 }
@@ -1536,6 +1697,7 @@ fn read_move(
         held: Vec::new(),
         inverse: cuts && inverse,
         dwell: None,
+        shift: None,
     }))
 }
 
@@ -1713,6 +1875,8 @@ pub(crate) fn read_plain(
         let mut chosen = None;
         // Whether the line last read is of a cycle that is not ended.
         let mut cycling = false;
+        // The shift the lines read have turned on and not yet off.
+        let mut shift: Option<Shift> = None;
         loop {
             if let Some((j, tell, count)) = told(n) {
                 held[j] = tell;
@@ -1721,6 +1885,9 @@ pub(crate) fn read_plain(
             }
             // A wait, a hole of a cycle or the end of one.
             if let Some(said) = lines.get(n).and_then(|line| machine.said(line)) {
+                if shift.is_some() {
+                    return Err(fail(n, Fault::Wear));
+                }
                 let out_of_place = || fail(n, Fault::Cycle);
                 match said {
                     Said::Wait(seconds) => {
@@ -1760,21 +1927,63 @@ pub(crate) fn read_plain(
                 break;
             };
             match (words.selects(line), words.switches(line)) {
+                (Some(_), _) | (None, Some(_)) if shift.is_some() => {
+                    return Err(fail(n, Fault::Wear));
+                }
                 (Some(plane), _) => chosen = Some(plane),
                 (None, Some(switched)) => {
                     inverse = switched;
                     fed = None;
                 }
                 (None, None) => {
+                    // The words for wear compensation stand on the line
+                    // of a straight move that cuts.
+                    let turned = words
+                        .wear
+                        .as_ref()
+                        .zip(said.tool)
+                        .and_then(|(wearing, tool)| wear::turned(wearing, tool, line));
+                    let (turn, line) = match &turned {
+                        Some((turn, rest)) => (Some(*turn), rest.as_str()),
+                        None => (None, *line),
+                    };
+                    let straight = line.split(' ').next() == Some(words.feed.as_str());
+                    if turn.is_some() && !(straight && !inverse) {
+                        return Err(fail(n, Fault::Wear));
+                    }
                     let read = read_move(machine, line, &mut at, &mut fed, chosen, inverse)
                         .map_err(|f| fail(n, f))?;
+                    match turn {
+                        None => {}
+                        Some(Some(left)) => {
+                            let planes = words.arcs.as_ref().map_or(&[][..], |a| &a.planes[..]);
+                            let only = planes.len() == 1 && planes[0].select.is_none();
+                            let plane = chosen
+                                .or(only.then_some(0))
+                                .ok_or_else(|| fail(n, Fault::NoPlane))?;
+                            if shift.replace(Shift { left, plane }).is_some() {
+                                return Err(fail(n, Fault::Wear));
+                            }
+                        }
+                        Some(None) if shift.take().is_none() => {
+                            return Err(fail(n, Fault::Wear));
+                        }
+                        Some(None) => {}
+                    }
+                    if shift.is_some() && read.as_ref().is_none_or(|m| m.feed.is_none()) {
+                        return Err(fail(n, Fault::Wear));
+                    }
                     moves.extend(read.map(|m| Move {
                         held: held.clone(),
+                        shift,
                         ..m
                     }));
                 }
             }
             n += 1;
+        }
+        if shift.is_some() {
+            return Err(fail(n, Fault::Wear));
         }
         if at.iter().any(|v| v.is_none()) && at.iter().any(|v| v.is_some()) {
             return Err(fail(n, Fault::NeverArrives));
@@ -1858,6 +2067,9 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
             if m.arc.is_some() || step == 0 {
                 return Some(Differs::Motion { step });
             }
+            if m.shift.is_some() {
+                return Some(Differs::Wear { step });
+            }
             way.get_or_insert(i);
             continue;
         }
@@ -1897,6 +2109,16 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
         };
         if !waited || (step..last).any(|within| waits(within).is_some()) {
             return Some(Differs::Dwell { step: last });
+        }
+        // The move is made with the tool shifted to the side the path
+        // says for every step it stands for, or with no shift where the
+        // path says none.
+        let shifted = match m.shift {
+            None => Some(None),
+            Some(shift) => machine.shifted(shift, &m.values, run.origin).map(Some),
+        };
+        if let Some(step) = (step..=last).find(|at| Some(worn_at(run, *at)) != shifted) {
+            return Some(Differs::Wear { step });
         }
         let s = &steps[last];
         let read = machine.pose(&m.values, run.origin);
@@ -2148,6 +2370,17 @@ pub fn emit_said_in(
                 has: has * per,
             }
         }
+        EmitError::WearLead {
+            path,
+            step,
+            long,
+            least,
+        } => EmitError::WearLead {
+            path,
+            step,
+            long: long * per,
+            least: least * per,
+        },
         EmitError::ReadBack { path, differs } => EmitError::ReadBack {
             path,
             differs: match differs {
@@ -2185,13 +2418,20 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
     check_travel(machine, runs, &values)?;
     let reached = reached(machine, runs, &values);
     let times = time::times(machine, runs, &values);
+    let shifts = runs
+        .iter()
+        .zip(&values)
+        .enumerate()
+        .map(|(path, (run, solved))| wear::stretches(machine, run, path, solved))
+        .collect::<Result<Vec<_>, _>>()?;
     let Written {
         text,
         lines: wrote,
         stands,
         left_out,
+        worn,
         unsaid,
-    } = write(machine, runs, &values, says);
+    } = write(machine, runs, &values, &shifts, says);
     if let Some(unsaid) = unsaid {
         return Err(unsaid);
     }
@@ -2218,6 +2458,7 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         reached,
         times,
         left_out,
+        worn,
     })
 }
 
@@ -2226,7 +2467,13 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
 #[cfg(test)]
 pub(crate) fn stands(machine: &Machine, runs: &[Run]) -> Vec<Vec<usize>> {
     let solved = solve(machine, runs).expect("solved");
-    write(machine, runs, &solved, &Says::default()).stands
+    let shifts: Vec<Vec<Stretch>> = runs
+        .iter()
+        .zip(&solved)
+        .enumerate()
+        .map(|(path, (run, solved))| wear::stretches(machine, run, path, solved).expect("worn"))
+        .collect();
+    write(machine, runs, &solved, &shifts, &Says::default()).stands
 }
 
 /// How long each path takes, as [`emit`] times them, whether or not
@@ -2300,6 +2547,7 @@ mod tests {
             once: Once::default(),
             dwells: &[],
             pitch: None,
+            wear: &[],
         }
     }
 
@@ -2484,6 +2732,7 @@ M30
             once: Once::default(),
             dwells: &[],
             pitch: None,
+            wear: &[],
             ..run(path)
         }
     }
@@ -2812,6 +3061,10 @@ M30
 #[cfg(test)]
 #[path = "arc_tests.rs"]
 mod arc_tests;
+
+#[cfg(test)]
+#[path = "wear_tests.rs"]
+mod wear_tests;
 
 #[cfg(test)]
 #[path = "brake_tests.rs"]

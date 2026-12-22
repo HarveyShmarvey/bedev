@@ -2,12 +2,12 @@
 //! each level.
 
 use bedev_math::Portable;
-use bedev_path::{Contact, Path, SetupId, ToolId};
+use bedev_path::{Contact, Path, SetupId, Shifted, ToolId, Wear};
 use bedev_stock::Stock;
 use bedev_surface::{Extrude, Outline, Piece, ToolSide};
 use bedev_tool::{Kind, Tool};
 
-use crate::air::less_air;
+use crate::air::{kept_of, less_air};
 use crate::curved::{clear_between, offset};
 use crate::entry::{in_air, Descent, Entry};
 use crate::outline::{deepest, from_nearest, grid, off_edge};
@@ -521,7 +521,7 @@ pub fn side_passes(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let (path, _) = side_in_levels(
+    let (path, _, _) = side_in_levels(
         walls, tool, stock, how, more, chord, lead, direction, setup, id,
     )?;
     Ok(path)
@@ -549,14 +549,162 @@ pub fn side_less_air(
     id: ToolId,
     tolerance: f64,
 ) -> Result<Path, OpsError> {
-    let (path, levels) = side_in_levels(
+    let (path, levels, _) = side_in_levels(
         walls, tool, stock, how, more, chord, lead, direction, setup, id,
     )?;
     Ok(less_air(stock, tool, path, &levels, tolerance))
 }
 
-/// The path [`side_passes`] gives, and the step each of its levels
-/// begins at.
+/// A path that cuts a loop's walls as [`side_passes`] does, pose for
+/// pose, with wear compensation said beside it for the pass at the walls
+/// at each level, and its spring passes with it.
+///
+/// The shift comes on during the straight move that brings the tool to
+/// that pass's start: the lead in, or with several times round the move
+/// across from the time round before. It goes off during the lead out.
+/// So it is on and off again at each level, and the times round farther
+/// from the walls, the way down and the lift are made without it: a
+/// control shifts the tool in one plane, and takes a move out of that
+/// plane with the shift on badly or not at all.
+///
+/// The side is the one away from the walls, found from where the walls
+/// stand beside the pass's first move, about the tool's axis there.
+///
+/// With no `lead` there is no straight move off the walls for the shift
+/// to go off during, and the path is refused.
+#[allow(clippy::too_many_arguments)]
+pub fn side_worn(
+    walls: &Extrude,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Pass,
+    more: &Siding,
+    chord: Option<f64>,
+    lead: Option<f64>,
+    direction: Direction,
+    setup: SetupId,
+    id: ToolId,
+) -> Result<(Path, Vec<Wear>), OpsError> {
+    worn_sound(walls, tool, how, more, chord, lead)?;
+    let (path, _, at_walls) = side_in_levels(
+        walls, tool, stock, how, more, chord, lead, direction, setup, id,
+    )?;
+    let worn = worn_at(walls, &path, &at_walls)?;
+    Ok((path, worn))
+}
+
+/// The path [`side_worn`] gives, without its levels that meet no
+/// material, as [`side_less_air`] leaves them out. A level left out
+/// takes its wear compensation with it, and each that is kept has its
+/// own, on and off during the same two moves, counted in the path as it
+/// then is.
+#[allow(clippy::too_many_arguments)]
+pub fn side_worn_less_air(
+    walls: &Extrude,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Pass,
+    more: &Siding,
+    chord: Option<f64>,
+    lead: Option<f64>,
+    direction: Direction,
+    setup: SetupId,
+    id: ToolId,
+    tolerance: f64,
+) -> Result<(Path, Vec<Wear>), OpsError> {
+    worn_sound(walls, tool, how, more, chord, lead)?;
+    let (path, levels, at_walls) = side_in_levels(
+        walls, tool, stock, how, more, chord, lead, direction, setup, id,
+    )?;
+    let worn = worn_at(walls, &path, &at_walls)?;
+    let kept = kept_of(stock, tool, &path, &levels, tolerance);
+    Ok(worn_kept(path, &worn, &kept))
+}
+
+/// The stretches of a path that are kept, one after another, each from
+/// its first step to past its last, with the wear compensation that
+/// lies whole within one of them, counted in the path as it then is.
+fn worn_kept(path: Path, worn: &[Wear], kept: &[(usize, usize)]) -> (Path, Vec<Wear>) {
+    let mut steps = Vec::with_capacity(path.steps.len());
+    let mut still = Vec::with_capacity(worn.len());
+    for &(from, to) in kept {
+        // A stretch's steps move together, so what was said of two of
+        // them is said of the same two.
+        let moved = |step: usize| step - from + steps.len();
+        let within = worn.iter().filter(|w| from < w.on && w.off < to);
+        still.extend(within.map(|w| Wear {
+            on: moved(w.on),
+            off: moved(w.off),
+            side: w.side,
+        }));
+        steps.extend_from_slice(&path.steps[from..to]);
+    }
+    (Path { steps, ..path }, still)
+}
+
+/// Wear compensation for the pass at the walls at each level of a path:
+/// on and off during the steps given for it, to the side away from the
+/// walls.
+fn worn_at(
+    walls: &Extrude,
+    path: &Path,
+    at_walls: &[(usize, usize)],
+) -> Result<Vec<Wear>, OpsError> {
+    let mut worn = Vec::with_capacity(at_walls.len());
+    for &(on, off) in at_walls {
+        let side = away(walls, path, on).ok_or(OpsError::WearLead)?;
+        worn.push(Wear { on, off, side });
+    }
+    Ok(worn)
+}
+
+/// What [`side_worn`] refuses before it goes round the walls or looks at
+/// the stock: what [`side_passes`] does, and no lead.
+pub(crate) fn worn_sound(
+    walls: &Extrude,
+    tool: &Tool,
+    how: &Pass,
+    more: &Siding,
+    chord: Option<f64>,
+    lead: Option<f64>,
+) -> Result<(), OpsError> {
+    sound(walls, tool, how, more, chord, lead)?;
+    if lead.is_none() {
+        return Err(OpsError::WearLead);
+    }
+    Ok(())
+}
+
+/// The side of the move from step `on` of a path to the step after it
+/// that is away from walls the move cuts: the walls stand on the other.
+/// Sides are told about the tool's axis at the step, seen from where it
+/// points to. `None` where the path has no such move or it goes nowhere
+/// across the axis.
+fn away(walls: &Extrude, path: &Path, on: usize) -> Option<Shifted> {
+    let (from, to) = (path.steps.get(on)?.pose, path.steps.get(on + 1)?.pose);
+    let way = to.tip - from.tip;
+    let left = from.axis.cross(way).unit()?;
+    // A place a little to each side of the move's middle, nearer than
+    // the walls are: the one nearer the walls is on their side.
+    let middle = from.tip + way * 0.5;
+    let outline = walls.true_outline();
+    let beside = outline.off(walls.locate(middle).0);
+    let off = |side: f64| outline.off(walls.locate(middle + left * (side * 0.5 * beside)).0);
+    let (on_left, on_right) = (off(1.0), off(-1.0));
+    if on_left == on_right {
+        return None;
+    }
+    Some(if on_left < on_right {
+        Shifted::Right
+    } else {
+        Shifted::Left
+    })
+}
+
+/// The path [`side_passes`] gives, the step each of its levels begins
+/// at, and the steps the pass at the walls stands between at each level
+/// where the tool is led: the step whose move brings the tool to that
+/// pass's start, and the step whose move leads it out.
 #[allow(clippy::too_many_arguments)]
 fn side_in_levels(
     walls: &Extrude,
@@ -569,7 +717,7 @@ fn side_in_levels(
     direction: Direction,
     setup: SetupId,
     id: ToolId,
-) -> Result<(Path, Vec<usize>), OpsError> {
+) -> Result<(Path, Vec<usize>, Vec<(usize, usize)>), OpsError> {
     let (end, leave) = sound(walls, tool, how, more, chord, lead)?;
     let r = end.r;
     // How far from the walls the tool's centre goes.
@@ -714,6 +862,7 @@ fn side_in_levels(
     // The height each level cuts down from.
     let mut top = low + stands;
     let mut begun = Vec::new();
+    let mut at_walls = Vec::new();
     for above in levels {
         let height = low + above;
         begun.push(path.steps.len());
@@ -734,9 +883,14 @@ fn side_in_levels(
                 }
             }
         }
+        // The step that arrives at the start of the pass at the walls.
+        let mut arrives = path.steps.len() - 1;
         for (k, round) in rounds.iter().enumerate().rev() {
             if k + 1 < rounds.len() {
                 path.cut(round[0], height, Contact::Flank, how.feed);
+            }
+            if k == 0 {
+                arrives = path.steps.len() - 1;
             }
             let times = if k == 0 { 1 + spring } else { 1 };
             for _ in 0..times {
@@ -747,6 +901,7 @@ fn side_in_levels(
         }
         if led.is_some() {
             path.cut(up, height, Contact::Flank, how.feed);
+            at_walls.push((arrives, path.steps.len() - 1));
         }
         path.go(up, travel);
         top = height;
@@ -756,7 +911,7 @@ fn side_in_levels(
         tool: id,
         steps: path.steps,
     };
-    Ok((path, begun))
+    Ok((path, begun, at_walls))
 }
 
 /// What [`side_passes`] refuses before it goes round the walls or looks
@@ -831,6 +986,7 @@ mod tests {
     use bedev_tool::Silhouette;
 
     mod passes;
+    mod worn;
 
     const PASS: Pass = Pass {
         feed: 800.0,

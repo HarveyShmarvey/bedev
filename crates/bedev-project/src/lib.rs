@@ -44,12 +44,13 @@ use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
     bore, bore_sound, drill, drill_sound, edge, edge_sound, face, face_less_air, face_sound,
     pocket_entered, pocket_less_air, pocket_sound, side_less_air, side_passes, side_ruled,
-    side_ruled_sound, side_sound, side_under, side_under_sound, Cutting, Direction, Drilling,
-    Entry, Feeds, Hole, OpsError, Pass, Peck, Siding, DRILL_WITHIN,
+    side_ruled_sound, side_sound, side_under, side_under_sound, side_worn, side_worn_less_air,
+    side_worn_sound, Cutting, Direction, Drilling, Entry, Feeds, Hole, OpsError, Pass, Peck,
+    Siding, DRILL_WITHIN,
 };
 use bedev_ops::{spot, spot_sound, tap, tap_sound, Boring, SpotTo, Spotting, Tapping};
 pub use bedev_path::between;
-use bedev_path::{Dwell, Path, Pose, SetupId, ToolId};
+use bedev_path::{Dwell, Path, Pose, SetupId, ToolId, Wear};
 use bedev_stock::{Blank, Stock, StockError};
 use bedev_surface::{
     BoundError, Extrude, ExtrudeError, FootError, Outline, OutlineError, Region, RegionError,
@@ -449,6 +450,13 @@ pub enum Cut {
         /// end the tip stops, in millimetres. With none it goes to the
         /// low end. A cutter on a neck states none.
         leave_floor: Option<f64>,
+        /// Whether the pass at the walls is cut with wear compensation:
+        /// the machine shifts the tool off the walls by what the
+        /// operator enters in the tool's wear register, which is
+        /// nothing until they do. The path is planned and written with
+        /// nothing entered. It needs a lead, and has no place on ruled
+        /// walls or for a cutter on a neck.
+        wear: bool,
     },
     /// Round holes drilled down their axes, in the order they are named.
     Drill {
@@ -822,6 +830,9 @@ pub struct Planned {
     pub path: Path,
     /// Where in the path the tool waits, and how long.
     pub dwells: Vec<Dwell>,
+    /// Where in the path the machine shifts the tool by what its wear
+    /// register holds.
+    pub wear: Vec<Wear>,
     pub after: Stock,
 }
 
@@ -1459,6 +1470,10 @@ pub struct Program {
     /// What the lines of each of its runs leave out that the lines
     /// before them said, one for each in `runs`.
     pub left_out: Vec<LeftOut>,
+    /// The words each of its runs turns wear compensation on with, as
+    /// the program holds them, one list for each in `runs`: none for a
+    /// run cut without it.
+    pub worn: Vec<Vec<String>>,
 }
 
 impl Program {
@@ -1491,6 +1506,10 @@ impl fmt::Display for ProgramError {
 }
 
 impl std::error::Error for ProgramError {}
+
+/// A run's path, where the tool waits in it, and where the machine
+/// shifts it by what a wear register holds.
+pub(crate) type Made = (Path, Vec<Dwell>, Vec<Wear>);
 
 impl Project {
     /// Reads a project's text.
@@ -1560,7 +1579,7 @@ impl Project {
         let part = Nearby::new(self);
         for run in &self.runs[planned.len()..] {
             let named = &self.tools[run.tool];
-            let (path, dwells) = self
+            let (path, dwells, wear) = self
                 .made(run, named, Some((&stock, &part)))
                 .map_err(|why| fail(run.line, why))?
                 .expect("a run planned through stock has a path");
@@ -1570,23 +1589,24 @@ impl Project {
             planned.push(Planned {
                 path,
                 dwells,
+                wear,
                 after: stock.clone(),
             });
         }
         Ok(planned)
     }
 
-    /// One run's path, and where the tool waits in it, cut with a tool
-    /// through the stock the runs before
-    /// it left, with the finished part beside it. With no stock, nothing
-    /// is planned and no path is given: the run is asked only what its
-    /// path's generator refuses before it looks at the stock.
+    /// One run's path and what is said beside it, cut with a tool
+    /// through the stock the runs before it left, with the finished part
+    /// beside it. With no stock, nothing is planned and no path is
+    /// given: the run is asked only what its path's generator refuses
+    /// before it looks at the stock.
     pub(crate) fn made(
         &self,
         run: &Run,
         named: &NamedTool,
         through: Option<(&Stock, &Nearby)>,
-    ) -> Result<Option<(Path, Vec<Dwell>)>, Why> {
+    ) -> Result<Option<Made>, Why> {
         let setup = SetupId(run.setup as u32);
         let skips = self.setups[run.setup].skips_air;
         let (tool, id) = (&named.tool, named.id);
@@ -1598,8 +1618,12 @@ impl Project {
             stepdown: run.how.stepdown,
             leave: run.how.leave,
         };
-        // Where a tool waits is said only by the paths down a hole.
-        let still = |path: Option<Path>| path.map(|path| (path, Vec::new()));
+        // Where a tool waits is said only by the paths down a hole, and
+        // where it is shifted only by a pass round walls.
+        let unshifted = |made: Option<(Path, Vec<Dwell>)>| {
+            made.map(|(path, dwells)| (path, dwells, Vec::new()))
+        };
+        let mut worn: Vec<Wear> = Vec::new();
         let made = match run.cut {
             Cut::Spot { to, dwell, .. } => {
                 let holes = self.holes(&run.cut).map_err(Why::WrongKind)?;
@@ -1613,6 +1637,7 @@ impl Project {
                     Some((stock, _)) => spot(&holes, tool, stock, &how, setup, id).map(Some),
                     None => spot_sound(&holes, tool, &how).map(|()| None),
                 }
+                .map(unshifted)
                 .map_err(|e| self.unmade(run, named, e));
             }
             Cut::Tap { depth, .. } => {
@@ -1649,6 +1674,7 @@ impl Project {
                     Some((stock, _)) => bore(&holes, tool, with, stock, &how, setup, id).map(Some),
                     None => bore_sound(&holes, tool, with, &how).map(|()| None),
                 }
+                .map(unshifted)
                 .map_err(|e| self.unmade(run, named, e));
             }
             Cut::Drill { depth, peck, .. } => {
@@ -1705,6 +1731,7 @@ impl Project {
                 spring,
                 entry,
                 leave_floor,
+                wear,
                 ..
             } if self.aimed(&run.cut).is_ok_and(|s| s.ruled().is_some()) => {
                 let walls = self.ruled(&run.cut).map_err(Why::WrongKind)?;
@@ -1714,6 +1741,7 @@ impl Project {
                     ("a spring pass", spring.is_some()),
                     ("an entry", entry.is_some()),
                     ("stock to leave on the floor", leave_floor.is_some()),
+                    ("wear compensation", wear),
                 ];
                 no_place(&stated, "a pass along ruled walls")?;
                 match through {
@@ -1733,6 +1761,7 @@ impl Project {
                 spring,
                 entry,
                 leave_floor,
+                wear,
                 ..
             } if tool.kind == Kind::TSlotCutter => {
                 let walls = self.walls(&run.cut).map_err(Why::WrongKind)?;
@@ -1741,6 +1770,7 @@ impl Project {
                     ("a spring pass", spring.is_some()),
                     ("an entry", entry.is_some()),
                     ("stock to leave on the floor", leave_floor.is_some()),
+                    ("wear compensation", wear),
                 ];
                 no_place(&stated, "a pass with a cutter on a neck")?;
                 match through {
@@ -1771,6 +1801,7 @@ impl Project {
                 spring,
                 entry,
                 leave_floor,
+                wear,
                 ..
             } => {
                 let walls = self.walls(&run.cut).map_err(Why::WrongKind)?;
@@ -1782,6 +1813,21 @@ impl Project {
                     leave_floor,
                 };
                 match through {
+                    Some((stock, _)) if wear && skips => side_worn_less_air(
+                        walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
+                        TOLERANCE,
+                    )
+                    .map(|(path, said)| {
+                        worn = said;
+                        Some(path)
+                    }),
+                    Some((stock, _)) if wear => side_worn(
+                        walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
+                    )
+                    .map(|(path, said)| {
+                        worn = said;
+                        Some(path)
+                    }),
                     Some((stock, _)) if skips => side_less_air(
                         walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
                         TOLERANCE,
@@ -1791,6 +1837,9 @@ impl Project {
                         walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
                     )
                     .map(Some),
+                    None if wear => {
+                        side_worn_sound(walls, tool, &run.how, &more, chord, lead).map(|()| None)
+                    }
                     None => side_sound(walls, tool, &run.how, &more, chord, lead).map(|()| None),
                 }
             }
@@ -1824,7 +1873,8 @@ impl Project {
                 }
             }
         };
-        made.map(still).map_err(|e| self.unmade(run, named, e))
+        made.map(|path| path.map(|path| (path, Vec::new(), worn)))
+            .map_err(|e| self.unmade(run, named, e))
     }
 
     /// Why a run's path was not planned, with what the path's generator
@@ -2043,7 +2093,7 @@ impl Project {
                 });
             }
             let path = seen.as_ref().unwrap_or(&cut.path);
-            runs.push(self.told(machine, run, path, &cut.dwells)?);
+            runs.push(self.told(machine, run, path, &cut.dwells, &cut.wear)?);
         }
         self.emit(machine, 0..self.runs.len(), &runs)
             .map(|emitted| (emitted.text, emitted.lines))
@@ -2085,7 +2135,13 @@ impl Project {
                 .clone()
                 .map(|i| {
                     let path = seen[i].as_ref().unwrap_or(&planned[i].path);
-                    self.told(machine, &self.runs[i], path, &planned[i].dwells)
+                    self.told(
+                        machine,
+                        &self.runs[i],
+                        path,
+                        &planned[i].dwells,
+                        &planned[i].wear,
+                    )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let emitted = self
@@ -2102,6 +2158,7 @@ impl Project {
                 times: emitted.times,
                 reached: emitted.reached,
                 left_out: emitted.left_out,
+                worn: emitted.worn,
                 versions: machine.words.comment.is_some(),
             });
         }
@@ -2134,6 +2191,7 @@ impl Project {
         run: &Run,
         path: &'a Path,
         dwells: &'a [Dwell],
+        wear: &'a [Wear],
     ) -> Result<bedev_machine::Run<'a>, ProgramError> {
         let setup = &self.setups[run.setup];
         let offset = machine
@@ -2167,6 +2225,7 @@ impl Project {
                 Cut::Tap { .. } => tool.pitch,
                 _ => None,
             },
+            wear,
         })
     }
 }
