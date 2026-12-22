@@ -8,6 +8,7 @@ use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::{mouse, Rectangle};
 
+use crate::pool::{rounded, For, Pool};
 use crate::scene::{Blocks, Drawn, Eye, Matrix, Shape, Shapes, FLOATS};
 
 /// Samples to a pixel of the 3D view.
@@ -274,6 +275,7 @@ impl Uploaded {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        pool: &mut Pool<wgpu::Buffer>,
         shape: usize,
         most: &mut usize,
     ) -> bool {
@@ -285,7 +287,7 @@ impl Uploaded {
         }
         let held = held.get_or_insert_with(|| {
             *most = most.saturating_sub(ROOM);
-            room(device, shape)
+            room(device, pool, shape)
         });
         held.send(queue, shape, most)
     }
@@ -316,6 +318,9 @@ pub struct Kept {
     over_layout: wgpu::BindGroupLayout,
     /// The shapes last handed over, as the card holds them.
     held: Option<Uploaded>,
+    /// The room on the card of shapes no longer shown, kept for the
+    /// shapes to come.
+    pool: Pool<wgpu::Buffer>,
     /// The uniforms of every shape a frame draws, one after another in one
     /// buffer, with room for as many as the fullest frame so far drew.
     uniforms: Option<Uniforms>,
@@ -534,6 +539,7 @@ impl shader::Pipeline for Kept {
             over,
             over_layout,
             held: None,
+            pool: Pool::default(),
             uniforms: None,
             stride: UNIFORMS
                 .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as usize),
@@ -572,22 +578,29 @@ fn bytes(shape: &Shape) -> usize {
     vertices + indices
 }
 
-/// Room on the card for a shape, with nothing of it sent.
-fn room(device: &wgpu::Device, shape: &Shape) -> Held {
-    let buffer = |label, usage, size: usize| {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            // A buffer of no size cannot be bound.
-            size: size.max(4) as u64,
-            usage: usage | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+/// Room on the card for a shape, with nothing of it sent: room kept from
+/// a shape let go of where some is large enough, and otherwise made. It
+/// may be larger than the shape, which is drawn by its count.
+fn room(device: &wgpu::Device, pool: &mut Pool<wgpu::Buffer>, shape: &Shape) -> Held {
+    let mut buffer = |label, of, size: usize| {
+        let size = size as u64;
+        pool.take(of, size).unwrap_or_else(|| {
+            let usage = match of {
+                For::Vertices => wgpu::BufferUsages::VERTEX,
+                For::Indices => wgpu::BufferUsages::INDEX,
+            };
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: rounded(size),
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         })
     };
     let (vertices, indices) = sizes(shape);
     Held {
-        vertices: buffer("bedev vertices", wgpu::BufferUsages::VERTEX, vertices),
-        indices: (!shape.lines)
-            .then(|| buffer("bedev indices", wgpu::BufferUsages::INDEX, indices)),
+        vertices: buffer("bedev vertices", For::Vertices, vertices),
+        indices: (!shape.lines).then(|| buffer("bedev indices", For::Indices, indices)),
         count: if shape.lines {
             shape.indices.len() / 2
         } else {
@@ -830,10 +843,23 @@ impl shader::Primitive for Frame {
                 };
                 entries.push(entry);
             }
-            // The shapes no longer shown, and the room the card gave them,
-            // are let go of off this thread, for freeing them takes longer
-            // than a frame may.
-            crate::away::away(prior.into_values().collect::<Vec<_>>());
+            // The room the card gave the shapes no longer shown is kept
+            // for the shapes to come. The shapes themselves, and the room
+            // past what is kept, are let go of off this thread, for
+            // freeing them takes longer than a frame may.
+            let mut gone = Vec::new();
+            let mut shapes = Vec::with_capacity(prior.len());
+            for (shape, held) in prior.into_values() {
+                shapes.push(shape);
+                let Some(held) = held else { continue };
+                let size = held.vertices.size();
+                gone.extend(kept.pool.give(For::Vertices, size, held.vertices));
+                if let Some(indices) = held.indices {
+                    let size = indices.size();
+                    gone.extend(kept.pool.give(For::Indices, size, indices));
+                }
+            }
+            crate::away::away((shapes, gone));
             kept.held = Some(Uploaded {
                 shapes: self.shapes.clone(),
                 entries,
@@ -846,6 +872,7 @@ impl shader::Primitive for Frame {
         // What the frame shows is sent first, and then the rest, so that
         // it is there when it is shown.
         let mut ready = true;
+        let pool = &mut kept.pool;
         if let Some(uploaded) = kept.held.as_mut().filter(|uploaded| !uploaded.whole) {
             let shown = self.drawn.iter().map(|drawn| drawn.shape);
             let blocks = self.blocks.iter().flat_map(|blocks| {
@@ -853,11 +880,11 @@ impl shader::Primitive for Frame {
                 shown.map(|block| blocks.first + *block as usize)
             });
             for shape in shown.chain(blocks) {
-                ready &= uploaded.send(device, queue, shape, &mut most);
+                ready &= uploaded.send(device, queue, pool, shape, &mut most);
             }
             uploaded.whole = ready
                 && (0..uploaded.entries.len())
-                    .all(|shape| uploaded.send(device, queue, shape, &mut most));
+                    .all(|shape| uploaded.send(device, queue, pool, shape, &mut most));
         }
         if let Some(pictures) = &mut kept.pictures {
             // A view of another size is drawn anew, whether or not all it

@@ -269,7 +269,7 @@ fn why(entry: &Entry) -> Option<&'static str> {
 /// tool's side the place is nearest the edge of, by its place among the
 /// project's surfaces. Nothing when the nearest is farther than `within`,
 /// as a place on a face of the blank that no surface cuts is.
-fn surface_at(project: &Project, at: P3, within: f64) -> Option<usize> {
+pub(crate) fn surface_at(project: &Project, at: P3, within: f64) -> Option<usize> {
     let off = |surface: &bedev_project::Surface| surface.distance_tool_side(at).abs();
     let nearest = project
         .surfaces

@@ -808,6 +808,17 @@ impl ApplicationHandler<Update> for Host {
                     Cursor::Available(conversion::cursor_position(*position, standing.scale()));
             }
             WindowEvent::CursorLeft { .. } => standing.cursor = Cursor::Unavailable,
+            WindowEvent::HoveredFile(_) => standing.window.update(Message::Hovering(true)),
+            WindowEvent::HoveredFileCancelled => {
+                standing.window.update(Message::Hovering(false));
+            }
+            // Of files dropped together the first is taken in: one thing
+            // is asked for of a file at a time.
+            WindowEvent::DroppedFile(path) => {
+                standing.window.update(Message::Hovering(false));
+                let want = file::Want::Dropped(path.clone());
+                standing.window.update(Message::File(want));
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = standing.frame() {
                     self.failed = Some(e);
@@ -854,7 +865,7 @@ impl ApplicationHandler<Update> for Host {
                     saver.send(text);
                 }
                 // The finished part is made only while it may be shown.
-                self.watching.want(standing.window.layers.finished);
+                self.watching.want(standing.window.finished_wanted());
                 // The view turns without being asked, so every frame asks
                 // for the next.
                 standing.shown.request_redraw();

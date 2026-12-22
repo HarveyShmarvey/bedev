@@ -427,18 +427,40 @@ pub enum Layer {
     Path,
     Tool,
     Drawing,
-    /// The stock coloured by how far it stands off the finished part.
+}
+
+/// What the part in the 3D view is coloured by: one of these at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Seen {
+    /// Nothing: the stock and the drawing in their own colours.
+    #[default]
+    Plain,
+    /// How far each surface and hole is done: the part as the list of
+    /// what is still to do.
+    ToDo,
+    /// How far the stock stands off the finished part.
     Leftover,
 }
 
+impl Seen {
+    pub const ALL: [Seen; 3] = [Seen::Plain, Seen::ToDo, Seen::Leftover];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Seen::Plain => "plain",
+            Seen::ToDo => crate::todo::WORD,
+            Seen::Leftover => crate::leftover::WORD,
+        }
+    }
+}
+
 impl Layer {
-    pub const ALL: [Layer; 6] = [
+    pub const ALL: [Layer; 5] = [
         Layer::Stock,
         Layer::Finished,
         Layer::Path,
         Layer::Tool,
         Layer::Drawing,
-        Layer::Leftover,
     ];
 
     pub fn word(self) -> &'static str {
@@ -448,7 +470,6 @@ impl Layer {
             Layer::Path => "path",
             Layer::Tool => "tool",
             Layer::Drawing => "drawing",
-            Layer::Leftover => crate::leftover::WORD,
         }
     }
 }
@@ -463,9 +484,9 @@ pub struct Layers {
     pub path: bool,
     pub tool: bool,
     pub drawing: bool,
-    /// Whether the stock is coloured by how far it stands off the
-    /// finished part. It is not remembered: a window opens with it off.
-    pub leftover: bool,
+    /// What the part is coloured by. It is not remembered: a window
+    /// opens with the part plain.
+    pub seen: Seen,
 }
 
 impl Default for Layers {
@@ -476,7 +497,7 @@ impl Default for Layers {
             path: true,
             tool: true,
             drawing: true,
-            leftover: false,
+            seen: Seen::Plain,
         }
     }
 }
@@ -500,7 +521,6 @@ impl Layers {
             Layer::Path => self.path,
             Layer::Tool => self.tool,
             Layer::Drawing => self.drawing,
-            Layer::Leftover => self.leftover,
         }
     }
 
@@ -511,7 +531,6 @@ impl Layers {
             Layer::Path => self.path = on,
             Layer::Tool => self.tool = on,
             Layer::Drawing => self.drawing = on,
-            Layer::Leftover => self.leftover = on,
         }
     }
 
@@ -560,6 +579,8 @@ pub enum Act {
     Moved(Aim),
     /// Toggle a layer on or off.
     Layer(Layer),
+    /// Colour the part by this, in the place of what it was coloured by.
+    Seen(Seen),
     /// Name typed for a custom view to save.
     Typed(String),
     /// Save the current camera pose as a named view.
@@ -782,6 +803,12 @@ pub fn overlay<'a>(
 /// Non-interactive floating tooltip positioned near the cursor when hovering
 /// a drawing item in the 3D view.
 pub fn tooltip<'a>(label: String, hover: Hover, palette: Palette) -> Element<'a, Message> {
+    // Place slightly below-right of the cursor, clamped inside the view so
+    // it never clips past the right or bottom edges: it is taken to be as
+    // wide as its longest line's letters, and as high as its lines.
+    let lines = label.lines().count().max(1) as f32;
+    let longest = label.lines().map(|line| line.chars().count()).max();
+    let wide = (longest.unwrap_or(0) as f32 * STATUS * 0.6 + 16.0).max(160.0);
     let pill = container(
         text(label)
             .size(STATUS)
@@ -790,14 +817,11 @@ pub fn tooltip<'a>(label: String, hover: Hover, palette: Palette) -> Element<'a,
     )
     .padding([3, 8])
     .style(move |_| palette.tooltip());
-
-    // Place slightly below-right of the cursor, clamped inside the view so
-    // it never clips past the right or bottom edges.
     let approx_w = (hover.at.x + 14.0)
-        .min((hover.size.width - 160.0).max(6.0))
+        .min((hover.size.width - wide).max(6.0))
         .max(6.0);
     let approx_h = (hover.at.y + 16.0)
-        .min((hover.size.height - 32.0).max(6.0))
+        .min((hover.size.height - 16.0 - 16.0 * lines).max(6.0))
         .max(6.0);
 
     container(pill)

@@ -98,6 +98,8 @@ impl Window {
         away(self.shapes.take());
         self.tinted = None;
         away(self.leftover.take());
+        self.painted = None;
+        away(self.painting.take());
         self.asked = None;
         away(self.checked.take());
         self.marked = None;
@@ -122,7 +124,12 @@ impl Window {
         self.unopened = None;
         self.hovered = None;
         self.unsaid = unsaid.to_vec();
-        remembered::note(&mut self.recent, path);
+        remembered::noted(
+            &mut self.recent,
+            &mut self.last_opened,
+            path,
+            remembered::now(),
+        );
         self.changed = true;
     }
 
@@ -138,6 +145,8 @@ impl Window {
             away(self.shapes.take());
             self.tinted = None;
             away(self.leftover.take());
+            self.painted = None;
+            away(self.painting.take());
             self.asked = None;
             away(self.checked.take());
             self.marked = None;

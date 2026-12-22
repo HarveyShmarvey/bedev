@@ -864,8 +864,8 @@ fn the_stock_is_coloured_while_the_leftover_is_shown_and_stands_before_the_ladde
 
     // Switched on, the stock of the stage shown is coloured off this
     // thread and stands after the part's shapes. It is not remembered.
-    window.update(Message::View(views::Act::Layer(views::Layer::Leftover)));
-    assert!(window.shown_layers().leftover && !window.changed);
+    window.update(Message::View(views::Act::Seen(views::Seen::Leftover)));
+    assert!(window.shown_layers().seen == views::Seen::Leftover && !window.changed);
     assert!(!remembered::write(&window.remembered()).contains("leftover"));
     coloured(&mut window);
     assert!(window.legend().is_some());
@@ -894,10 +894,85 @@ fn the_stock_is_coloured_while_the_leftover_is_shown_and_stands_before_the_ladde
     assert!(!Arc::ptr_eq(window.coloured().unwrap(), &made));
 
     // Switched off, it goes.
-    window.update(Message::View(views::Act::Layer(views::Layer::Leftover)));
+    window.update(Message::View(views::Act::Seen(views::Seen::Plain)));
     window.colour();
     assert!(window.leftover.is_none() && window.tinted.is_none());
     assert!(window.shapes.is_none() && window.legend().is_none());
+}
+
+#[test]
+fn the_part_is_its_to_do_list_only_while_it_is_switched_to_and_one_switch_from_the_others() {
+    let mut part = unshared(playable("a.part", 1));
+    let mut top = entry(Line::Surface, Some("Top"), None);
+    top.told.runs = Some(1);
+    let mut side = entry(Line::Surface, Some("Side"), None);
+    side.told.runs = Some(0);
+    part.outline.extend([top, side]);
+    part.normals = vec![None; part.outline.len()];
+    let (top, side) = (part.outline.len() - 2, part.outline.len() - 1);
+    let part = Arc::new(part);
+    let mut window = opened(Show::Part(part.clone()));
+    // Until it is switched to there is no list, and a frame makes none.
+    window.list();
+    assert!(window.listed.is_none() && window.todo().is_none());
+    assert!(window.todo_card().is_none());
+    assert_eq!(window.finished_wanted(), None);
+
+    // Switched to, the list is of the part, the finished part is asked
+    // for to stand its colours on, and it is not remembered.
+    window.update(Message::View(views::Act::Seen(views::Seen::ToDo)));
+    assert!(!window.changed);
+    assert!(!remembered::write(&window.remembered()).contains("to do"));
+    window.list();
+    let todo = window.todo().expect("the part is listed").clone();
+    assert_eq!(todo.done(top), Some(todo::Done::Cut));
+    assert_eq!(todo.done(side), Some(todo::Done::NotCut));
+    assert_eq!(todo.said(), "1 of 2 cut");
+    assert!(!todo.measured);
+    assert!(window.todo_card().is_some());
+    assert_eq!(window.finished_wanted(), Some(true));
+    // Why a surface is not cut is the report's sentence for it.
+    assert_eq!(todo.why(side), Some("not cut: no run is pointed at it"));
+    // With nothing new the list is the one it was.
+    window.list();
+    assert!(Arc::ptr_eq(&todo, window.todo().unwrap()));
+
+    // What checking comes to say makes it anew.
+    let Message::Checked(said) = checked(&part, Vec::new()) else {
+        unreachable!()
+    };
+    let leftover = bedev_verify::Leftover {
+        volume: 0.0,
+        cells: 0,
+        deepest: None,
+        places: Vec::new(),
+        unprobed: 0,
+    };
+    window.update(Message::Checked(Arc::new(Checked {
+        leftover: Some(leftover),
+        of: said.of.clone(),
+        runs: Vec::new(),
+        failed: None,
+        fineness: None,
+    })));
+    window.list();
+    let measured = window.todo().expect("still listed").clone();
+    assert!(!Arc::ptr_eq(&todo, &measured) && measured.measured);
+
+    // It is one switch from the leftover and from the plain part, and
+    // never shown with either: switched away from, it goes.
+    window.update(Message::View(views::Act::Seen(views::Seen::Leftover)));
+    window.list();
+    assert!(window.listed.is_none() && window.todo_card().is_none());
+    assert_eq!(window.shown_layers().seen, views::Seen::Leftover);
+    window.update(Message::View(views::Act::Seen(views::Seen::ToDo)));
+    window.colour();
+    window.list();
+    assert!(window.leftover.is_none() && window.legend().is_none());
+    assert!(window.todo().is_some());
+    window.update(Message::View(views::Act::Seen(views::Seen::Plain)));
+    window.list();
+    assert!(window.listed.is_none() && window.finished_wanted().is_none());
 }
 
 #[test]
@@ -2783,4 +2858,42 @@ fn how_the_frames_come_is_hidden_and_shown_and_remembered() {
     let (remembered, _) = remembered::read("hidden frames\n");
     let hidden = Window::new(Show::Part(fake_part("/work/a.part", 1)), remembered);
     assert!(hidden.frames_hidden);
+}
+
+#[test]
+fn a_file_held_over_the_window_is_said_and_one_dropped_is_asked_for() {
+    let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    assert!(!window.hovering);
+    window.update(Message::Hovering(true));
+    assert!(window.hovering);
+    window.update(Message::Hovering(false));
+    let dropped = file::Want::Dropped(PathBuf::from("/work/a.step"));
+    window.update(Message::File(dropped.clone()));
+    assert_eq!(window.take_want(), Some(dropped));
+    // Another dropped with it is not taken in while the first is.
+    let other = file::Want::Dropped(PathBuf::from("/work/b.step"));
+    window.update(Message::File(other));
+    assert_eq!(window.take_want(), None);
+}
+
+#[test]
+fn when_a_project_was_opened_is_remembered_with_it() {
+    let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    let said: Arc<[String]> = Arc::new([]);
+    let path = PathBuf::from("/work/b.part");
+    let before = remembered::now();
+    window.update(Message::Opened(
+        fake_part("/work/b.part", 1),
+        path.clone(),
+        said,
+    ));
+    let [(of, at)] = &window.last_opened.clone()[..] else {
+        panic!("{:?}", window.last_opened);
+    };
+    assert!(*of == path && *at >= before);
+    let text = window.take_remembered().unwrap();
+    assert!(
+        text.contains(&format!("opened {at} /work/b.part\n")),
+        "{text}"
+    );
 }

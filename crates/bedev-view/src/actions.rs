@@ -94,6 +94,17 @@ impl Window {
                 (said, Vec::new())
             }
         };
+        // While the part is its to-do list, what is not cut, or has
+        // something standing on it, says why beside its name, as the
+        // report does. What no setup reaches says so already.
+        let why = match (&chosen[..], self.todo()) {
+            ([one], Some(todo)) if !said.contains(facts::NO_SETUP) => todo.why(*one),
+            _ => None,
+        };
+        let said = match why {
+            Some(why) => format!("{said}: {why}"),
+            None => said,
+        };
         // What no setup reaches is said to be so, with nothing to press.
         let unreached = chosen.len() == 1
             && self
