@@ -80,6 +80,16 @@ none of the window's graphics.
   at, and what the run's lines leave out that the lines before them
   said, which the writer itself records (`LeftOut`) as it writes.
   `Sheet::text` writes it, the same bytes for the same project.
+- **A program says its steps.** A program is given with how long each
+  of its paths takes (`PathTime`, and `Time` for their sum, which are
+  said by their `Display`), and with how long each step of each path
+  takes (`StepTimes`): a path's time is the sums of its steps', to the
+  last bit, with the turn of the part before the path and the turn that
+  ends the program, which are no step of it, held apart. A move no rate
+  of the machine's times is not known, and is never nothing. It is given
+  too with where each step takes each joint, as the program writes the
+  number (`StepJoints`). `Project::programs` gives them for each setup's
+  program and `Project::program_whole` for the whole part's.
 - **Stock is a distance field.** The display mesh is extracted from it and
   is never the source of truth.
 - **A check says how finely it looked.** The stock's cells say where a
