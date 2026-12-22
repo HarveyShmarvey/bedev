@@ -16,6 +16,8 @@
 //! it is written for, and every move by its values before they are
 //! rounded to the program's decimal places.
 
+use std::fmt;
+
 use bedev_path::Motion;
 
 use super::{turning_feed, turns_between, Run, Solved};
@@ -116,6 +118,199 @@ fn sum((a, b): (f64, f64)) -> f64 {
     a + b
 }
 
+/// Minutes as they are said: minutes, seconds and tenths of a second.
+pub fn clock(minutes: f64) -> String {
+    let tenths = (minutes.max(0.0) * 600.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// Minutes that may not be known, as they are said.
+fn part(minutes: Option<f64>) -> String {
+    minutes.map_or("not known".to_string(), clock)
+}
+
+/// How long a program takes, as it is said: what is known of it and
+/// what that leaves out, then each part of it.
+impl fmt::Display for Time {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let known = clock(self.known());
+        let whole = match (self.repositioning, self.tool_changing) {
+            (Some(_), Some(_)) => known,
+            (None, None) => format!("{known}, cutting only"),
+            (None, Some(_)) => format!("{known}, less rapid"),
+            (Some(_), None) => format!("{known}, less tool changes"),
+        };
+        let changes = match self.tool_changes {
+            1 => "1 tool change".to_string(),
+            n => format!("{n} tool changes"),
+        };
+        let moves = match self.untimed {
+            1 => "1 move".to_string(),
+            n => format!("{n} moves"),
+        };
+        write!(
+            f,
+            "{whole}: cutting {}, rapid {}, {changes} {}; {moves} from where the machine's own lines leave the tool not timed",
+            clock(self.cutting),
+            part(self.repositioning),
+            part(self.tool_changing),
+        )
+    }
+}
+
+/// How long one path takes, as it is said: its moves, what is known of
+/// them and each part, and then the tool change before it, where its
+/// tool is changed.
+impl fmt::Display for PathTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.repositioning {
+            Some(rapid) => write!(
+                f,
+                "{}: cutting {}, rapid {}",
+                clock(self.cutting + rapid),
+                clock(self.cutting),
+                clock(rapid)
+            )?,
+            None => write!(f, "{}, cutting only", clock(self.cutting))?,
+        }
+        match self.tool_change {
+            ToolChange::Kept => Ok(()),
+            ToolChange::Changed(Some(minutes)) => write!(f, ", tool change {}", clock(minutes)),
+            ToolChange::Changed(None) => write!(f, ", tool change not timed"),
+        }
+    }
+}
+
+/// How long the move that arrives at one step of a path takes, in
+/// minutes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Moved {
+    /// The step is the path's first, and no move of the path arrives at
+    /// it: the moves that bring the tool to it are the machine's, and
+    /// are counted in [`PathTime::untimed`].
+    First,
+    /// The move cuts, and takes this long.
+    Cut(f64),
+    /// The move does not cut and is made at the joints' rates. `None`
+    /// where the machine's file states no rate for them.
+    Reposition(Option<f64>),
+    /// The move does not cut and turns the part, so it is fed in inverse
+    /// time and its lines say how long it takes, whatever rates the
+    /// machine's file states.
+    RepositionFed(f64),
+}
+
+impl Moved {
+    /// The minutes the move takes: nothing for a path's first step, and
+    /// `None` where they are not known.
+    pub fn minutes(&self) -> Option<f64> {
+        match *self {
+            Moved::First => Some(0.0),
+            Moved::Cut(minutes) | Moved::RepositionFed(minutes) => Some(minutes),
+            Moved::Reposition(minutes) => minutes,
+        }
+    }
+
+    /// Whether the move cuts.
+    pub fn cuts(&self) -> bool {
+        matches!(self, Moved::Cut(_))
+    }
+}
+
+/// How long one step of a path takes, in minutes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepTime {
+    /// The move that arrives at the step.
+    pub moved: Moved,
+    /// How long the tool waits at the step once it is there: nothing
+    /// where it does not wait. It is counted with the cutting.
+    pub waited: f64,
+}
+
+impl StepTime {
+    /// The minutes from when the tool leaves the step before to when it
+    /// leaves this one: the move and the wait. `None` where the move's
+    /// are not known.
+    pub fn minutes(&self) -> Option<f64> {
+        self.moved.minutes().map(|moved| moved + self.waited)
+    }
+}
+
+/// How long each step of one path of a program takes, in minutes, with
+/// what the path's [`PathTime`] counts that is no step of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepTimes {
+    /// Whether the machine's file states the rates its joints move at
+    /// where they do not cut. Where it does not, [`PathTime`] says
+    /// nothing of the moves that do not cut, though those fed in inverse
+    /// time are known here.
+    pub rated: bool,
+    /// The turn of the part before the path, made before the tool comes
+    /// to the path's first pose. Nothing on a machine with no joint that
+    /// turns. `None` where it is not known: for a program's first path,
+    /// where it is counted in [`PathTime::untimed`], and where the
+    /// machine's file states no rates.
+    pub turn_before: Option<f64>,
+    /// Each step, in the path's order.
+    pub steps: Vec<StepTime>,
+    /// The turn that ends the program, after its last path. Nothing for
+    /// every other path and on a machine with no joint that turns.
+    /// `None` where the machine's file states no rates.
+    pub turn_after: Option<f64>,
+}
+
+impl StepTimes {
+    /// The minutes of the path's moves that cut, and of its waits:
+    /// [`PathTime::cutting`], to the last bit.
+    pub fn cutting(&self) -> f64 {
+        let cut = |step: &StepTime| match step.moved {
+            Moved::Cut(minutes) => Some(minutes),
+            _ => None,
+        };
+        let moves = self
+            .steps
+            .iter()
+            .filter_map(cut)
+            .fold(0.0, |all, m| all + m);
+        let waits = self.steps.iter().fold(0.0, |all, step| all + step.waited);
+        moves + waits
+    }
+
+    /// The minutes of the path's moves that do not cut, the turns
+    /// before and after it among them: [`PathTime::repositioning`], to
+    /// the last bit. `None` where the machine's file states no rates.
+    pub fn repositioning(&self) -> Option<f64> {
+        if !self.rated {
+            return None;
+        }
+        let mut at_rates = self.turn_before.unwrap_or(0.0);
+        let mut fed = 0.0;
+        for step in &self.steps {
+            match step.moved {
+                Moved::Reposition(minutes) => at_rates += minutes.unwrap_or(0.0),
+                Moved::RepositionFed(minutes) => fed += minutes,
+                Moved::First | Moved::Cut(_) => {}
+            }
+        }
+        Some(at_rates + fed + self.turn_after.unwrap_or(0.0))
+    }
+
+    /// The minutes of the steps alone that do not cut, without the
+    /// turns before and after the path. `None` where one of them is not
+    /// known.
+    pub fn repositioning_steps(&self) -> Option<f64> {
+        let mut minutes = 0.0;
+        for step in &self.steps {
+            match step.moved {
+                Moved::Reposition(took) => minutes += took?,
+                Moved::RepositionFed(took) => minutes += took,
+                Moved::First | Moved::Cut(_) => {}
+            }
+        }
+        Some(minutes)
+    }
+}
+
 /// The minutes a move that does not cut takes from one set of joint
 /// values to another: as long as the joint that takes longest at its
 /// rate. Only the joints `which` picks are counted.
@@ -126,52 +321,71 @@ fn rapid(rates: &[f64], from: &[f64], to: &[f64], which: &dyn Fn(usize) -> bool)
     })
 }
 
-/// How long each path takes, as [`super::write`] writes them.
-pub(super) fn times(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Vec<PathTime> {
-    let words = &machine.words;
-    let rates = machine.rapid_rates();
-    let change = words.tool_change_time.map(|seconds| seconds / 60.0);
+/// How long each path takes, as [`super::write`] writes them: the sums
+/// of what [`step_times`] gives.
+pub(super) fn times(machine: &Machine, runs: &[Run], steps: &[StepTimes]) -> Vec<PathTime> {
+    let change = machine.words.tool_change_time.map(|seconds| seconds / 60.0);
+    let turns = machine.joints.iter().any(|j| j.turns());
     let along = machine.along_spindle();
-    let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
-    let turning = |j: usize| turns[j];
-    // Where the joints that turn were last taken: the machine's own
-    // lines do not turn them, so the turn before a path starts there.
-    let mut stood: Option<&Vec<f64>> = None;
+    let across = |j: usize| !along[j] && !machine.joints[j].turns();
     let mut all: Vec<PathTime> = Vec::with_capacity(runs.len());
-    for (path, (run, solved)) in runs.iter().zip(solved).enumerate() {
-        let (values, on_way) = (&solved.values, &solved.on_way);
+    for (path, (run, steps)) in runs.iter().zip(steps).enumerate() {
         let kept = path > 0 && runs[path - 1].path.tool == run.path.tool;
         let tool_change = if kept {
             ToolChange::Kept
         } else {
             ToolChange::Changed(change)
         };
-        // What the moves that do not cut take at the joints' rates, and
-        // what those take that are fed, whose lines say their time.
-        let (mut cutting, mut at_rates, mut fed) = (0.0, 0.0, 0.0);
-        let mut untimed = 0;
-        if turns.iter().any(|t| *t) {
-            match (stood, &rates) {
-                (None, _) => untimed += 1,
-                (Some(from), Some(rates)) => at_rates += rapid(rates, from, &values[0], &turning),
-                (Some(_), None) => {}
-            }
+        // The turn before a program's first path starts where the
+        // machine's own lines left the joints that turn. The tool then
+        // comes across, and to the first pose, from where the lines that
+        // took it clear left it.
+        let mut untimed = 1;
+        if turns && path == 0 {
+            untimed += 1;
         }
-        // The tool comes across, then to the first pose, from where the
-        // lines that took it clear left it.
-        let across = |j: usize| !along[j] && !turns[j];
         if along.iter().any(|a| *a) && (0..along.len()).any(across) {
             untimed += 1;
         }
-        untimed += 1;
+        all.push(PathTime {
+            tool_change,
+            cutting: steps.cutting(),
+            repositioning: steps.repositioning(),
+            untimed,
+        });
+    }
+    all
+}
+
+/// How long each step of each path takes, as [`super::write`] writes
+/// them.
+pub(super) fn step_times(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Vec<StepTimes> {
+    let words = &machine.words;
+    let rates = machine.rapid_rates();
+    let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
+    let turning = |j: usize| turns[j];
+    let any_turns = turns.iter().any(|t| *t);
+    // Where the joints that turn were last taken: the machine's own
+    // lines do not turn them, so the turn before a path starts there.
+    let mut stood: Option<&Vec<f64>> = None;
+    let mut all: Vec<StepTimes> = Vec::with_capacity(runs.len());
+    for (run, solved) in runs.iter().zip(solved) {
+        let (values, on_way) = (&solved.values, &solved.on_way);
+        let turn_before = match (any_turns, stood, &rates) {
+            (false, _, _) => Some(0.0),
+            (true, Some(from), Some(rates)) => Some(rapid(rates, from, &values[0], &turning)),
+            (true, _, _) => None,
+        };
         let steps = &run.path.steps;
+        let mut timed = Vec::with_capacity(steps.len());
+        timed.push(Moved::First);
         for step in 1..steps.len() {
             let from = &values[step - 1];
             let cuts = match steps[step].motion {
                 Motion::Cut { feed, .. } => Some(feed),
                 Motion::Reposition => None,
             };
-            if turns_between(machine, from, &values[step]) {
+            timed.push(if turns_between(machine, from, &values[step]) {
                 // Fed in inverse time, line by line, cutting or not.
                 let feed = turning_feed(run.path, step);
                 let mut from = from;
@@ -181,35 +395,45 @@ pub(super) fn times(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Vec<P
                     from = to;
                 }
                 match cuts {
-                    Some(_) => cutting += took,
-                    None => fed += took,
+                    Some(_) => Moved::Cut(took),
+                    None => Moved::RepositionFed(took),
                 }
             } else if let Some(feed) = cuts {
                 let far = (steps[step].pose.tip - steps[step - 1].pose.tip).length();
-                cutting += far / feed;
-            } else if let Some(rates) = &rates {
-                at_rates += rapid(rates, from, &values[step], &|_| true);
+                Moved::Cut(far / feed)
+            } else {
+                let rapid = |rates: &Vec<f64>| rapid(rates, from, &values[step], &|_| true);
+                Moved::Reposition(rates.as_ref().map(rapid))
+            });
+        }
+        let mut timed: Vec<StepTime> = timed
+            .into_iter()
+            .map(|moved| StepTime { moved, waited: 0.0 })
+            .collect();
+        for dwell in run.dwells {
+            if let Some(step) = timed.get_mut(dwell.step) {
+                step.waited += dwell.seconds / 60.0;
             }
         }
-        cutting += run.dwells.iter().map(|d| d.seconds / 60.0).sum::<f64>();
         stood = values.last().or(stood);
-        all.push(PathTime {
-            tool_change,
-            cutting,
-            repositioning: rates.as_ref().map(|_| at_rates + fed),
-            untimed,
+        all.push(StepTimes {
+            rated: rates.is_some(),
+            turn_before,
+            steps: timed,
+            turn_after: Some(0.0),
         });
     }
     // The turn that ends the program is its last path's.
-    if let (Some(rates), Some(from), Some(last)) = (&rates, stood, all.last_mut()) {
+    if let (true, Some(from), Some(last)) = (any_turns, stood, all.last_mut()) {
         let mut to = from.clone();
         for (j, joint) in machine.joints.iter().enumerate() {
             if let Some((_, value)) = words.end_at.iter().find(|(w, _)| w == joint.word()) {
                 to[j] = *value;
             }
         }
-        let took = rapid(rates, from, &to, &turning);
-        last.repositioning = last.repositioning.map(|r| r + took);
+        last.turn_after = rates
+            .as_ref()
+            .map(|rates| rapid(rates, from, &to, &turning));
     }
     all
 }

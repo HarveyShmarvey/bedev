@@ -9,13 +9,13 @@ use crate::arcs::{strays, Arc, Chain, Round};
 use crate::cycles::Said;
 use crate::turning::{follow, minutes, sweep};
 use crate::words::{pieces, Blank, Piece};
-use crate::words::{Held, Unit, Writes};
+use crate::words::{with_places, Held, Unit, Writes};
 use crate::{scaled, Machine, MachineError, DIR_EPS};
 
 #[path = "time.rs"]
 mod time;
 
-pub use time::{PathTime, Time, ToolChange};
+pub use time::{clock, Moved, PathTime, StepTime, StepTimes, Time, ToolChange};
 
 #[path = "wear.rs"]
 mod wear;
@@ -153,6 +153,12 @@ pub struct Emitted {
     pub reached: Vec<Vec<Reached>>,
     /// How long each path takes, one for each path in their order.
     pub times: Vec<PathTime>,
+    /// How long each step of each path takes, one for each path in
+    /// their order: what `times` holds the sums of.
+    pub step_times: Vec<StepTimes>,
+    /// Where each step of each path takes each joint, as the program
+    /// writes it, one for each path in their order.
+    pub joints: Vec<StepJoints>,
     /// What each path's lines leave out, one for each path in their
     /// order.
     pub left_out: Vec<LeftOut>,
@@ -162,6 +168,118 @@ pub struct Emitted {
     /// asks for no shift. They say which register of the machine the
     /// path's size is changed in.
     pub worn: Vec<Vec<String>>,
+}
+
+/// Where each step of one path takes each of the machine's joints, as
+/// the program writes it: each value snapped and cut to the decimal
+/// places of the machine's words, and so the number a line that says it
+/// holds. A slide's are counted from the work offset, in the unit the
+/// program is written in, and a joint that turns has degrees.
+///
+/// Not every step's values stand on a line of their own: the steps an
+/// arc or a cycle stands for are written as that one line, and a line
+/// says only the joints its kind of move says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepJoints {
+    /// The word of each joint, in the machine's order.
+    words: Vec<String>,
+    /// Whether each joint turns, in the machine's order.
+    turns: Vec<bool>,
+    /// The decimal places a value is written with.
+    places: usize,
+    /// Each step's values one after another, each step's in the joints'
+    /// order.
+    values: Vec<f64>,
+}
+
+/// The value of one joint at one step of a path, as a program writes it.
+/// Displayed, it is the joint's word and the number, as a line of the
+/// program holds them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointValue<'a> {
+    /// The word the control knows the joint by.
+    pub word: &'a str,
+    /// Whether the joint turns what it carries. Its value is then in
+    /// degrees, and otherwise a length in the unit the program is
+    /// written in.
+    pub turns: bool,
+    /// The value, as the number written reads.
+    pub value: f64,
+    /// The decimal places the number is written with.
+    places: usize,
+}
+
+impl JointValue<'_> {
+    /// The number as the program writes it, without the joint's word.
+    pub fn number(&self) -> String {
+        with_places(self.places, self.value)
+    }
+}
+
+impl fmt::Display for JointValue<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.word, self.number())
+    }
+}
+
+impl StepJoints {
+    /// The joints of `machine` at these values, a list for each step,
+    /// each in the joints' order.
+    fn of(machine: &Machine, values: &[Vec<f64>]) -> StepJoints {
+        let words = &machine.words;
+        StepJoints {
+            words: machine
+                .joints
+                .iter()
+                .map(|j| j.word().to_string())
+                .collect(),
+            turns: machine.joints.iter().map(|j| j.turns()).collect(),
+            places: words.decimals,
+            values: values
+                .iter()
+                .flat_map(|step| step.iter().map(|v| words.written(*v)))
+                .collect(),
+        }
+    }
+
+    /// How many steps the path has.
+    pub fn steps(&self) -> usize {
+        match self.words.len() {
+            0 => 0,
+            joints => self.values.len() / joints,
+        }
+    }
+
+    /// The word of each joint, in the machine's order.
+    pub fn words(&self) -> &[String] {
+        &self.words
+    }
+
+    /// Every joint's value at `step`, in the machine's order. Nothing
+    /// for a step the path does not have.
+    pub fn at(&self, step: usize) -> impl Iterator<Item = JointValue<'_>> {
+        let joints = self.words.len();
+        let values = step
+            .checked_mul(joints)
+            .and_then(|first| self.values.get(first..first.checked_add(joints)?))
+            .unwrap_or(&[]);
+        let named = self.words.iter().zip(&self.turns).zip(values);
+        named.map(|((word, turns), value)| JointValue {
+            word,
+            turns: *turns,
+            value: *value,
+            places: self.places,
+        })
+    }
+
+    /// What the joints that turn are at `step`, as a line of the program
+    /// says them: each one's word and number, a space between two.
+    /// Nothing on a machine with no joint that turns.
+    pub fn turned_at(&self, step: usize) -> String {
+        let turned = self.at(step).filter(|joint| joint.turns);
+        let said: Vec<String> = turned.map(|joint| joint.to_string()).collect();
+        said.join(" ")
+    }
 }
 
 /// What the lines of one path leave out that the lines before them said,
@@ -2417,7 +2535,12 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
     let values = solve(machine, runs)?;
     check_travel(machine, runs, &values)?;
     let reached = reached(machine, runs, &values);
-    let times = time::times(machine, runs, &values);
+    let step_times = time::step_times(machine, runs, &values);
+    let times = time::times(machine, runs, &step_times);
+    let joints = values
+        .iter()
+        .map(|solved| StepJoints::of(machine, &solved.values))
+        .collect();
     let shifts = runs
         .iter()
         .zip(&values)
@@ -2457,6 +2580,8 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         lines: wrote,
         reached,
         times,
+        step_times,
+        joints,
         left_out,
         worn,
     })
@@ -2481,7 +2606,7 @@ pub(crate) fn stands(machine: &Machine, runs: &[Run]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 pub(crate) fn times_of(machine: &Machine, runs: &[Run]) -> Vec<PathTime> {
     let solved = solve(machine, runs).expect("solved");
-    time::times(machine, runs, &solved)
+    time::times(machine, runs, &time::step_times(machine, runs, &solved))
 }
 
 /// How a program, read, differs from the paths it is held against, its
