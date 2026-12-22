@@ -22,10 +22,11 @@ use bedev_tool::{Kind, Tool};
 use bedev_verify::{BodyChecked, BodyPart, Touched, VerifyError};
 
 use crate::report::{Checks, RunReport};
+use crate::sound::{drill_reaches, fits_loops, SAME};
 use crate::{
     article, insert_after, Bottom, EditError, Fault, Library, Line, PlanError, Planned, Preset,
-    PresetTool, Project, ProjectError, Run, SurfaceFacts, SurfaceKind, Takes, UnitsDiffer, Why,
-    TAKES, TOLERANCE,
+    PresetTool, Project, ProjectError, Run, SurfaceFacts, SurfaceKind, Takes, Unfit, UnitsDiffer,
+    Why, TAKES, TOLERANCE,
 };
 
 /// How far past a surface the finished part is looked for, in
@@ -36,11 +37,6 @@ const NEAR: f64 = 0.05;
 /// How far inside the finished part a point must be to be taken to stand
 /// in it, in millimetres.
 const IN_PART: f64 = 1e-3;
-
-/// How near two lengths must be to be taken as one, in millimetres: a
-/// tool's corner and the round at the foot of walls, or a hole's diameter
-/// and a drill's.
-const SAME: f64 = 0.001;
 
 /// How far the tip of a drill's point may stand from the tip of the cone
 /// a hole states, along its axis, in millimetres.
@@ -389,7 +385,7 @@ impl std::error::Error for ProposeError {}
 
 /// A length as a project writes it: to a ten-thousandth, with no more
 /// decimals than it needs.
-fn written(v: f64) -> String {
+pub(crate) fn written(v: f64) -> String {
     let snapped = (v * 1e4).round() / 1e4;
     let text = format!("{snapped:.4}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
@@ -1013,9 +1009,10 @@ impl Ask<'_> {
         }
     }
 
-    /// The tools of a list that fit what the facts say: whose radius fits
-    /// the narrowest inside arc and which are no wider than the narrowest
-    /// gap between its loops. And why none does where none of them does.
+    /// The tools of a list that go where the loops of what the facts
+    /// are of let one, as [`fits_loops`] says. And why none does where
+    /// none of them does: the gap where a tool that fits the narrowest
+    /// inside arc is too wide for it, and otherwise the arc.
     ///
     /// Those whose flutes, and the neck for a cutter on one, reach as far
     /// below the blank's top as it goes come first, in the order given,
@@ -1031,24 +1028,22 @@ impl Ask<'_> {
         facts: &SurfaceFacts,
         neck: bool,
     ) -> (Vec<usize>, Option<Skip>) {
-        let radius = facts.corners.radius.unwrap_or(f64::INFINITY);
-        let fits: Vec<usize> = tools
+        let asked: Vec<(usize, Result<(), Unfit>)> = tools
             .iter()
-            .copied()
-            .filter(|&k| self.kept[k].tool.dia / 2.0 <= radius + SAME)
+            .map(|&k| (k, fits_loops(&self.kept[k].tool, facts)))
+            .collect();
+        let fits: Vec<usize> = asked
+            .iter()
+            .filter(|(_, fit)| fit.is_ok())
+            .map(|(k, _)| *k)
             .collect();
         if fits.is_empty() {
-            return (fits, Some(Skip::Corner { radius }));
-        }
-        // A wider tool leaves material standing in the gap for no run
-        // proposed here to clear.
-        let gap = facts.gap.unwrap_or(f64::INFINITY);
-        let fits: Vec<usize> = fits
-            .into_iter()
-            .filter(|&k| self.kept[k].tool.dia <= gap + SAME)
-            .collect();
-        if fits.is_empty() {
-            return (fits, Some(Skip::Gap { gap }));
+            let gap = asked.iter().find_map(|(_, fit)| match fit {
+                Err(Unfit::Gap { gap }) => Some(Skip::Gap { gap: *gap }),
+                _ => None,
+            });
+            let radius = facts.corners.radius.unwrap_or(f64::INFINITY);
+            return (fits, Some(gap.unwrap_or(Skip::Corner { radius })));
         }
         let (mut ordered, short): (Vec<usize>, Vec<usize>) = fits
             .into_iter()
@@ -1234,25 +1229,18 @@ impl Ask<'_> {
         if sized.is_empty() {
             return job(Vec::new(), Skip::NoDrill { dia });
         }
-        let deep = first.facts.heights.below_top;
+        let reaches = |k: usize| drill_reaches(&self.kept[k].tool, &first.facts);
         let reaching: Vec<usize> = sized
             .iter()
             .copied()
-            .filter(|&k| {
-                let tool = &self.kept[k].tool;
-                let point = tool.point_len().unwrap_or(0.0);
-                tool.flute_len
-                    .is_some_and(|flutes| flutes >= deep + point - SAME)
-            })
+            .filter(|&k| reaches(k).is_ok())
             .collect();
         if reaching.is_empty() {
-            let point = self.kept[sized[0]].tool.point_len().unwrap_or(0.0);
-            return job(
-                Vec::new(),
-                Skip::TooDeep {
-                    depth: deep + point,
-                },
-            );
+            let depth = match reaches(sized[0]) {
+                Err(Unfit::TooDeep { depth }) => depth,
+                _ => first.facts.heights.below_top,
+            };
+            return job(Vec::new(), Skip::TooDeep { depth });
         }
         let curves: Vec<String> = holes
             .iter()

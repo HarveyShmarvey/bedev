@@ -4,18 +4,34 @@
 //! asked of a text before the text is written, and of a tool before the
 //! tool is offered to a run.
 //!
-//! Nothing here judges a run by rules of its own. A run is handed to the
-//! code that plans it, with no stock, and that code stops where it would
-//! first look at the stock. So what is refused here is refused by
+//! A text is judged by no rules of its own. A run is handed to the code
+//! that plans it, with no stock, and that code stops where it would
+//! first look at the stock. So what is refused of a text is refused by
 //! planning for the same reason, and what passes may still be refused
 //! once the stock is looked at.
+//!
+//! A tool is asked two things more, which planning does not refuse and
+//! which leave a run that does not cut what it is pointed at: whether it
+//! goes where the loops of a surface let a tool go, and whether a
+//! drill's flutes reach as deep as its hole. Proposing runs asks the
+//! same of every tool it tries, here, so a tool is offered to a run
+//! only where one would be proposed for it.
 
 use std::fmt;
 
 use bedev_machine::Machine;
 use bedev_ops::{Direction, Entry, Pass};
+use bedev_tool::Tool;
 
-use crate::{Cut, FactsError, NamedTool, PlanError, Project, ProjectError, Run, Why};
+use crate::propose::written;
+use crate::{
+    Cut, FactsError, HoleFacts, NamedTool, PlanError, Project, ProjectError, Run, SurfaceFacts, Why,
+};
+
+/// How near two lengths must be to be taken as one, in millimetres: a
+/// tool's radius and an inside arc's, a tool's width and a gap's, or a
+/// drill's flutes and the depth they reach.
+pub(crate) const SAME: f64 = 0.001;
 
 /// Why a text is refused before it is planned.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +67,16 @@ pub enum Unfit {
     NoCurve(usize),
     /// Planning would refuse the run with the tool, and this is why.
     Refused(Why),
+    /// The tool is wider than the narrowest inside arc of the surface, of
+    /// this radius in millimetres, so it leaves material in the arc.
+    Corner { radius: f64 },
+    /// The tool is wider than the narrowest gap between the surface's
+    /// loops, of this width in millimetres, so it leaves material
+    /// standing there.
+    Gap { gap: f64 },
+    /// The tool states no flutes as long as a hole and the tool's point
+    /// go below the blank's top, which is this deep in millimetres.
+    TooDeep { depth: f64 },
 }
 
 impl fmt::Display for Unfit {
@@ -61,11 +87,73 @@ impl fmt::Display for Unfit {
             Unfit::NoSurface(at) => write!(f, "{}", FactsError::NoSurface(*at)),
             Unfit::NoCurve(at) => write!(f, "{}", FactsError::NoCurve(*at)),
             Unfit::Refused(why) => write!(f, "{why}"),
+            Unfit::Corner { radius } => write!(
+                f,
+                "the tool is wider than the inside arc of radius {} mm",
+                written(*radius)
+            ),
+            Unfit::Gap { gap } => write!(
+                f,
+                "the tool is wider than the gap of {} mm between the loops",
+                written(*gap)
+            ),
+            Unfit::TooDeep { depth } => write!(
+                f,
+                "the tool has no flutes {} mm long, as deep as the hole and its point go",
+                written(*depth)
+            ),
         }
     }
 }
 
 impl std::error::Error for Unfit {}
+
+/// What a tool is asked for what a run is pointed at, once planning
+/// takes it.
+enum Beside {
+    /// Whether it goes where a surface's loops let one.
+    Loops(SurfaceFacts),
+    /// Whether its flutes reach as deep as each of these holes.
+    Holes(Vec<HoleFacts>),
+    Nothing,
+}
+
+impl Beside {
+    fn fits(&self, tool: &Tool) -> Result<(), Unfit> {
+        match self {
+            Beside::Loops(facts) => fits_loops(tool, facts),
+            Beside::Holes(holes) => holes.iter().try_for_each(|h| drill_reaches(tool, h)),
+            Beside::Nothing => Ok(()),
+        }
+    }
+}
+
+/// Whether a tool goes where the loops of a surface let one: its radius
+/// fits the narrowest inside arc, and it is no wider than the narrowest
+/// gap between the loops, which a tool goes through to cut all of the
+/// surface. The arc is asked first.
+pub(crate) fn fits_loops(tool: &Tool, facts: &SurfaceFacts) -> Result<(), Unfit> {
+    if let Some(radius) = facts.corners.radius {
+        if tool.dia / 2.0 > radius + SAME {
+            return Err(Unfit::Corner { radius });
+        }
+    }
+    // A wider tool leaves material standing in the gap.
+    match facts.gap {
+        Some(gap) if tool.dia > gap + SAME => Err(Unfit::Gap { gap }),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a drill's flutes reach as far below the blank's top as a hole
+/// and the drill's point go.
+pub(crate) fn drill_reaches(tool: &Tool, facts: &HoleFacts) -> Result<(), Unfit> {
+    let depth = facts.heights.below_top + tool.point_len().unwrap_or(0.0);
+    match tool.flute_len {
+        Some(flutes) if flutes >= depth - SAME => Ok(()),
+        _ => Err(Unfit::TooDeep { depth }),
+    }
+}
 
 /// Reads a text and asks of it what [`Project::sound`] asks, without
 /// planning anything: the project it says, or why it would be refused.
@@ -119,19 +207,47 @@ impl Project {
     /// what it is and what it is pointed at: its kind, a drill's diameter
     /// and point, a break it does not cut, a cutter thicker than its
     /// walls are high.
+    ///
+    /// A tool planning takes is then asked what proposing a run asks of
+    /// it: for a `Pocket` or a `Side`, whether it goes where the
+    /// surface's loops let one, and for a `Drill`, whether its flutes
+    /// reach as deep as each hole and its point go.
     pub fn tool_fits(&self, kind: &str, target: &[usize], tool: &NamedTool) -> Result<(), Unfit> {
         let run = self.asked(kind, target)?;
-        self.made(&run, tool, None)
-            .map(drop)
-            .map_err(Unfit::Refused)
+        self.made(&run, tool, None).map_err(Unfit::Refused)?;
+        self.beside(&run)?.fits(&tool.tool)
     }
 
     /// The project's tools a kind of run pointed at `target` may take, by
     /// their places, in order: those [`Project::tool_fits`] passes.
     pub fn tools_for(&self, kind: &str, target: &[usize]) -> Result<Vec<usize>, Unfit> {
         let run = self.asked(kind, target)?;
-        let fits = |tool: &usize| self.made(&run, &self.tools[*tool], None).is_ok();
+        let beside = self.beside(&run)?;
+        let fits = |tool: &usize| {
+            let tool = &self.tools[*tool];
+            self.made(&run, tool, None).is_ok() && beside.fits(&tool.tool).is_ok()
+        };
         Ok((0..self.tools.len()).filter(fits).collect())
+    }
+
+    /// What a tool is asked for what a run is pointed at, besides what
+    /// planning asks: of a `Pocket` or a `Side` its surface's loops, and
+    /// of a `Drill` its holes. A curve that is no circle is no hole,
+    /// which planning says of any tool.
+    fn beside(&self, run: &Run) -> Result<Beside, Unfit> {
+        Ok(match &run.cut {
+            Cut::Pocket { floor: at, .. } | Cut::Side { walls: at, .. } => {
+                let facts = self.surface_facts(*at, None);
+                Beside::Loops(facts.map_err(|_| Unfit::NoSurface(*at))?)
+            }
+            Cut::Drill { holes, .. } => Beside::Holes(
+                holes
+                    .iter()
+                    .filter_map(|&curve| self.hole_facts(curve, None).ok())
+                    .collect(),
+            ),
+            _ => Beside::Nothing,
+        })
     }
 
     /// A run of a kind pointed at a target, with choices that refuse no

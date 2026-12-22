@@ -302,3 +302,86 @@ fn asking_early_takes_no_longer_than_a_frame() {
     println!("cad_demo_three, read and asked early: {each:?}");
     assert!(each.as_millis() < 16, "{each:?}");
 }
+
+#[test]
+fn a_tool_too_wide_for_an_arc_or_a_gap_or_too_short_for_a_hole_is_not_offered() {
+    // A pocket whose corners are rounded to 5, with a boss on its floor 7
+    // from its walls, and a hole 12 deep.
+    let text = "\
+units mm
+stock Box(w=60, l=40, h=12, x=0, y=0, z=12)
+tool T1 Endmill(dia=12, flute_len=30)
+tool T2 Endmill(dia=10, flute_len=30)
+tool T3 Endmill(dia=6, flute_len=30)
+tool T4 Drill(dia=4, point=118, flute_len=30)
+tool T5 Drill(dia=4, point=118, flute_len=13)
+setup Top(offset=G54, sits=0 0 0)
+frame Deep(origin=0 0 6, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    15 10
+    40 10
+    arc 40 15 ccw
+    45 15
+    45 25
+    arc 40 25 ccw
+    40 30
+    15 30
+    arc 15 25 ccw
+    10 25
+    10 15
+    arc 15 15 ccw
+)
+curve Boss Circle(frame=Deep, centre=27.5 20, dia=6)
+surface Floor Region(loop=Rim, less=Boss)
+surface Open Region(loop=Rim)
+surface Walls Extrude(loop=Rim, low=0, high=4, side=inside)
+frame Mouth(origin=0 0 10, normal=0 0 1, u=1 0 0)
+curve H1 Circle(frame=Mouth, centre=5 5, dia=4)
+surface H1Walls Extrude(loop=H1, low=-12, high=0, side=inside)
+";
+    let project = Project::read(text).expect("read");
+    let surface = |name: &str| {
+        let at = project.surfaces.iter().position(|s| s.name == name);
+        at.expect("a surface")
+    };
+    let (floor, open, walls) = (surface("Floor"), surface("Open"), surface("Walls"));
+    let h1 = project.curves.iter().position(|c| c.name == "H1").unwrap();
+    // The arcs take a radius of 5 and no more, in a pocket and round
+    // its walls.
+    assert_eq!(project.tools_for("Pocket", &[open]), Ok(vec![1, 2]));
+    assert_eq!(project.tools_for("Side", &[walls]), Ok(vec![1, 2]));
+    assert_eq!(
+        project.tool_fits("Pocket", &[open], &project.tools[0]),
+        Err(Unfit::Corner { radius: 5.0 })
+    );
+    // The boss stands 7 from the walls, which the tool 10 across does
+    // not go through.
+    assert_eq!(project.tools_for("Pocket", &[floor]), Ok(vec![2]));
+    let unfit = project.tool_fits("Pocket", &[floor], &project.tools[1]);
+    assert!(
+        matches!(unfit, Err(Unfit::Gap { gap }) if (gap - 7.0).abs() < 1e-9),
+        "{unfit:?}"
+    );
+    // A face runs past its region's edges and takes any of them.
+    assert_eq!(project.tools_for("Face", &[open]), Ok(vec![0, 1, 2]));
+    // The hole's low end is 14 below the blank's top and the point 1.2
+    // more, which flutes 13 long do not reach.
+    assert_eq!(project.tools_for("Drill", &[h1]), Ok(vec![3]));
+    let unfit = project.tool_fits("Drill", &[h1], &project.tools[4]);
+    assert!(
+        matches!(unfit, Err(Unfit::TooDeep { depth }) if depth > 15.2 && depth < 15.21),
+        "{unfit:?}"
+    );
+    assert_eq!(
+        Unfit::Corner { radius: 5.0 }.to_string(),
+        "the tool is wider than the inside arc of radius 5 mm"
+    );
+    assert_eq!(
+        Unfit::Gap { gap: 7.0 }.to_string(),
+        "the tool is wider than the gap of 7 mm between the loops"
+    );
+    assert_eq!(
+        Unfit::TooDeep { depth: 15.2 }.to_string(),
+        "the tool has no flutes 15.2 mm long, as deep as the hole and its point go"
+    );
+}

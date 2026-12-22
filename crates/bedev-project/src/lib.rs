@@ -1202,7 +1202,10 @@ impl fmt::Display for Why {
                 within,
             } => write!(
                 f,
-                "`{hole}` is {dia} mm across and `{tool}` is {drill} mm: a drill makes a hole of its own diameter, to within {within} mm"
+                "`{hole}` is {} mm across and `{tool}` is {} mm: a drill makes a hole of its own diameter, to within {} mm",
+                propose::written(*dia),
+                propose::written(*drill),
+                propose::written(*within)
             ),
             Why::Normals { hole, first } => write!(
                 f,
