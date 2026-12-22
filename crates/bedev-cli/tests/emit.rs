@@ -150,7 +150,8 @@ fn each_program_written_is_said_how_long_it_takes_and_is_the_same_program() {
         "{time}"
     );
     // With its rates and a tool change's time, the whole is said, and
-    // not one byte of the program is another.
+    // not one byte of the program is another, but for the fingerprint
+    // of the machine's file, whose text is another.
     let machine = dir.join("mill.machine");
     let mut text = std::fs::read_to_string(&machine).expect("the machine");
     text.push_str(
@@ -159,7 +160,17 @@ fn each_program_written_is_said_how_long_it_takes_and_is_the_same_program() {
     std::fs::write(&machine, text).expect("written");
     let timed = emit(&dir, &["--setup", "Top"]);
     assert_eq!(timed.status.code(), Some(0), "{}", said(&timed));
-    assert!(timed.stdout == plain.stdout);
+    let but_machine = |out: &Output| -> Vec<String> {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let kept = text.lines().filter(|l| !l.starts_with("(MACHINE "));
+        kept.map(str::to_string).collect()
+    };
+    assert!(timed.stdout != plain.stdout);
+    assert_eq!(but_machine(&timed), but_machine(&plain));
+    assert_eq!(
+        but_machine(&plain).len() + 1,
+        String::from_utf8_lossy(&plain.stdout).lines().count()
+    );
     let [whole] = &times(&timed)[..] else {
         panic!("{}", said(&timed));
     };
