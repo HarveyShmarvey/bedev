@@ -21,9 +21,13 @@ use crate::{Target, VerifyError};
 /// deepest of them is taken.
 const EXACT_LOOKS: usize = 8;
 
-/// A part of the tool above its flutes.
+/// A part of the tool. What its flutes meet of the stock they cut, so
+/// they are judged only against a fixture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BodyPart {
+    /// What cuts: from the tip to where the flutes end, and for a rod
+    /// that states no flute length as far up as it reaches.
+    Flutes,
     /// The relieved neck between the flutes and the shank.
     Neck,
     /// The shank, from the flutes or the neck up to the holder.
@@ -35,6 +39,7 @@ pub enum BodyPart {
 impl fmt::Display for BodyPart {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            BodyPart::Flutes => "flutes",
             BodyPart::Neck => "neck",
             BodyPart::Shank => "shank",
             BodyPart::Holder => "holder",
@@ -42,7 +47,7 @@ impl fmt::Display for BodyPart {
     }
 }
 
-/// What a part of the tool above its flutes went into.
+/// What a part of the tool went into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Touched {
     /// Material that stood at that moment.
@@ -50,9 +55,12 @@ pub enum Touched {
     /// The finished part, where the path's own cutting had already
     /// removed it.
     FinishedPart,
+    /// A fixture, by its place among those the path was checked
+    /// against, from nought.
+    Fixture(usize),
 }
 
-/// A part of the tool above its flutes going where it must not.
+/// A part of the tool going where it must not.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Touch {
     /// The step of the path, from zero.
@@ -61,19 +69,22 @@ pub struct Touch {
     pub part: BodyPart,
     /// What it went into.
     pub into: Touched,
-    /// The deepest point found: a cell's centre.
+    /// The deepest point found: a cell's centre, or in a fixture the
+    /// point of the tool's part deepest in it.
     pub at: P3,
     /// How deep that point is in both: the least of its distances to the
     /// outside of what the tool's part swept and to the outside of what
-    /// it went into. Never more than is so.
+    /// it went into. In a fixture, how far inside the fixture it is.
+    /// Never more than is so.
     pub depth: f64,
 }
 
 impl fmt::Display for Touch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let into = match self.into {
-            Touched::Stock => "the stock",
-            Touched::FinishedPart => "the finished part",
+            Touched::Stock => "the stock".to_string(),
+            Touched::FinishedPart => "the finished part".to_string(),
+            Touched::Fixture(at) => format!("fixture {} of its setup", at + 1),
         };
         write!(
             f,
@@ -244,16 +255,16 @@ pub fn check_body(
 /// A rod of the tool's body: from `bottom` above the tip to `top` above
 /// it, or without end.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Rung {
-    part: BodyPart,
-    radius: f64,
-    bottom: f64,
-    top: Option<f64>,
+pub(crate) struct Rung {
+    pub part: BodyPart,
+    pub radius: f64,
+    pub bottom: f64,
+    pub top: Option<f64>,
 }
 
 /// The rods a tool has above its flutes, from the lowest up, and the
 /// parts it does not state.
-fn rungs_of(tool: &Silhouette) -> (Vec<Rung>, Vec<BodyPart>) {
+pub(crate) fn rungs_of(tool: &Silhouette) -> (Vec<Rung>, Vec<BodyPart>) {
     let mut rungs = Vec::new();
     let mut unjudged = Vec::new();
     let mut add = |part: BodyPart, radius: f64, bottom: f64, top: Option<f64>| {

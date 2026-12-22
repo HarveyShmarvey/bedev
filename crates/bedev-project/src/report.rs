@@ -8,8 +8,8 @@ use bedev_math::P3;
 use bedev_stock::side_by_side;
 use bedev_tool::Silhouette;
 use bedev_verify::{
-    air, check_body, check_cut, engagement, leftover, Air, BodyChecked, Engagement, Finding,
-    Leftover, VerifyError,
+    air, check_body, check_cut, check_fixtures, engagement, leftover, Air, BodyChecked, Engagement,
+    Finding, Leftover, VerifyError,
 };
 
 use crate::nearby::Nearby;
@@ -26,7 +26,8 @@ pub struct Checks {
     /// How much of the tool each run puts in the cut. It costs between a
     /// fifth of what the findings cost and nearly as much.
     pub engagement: bool,
-    /// Where each run takes the tool above its flutes into material.
+    /// Where each run takes the tool above its flutes into material,
+    /// and any part of it into a fixture of the run's setup.
     pub body: bool,
     /// What the last stock holds that the finished part does not keep.
     /// It is measured once for the project, in about a twentieth of a
@@ -68,8 +69,10 @@ pub struct RunReport {
     /// The most of the tool the run put in the cut, along its axis and
     /// across its travel, each with the step it happened on.
     pub engagement: Option<Engagement>,
-    /// Where the tool above its flutes went into material, and the parts
-    /// of it the tool does not state, which could not be judged.
+    /// Where the tool above its flutes went into material, where any
+    /// part of it went into a fixture of the run's setup, by the
+    /// fixture's place among the setup's, and the parts of it the tool
+    /// does not state, which could not be judged.
     pub body: Option<BodyChecked>,
 }
 
@@ -183,7 +186,15 @@ impl Project {
                 }
                 Work::Body(i) => {
                     let (before, cut, tool) = of(i);
-                    Did::Body(i, check_body(&part, before, &tool, &cut.path, tolerance)?)
+                    let mut body = check_body(&part, before, &tool, &cut.path, tolerance)?;
+                    let fixtures = self.setups[self.runs[i].setup].solids();
+                    let held = check_fixtures(&fixtures, &tool, &cut.path, tolerance)?;
+                    if !held.is_empty() {
+                        body.touches.extend(held);
+                        body.touches
+                            .sort_by_key(|touch| (touch.step, touch.part, touch.into));
+                    }
+                    Did::Body(i, body)
                 }
                 Work::Air(i) => {
                     let (before, cut, tool) = of(i);

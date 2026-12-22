@@ -67,6 +67,8 @@ that, in one level.
 | `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the cone, from where the cone stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the arc, from where the arc stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `once=`, which says what its program does not say again for each run, `header=off`, which leaves its program without a header, and `skip=air`, which leaves out of its runs the passes that meet no material. |
+| `fixture Name Box(setup=, w=, l=, h=, x=, y=, z=)` | A solid that holds the part in a setup, or stands by it there: a jaw, a clamp, a plate. It is written as a `Box` of stock is, in the setup's frame. A tool that touches it is found when the run is checked. |
+| `fixture Name Cylinder(setup=, dia=, h=, base=x y z, axis=x y z)` | A fixture, round, written as a `Cylinder` of stock is: a pin, a chuck, a bolt's head. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
 | `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
@@ -1000,7 +1002,7 @@ tool T5 Endmill(dia=0.25)
 ```
 
 With `units inch` every length written in the file is inches: the stock,
-the tools, where a setup sits, a frame's origin, a curve's corners, a
+the tools, where a setup sits, a fixture's sizes and its place, a frame's origin, a curve's corners, a
 surface's heights and its `chamfer`, `round` or `foot_round`, and a run's `stepover`,
 `width`, `stepdown`, `leave`, `leave_floor`, `chord`, `lead`, `helix`, `lift`, `depth`,
 `peck`, `back`, `mouth` and `chamfer`, and a tap's `pitch` and `hole_dia`. `feed`,
@@ -1068,9 +1070,59 @@ to be moved, with the lines the machine's file gives as `setup_change`.
 A machine that gives none is refused it, with the line of the run that
 moves the part.
 
-A setup hides nothing. What holds the part, a vice or clamps, is not
-said, so no path is kept clear of it and no check finds a tool that
-meets it.
+## What holds the part
+
+```
+setup Top(offset=G54, sits=0 0 0)
+fixture FixedJaw Box(setup=Top, w=150, l=30, h=40, x=-25, y=-30, z=-8)
+fixture MovingJaw Box(setup=Top, w=150, l=30, h=40, x=-25, y=100, z=-8)
+fixture Stop Cylinder(setup=Top, dia=12, h=20, base=-12 50 -20, axis=0 0 1)
+```
+
+A block held in a vice by its lower 12 mm, the jaws 8 below its top,
+against a round stop.
+
+A `fixture` is a solid that holds the part in a setup, or stands by it
+there. It has a name, which no other fixture has, and it names its
+setup. It is a `Box` or a `Cylinder`, written with the words the stock
+is written with: a box `w` by `l` from the corner `x y`, hanging `h`
+down from its top at `z`; a cylinder `dia` across that stands on the
+centre of its `base` and goes `h` along its `axis`. A setup may have
+any number of them, and a shape that is neither is said with several.
+
+It is written in the setup's frame: from the part's origin, along the
+machine's directions with every joint at nothing. So a jaw is written
+square to the machine however the setup turns the part, and in a setup
+that says no `x` and `z` its frame is the part's. Where a joint turns
+the part, the fixtures turn with it: they are fixed to the part for as
+long as its setup lasts.
+
+A fixture is no stock. No path cuts it, no path is planned round it and
+nothing left standing is counted on it. When a run is checked, every
+part of its tool is followed along every move of its path, the moves
+that cut and the moves that do not: the flutes, the neck, the shank and
+the holder. One that goes deeper than 0.01 mm into a fixture of the
+run's setup is a finding, said with the run's line, the step, the part
+of the tool, how deep and the fixture's name, and it stops `emit` as any
+finding does. The depth is how far inside the fixture the deepest point
+of the tool is. A part of a tool that the tool does not state is not
+judged against a fixture either, and is warned of as it is for
+material. A fixture of another setup is not looked at.
+
+A fixture that stands where the part is is a fault of the text, said
+with the fixture's line before any run is planned. No fixture may go
+into the finished part, in any setup. A fixture of the setup the first
+run is in may not go into the blank. One of a later setup may stand
+where the blank was, since the runs before it may have cut that away;
+whether they have is not judged.
+
+What is not said is not seen. With no fixture a setup hides nothing: no
+check finds a tool that meets what holds the part, and the setup's sheet
+says so. The table, the vice's body and whatever else stands near are
+seen only where a fixture says them. The moves a program makes between
+its paths, the turn of a joint before a path and the last move to where
+the machine's file says to end, are not followed against fixtures: what
+is followed is each run's path, from its first pose to its last.
 
 ## What a program says once
 
@@ -1223,7 +1275,9 @@ cargo bedev emit path/to/main.part
 reads the project and its machine, plans every run, checks every run and
 prints the program of a project with one setup. A gouge or a reposition through material deeper than
 0.01 mm is a finding, said with the run's line. So is the tool above its
-flutes, its neck, shank or holder, going that deep into material. With a
+flutes, its neck, shank or holder, going that deep into material, and
+any part of the tool going that deep into a fixture of the run's setup.
+With a
 finding no program is printed or written, whichever run or setup it is
 in, and the command ends with status 3. `--with-findings` writes the
 programs all the same, and the findings are still said. A tool that does
@@ -1312,6 +1366,9 @@ and holds, in this order:
 - the blank, in the part's frame: a `Box` by its three sizes and its two
   corners, a `Cylinder` by its diameter, its length, the centre of its
   base and its axis;
+- the setup's fixtures, in the setup's frame, each by its name and as
+  the blank is said, or that none is stated and so nothing is judged
+  against what holds the part;
 - each tool the program uses, in the order they are first used: its
   name, its kind, and its `dia`, `flute_len`, `stickout`, `gauge_len`
   and `holder`, each `not stated` where the tool does not state it;

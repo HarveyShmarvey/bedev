@@ -18,7 +18,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("verify", "check gouges, leftover, collisions, engagement"),
     (
         "emit",
-        "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, `--sheet` gives each setup's sheet, what is read at the machine before its program is run, in the program's place or with `--out` beside it as <project>.<setup>.sheet.txt, `--report` says how much of the tool each run puts in the cut and how much of its cutting meets no material, and `--with-findings` writes the programs though a run cuts into the finished part, repositions through material or touches it above the flutes",
+        "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, `--sheet` gives each setup's sheet, what is read at the machine before its program is run, in the program's place or with `--out` beside it as <project>.<setup>.sheet.txt, `--report` says how much of the tool each run puts in the cut and how much of its cutting meets no material, and `--with-findings` writes the programs though a run cuts into the finished part, repositions through material, touches it above the flutes or touches a fixture",
     ),
     (
         "propose",
@@ -359,7 +359,8 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         }
         if let Some(body) = &found.body {
             for touch in &body.touches {
-                findings.push(format!("{at}: line {}: {touch}", run.line));
+                let said = project.touch_said(i, touch);
+                findings.push(format!("{at}: line {}: {said}", run.line));
             }
             if !body.unjudged.is_empty() {
                 unjudged

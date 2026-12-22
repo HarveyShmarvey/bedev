@@ -16,8 +16,8 @@ use crate::takes::{
 };
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::{
-    wrong_kind, Bounded, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed,
-    Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
+    wrong_kind, Bounded, Curve, Cut, Fault, Field, Fixture, Frame, Islanded, Line, NamedTool,
+    Placed, Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
 };
 use crate::{Once, Unit};
 
@@ -115,6 +115,39 @@ pub(crate) fn quoted(text: &str) -> Option<&str> {
     (!inner.contains('"')).then_some(inner)
 }
 
+/// A box or a cylinder as a bracket says it, its lengths written in a
+/// unit `per` millimetres long: `w`, `l`, `h`, `x`, `y` and `z`, or for
+/// one that is `round` `dia`, `h`, `base` and `axis`. `line` is the
+/// statement's.
+fn shape(body: &mut Body, line: usize, round: bool, per: f64) -> Result<Blank, ProjectError> {
+    if round {
+        let dia = body.need_number(line, "dia")? * per;
+        let height = body.need_number(line, "h")? * per;
+        let [x, y, z] = body.need_triple(line, "base")?.map(|v| v * per);
+        let [i, j, k] = body.need_triple(line, "axis")?;
+        let Some(axis) = V3::new(i, j, k).unit() else {
+            return fail(line, Fault::Direction("axis"));
+        };
+        // The cylinder stands on the centre of its base and runs `h`
+        // along its axis.
+        Ok(Blank::Cylinder {
+            base: P3::new(x, y, z),
+            axis,
+            radius: dia / 2.0,
+            height,
+        })
+    } else {
+        let mut size = |name| body.need_number(line, name).map(|v| v * per);
+        let (w, l, h) = (size("w")?, size("l")?, size("h")?);
+        let (x, y, z) = (size("x")?, size("y")?, size("z")?);
+        // The box hangs from its top, which is at `z`.
+        Ok(Blank::Box {
+            min: P3::new(x, y, z - h),
+            max: P3::new(x + w, y + l, z),
+        })
+    }
+}
+
 /// The place in a list of the thing a field names.
 fn named<T>(
     body: &mut Body,
@@ -199,34 +232,8 @@ impl Reading {
             );
         }
         let round = kind == "Cylinder";
-        let per = self.per();
         let mut body = bracket(s, WAY)?;
-        let blank = if round {
-            let dia = body.need_number(s.line, "dia")? * per;
-            let height = body.need_number(s.line, "h")? * per;
-            let [x, y, z] = body.need_triple(s.line, "base")?.map(|v| v * per);
-            let [i, j, k] = body.need_triple(s.line, "axis")?;
-            let Some(axis) = V3::new(i, j, k).unit() else {
-                return fail(s.line, Fault::Direction("axis"));
-            };
-            // The cylinder stands on the centre of its base and runs
-            // `h` along its axis.
-            Blank::Cylinder {
-                base: P3::new(x, y, z),
-                axis,
-                radius: dia / 2.0,
-                height,
-            }
-        } else {
-            let mut size = |name| body.need_number(s.line, name).map(|v| v * per);
-            let (w, l, h) = (size("w")?, size("l")?, size("h")?);
-            let (x, y, z) = (size("x")?, size("y")?, size("z")?);
-            // The box hangs from its top, which is at `z`.
-            Blank::Box {
-                min: P3::new(x, y, z - h),
-                max: P3::new(x + w, y + l, z),
-            }
-        };
+        let blank = shape(&mut body, s.line, round, self.per())?;
         body.done(false)?;
         if let Err(e) = blank.check() {
             return fail(s.line, Fault::Stock(e));
@@ -234,6 +241,39 @@ impl Reading {
         if self.stock.replace(blank).is_some() {
             return fail(s.line, Fault::Twice("stock".to_string()));
         }
+        Ok(())
+    }
+
+    fn fixture(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
+        const WAY: &str = "fixture Name Box(setup=, w=, l=, h=, x=, y=, z=) or fixture Name Cylinder(setup=, dia=, h=, base=x y z, axis=x y z)";
+        let [name, kind] = words(s, WAY)?;
+        let all: Vec<&Fixture> = self.setups.iter().flat_map(|s| &s.fixtures).collect();
+        fresh(s.line, name, &all, |f| &f.name)?;
+        if !matches!(kind, "Box" | "Cylinder") {
+            return fail(
+                s.line,
+                Fault::Kind {
+                    what: "fixture",
+                    name: kind.to_string(),
+                    kinds: "`Box` and `Cylinder`",
+                },
+            );
+        }
+        let (name, round) = (name.to_string(), kind == "Cylinder");
+        let mut body = bracket(s, WAY)?;
+        let setup = named(&mut body, s.line, "setup", "setup", &self.setups, |t| {
+            &t.name
+        })?;
+        let shape = shape(&mut body, s.line, round, self.per())?;
+        body.done(false)?;
+        if shape.check().is_err() {
+            return fail(s.line, Fault::NoSolid(name));
+        }
+        self.setups[setup].fixtures.push(Fixture {
+            name,
+            line: s.line,
+            shape,
+        });
         Ok(())
     }
 
@@ -426,6 +466,7 @@ impl Reading {
             skips_air,
             once,
             header,
+            fixtures: Vec::new(),
         });
         Ok(())
     }
@@ -1302,7 +1343,9 @@ fn place(kind: Line, index: usize, s: &Statement) -> Placed {
         Line::Units | Line::Machine => (None, None, s.body.is_none()),
         Line::Stock | Line::Run => (None, words.next(), false),
         Line::Setup | Line::Frame => (words.next(), None, false),
-        Line::Tool | Line::Curve | Line::Surface => (words.next(), words.next(), false),
+        Line::Tool | Line::Fixture | Line::Curve | Line::Surface => {
+            (words.next(), words.next(), false)
+        }
     };
     let fields = s.body.iter().flat_map(|body| body.fields());
     let rows = s.body.iter().flat_map(|body| &body.rows);
@@ -1362,6 +1405,7 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
             Line::Stock => reading.stock(&mut s)?,
             Line::Tool => reading.tool(&mut s)?,
             Line::Setup => reading.setup(&mut s)?,
+            Line::Fixture => reading.fixture(&mut s)?,
             Line::Frame => reading.frame(&mut s)?,
             Line::Curve => reading.curve(&mut s)?,
             Line::Surface => reading.surface(&mut s)?,
