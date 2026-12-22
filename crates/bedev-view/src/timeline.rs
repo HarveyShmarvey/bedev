@@ -19,7 +19,7 @@
 //! material is, that part of the run's block is drawn washed out,
 //! between a line along its top and one along its foot.
 
-use bedev_project::{clock, Line, PathTime, Time, ToolChange};
+use bedev_project::{clock, Line, PathTime, ToolChange};
 use bedev_verify::{Air, AirStretch, AirStretches};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
@@ -35,7 +35,7 @@ use iced::{
 use crate::palette::{Palette, SMALL};
 use crate::play::{self, Played};
 use crate::program::{NoProgram, SetupProgram};
-use crate::{facts, outline, Message, Window, STATUS, STRONG, TAB};
+use crate::{outline, Message, Window, STATUS, STRONG, TAB};
 
 /// What the timeline is called, where it is opened and closed and at its
 /// own left.
@@ -91,39 +91,6 @@ pub enum Act {
     Released,
     /// The cursor is over this run's block, or over none.
     Over(Option<usize>),
-}
-
-/// How long a whole program takes: what is known of it, and what that
-/// leaves out, in the words `bedev emit` says it in.
-pub fn whole_said(time: &Time) -> String {
-    let known = clock(time.known());
-    match (time.repositioning, time.tool_changing) {
-        (Some(_), Some(_)) => known,
-        (None, None) => format!("{known}, cutting only"),
-        (None, Some(_)) => format!("{known}, less rapid"),
-        (Some(_), None) => format!("{known}, less tool changes"),
-    }
-}
-
-/// The parts of a program's time, in the words `bedev emit` says them in.
-pub fn parts_said(time: &Time) -> String {
-    let part = |minutes: Option<f64>| minutes.map_or("not known".to_string(), clock);
-    format!(
-        "cutting {}, rapid {}, {} {}",
-        clock(time.cutting),
-        part(time.repositioning),
-        facts::counted(time.tool_changes, "tool change", "tool changes"),
-        part(time.tool_changing),
-    )
-}
-
-/// What of a program's moves is not timed, in the words `bedev emit` says
-/// it in.
-pub fn untimed_said(time: &Time) -> String {
-    format!(
-        "{} from where the machine's own lines leave the tool not timed",
-        facts::counted(time.untimed, "move", "moves")
-    )
 }
 
 /// The minutes of a run the core counts, without the tool change before
@@ -790,11 +757,11 @@ impl Window {
                         .clip(true),
                 );
                 let time = program.time();
-                let whole = said(whole_said(&time))
+                let whole = said(time.whole_said())
                     .size(STATUS)
                     .font(Font::MONOSPACE)
                     .wrapping(Wrapping::None);
-                let total = row![whole, quiet(parts_said(&time))]
+                let total = row![whole, quiet(time.parts_said())]
                     .spacing(10)
                     .align_y(Center);
                 // Under the cursor it says what of the program is not
@@ -803,7 +770,7 @@ impl Window {
                     tooltip(
                         total,
                         container(
-                            said(untimed_said(&time))
+                            said(time.untimed_said())
                                 .size(STATUS)
                                 .wrapping(Wrapping::None),
                         )
@@ -1097,7 +1064,7 @@ mod tests {
             assert_eq!(spans[1].change.map(|c| c.1), Some(UNTIMED));
             assert!((spans[1].from + spans[1].wide - wide).abs() < 1e-3);
         }
-        assert_eq!(whole_said(&cutting.time()), "4:00.0, cutting only");
+        assert_eq!(cutting.time().whole_said(), "4:00.0, cutting only");
         assert_eq!(
             cutting.times[0].to_string(),
             "1:00.0, cutting only, tool change not timed"
@@ -1131,39 +1098,5 @@ mod tests {
         assert_eq!(over(&spans, 20.0), Some(3));
         assert_eq!(over(&spans, 550.0), Some(4));
         assert_eq!(over(&spans, 1000.0), None);
-    }
-
-    #[test]
-    fn times_are_said_in_the_words_emit_says_them_in() {
-        let timed = program(vec![
-            time(ToolChange::Changed(Some(0.1)), 15.0, Some(0.07)),
-            time(ToolChange::Kept, 0.5, Some(0.0)),
-        ]);
-        let whole = timed.time();
-        assert_eq!(whole_said(&whole), "15:40.2");
-        assert_eq!(
-            parts_said(&whole),
-            "cutting 15:30.0, rapid 0:04.2, 1 tool change 0:06.0"
-        );
-        assert_eq!(
-            untimed_said(&whole),
-            "4 moves from where the machine's own lines leave the tool not timed"
-        );
-        // The three pieces of a program's time are the core's sentence.
-        assert_eq!(
-            whole.to_string(),
-            format!(
-                "{}: {}; {}",
-                whole_said(&whole),
-                parts_said(&whole),
-                untimed_said(&whole)
-            )
-        );
-        let less = program(vec![time(ToolChange::Changed(None), 1.0, Some(0.5))]);
-        assert_eq!(whole_said(&less.time()), "1:30.0, less tool changes");
-        assert_eq!(
-            parts_said(&less.time()),
-            "cutting 1:00.0, rapid 0:30.0, 1 tool change not known"
-        );
     }
 }
