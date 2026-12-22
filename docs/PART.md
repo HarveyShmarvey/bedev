@@ -66,7 +66,7 @@ that, in one level.
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill` and `TSlotCutter` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. An `Endmill` may have `corner_radius` as well, the radius of the round between its flat end and its side, which leaves some of the end flat. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. |
 | `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the cone, from where the cone stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the arc, from where the arc stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
-| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, and `once=`, which says what its program does not say again for each run. |
+| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `once=`, which says what its program does not say again for each run, and `header=off`, which leaves its program without a header. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
 | `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
@@ -840,6 +840,65 @@ before the next run, and the spindle and coolant are started again for
 that run. The program reads back to the same poses with `once` or
 without.
 
+## What a program says of itself
+
+```
+%
+G21
+G90 G17
+(BEDEV 0.1.0)
+(PROJECT POCKET_BOSS.PART 04E7A116E995FCF6)
+(MACHINE MILL.MACHINE 3BF21A3FC05126C3)
+(SETUP TOP, 5 RUNS, MM)
+(OFFSETS G54)
+(T1 ENDMILL DIA=8)
+(T3 CHAMFERMILL DIA=12)
+(RUN 1 POCKET FLOOR T1)
+G53 G00 Z0
+M06 T1
+```
+
+A program begins with the machine's `start` lines, and then says in
+comments what it was written from and what it holds.
+
+The first three comments are what it was written from, and no project
+turns them off: the version of what wrote it, then the project's file
+and the machine's, each by its name and the fingerprint of its text.
+Only a file's name is said, without the folders it is in. A fingerprint
+is sixteen digits of base sixteen. It is the same for the same text on
+any computer, however the file's lines are ended, and another for a text
+with any other change, so a program can be held against the files it
+is said to come from. It is made to catch a change, not to prove that
+nothing was made to match it. No date or time is written: the same
+project writes the same program, byte for byte, whenever it is written.
+
+The rest is the header:
+
+- the setup's name, how many runs the program holds, and the unit it is
+  written in;
+- the work offsets it uses;
+- each tool it uses, by its number: its name, its kind, its `dia`, and
+  its `stickout`, `gauge_len` and `holder` where the tool states them,
+  the lengths in the program's unit;
+- where each run's lines begin, the run: its place among the project's
+  runs, counted from one, its kind, what it cuts and its tool.
+
+```
+setup Top(offset=G54, sits=0 0 0, header=off)
+```
+
+`header=off` leaves a setup's program with the first three comments and
+no more. `header=on` is what a setup that says nothing has.
+
+How a comment is written, with which letters and how long, is the
+machine's, and `docs/MACHINE.md` says how its file states it and what
+becomes of what a comment cannot hold. The program above is written for
+a machine that writes its comments in capitals. A machine whose file
+states no `comment` has programs with no comment at all, and
+`cargo bedev emit` then warns that they do not say what they were
+written from. A comment changes no other line of a program, and the
+program reads back to the same poses with its comments or without.
+
 ## Starting from a model
 
 `cargo bedev import model.step` prints the `units`, `stock`, `setup`,
@@ -870,6 +929,8 @@ setup's place on the machine: a run that turns the part in a setup that
 says `sits=0 0 0`, which is what is written where the place is not known,
 a joint taken past a limit, and a slide not judged because a tool states
 no `gauge_len`. `docs/MACHINE.md` says how a joint is held to its limits.
+One warning says that the programs do not say what they were written
+from, where the machine's file states no `comment`.
 A warning stops no program. If the project
 or the machine cannot be read, a run cannot be planned or the program
 does not read back to its poses, nothing is printed, the line at fault

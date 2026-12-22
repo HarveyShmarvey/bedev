@@ -92,6 +92,22 @@ impl Once {
     }
 }
 
+/// What a program says of itself in comments, on a machine that states
+/// how a comment is written. A program of a machine that states no way
+/// holds none of it. How each text is written, and what becomes of one
+/// that is too long or holds what a comment may not, is
+/// [`Comment::lines`](crate::Comment::lines).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Says<'a> {
+    /// What is said after the lines every program begins with, one
+    /// comment for each text, in their order.
+    pub first: &'a [String],
+    /// What is said where each path's lines begin, one text for each
+    /// path in their order. Nothing is said for a path whose text is
+    /// empty or that has none.
+    pub paths: &'a [String],
+}
+
 /// Where one path takes one joint, as the machine counts it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Reached {
@@ -124,7 +140,9 @@ pub struct Emitted {
 /// The lines of a program that one path wrote, counted from one: from
 /// the first line that readies its tool to the last that stops it, plus
 /// the line written for each step of the path. Lines written once for
-/// the stop of one path and the ready of the next are both paths'.
+/// the stop of one path and the ready of the next are both paths'. The
+/// comment that says what a path is stands among its lines, after any
+/// it shares with the path before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lines {
     pub first: usize,
@@ -846,7 +864,7 @@ struct Written {
 }
 
 /// Writes the program.
-fn write(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Written {
+fn write(machine: &Machine, runs: &[Run], solved: &[Solved], says: &Says) -> Written {
     let words = &machine.words;
     let along = machine.along_spindle();
     let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
@@ -869,10 +887,19 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Written {
             .map(|(j, joint)| format!(" {}{}", joint.word(), words.number(v[j])))
             .collect()
     };
+    let mut last = 0;
     for text in &words.start {
-        line(text);
+        last = line(text);
     }
-    let mut last = words.start.len();
+    // What a comment says is written as the machine writes one, in as
+    // many lines as that takes.
+    let commented = |text: &String| match &words.comment {
+        Some(comment) => comment.lines(text),
+        None => Vec::new(),
+    };
+    for text in says.first.iter().flat_map(commented) {
+        last = line(&text);
+    }
     let shared = words.shared();
     // What the program has said of the brake, and the value the joint
     // it holds was last written at.
@@ -896,6 +923,10 @@ fn write(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Written {
         // with are written once, and are both paths'.
         let skip = if path > 0 && !moved { shared } else { 0 };
         let first = last + 1 - skip;
+        let said = says.paths.get(path).filter(|text| !text.is_empty());
+        for text in said.into_iter().flat_map(commented) {
+            line(&text);
+        }
         // A line that would say what the path before said, where the
         // part has not been moved since, is left out if the path says
         // such lines once.
@@ -1340,7 +1371,8 @@ fn read_move(
 /// It reads what [`emit`] writes and nothing more: the table's lines in
 /// their order, and between them lines that move. A line that readies a
 /// tool may be missing where [`Once`] lets a path leave it out, and what
-/// it would have said is then what the path before said.
+/// it would have said is then what the path before said. A line written
+/// as the machine writes a comment is left out wherever it stands.
 ///
 /// A program of a machine that states the units its programs may be
 /// written in is read in the unit whose word its first lines hold, and
@@ -1391,13 +1423,18 @@ pub(crate) fn read_plain(
         fault: Fault::Machine(e),
     })?;
     let words = &machine.words;
-    let lines: Vec<&str> = text
-        .strip_suffix('\n')
-        .unwrap_or(text)
-        .split('\n')
-        .collect();
+    // A comment says nothing to the machine and is left out. A line is
+    // still named by its place among them all.
+    let all = text.strip_suffix('\n').unwrap_or(text).split('\n');
+    let comment = |line: &str| words.comment.as_ref().is_some_and(|c| c.is(line));
+    let (places, lines): (Vec<usize>, Vec<&str>) =
+        all.clone().enumerate().filter(|(_, l)| !comment(l)).unzip();
+    let count = all.count();
     let mut n = 0;
-    let fail = |n: usize, fault: Fault| ReadError { line: n + 1, fault };
+    let fail = |n: usize, fault: Fault| ReadError {
+        line: places.get(n).map_or(count + n - places.len(), |at| *at) + 1,
+        fault,
+    };
     // Takes the next line, which must be this line of the table.
     let exact = |n: &mut usize, due: &str| match lines.get(*n) {
         None => Err(fail(*n, Fault::Ends(due.to_string()))),
@@ -1831,9 +1868,22 @@ pub fn emit_lines_in(
 /// The program [`emit_lines_in`] gives, with where each path takes each
 /// joint, as the machine counts it.
 pub fn emit_reached_in(machine: &Machine, runs: &[Run], asked: Unit) -> Result<Emitted, EmitError> {
+    emit_said_in(machine, runs, asked, &Says::default())
+}
+
+/// The program [`emit_reached_in`] gives, with what it says of itself in
+/// comments where the machine states how one is written. The comments
+/// change no other line, and the program reads back to the same poses
+/// with them or without.
+pub fn emit_said_in(
+    machine: &Machine,
+    runs: &[Run],
+    asked: Unit,
+    says: &Says,
+) -> Result<Emitted, EmitError> {
     machine.check().map_err(EmitError::Machine)?;
     let Some(writes) = machine.words.writes_in(asked) else {
-        return emit_plain(machine, runs);
+        return emit_plain(machine, runs, says);
     };
     // The machine and the paths measured in the unit are a machine that
     // states no units and its paths.
@@ -1851,7 +1901,7 @@ pub fn emit_reached_in(machine: &Machine, runs: &[Run], asked: Unit) -> Result<E
             ..*run
         })
         .collect();
-    let emitted = emit_plain(&measured, &runs).map(|mut emitted| {
+    let emitted = emit_plain(&measured, &runs, says).map(|mut emitted| {
         // A slide's values are lengths, and are given in millimetres.
         for path in &mut emitted.reached {
             for (joint, reached) in machine.joints.iter().zip(path) {
@@ -1901,7 +1951,7 @@ fn in_unit(path: &Path, per: f64) -> Path {
 
 /// Writes the program of a machine that states no units, in the unit its
 /// lengths and the paths are in.
-fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<Emitted, EmitError> {
+fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, EmitError> {
     machine.check().map_err(EmitError::Machine)?;
     if runs.is_empty() {
         return Err(EmitError::Nothing);
@@ -1914,7 +1964,7 @@ fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<Emitted, EmitError> {
         text,
         lines: wrote,
         stands,
-    } = write(machine, runs, &values);
+    } = write(machine, runs, &values, says);
     let allowed = |path: usize| runs.get(path).map_or(Once::default(), |run| run.once);
     let sections = read_plain(machine, &text, &allowed).map_err(EmitError::Unreadable)?;
     if sections.len() != runs.len() {
@@ -1945,7 +1995,7 @@ fn emit_plain(machine: &Machine, runs: &[Run]) -> Result<Emitted, EmitError> {
 #[cfg(test)]
 pub(crate) fn stands(machine: &Machine, runs: &[Run]) -> Vec<Vec<usize>> {
     let solved = solve(machine, runs).expect("solved");
-    write(machine, runs, &solved).stands
+    write(machine, runs, &solved, &Says::default()).stands
 }
 
 /// How a program, read, differs from the paths it is held against, its
@@ -2523,3 +2573,7 @@ mod arc_tests;
 #[cfg(test)]
 #[path = "brake_tests.rs"]
 mod brake_tests;
+
+#[cfg(test)]
+#[path = "comment_tests.rs"]
+mod comment_tests;

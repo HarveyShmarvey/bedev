@@ -304,6 +304,11 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
     let read =
         |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
     let project = Project::read(&read(path)?).map_err(|e| format!("{at}: {e}"))?;
+    // A program says the name of the file it was written from.
+    let project = match path.file_name().and_then(|name| name.to_str()) {
+        Some(name) => project.from_file(name),
+        None => project,
+    };
     let Some(name) = &project.machine else {
         return Err(format!("{at}: the project has no `machine` line"));
     };
@@ -373,6 +378,14 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         for warning in &program.warnings {
             warnings.push(format!("{at}: {warning}"));
         }
+    }
+    // A program that cannot hold a comment does not say what it was
+    // written from.
+    if written.iter().any(|program| !program.versions) {
+        warnings.push(format!(
+            "{}: the machine does not state `comment`, so no program says what it was written from",
+            beside.display()
+        ));
     }
     let asked_for = |p: &&bedev_project::Program| wanted.contains(&&project.setups[p.setup].name);
     let times = written

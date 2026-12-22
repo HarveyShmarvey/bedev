@@ -15,6 +15,9 @@ feed G01
 feed_rate F
 offsets G54 G55 G56 G57 G58 G59
 
+comment "({text})"
+comment_capitals yes
+
 start "%"
 start "G21"
 start "G90 G17"

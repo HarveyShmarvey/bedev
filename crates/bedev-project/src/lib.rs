@@ -17,6 +17,7 @@ mod edit;
 mod facts;
 mod fineness;
 mod given;
+mod header;
 mod kept;
 mod library;
 mod machine;
@@ -35,7 +36,7 @@ mod warned;
 use std::fmt;
 use std::ops::Range;
 
-use bedev_machine::{emit_lines_in, emit_reached_in, EmitError, Machine, MachineError};
+use bedev_machine::{emit_said_in, EmitError, Emitted, Machine, MachineError, Says};
 
 pub use bedev_machine::{Lines, Once, PathTime, Time, ToolChange, Unit};
 use bedev_math::{Portable as _, P3, V3};
@@ -60,6 +61,7 @@ pub use edit::{
 };
 pub use facts::{Bottom, FactsError, Heights, HoleFacts, InsideCorners, SurfaceFacts, WallFacts};
 pub use fineness::{Fineness, CELLS, TOLERANCE};
+pub use header::fingerprint;
 pub use kept::{kept_findings, kept_runs};
 pub use library::{
     library_place, settings_place, Library, LibraryError, LibraryFault, LibraryMachine,
@@ -105,6 +107,10 @@ pub struct Setup {
     /// What the setup's program says once and not again, where a run's
     /// tool is readied as the run before it had it.
     pub once: Once,
+    /// Whether the setup's program has a header: what it holds said at
+    /// its top, and each run said where its lines begin. What the
+    /// program was written from is said with it or without.
+    pub header: bool,
 }
 
 /// How a part is turned on a machine: the directions the part frame's
@@ -564,6 +570,13 @@ pub struct Run {
 /// A project, as its text says it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Project {
+    /// The name of the file the text was read from, without the folders
+    /// it is in, for a program to say. `None` where the text was read
+    /// from no file, or nothing has said which.
+    pub file: Option<String>,
+    /// The fingerprint of the text, which a program says so that it can
+    /// be traced to that text.
+    pub fingerprint: u64,
     /// The unit every length of the text is written in, and every feed
     /// by the minute. What is read from the text is millimetres whatever
     /// it is: each length and feed is turned into them once, as it is
@@ -1258,6 +1271,10 @@ pub struct Program {
     /// What it is warned of that rests on where the setup is on the
     /// machine: none of it stops the program.
     pub warnings: Vec<Warning>,
+    /// Whether it says what it was written from. A program of a machine
+    /// that states no way to write a comment cannot, and says nothing of
+    /// itself.
+    pub versions: bool,
     /// How long each of its runs takes, one for each in `runs`, from
     /// the moves the program is written with.
     pub times: Vec<PathTime>,
@@ -1298,6 +1315,30 @@ impl Project {
     /// Reads a project's text.
     pub fn read(text: &str) -> Result<Project, ProjectError> {
         read::project(text)
+    }
+
+    /// The same project, read from the file of this name. Only the name
+    /// is kept, and not the folders before it: they differ from one
+    /// computer to the next, and a program says the name.
+    pub fn from_file(mut self, name: &str) -> Project {
+        self.file = Some(header::file_name(name).to_string());
+        self
+    }
+
+    /// Writes these runs, as the machine is told them, as one program
+    /// that says of itself what [`Project::said`] gives for them.
+    fn emit(
+        &self,
+        machine: &Machine,
+        runs: Range<usize>,
+        told: &[bedev_machine::Run],
+    ) -> Result<Emitted, EmitError> {
+        let said = self.said(machine, runs);
+        let says = Says {
+            first: &said.first,
+            paths: &said.runs,
+        };
+        emit_said_in(machine, told, self.units, &says)
     }
 
     /// Which of the statements declares the `index`th thing of a kind:
@@ -1678,8 +1719,9 @@ impl Project {
     /// The program [`Project::program`] writes, with the lines of it each
     /// run wrote, one for each run in their order. The program's first
     /// and last lines are the machine's own and belong to no run, and so
-    /// do the lines that stop it between two runs of different setups,
-    /// for the part to be moved.
+    /// do the comments at its top that say what it was written from and
+    /// what it holds, and the lines that stop it between two runs of
+    /// different setups, for the part to be moved.
     ///
     /// The runs are written in their order. Each path's poses are turned
     /// from the part's frame into its setup's, as the machine sees them.
@@ -1701,7 +1743,9 @@ impl Project {
             }
             runs.push(self.told(machine, run, seen.as_ref().unwrap_or(&cut.path))?);
         }
-        emit_lines_in(machine, &runs, self.units).map_err(ProgramError::Emit)
+        self.emit(machine, 0..self.runs.len(), &runs)
+            .map(|emitted| (emitted.text, emitted.lines))
+            .map_err(ProgramError::Emit)
     }
 
     /// Writes the runs' paths, as [`Project::plan`] gives them, as one
@@ -1742,7 +1786,8 @@ impl Project {
                     self.told(machine, &self.runs[i], path)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let emitted = emit_reached_in(machine, &told, self.units)
+            let emitted = self
+                .emit(machine, runs.clone(), &told)
                 .map_err(|e| ProgramError::Emit(e.counted_from(first)))?;
             first = runs.end;
             let warnings = self.warned(machine, runs.clone(), &emitted.reached);
@@ -1753,6 +1798,7 @@ impl Project {
                 lines: emitted.lines,
                 warnings,
                 times: emitted.times,
+                versions: machine.words.comment.is_some(),
             });
         }
         Ok(programs)

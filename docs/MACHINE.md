@@ -78,6 +78,10 @@ end "%"
 | `turn_rate Word degrees` | The most degrees a minute the joint that turns which the word names is turned at while the tool moves along a path. Once for a joint, or left out. |
 | `rapid_rate Word rate` | How fast the joint the word names moves in a move that does not cut: millimetres a minute for a slide, degrees a minute for a joint that turns. Once for every joint, or for none. See below. |
 | `tool_change_time seconds` | The seconds a tool change takes. Once, or left out. See below. |
+| `comment "line"` | How a comment is written: a line the control does not act on. The line holds `{text}` once, where what the comment says is written, and something before it. Once, or left out on a machine whose programs hold no comment. See below. |
+| `comment_longest n` | The most characters one line of a comment holds, with what stands round `{text}` counted. Once, or left out, which is any length. |
+| `comment_capitals yes` or `comment_capitals no` | Whether a comment's letters are all written as capitals. Once, or left out, which is `no`. |
+| `comment_marks "marks"` | The characters a comment may hold besides letters, digits and the space, with or without spaces between them. Once, or left out, which is every character of ASCII that is printed. |
 
 A line of a program is written once for each line, in the order the
 program has them. What is in the quotes is written as it stands. Where
@@ -456,6 +460,48 @@ What is never in the time, since no line of the file says it:
 An arc is timed as the chords it is written for, which are within
 `arc_within` of it, and every move by its numbers before they are rounded
 to the program's decimal places.
+
+## Comments
+
+```
+comment "({text})"
+comment_longest 60
+comment_capitals yes
+comment_marks ". - _ = ,"
+```
+
+A program says what it was written from, and what it holds, in
+comments: `docs/PART.md` says what. How a comment is written is the
+control's, so it is said here. `comment` is the whole line, with
+`{text}` where what is said goes: `"({text})"` for a control that takes
+a comment in round brackets, `"; {text}"` for one that takes it after a
+semicolon. The other three lines say what such a line may hold, and a
+file with one of them and no `comment` is refused.
+
+What a comment says is made to fit, by rule, and nothing of it is left
+out without a mark:
+
+- With `comment_capitals yes` each letter is written as its capital.
+- A character the comment may not hold is written as a space. That is a
+  character that is not of ASCII or is not printed, one `comment_marks`
+  does not list where there is such a line, and always a mark that
+  stands in the `comment` line itself, as `(` and `)` do above: the
+  control would take it for the comment's own.
+- What is longer than `comment_longest` has room for goes on in a
+  comment on the next line, broken at a space where there is one and
+  anywhere where there is none.
+
+A file with no `comment` line is a machine whose programs hold no
+comment at all. Such a program cannot say what it was written from, and
+`cargo bedev emit` warns of it.
+
+A comment says nothing to the machine. When a program is read back,
+every line that begins and ends as the `comment` line does is left out,
+wherever it stands, and the rest is held against the poses it was
+written from as it always is. So no `start`, `ready`, `coolant`,
+`setup_change`, `stop`, `end`, `clamp` or `release` line may itself be
+written as a comment is: a file with one is refused. A line may still
+end with a comment of its own, as `"M06 T{tool} (CHANGE)"` does.
 
 ## A joint's limits
 
