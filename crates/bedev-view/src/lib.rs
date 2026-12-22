@@ -15,6 +15,7 @@ mod facts;
 mod file;
 mod glass;
 mod grid;
+mod hint;
 mod host;
 mod import;
 mod ladder;
@@ -1002,28 +1003,35 @@ impl Window {
     fn adding(&self) -> Option<Element<'_, Message>> {
         let palette = self.palette;
         self.part()?;
-        let small = |word: &'static str, act: Option<Message>| {
+        let small = |word: &'static str, act: Option<Message>, says: &'static str| {
             let can = act.is_some();
-            button(text(word).size(STATUS).wrapping(Wrapping::None))
+            let does = button(text(word).size(STATUS).wrapping(Wrapping::None))
                 .on_press_maybe(act)
                 .padding([2, 8])
-                .style(move |_, status| palette.small(can, status))
+                .style(move |_, status| palette.small(can, status));
+            hint::hinted(does, says, hint::Side::Over, palette)
         };
         let run = self.entry().is_some_and(|e| e.placed.line == Line::Run);
         // One is put in at a time.
         let free = self.adding.is_none();
         Some(
             row![
-                small("add", free.then_some(Message::Add(adding::Act::Open))),
+                small(
+                    "add",
+                    free.then_some(Message::Add(adding::Act::Open)),
+                    hint::ADD
+                ),
                 small(
                     "duplicate",
-                    run.then_some(Message::Edit(edit::Act::Duplicate))
+                    run.then_some(Message::Edit(edit::Act::Duplicate)),
+                    hint::DUPLICATE
                 ),
                 small(
                     proposing::PROPOSE,
                     Some(Message::Propose(proposing::Act::Ask(
                         bedev_project::Scope::Project
-                    )))
+                    ))),
+                    hint::PROPOSE
                 ),
             ]
             .spacing(4)
@@ -1215,8 +1223,7 @@ impl Window {
 
     /// The look pane: how the window looks, to change.
     fn look(&self) -> Element<'_, Message> {
-        let frames = !self.frames_hidden;
-        look::view(&self.look, self.typing.as_ref(), frames, self.palette)
+        look::view(&self.look, self.typing.as_ref(), self.palette)
     }
 
     /// The clouds behind the panes, if there are any.

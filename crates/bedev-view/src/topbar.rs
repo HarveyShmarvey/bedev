@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::hint::{self, hinted, Side};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, responsive, row, space, stack, text, tooltip};
 use iced::{Center, Element, Fill, Font};
@@ -110,15 +111,17 @@ impl Window {
         if has_project && fit.history {
             let can_undo = self.edits.can_undo();
             let can_redo = self.edits.can_redo();
+            let undo = button(text("undo").size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::Edit(edit::Act::Undo))
+                .padding([1, 7])
+                .style(move |_, status| palette.small(can_undo, status));
+            let redo = button(text("redo").size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::Edit(edit::Act::Redo))
+                .padding([1, 7])
+                .style(move |_, status| palette.small(can_redo, status));
             let history = row![
-                button(text("undo").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::Edit(edit::Act::Undo))
-                    .padding([1, 7])
-                    .style(move |_, status| palette.small(can_undo, status)),
-                button(text("redo").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::Edit(edit::Act::Redo))
-                    .padding([1, 7])
-                    .style(move |_, status| palette.small(can_redo, status)),
+                hinted(undo, hint::UNDO, Side::Under, palette),
+                hinted(redo, hint::REDO, Side::Under, palette),
             ]
             .spacing(4)
             .align_y(Center);
@@ -142,33 +145,43 @@ impl Window {
             for &kind in kinds {
                 let hidden = eff_hidden.is(kind);
                 let shown = !hidden && panes::is_shown(&self.panes, kind);
-                toggles = toggles.push(
-                    button(text(kind.word()).size(STATUS).wrapping(Wrapping::None))
-                        .on_press(Message::TogglePane(kind))
-                        .padding([1, 7])
-                        .style(move |_, status| {
-                            if shown {
-                                palette.switch(true, status)
-                            } else {
-                                palette.small(!hidden, status)
-                            }
-                        }),
-                );
+                let toggle = button(text(kind.word()).size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::TogglePane(kind))
+                    .padding([1, 7])
+                    .style(move |_, status| {
+                        if shown {
+                            palette.switch(true, status)
+                        } else {
+                            palette.small(!hidden, status)
+                        }
+                    });
+                toggles = toggles.push(hinted(toggle, hint::PANE, Side::Under, palette));
             }
             // The timeline is opened and closed beside the panes.
             if has_project {
                 let open = self.timeline_open();
-                toggles = toggles.push(
-                    button(
-                        text(crate::timeline::WORD)
-                            .size(STATUS)
-                            .wrapping(Wrapping::None),
-                    )
-                    .on_press(Message::Timeline(crate::timeline::Act::Toggle))
-                    .padding([1, 7])
-                    .style(move |_, status| palette.switch(open, status)),
-                );
+                let toggle = button(
+                    text(crate::timeline::WORD)
+                        .size(STATUS)
+                        .wrapping(Wrapping::None),
+                )
+                .on_press(Message::Timeline(crate::timeline::Act::Toggle))
+                .padding([1, 7])
+                .style(move |_, status| palette.switch(open, status));
+                toggles = toggles.push(hinted(toggle, hint::TIMELINE, Side::Under, palette));
             }
+            // And so is how the frames come, in the strip along the
+            // window's bottom.
+            let frames = !self.frames_hidden;
+            let toggle = button(
+                text(crate::remembered::FRAMES)
+                    .size(STATUS)
+                    .wrapping(Wrapping::None),
+            )
+            .on_press(Message::ToggleFrames)
+            .padding([1, 7])
+            .style(move |_, status| palette.switch(frames, status));
+            toggles = toggles.push(hinted(toggle, hint::FRAMES, Side::Under, palette));
             right = right.push(toggles);
         }
         if fit.badge {

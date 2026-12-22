@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::hint::{self, hinted, Side};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, slider, stack, text};
 use iced::{Center, Element, Fill, Font};
@@ -134,8 +135,8 @@ impl Window {
     pub(crate) fn transport(&self) -> Option<Element<'_, Message>> {
         let head = self.head.as_ref()?;
         let palette = self.palette;
-        let small = |word: &'static str, act: play::Act| {
-            button(
+        let small = |word: &'static str, act: play::Act, says: &'static str| {
+            let key = button(
                 text(word)
                     .size(STATUS)
                     .font(Font::MONOSPACE)
@@ -143,7 +144,8 @@ impl Window {
             )
             .on_press(Message::Play(act))
             .padding([2, 7])
-            .style(move |_, status| palette.small(true, status))
+            .style(move |_, status| palette.small(true, status));
+            hinted(key, says, Side::Over, palette)
         };
         let toggle = if head.playing { "pause" } else { "play" };
         let toggle = button(
@@ -156,6 +158,7 @@ impl Window {
         .on_press(Message::Play(play::Act::Toggle))
         .padding([2, 7])
         .style(move |_, status| palette.switch(head.playing, status));
+        let toggle = hinted(toggle, hint::PLAY, Side::Over, palette);
         let whole = head.of.whole();
         let bar = slider(0.0..=whole, head.of.seconds(head.at), |seconds| {
             Message::Play(play::Act::Seek(seconds))
@@ -173,12 +176,13 @@ impl Window {
         .on_press(Message::Faster)
         .padding([2, 7])
         .style(move |_, status| palette.small(true, status));
+        let speed = hinted(speed, hint::SPEED, Side::Over, palette);
         let keys = row![
-            small("|<", play::Act::Jump { end: false }),
-            small("<", play::Act::Step { on: false }),
+            small("|<", play::Act::Jump { end: false }, hint::FIRST),
+            small("<", play::Act::Step { on: false }, hint::BACK),
             toggle,
-            small(">", play::Act::Step { on: true }),
-            small(">|", play::Act::Jump { end: true }),
+            small(">", play::Act::Step { on: true }, hint::ON),
+            small(">|", play::Act::Jump { end: true }, hint::LAST),
         ]
         .spacing(3);
 

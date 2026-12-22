@@ -122,14 +122,11 @@ fn switch<'a>(word: &'a str, on: bool, act: Act, palette: Palette) -> Element<'a
         .into()
 }
 
-/// The look pane: the themes to pick from, the clouds, whether the strip
-/// along the window's bottom says how the frames come, `frames`, and
-/// every role with its colour, which is typed over to give it one of the
-/// user's own.
+/// The look pane: the themes to pick from, the clouds, and every role
+/// with its colour, which is typed over to give it one of the user's own.
 pub fn view<'a>(
     look: &'a Look,
     typing: Option<&'a Typing>,
-    frames: bool,
     palette: Palette,
 ) -> Element<'a, Message> {
     let mut themes = column![].spacing(outline::GAP);
@@ -212,14 +209,6 @@ pub fn view<'a>(
         space::vertical().height(6),
         heading("clouds", palette),
         clouds.wrap().vertical_spacing(4),
-        space::vertical().height(6),
-        heading("window", palette),
-        // How the frames come is said in the strip along the window's
-        // bottom, or is not.
-        button(text(crate::remembered::FRAMES).wrapping(Wrapping::None))
-            .on_press(Message::ToggleFrames)
-            .padding([3, 10])
-            .style(move |_, status| palette.switch(frames, status)),
         space::vertical().height(6),
         heading("colours", palette),
         colours,

@@ -78,7 +78,7 @@ fn fake_part(name: &str, runs: usize) -> Arc<Part> {
     })
 }
 
-fn opened(show: Show) -> Window {
+pub(crate) fn opened(show: Show) -> Window {
     Window::new(show, Remembered::default())
 }
 
@@ -673,7 +673,7 @@ fn how_the_window_stands_is_remembered_and_another_builds_lines_are_kept() {
 
 /// A part like [`fake_part`]'s whose runs can be played, each the
 /// run [`play::tests::run`] gives, with one shape of its own.
-fn playable(name: &str, runs: usize) -> Arc<Part> {
+pub(crate) fn playable(name: &str, runs: usize) -> Arc<Part> {
     let mut part = unshared(fake_part(name, runs));
     for stage in part.stages.iter_mut().skip(1) {
         stage.played = Some(play::tests::run());
