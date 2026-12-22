@@ -37,7 +37,7 @@ use std::ops::Range;
 
 use bedev_machine::{emit_lines_in, emit_reached_in, EmitError, Machine, MachineError};
 
-pub use bedev_machine::{Lines, Once, Unit};
+pub use bedev_machine::{Lines, Once, PathTime, Time, ToolChange, Unit};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
     drill, drill_sound, edge, edge_sound, face, face_sound, pocket_entered, pocket_sound, side_led,
@@ -1258,6 +1258,16 @@ pub struct Program {
     /// What it is warned of that rests on where the setup is on the
     /// machine: none of it stops the program.
     pub warnings: Vec<Warning>,
+    /// How long each of its runs takes, one for each in `runs`, from
+    /// the moves the program is written with.
+    pub times: Vec<PathTime>,
+}
+
+impl Program {
+    /// How long the whole program takes: the sum of its runs' times.
+    pub fn time(&self) -> Time {
+        Time::of(&self.times)
+    }
 }
 
 impl fmt::Display for ProgramError {
@@ -1742,6 +1752,7 @@ impl Project {
                 text: emitted.text,
                 lines: emitted.lines,
                 warnings,
+                times: emitted.times,
             });
         }
         Ok(programs)

@@ -67,3 +67,13 @@ arc_helix yes
 arc_plane X Y Centre(words=I J, select=G17)
 arc_plane Z X Centre(words=K I, select=G18)
 arc_plane Y Z Centre(words=J K, select=G19)
+
+# How fast each joint moves when the tool does not cut, in millimetres a
+# minute, and A in degrees a minute, and the seconds a tool change takes.
+# All five are stand-ins, to be replaced with the machine's own. No
+# program changes with them: they say only how long one takes.
+rapid_rate X 30000
+rapid_rate Y 30000
+rapid_rate Z 20000
+rapid_rate A 9000
+tool_change_time 6

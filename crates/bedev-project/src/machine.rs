@@ -14,6 +14,10 @@
 //!
 //! A machine that is given cuts while the part turns says so in the lines
 //! `inverse_time`, `per_minute`, `turn_within` and `turn_rate`.
+//!
+//! A machine whose programs can be timed whole says how fast each joint
+//! moves when the tool does not cut, in lines that begin `rapid_rate`, and
+//! how long a tool change takes, in the line `tool_change_time`.
 
 use bedev_machine::{
     ArcPlane, Arcs, Brake, Carried, Centre, Joint, Machine, MachineError, Turning, Unit, Words,
@@ -257,6 +261,8 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let mut written: Vec<(usize, Writes)> = Vec::new();
     let (mut inverse_time, mut per_minute, mut turn_within) = (None, None, None);
     let mut rates: Vec<(usize, (String, f64))> = Vec::new();
+    let mut rapid_rates: Vec<(usize, (String, f64))> = Vec::new();
+    let mut tool_change_time = None;
     for mut s in statements(text)? {
         let twice = |s: &Statement| fail(s.line, Fault::Twice(s.word.clone()));
         match s.word.as_str() {
@@ -325,6 +331,10 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             "per_minute" => once(&mut per_minute, &s, "per_minute Word")?,
             "turn_within" => once_number(&mut turn_within, &s, "turn_within 0.005")?,
             "turn_rate" => rates.push((s.line, word_number(&s, "turn_rate Word 3600")?)),
+            "rapid_rate" => {
+                rapid_rates.push((s.line, word_number(&s, "rapid_rate Word 30000")?));
+            }
+            "tool_change_time" => once_number(&mut tool_change_time, &s, "tool_change_time 6")?,
             "clamp" | "release" => {
                 let clamps = s.word == "clamp";
                 let way = if clamps {
@@ -463,6 +473,8 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     } else {
         None
     };
+    let rapid_lines: Vec<usize> = rapid_rates.iter().map(|(line, _)| *line).collect();
+    let tool_change_line = tool_change_time.map_or(last, |(line, _)| line);
     let machine = Machine {
         joints: joints.into_iter().map(|(_, joint)| joint).collect(),
         spindle: spindle.ok_or_else(|| lacks("spindle"))?,
@@ -485,6 +497,8 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             brakes,
             arcs,
             turning,
+            rapid_rates: rapid_rates.into_iter().map(|(_, rate)| rate).collect(),
+            tool_change_time: tool_change_time.map(|(_, seconds)| seconds),
         },
     };
     if let Err(e) = machine.check() {
@@ -524,6 +538,13 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 .iter()
                 .rposition(|(w, _)| w == word)
                 .map_or(last, |at| rate_lines[at]),
+            MachineError::RapidRate(word) => machine
+                .words
+                .rapid_rates
+                .iter()
+                .rposition(|(w, _)| w == word)
+                .map_or(last, |at| rapid_lines[at]),
+            MachineError::ToolChangeTime => tool_change_line,
             MachineError::ArcLargest => largest_line,
             MachineError::ArcPlane(a, b) => planes
                 .enumerate()
@@ -657,6 +678,101 @@ turn_rate A 3600
         machine(&format!("{MILL}{}", TURNING.replacen(from, to, 1)))
             .err()
             .map(|e| (e.line, e.fault))
+    }
+
+    /// The lines that say how fast a machine's joints move when the
+    /// tool does not cut, and how long it takes to change a tool.
+    const TIMED: &str = "\
+rapid_rate X 30000
+rapid_rate Y 30000
+rapid_rate Z 20000
+rapid_rate A 9000
+tool_change_time 6.5
+";
+
+    fn timed_fault(from: &str, to: &str) -> Option<(usize, Fault)> {
+        assert!(TIMED.contains(from), "{from}");
+        machine(&format!("{MILL}{}", TIMED.replacen(from, to, 1)))
+            .err()
+            .map(|e| (e.line, e.fault))
+    }
+
+    #[test]
+    fn a_machine_that_says_its_rates_and_its_tool_changes_time_is_read_with_them() {
+        let m = machine(&format!("{MILL}{TIMED}")).expect("read");
+        let rate = |word: &str, rate: f64| (word.to_string(), rate);
+        assert_eq!(
+            m.words.rapid_rates,
+            [
+                rate("X", 30000.0),
+                rate("Y", 30000.0),
+                rate("Z", 20000.0),
+                rate("A", 9000.0)
+            ]
+        );
+        assert_eq!(m.words.tool_change_time, Some(6.5));
+        // A machine that says neither is read, and has neither.
+        let plain = machine(MILL).expect("read");
+        assert!(plain.words.rapid_rates.is_empty());
+        assert_eq!(plain.words.tool_change_time, None);
+        // Either may be said without the other.
+        let rates = machine(&format!(
+            "{MILL}{}",
+            TIMED.replace("tool_change_time 6.5\n", "")
+        ));
+        assert_eq!(rates.expect("read").words.tool_change_time, None);
+        let change = machine(&format!("{MILL}tool_change_time 0\n")).expect("read");
+        assert!(change.words.rapid_rates.is_empty());
+        assert_eq!(change.words.tool_change_time, Some(0.0));
+    }
+
+    #[test]
+    fn a_rate_or_a_tool_changes_time_that_is_not_one_is_refused_with_its_line() {
+        let first = MILL.lines().count() + 1;
+        let no = |e: MachineError| Fault::Machine(e);
+        let rate = |word: &str| no(MachineError::RapidRate(word.to_string()));
+        assert!(matches!(
+            timed_fault("rapid_rate Y 30000", "rapid_rate Y"),
+            Some((line, Fault::Written(_))) if line == first + 1
+        ));
+        assert!(matches!(
+            timed_fault("rapid_rate Y 30000", "rapid_rate Y fast"),
+            Some((line, Fault::Written(_))) if line == first + 1
+        ));
+        assert_eq!(
+            timed_fault("rapid_rate Z 20000", "rapid_rate Z 0"),
+            Some((first + 2, rate("Z")))
+        );
+        assert_eq!(
+            timed_fault("rapid_rate A 9000", "rapid_rate A 9000\nrapid_rate X 100"),
+            Some((first + 4, rate("X")))
+        );
+        assert_eq!(
+            timed_fault("rapid_rate A 9000", "rapid_rate B 9000"),
+            Some((first + 3, rate("B")))
+        );
+        // A rate for some joints and not for all: the fault names the
+        // joint without one, at the file's end.
+        let last = MILL.lines().count() + TIMED.lines().count() - 1;
+        assert_eq!(
+            timed_fault("rapid_rate Y 30000\n", ""),
+            Some((last, rate("Y")))
+        );
+        assert_eq!(
+            timed_fault("tool_change_time 6.5", "tool_change_time -1"),
+            Some((first + 4, no(MachineError::ToolChangeTime)))
+        );
+        assert_eq!(
+            timed_fault(
+                "tool_change_time 6.5",
+                "tool_change_time 6.5\ntool_change_time 6.5"
+            ),
+            Some((first + 5, Fault::Twice("tool_change_time".to_string())))
+        );
+        assert!(matches!(
+            timed_fault("tool_change_time 6.5", "tool_change_time soon"),
+            Some((line, Fault::Written(_))) if line == first + 4
+        ));
     }
 
     #[test]
