@@ -15,35 +15,41 @@ use crate::palette::Palette;
 const GAP: f32 = 3.0;
 
 /// `over` with `floating` beneath it, as wide as it at most, taking the
-/// room of `over` alone. With nothing to float it is `over`.
+/// room of `over` alone. What `over` keeps from one frame to the next, the
+/// keyboard among it, it keeps whether or not anything floats.
 pub fn beneath<'a, Message: 'a>(
     over: impl Into<Element<'a, Message>>,
     floating: Option<Element<'a, Message>>,
     palette: Palette,
 ) -> Element<'a, Message> {
     let over = over.into();
-    let Some(floating) = floating else {
-        return over;
-    };
-    let floating = container(floating)
-        .padding([4, 6])
-        .style(move |_| palette.tooltip())
-        .into();
+    let floating = floating.map(|floating| {
+        container(floating)
+            .padding([4, 6])
+            .style(move |_| palette.tooltip())
+            .into()
+    });
     Element::new(Beneath { over, floating })
 }
 
 struct Beneath<'a, Message> {
     over: Element<'a, Message>,
-    floating: Element<'a, Message>,
+    floating: Option<Element<'a, Message>>,
 }
 
 impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Beneath<'_, Message> {
     fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.over), Tree::new(&self.floating)]
+        std::iter::once(&self.over)
+            .chain(&self.floating)
+            .map(Tree::new)
+            .collect()
     }
 
     fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(&[&self.over, &self.floating]);
+        match &self.floating {
+            Some(floating) => tree.diff_children(&[&self.over, floating]),
+            None => tree.diff_children(&[&self.over]),
+        }
     }
 
     fn tag(&self) -> tree::Tag {
@@ -158,14 +164,17 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Beneath<'_, Messa
             viewport,
             translation,
         );
+        let (Some(content), Some(tree)) = (&mut self.floating, floating.first_mut()) else {
+            return own;
+        };
         // What is scrolled out of sight has nothing floating beneath it.
         let under = layout.bounds() + translation;
         if !viewport.intersects(&under) {
             return own;
         }
         let floating = overlay::Element::new(Box::new(Floating {
-            content: &mut self.floating,
-            tree: &mut floating[0],
+            content,
+            tree,
             place: place(under, *viewport),
         }));
         let both = own.into_iter().chain([floating]).collect();
@@ -289,5 +298,36 @@ mod tests {
         assert_eq!(foot.of(40.0), Point::new(90.0, 470.0 - GAP - 40.0));
         // Too high for either, it stands under it.
         assert_eq!(foot.of(900.0), Point::new(90.0, 490.0 + GAP));
+    }
+
+    /// The tree's state of what is typed, wherever in it that stands.
+    fn typed(tree: &mut Tree) -> Option<&mut Typed> {
+        if tree.tag == tree::Tag::of::<Typed>() {
+            return Some(tree.state.downcast_mut::<Typed>());
+        }
+        tree.children.iter_mut().find_map(typed)
+    }
+
+    type Typed = iced::widget::text_input::State<
+        <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+    >;
+
+    #[test]
+    fn what_is_typed_keeps_the_keyboard_when_what_floats_comes_and_goes() {
+        use iced::widget::{text, text_input};
+        let palette = Palette::of(&crate::theme::THEMES[0], &crate::palette::Own::default());
+        let row = |floats: bool| -> Element<'static, ()> {
+            let floating = floats.then(|| text("used").into());
+            beneath(text_input("", ""), floating, palette)
+        };
+        let mut tree = Tree::new(row(false));
+        typed(&mut tree).expect("something is typed").focus();
+        // What is offered comes once it has the keyboard, and goes when
+        // what is typed is none of it.
+        for floats in [true, false, true] {
+            tree.diff(row(floats));
+            let typed = typed(&mut tree).expect("something is typed");
+            assert!(typed.is_focused(), "floating: {floats}");
+        }
     }
 }
