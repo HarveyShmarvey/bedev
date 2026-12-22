@@ -17,7 +17,16 @@ bedev-verify = { path = "../bedev-verify" }
 bedev-machine = { path = "../bedev-machine" }
 bedev-import = { path = "../bedev-import" }
 bedev-project = { path = "../bedev-project" }
-bedev-view = { path = "../bedev-view" }
+bedev-view = { path = "../bedev-view", optional = true }
+
+[features]
+default = ["window"]
+# The `ui` command and the window it opens. Without it the other commands
+# are built without the window's graphics.
+window = ["dep:bedev-view"]
+
+[dev-dependencies]
+serde_json = "1" # why: the tests read what `check --json` writes as any reader of JSON would
 
 [[bin]]
 name = "bedev"
