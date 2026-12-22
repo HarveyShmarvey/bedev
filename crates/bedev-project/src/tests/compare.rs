@@ -385,3 +385,206 @@ fn a_program_of_another_machine_or_not_written_here_is_refused() {
     // A machine that writes no comments.
     assert_eq!(compare(&mill(), &bare, &bare), Err(CompareError::NoComment));
 }
+
+/// A case's file.
+fn case(name: &str) -> String {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../bedev-oracle/cases");
+    std::fs::read_to_string(format!("{dir}/{name}")).expect("the case")
+}
+
+/// A case's machine.
+fn case_machine(name: &str) -> Machine {
+    machine(&case(name)).expect("a machine")
+}
+
+/// The one program of a text for a machine.
+fn written(machine: &Machine, text: &str) -> String {
+    let project = Project::read(text).expect("read").from_file("case.part");
+    let planned = project.plan().expect("planned");
+    let mut programs = project.programs(machine, &planned).expect("written");
+    assert_eq!(programs.len(), 1);
+    programs.remove(0).text
+}
+
+/// What of a run is changed.
+fn changed_of(compared: &Compared, run: usize) -> &crate::Changed {
+    match &compared.runs[run].how {
+        How::Changed(changed) => changed,
+        other => panic!("run {run} is changed: {other:?}"),
+    }
+}
+
+#[test]
+fn a_program_written_with_more_decimals_is_written_another_way_and_means_the_same() {
+    let mut finer = commenting();
+    finer.words.decimals = 4;
+    let (old, new) = (program(THREE), written(&finer, THREE));
+    assert!(new.contains(".0000 ") && !old.contains(".0000"));
+    // Either machine reads both, and reads the same moves.
+    for machine in [commenting(), finer] {
+        let said = compare(&machine, &old, &new).expect("compared");
+        assert!(said.same() && !said.identical);
+        assert_eq!(said.own, None);
+        for run in &said.runs {
+            assert_eq!(run.how, How::Written);
+            assert!(!run.moved);
+            let (was, is) = (run.old.as_ref().unwrap(), run.new.as_ref().unwrap());
+            assert_eq!((was.lines, was.cutting), (is.lines, is.cutting));
+        }
+        let lines = said.lines();
+        assert_eq!(
+            lines[0],
+            "the programs are the same to the machine: lines are written another way and mean the same"
+        );
+        assert_eq!(
+            lines[lines.len() - 3..],
+            [
+                "run 1 Pocket Pit T5: written another way, means the same",
+                "run 2 Pocket Pan T5: written another way, means the same",
+                "run 3 Pocket Pot T5: written another way, means the same",
+            ]
+        );
+    }
+    // One run written another way among runs that are not.
+    let at = old.find("(run 2 ").expect("the second run");
+    let to = old.find("(run 3 ").expect("the third run");
+    let mixed = format!(
+        "{}{}{}",
+        &old[..at],
+        old[at..to].replace(".000", ".0000"),
+        &old[to..]
+    );
+    assert_ne!(mixed, old);
+    let said = compared(&old, &mixed);
+    assert!(said.same() && !said.identical && !said.comments);
+    let hows: Vec<&How> = said.runs.iter().map(|run| &run.how).collect();
+    assert_eq!(hows, [&How::Same, &How::Written, &How::Same]);
+}
+
+#[test]
+fn the_word_that_says_a_programs_unit_is_one_of_the_machines_own_lines() {
+    let either = case_machine("inch_mill.machine");
+    let inch = written(&either, &case("pocket_levels_inch.part"));
+    let mm = written(&either, &case("pocket_levels.part"));
+    assert!(inch.starts_with("%\nG20\n") && mm.starts_with("%\nG21\n"));
+    let said = compare(&either, &inch, &mm).expect("compared");
+    // The second line of each, and it alone, is the machine's own and
+    // differs.
+    assert_eq!(said.own, Some((Some(2), Some(2))));
+    assert!(!said.same());
+    let lines = said.lines();
+    assert!(lines[0].starts_with("the programs differ: "));
+    assert!(lines[0].ends_with("the machine's own lines differ"));
+    assert!(lines.contains(
+        &"outside the runs: the machine's own lines differ from line 2 of the old program and line 2 of the new program"
+            .to_string()
+    ));
+    // The same lines the other way round.
+    let back = compare(&either, &mm, &inch).expect("compared");
+    assert_eq!(back.own, Some((Some(2), Some(2))));
+    // Each with itself has none that differ.
+    for text in [&inch, &mm] {
+        let same = compare(&either, text, text).expect("compared");
+        assert!(same.identical && same.same());
+        assert_eq!(same.own, None);
+    }
+}
+
+#[test]
+fn a_program_in_inches_is_compared_in_millimetres() {
+    let either = case_machine("inch_mill.machine");
+    let text = case("pocket_levels_inch.part");
+    let slower = text.replace("feed=31.496062992125985,", "feed=20,");
+    assert_ne!(slower, text);
+    let (old, new) = (written(&either, &text), written(&either, &slower));
+    assert!(old.contains(" F31.4961\n") && new.contains(" F20.0000\n"));
+    let said = compare(&either, &old, &new).expect("compared");
+    assert!(!said.same());
+    let changed = changed_of(&said, 0);
+    assert_eq!(changed.moves, None);
+    let feeds = changed.feeds.as_ref().expect("feeds");
+    // Inches a minute as they are written, to the last place of them,
+    // and millimetres a minute as they are said.
+    assert!((feeds.old - 800.0).abs() < 0.0013, "{}", feeds.old);
+    assert!((feeds.new - 508.0).abs() < 1e-9, "{}", feeds.new);
+    let (old_lines, new_lines): (Vec<&str>, Vec<&str>) =
+        (old.lines().collect(), new.lines().collect());
+    assert!(old_lines[feeds.old_line - 1].ends_with(" F31.4961"));
+    assert!(new_lines[feeds.new_line - 1].ends_with(" F20.0000"));
+    let run = &said.runs[0];
+    let (was, is) = (run.old.as_ref().unwrap(), run.new.as_ref().unwrap());
+    assert!(is.cutting > was.cutting);
+    // The cutting read back is the cutting the program is timed with.
+    let project = Project::read(&text).expect("read");
+    let planned = project.plan().expect("planned");
+    let programs = project.programs(&either, &planned).expect("written");
+    let read = was.cutting.expect("known");
+    assert!((read - programs[0].times[0].cutting).abs() < 1e-3, "{read}");
+}
+
+#[test]
+fn programs_with_arcs_and_a_shift_are_compared_move_by_move() {
+    let mill = case_machine("arc_mill.machine");
+    let text = case("profile_wear.part");
+    let old = written(&mill, &text);
+    assert!(old.contains("\nG02 ") && old.contains(" G41 D5 "));
+    let same = compare(&mill, &old, &old).expect("compared");
+    assert!(same.identical && same.same());
+    assert_eq!(
+        same.lines()[1..],
+        [
+            "run 1 SIDE OUTLINE T5: the same",
+            "run 2 SIDE WINDOW T5: the same"
+        ]
+    );
+    // Another feed round the boss: its arcs and lines are the moves
+    // they were, with another feed, and the window is the same.
+    let slower = written(&mill, &text.replacen("feed=800", "feed=640", 1));
+    let said = compare(&mill, &old, &slower).expect("compared");
+    let changed = changed_of(&said, 0);
+    assert_eq!(changed.moves, None);
+    let feeds = changed.feeds.as_ref().expect("feeds");
+    assert_eq!((feeds.old, feeds.new), (800.0, 640.0));
+    assert_eq!(said.runs[1].how, How::Same);
+    // The boss with no shift: as many moves, to the same places, and
+    // the first that differs is the one the shift came on during.
+    let unworn = written(&mill, &text.replacen(" wear=on,", "", 1));
+    let said = compare(&mill, &old, &unworn).expect("compared");
+    let changed = changed_of(&said, 0);
+    assert_eq!(changed.feeds, None);
+    let moves = changed.moves.as_ref().expect("moves");
+    assert_eq!(moves.old, moves.new);
+    let line = old.lines().nth(moves.old_line.expect("a line") - 1);
+    assert!(
+        line.is_some_and(|l| l.starts_with("G01 G41 D5 X")),
+        "{line:?}"
+    );
+    assert_eq!(said.runs[1].how, How::Same);
+    // An arc that turns the other way is another move.
+    let at = old.find("\nG02 ").expect("an arc") + 1;
+    let turned = format!("{}G03{}", &old[..at], &old[at + 3..]);
+    let said = compare(&mill, &old, &turned).expect("compared");
+    let moves = changed_of(&said, 0).moves.as_ref().expect("moves");
+    assert_eq!(moves.old_line, moves.new_line);
+    assert_eq!(moves.old_line, Some(old[..at].lines().count() + 1));
+}
+
+#[test]
+fn a_program_that_turns_the_part_is_compared_as_any_other() {
+    let mill = case_machine("tilting_mill.machine");
+    let text = case("tilted_face.part");
+    let old = written(&mill, &text);
+    let same = compare(&mill, &old, &old).expect("compared");
+    assert!(same.identical && same.same());
+    assert!(same.runs.iter().all(|run| run.how == How::Same));
+    let at = text.find("feed=").expect("a feed");
+    let end = at + text[at..].find(',').expect("its end");
+    let slower = format!("{}feed=100{}", &text[..at], &text[end..]);
+    let new = written(&mill, &slower);
+    let said = compare(&mill, &old, &new).expect("compared");
+    assert!(!said.same());
+    let changed = changed_of(&said, 0);
+    assert_eq!(changed.moves, None);
+    let feeds = changed.feeds.as_ref().expect("feeds");
+    assert!(feeds.moves > 0 && feeds.new == 100.0 && feeds.old != 100.0);
+}
