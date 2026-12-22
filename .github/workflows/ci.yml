@@ -1,15 +1,27 @@
 name: ci
 
-# Pull requests only. A change that passed on its branch is not run again on
+# Pull requests. A change that passed on its branch is not run again on
 # main: branch protection requires the branch to be up to date before merge.
+#
+# The one exception is a merge that changes what the dependencies are or how
+# they are built. That is built once more on main, because only a run on main
+# may save the cache of built dependencies, and every pull request reads it.
 on:
   pull_request:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - "**/Cargo.toml"
+      - rust-toolchain.toml
+      - .cargo/**
+      - .github/workflows/ci.yml
   schedule:
     - cron: "0 9 * * *" # nightly: everything, both platforms, slow tests too
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -31,6 +43,11 @@ jobs:
       - id: out
         shell: bash
         run: |
+          # A merge is built whole to fill the cache, without the slow tests.
+          if [ "${{ github.event_name }}" = "push" ]; then
+            printf 'code=true\nwindows=true\nagree=true\nfull=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             printf 'code=true\nwindows=true\nagree=true\nfull=true\n' >> "$GITHUB_OUTPUT"
             exit 0
@@ -54,11 +71,15 @@ jobs:
         with:
           fetch-depth: 0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo xtask layers
-      - if: needs.plan.outputs.full != 'true'
+      - if: github.event_name == 'pull_request'
         run: cargo xtask test --base "origin/${{ github.base_ref }}"
+      - if: github.event_name == 'push'
+        run: cargo xtask test --all
       # The slow tests run the sidecar, so a full run installs it first.
       - if: needs.plan.outputs.full == 'true'
         uses: actions/setup-python@v5
@@ -80,8 +101,12 @@ jobs:
         with:
           fetch-depth: 0
       - uses: Swatinem/rust-cache@v2
-      - if: needs.plan.outputs.full != 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - if: github.event_name == 'pull_request'
         run: cargo xtask test --base "origin/${{ github.base_ref }}"
+      - if: github.event_name == 'push'
+        run: cargo xtask test --all
       # The slow tests run the sidecar, so a full run installs it first.
       - if: needs.plan.outputs.full == 'true'
         uses: actions/setup-python@v5
@@ -109,6 +134,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: programs
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # bash on both, so the redirect writes the bytes the command printed.
       - shell: bash
         run: cargo xtask programs > programs.txt
