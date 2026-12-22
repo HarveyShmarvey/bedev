@@ -1335,6 +1335,46 @@ is said to meet none is never more than does; and stock that stands
 thinner than a cell may go unseen. The report says the cell and the
 tolerance once, after the runs.
 
+## Checking without writing
+
+```
+cargo bedev check path/to/main.part
+cargo bedev check path/to/main.part --json
+```
+
+`check` reads, plans and checks as `emit` does, writes each setup's
+program to nowhere, and prints everything `emit --report` says of the
+project, in the same lines and the same order: how finely it looked,
+each finding, each warning, each run's engagement and how much of its
+cutting meets no material, and how long the program of every setup
+takes, whichever setups there are. It prints no program and writes no
+file. With a finding it still says all the rest, says how many there
+are, and ends with status 3, as `emit` does; with none it ends with
+status 0. What stops `emit` with status 1 stops `check` the same way,
+and then nothing is printed but why.
+
+`--json` prints the same as one JSON document in place of the lines.
+Its fields are always all there and always in this order, a part and an
+item to a line. A length is millimetres whatever the file's unit, a
+time is minutes, a place is `[x, y, z]` in the part's frame, a line is
+counted from one and a step of a path from zero. A number is rounded to
+nine decimals. What is not known, or is not of the thing said, is
+`null`. Every `said` is the sentence the lines say, without the file
+and the line before it. The same project and machine give the same
+bytes, on any system.
+
+| Field | Holds |
+|---|---|
+| `version` | `1`. It changes when a field is taken away, renamed or comes to mean something else, and not when one is put in. |
+| `project`, `machine` | The names of the two files, without their folders. |
+| `checked` | How finely it looked: `cell`, the side of a cell of the stock, `tolerance`, and `said`. |
+| `findings` | Each finding, in the runs' order: `line`, the run's; `kind`, one of `gouge`, `reposition_in_material`, `stock_grew` and `touch`; `step`; `depth`; `at`; for a `touch`, `part`, the tool's `flutes`, `neck`, `shank` or `holder`, `into`, one of `stock`, `finished_part` and `fixture`, and `fixture`, its name; and `said`. |
+| `warnings` | Each warning, in the order the lines say them: `kind`, one of `tool_not_judged`, `leftover`, `sits`, `past_limit`, `slide_not_judged` and `no_comment`; `line`, where it is said of one; `setup`, where it is of one setup's program; and `said`. |
+| `leftover` | What is left standing that the finished part does not keep, whether or not anything is: `cells`, `volume` in cubic millimetres, `thickest` and `places`, each a `thickness` and where it is `at`, the thickest first, `unprobed`, the cells not looked at closely, and `said`. |
+| `air_held_to` | The sentence that says what a cut that meets no material is held to. |
+| `runs` | Each run, in the project's order: `line`, `kind`, `cuts`, the names of what it is pointed at, `setup`, `tool`, `engagement` and `air`. `engagement` holds `axial` and `radial`, each an `amount` and the `step` it happened on, `flute_len` and `said`. `air` holds `cuts`, every cut of the run, and `air`, those that meet no material, each a `length` and its `minutes` at the run's feeds; `longest`, the longest stretch of them, by the steps it is `first` and `last` on with its `length` and `minutes`; and `said`. |
+| `setups` | Each setup that has a program, in the programs' order: `setup`, its name, and `time`: `known`, what of it is known, `cutting`, `rapid`, `tool_changes`, how many, `tool_changing`, `untimed`, how many moves are not timed, and `said`. |
+
 ## A setup's sheet
 
 ```

@@ -1,21 +1,25 @@
 //! The `bedev` binary. Run it as `cargo bedev <command>`.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod check;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bedev_import::{Allowance, AllowanceError, Asking, OptionError, Options};
-use bedev_project::{Checks, Library, Line, Project, Scope, Time};
-use bedev_verify::BodyPart;
+use bedev_machine::Machine;
+use bedev_project::{Checks, Library, Line, Project, Scope};
+
+use check::Checked;
 
 const COMMANDS: &[(&str, &str)] = &[
     (
         "import",
         "a STEP file -> the statements that say its surfaces. `--up z-` and `--solid 2` say how the model sits, and `--allowance 2` how far the blank stands past it",
     ),
-    ("plan", "surfaces, tools and runs -> paths"),
-    ("simulate", "paths -> material state"),
-    ("verify", "check gouges, leftover, collisions, engagement"),
+    (
+        "check",
+        "a project and its machine -> everything `emit` says of them, and no program: what was found, what is warned of, how much of the tool each run puts in the cut and how much of its cutting meets no material, how long each setup's program takes, and how finely it looked. `--json` gives it as one JSON document",
+    ),
     (
         "emit",
         "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, `--sheet` gives each setup's sheet, what is read at the machine before its program is run, in the program's place or with `--out` beside it as <project>.<setup>.sheet.txt, `--report` says how much of the tool each run puts in the cut and how much of its cutting meets no material, and `--with-findings` writes the programs though a run cuts into the finished part, repositions through material, touches it above the flutes or touches a fixture",
@@ -31,7 +35,8 @@ const COMMANDS: &[(&str, &str)] = &[
 ];
 
 /// How `emit` ends when checking found what no program is written with,
-/// and it was not asked to write one all the same.
+/// and it was not asked to write one all the same, and how `check` ends
+/// when it found any such thing.
 const FOUND: u8 = 3;
 
 /// What `emit` gives: the program of each setup asked for with the
@@ -274,46 +279,16 @@ fn listed(words: &[String]) -> String {
     }
 }
 
-/// Minutes as they are said: minutes, seconds and tenths of a second.
-fn clock(minutes: f64) -> String {
-    let tenths = (minutes.max(0.0) * 600.0).round() as u64;
-    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+/// A project and the machine it names, as their files say them.
+struct Opened {
+    project: Project,
+    machine: Machine,
+    /// The machine's file, which is looked for beside the project's.
+    machine_file: PathBuf,
 }
 
-/// How long a program takes, as it is said: what is known of it and
-/// what that leaves out, then each part of it.
-fn time_said(time: &Time) -> String {
-    let known = clock(time.known());
-    let whole = match (time.repositioning, time.tool_changing) {
-        (Some(_), Some(_)) => known,
-        (None, None) => format!("{known}, cutting only"),
-        (None, Some(_)) => format!("{known}, less rapid"),
-        (Some(_), None) => format!("{known}, less tool changes"),
-    };
-    let part = |minutes: Option<f64>| minutes.map_or("not known".to_string(), clock);
-    let changes = match time.tool_changes {
-        1 => "1 tool change".to_string(),
-        n => format!("{n} tool changes"),
-    };
-    let moves = match time.untimed {
-        1 => "1 move".to_string(),
-        n => format!("{n} moves"),
-    };
-    format!(
-        "{whole}: cutting {}, rapid {}, {changes} {}; {moves} from where the machine's own lines leave the tool not timed",
-        clock(time.cutting),
-        part(time.repositioning),
-        part(time.tool_changing),
-    )
-}
-
-/// Reads a project and the machine it names, plans and checks every run,
-/// and gives the programs asked for with what the check found. What is
-/// asked for that the project's text already refuses, a setup with no
-/// runs or one whose name is no file's, is refused before any run is
-/// planned.
-fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
-    let path = asked.file.as_path();
+/// Reads a project's file and the file of the machine it names.
+fn opened(path: &Path) -> Result<Opened, String> {
     let at = path.display();
     let read =
         |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
@@ -326,10 +301,29 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
     let Some(name) = &project.machine else {
         return Err(format!("{at}: the project has no `machine` line"));
     };
-    // The machine's file is looked for beside the project's.
-    let beside = path.with_file_name(name);
-    let machine = bedev_project::machine(&read(&beside)?)
-        .map_err(|e| format!("{}: {e}", beside.display()))?;
+    let machine_file = path.with_file_name(name);
+    let machine = bedev_project::machine(&read(&machine_file)?)
+        .map_err(|e| format!("{}: {e}", machine_file.display()))?;
+    Ok(Opened {
+        project,
+        machine,
+        machine_file,
+    })
+}
+
+/// Reads a project and the machine it names, plans and checks every run,
+/// and gives the programs asked for with what the check found. What is
+/// asked for that the project's text already refuses, a setup with no
+/// runs or one whose name is no file's, is refused before any run is
+/// planned.
+fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
+    let path = asked.file.as_path();
+    let at = path.display();
+    let Opened {
+        project,
+        machine,
+        machine_file,
+    } = opened(path)?;
     let setups = cut_in(&project);
     let wanted = chosen(&setups, asked).map_err(|e| format!("{at}: {e}"))?;
     let files = match &asked.out {
@@ -347,75 +341,10 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
     let report = project
         .report(&planned, checks, bedev_project::TOLERANCE)
         .map_err(|e| format!("{at}: {e}"))?;
-    let mut findings = Vec::new();
-    let mut warnings = Vec::new();
-    let mut engagement = Vec::new();
-    // The parts of each tool that no run could judge, by the tool's
-    // place among the project's.
-    let mut unjudged: BTreeMap<usize, BTreeSet<BodyPart>> = BTreeMap::new();
-    for (i, (run, found)) in project.runs.iter().zip(&report.runs).enumerate() {
-        for finding in found.findings.iter().flatten() {
-            findings.push(format!("{at}: line {}: {finding}", run.line));
-        }
-        if let Some(body) = &found.body {
-            for touch in &body.touches {
-                let said = project.touch_said(i, touch);
-                findings.push(format!("{at}: line {}: {said}", run.line));
-            }
-            if !body.unjudged.is_empty() {
-                unjudged
-                    .entry(run.tool)
-                    .or_default()
-                    .extend(body.unjudged.iter().copied());
-            }
-        }
-        if let Some(found) = &found.engagement {
-            engagement.push(format!("{at}: line {}: {found}", run.line));
-        }
-        let air = report.air.as_ref().and_then(|air| air.get(i));
-        if let Some(found) = air.filter(|_| asked.report) {
-            engagement.push(format!("{at}: line {}: {found}", run.line));
-        }
-    }
-    // What "no material" is held to, said once.
-    if asked.report && report.air.as_ref().is_some_and(|air| !air.is_empty()) {
-        engagement.push(format!(
-            "{at}: a cut meets no material where it takes no more than the tolerance from any cell of the stock the runs before left, and stock thinner than a cell may go unseen: {}",
-            report.fineness
-        ));
-    }
-    for (tool, parts) in unjudged {
-        let line = project
-            .statement(Line::Tool, tool)
-            .map_or(0, |s| project.statements[s].first);
-        let parts: Vec<String> = parts.iter().map(BodyPart::to_string).collect();
-        warnings.push(format!(
-            "{at}: line {line}: `{}` does not state its {}, so whether that touches anything is not judged",
-            project.tools[tool].name,
-            listed(&parts)
-        ));
-    }
-    // Only what is left standing is warned of.
-    if let Some(left) = report.leftover.as_ref().filter(|left| left.cells > 0) {
-        warnings.push(format!("{at}: {left}"));
-    }
     let written = project
         .programs(&machine, &planned)
         .map_err(|e| format!("{at}: {e}"))?;
-    // What rests on where each setup is on the machine.
-    for program in &written {
-        for warning in &program.warnings {
-            warnings.push(format!("{at}: {warning}"));
-        }
-    }
-    // A program that cannot hold a comment does not say what it was
-    // written from.
-    if written.iter().any(|program| !program.versions) {
-        warnings.push(format!(
-            "{}: the machine does not state `comment`, so no program says what it was written from",
-            beside.display()
-        ));
-    }
+    let checked = Checked::of(&project, &report, &written);
     let asked_for = |p: &&bedev_project::Program| wanted.contains(&&project.setups[p.setup].name);
     let sheets = match asked.sheet {
         true => {
@@ -427,14 +356,11 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         }
         false => None,
     };
-    let times = written
-        .iter()
-        .filter(asked_for)
-        .map(|p| {
-            let setup = &project.setups[p.setup].name;
-            format!("{at}: setup `{setup}`: {}", time_said(&p.time()))
-        })
-        .collect();
+    let times = checked.time_lines(&at, |setup| wanted.iter().any(|name| *name == setup));
+    let engagement = match asked.report {
+        true => checked.report_lines(&at),
+        false => Vec::new(),
+    };
     let programs = written
         .into_iter()
         .map(|p| (project.setups[p.setup].name.clone(), p.text))
@@ -445,11 +371,101 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         sheets,
         times,
         files,
-        checked: format!("{at}: {}", report.fineness),
-        findings,
-        warnings,
+        checked: checked.checked_line(&at),
+        findings: checked.finding_lines(&at),
+        warnings: checked.warning_lines(&at, &machine_file.display()),
         engagement,
     })
+}
+
+const CHECK_USAGE: &str = "usage: cargo bedev check <file.part> [--json]";
+
+/// What follows `check` on the command line.
+#[derive(Debug, Default, PartialEq)]
+struct CheckAsked {
+    file: PathBuf,
+    /// Whether what is said is one JSON document.
+    json: bool,
+}
+
+/// Reads what follows `check` on the command line. `None` for what is
+/// not written as `CHECK_USAGE` says.
+fn check_words(words: &[String]) -> Option<CheckAsked> {
+    let mut asked = CheckAsked::default();
+    let mut file = None;
+    for word in words {
+        match word.as_str() {
+            "--json" => asked.json = true,
+            path if !path.starts_with('-') && file.is_none() => file = Some(PathBuf::from(path)),
+            _ => return None,
+        }
+    }
+    asked.file = file?;
+    Some(asked)
+}
+
+/// What `check` gives: everything checking says, and what it is said
+/// with, as lines or as one document.
+struct CheckSaid {
+    text: String,
+    /// How many findings there are.
+    findings: usize,
+}
+
+/// Reads a project and the machine it names, plans and checks every
+/// run, writes each setup's program to nowhere, and says all that
+/// `emit` would of them.
+fn check(asked: &CheckAsked) -> Result<CheckSaid, String> {
+    let path = asked.file.as_path();
+    let at = path.display();
+    let Opened {
+        project,
+        machine,
+        machine_file,
+    } = opened(path)?;
+    let planned = project.plan().map_err(|e| format!("{at}: {e}"))?;
+    let report = project
+        .report(&planned, Checks::ALL, bedev_project::TOLERANCE)
+        .map_err(|e| format!("{at}: {e}"))?;
+    let written = project
+        .programs(&machine, &planned)
+        .map_err(|e| format!("{at}: {e}"))?;
+    let checked = Checked::of(&project, &report, &written);
+    let name = |file: &Path| {
+        file.file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    };
+    let text = match asked.json {
+        true => checked.json(&name(path), &name(&machine_file)).text(),
+        false => {
+            let mut text = format!("checked: {}\n", checked.checked_line(&at));
+            let mut say = |word: &str, lines: Vec<String>| {
+                for line in lines {
+                    text.push_str(&format!("{word}: {line}\n"));
+                }
+            };
+            say("finding", checked.finding_lines(&at));
+            say(
+                "warning",
+                checked.warning_lines(&at, &machine_file.display()),
+            );
+            say("report", checked.report_lines(&at));
+            say("time", checked.time_lines(&at, |_| true));
+            text
+        }
+    };
+    Ok(CheckSaid {
+        text,
+        findings: checked.found.len(),
+    })
+}
+
+/// How many findings there are, as it is said.
+fn findings_said(findings: usize) -> String {
+    match findings {
+        1 => "1 finding".to_string(),
+        many => format!("{many} findings"),
+    }
 }
 
 const PROPOSE_USAGE: &str = "usage: cargo bedev propose <file.part> [--library PATH] [--setup NAME] [--material NAME] [--machine NAME] [--write]";
@@ -677,7 +693,9 @@ fn main() -> ExitCode {
     match arg.as_deref() {
         None | Some("help") | Some("--help") | Some("-h") => {
             println!("usage: cargo bedev <command>\n");
-            for (name, what) in COMMANDS {
+            // A build with no window does not offer one.
+            let built = |name: &str| cfg!(feature = "window") || name != "ui";
+            for (name, what) in COMMANDS.iter().filter(|(name, _)| built(name)) {
                 println!("  {name:<10} {what}");
             }
             ExitCode::SUCCESS
@@ -707,10 +725,7 @@ fn main() -> ExitCode {
             }
             let at = asked.file.display();
             if !emitted.findings.is_empty() && !asked.with_findings {
-                let found = match emitted.findings.len() {
-                    1 => "1 finding".to_string(),
-                    many => format!("{many} findings"),
-                };
+                let found = findings_said(emitted.findings.len());
                 eprintln!(
                     "bedev emit: {at}: {found}, so no program is written; `--with-findings` writes it all the same"
                 );
@@ -765,6 +780,27 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("check") => {
+            let words: Vec<String> = std::env::args().skip(2).collect();
+            let Some(asked) = check_words(&words) else {
+                eprintln!("{CHECK_USAGE}");
+                return ExitCode::from(2);
+            };
+            let said = match check(&asked) {
+                Ok(said) => said,
+                Err(why) => {
+                    eprintln!("bedev check: {why}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            print!("{}", said.text);
+            if said.findings > 0 {
+                let at = asked.file.display();
+                eprintln!("bedev check: {at}: {}", findings_said(said.findings));
+                return ExitCode::from(FOUND);
+            }
+            ExitCode::SUCCESS
+        }
         Some("import") => {
             let words: Vec<String> = std::env::args().skip(2).collect();
             let asked = match import_words(&words) {
@@ -813,6 +849,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        #[cfg(feature = "window")]
         Some("ui") => {
             let mut pace = bedev_view::Pace::Display;
             let mut project = None;
@@ -838,8 +875,9 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Some(cmd) if COMMANDS.iter().any(|(n, _)| *n == cmd) => {
-            eprintln!("bedev {cmd}: not built yet");
+        #[cfg(not(feature = "window"))]
+        Some("ui") => {
+            eprintln!("bedev ui: this build has no window; build with the `window` feature");
             ExitCode::from(2)
         }
         Some(cmd) => {
@@ -882,6 +920,25 @@ mod tests {
             assert_eq!(read(line), None, "{line}");
         }
         assert_eq!(read("a.part --setup A --setup B"), None);
+    }
+
+    #[test]
+    fn a_check_is_asked_for_with_its_file_and_as_json_or_not() {
+        let read = |line: &str| {
+            let words: Vec<String> = line.split(' ').map(str::to_string).collect();
+            check_words(&words)
+        };
+        assert_eq!(
+            read("a.part"),
+            Some(CheckAsked {
+                file: PathBuf::from("a.part"),
+                json: false
+            })
+        );
+        assert!(read("--json a.part").unwrap().json);
+        for line in ["--json", "a.part b.part", "a.part --setup Top"] {
+            assert_eq!(read(line), None, "{line}");
+        }
     }
 
     #[test]
