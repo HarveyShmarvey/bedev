@@ -11,6 +11,7 @@ mod chrome;
 mod clouds;
 mod drawing;
 mod edit;
+mod facing;
 mod facts;
 mod file;
 mod glass;
@@ -157,6 +158,8 @@ struct Window {
     collapsed: outline::Collapsed,
     /// Active surface retarget mode for a run, if one is in progress.
     retarget: Option<properties::Retarget>,
+    /// True while the face that a new setup should hold up is asked for.
+    facing: bool,
     /// Brief fading notice flashed over the 3D viewport (e.g. "nothing to undo").
     toast: Option<Toast>,
     /// The kinds of pane the chosen statement has yet to be brought into
@@ -343,6 +346,8 @@ enum Message {
     ClearChoice,
     /// Begin or cancel retargeting a run to another surface.
     Retarget(Option<properties::Retarget>),
+    /// Ask for the face a new setup should hold up, or no longer.
+    Facing(bool),
     /// Choose the statement standing on this line of the text, from one.
     Line(usize),
     /// Choose the run that wrote this line of the program, from one.
@@ -521,6 +526,7 @@ impl Window {
             shift: false,
             collapsed: outline::Collapsed::default(),
             retarget: None,
+            facing: false,
             toast: None,
             unrevealed: Kind::LIT.to_vec(),
             places: lines::Places::default(),
@@ -780,9 +786,11 @@ impl Window {
             Message::Retarget(retarget) => {
                 self.retarget = retarget;
                 if retarget.is_some() {
+                    self.facing = false;
                     self.collapsed.expand(outline::Group::Surfaces);
                 }
             }
+            Message::Facing(asked) => self.ask_face(asked),
             Message::Line(line) => {
                 // The lines of a text that does not read are no statement's.
                 let listed = self.faulty.is_none();

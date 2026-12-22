@@ -851,6 +851,9 @@ impl Window {
         if matches!(key, Key::Named(Named::Escape)) && self.retarget.is_some() {
             return Some(Message::Retarget(None));
         }
+        if matches!(key, Key::Named(Named::Escape)) && self.facing {
+            return Some(Message::Facing(false));
+        }
         if matches!(key, Key::Named(Named::Escape)) && self.save_guard.is_some() {
             return Some(Message::CancelSaveProgram);
         }

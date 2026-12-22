@@ -184,6 +184,8 @@ impl Window {
             self.bring_front(Kind::Properties);
         }
         self.unrevealed = Kind::LIT.to_vec();
+        // A face chosen while one is asked for is looked down on.
+        self.faced();
     }
 
     /// Puts a statement among those chosen alongside the chosen one, or

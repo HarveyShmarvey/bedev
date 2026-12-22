@@ -80,6 +80,7 @@ impl Window {
         self.rebuild_panes();
         self.collapsed = outline::Collapsed::default();
         self.retarget = None;
+        self.facing = false;
         self.toast = None;
         self.head = Self::head_of(&part, self.stage);
         // A project newly opened is seen whole, wherever the eye was left

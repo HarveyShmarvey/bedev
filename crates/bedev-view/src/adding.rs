@@ -283,6 +283,9 @@ pub enum Act {
     Put,
     /// Put nothing in.
     Abandon,
+    /// Begin a setup that holds the surface or the hole at this place
+    /// among the statements with its axis along the spindle.
+    SetupFacing(usize),
     /// Choose tools of the library to put in.
     Kept,
     /// Choose the library's tool at this place, or choose it no longer.
@@ -968,6 +971,33 @@ impl Adding {
         }
     }
 
+    /// Begins a setup with these fields filled in, in the form that fills
+    /// one in. Nothing where no kind of statement is a setup.
+    fn begin_setup(given: Vec<(&'static str, String)>, entries: &[Entry]) -> Option<Self> {
+        let takes = TAKES.iter().find(|takes| takes.line == Line::Setup)?;
+        let seed = Seed {
+            line: Line::Setup,
+            kind: String::new(),
+            target: String::new(),
+            given,
+        };
+        let mut adding = Self {
+            stage: Stage::Choosing {
+                kinds: vec![takes],
+                at: None,
+                typed: String::new(),
+            },
+            seed: Some(seed),
+            at: Part::Whole,
+            lacking: Vec::new(),
+            refused: None,
+            give: None,
+            has: Arc::new(Mutex::new(None)),
+        };
+        adding.fill(takes, entries);
+        Some(adding)
+    }
+
     /// Begins adding a run that cuts `seed`'s target. Jumps straight to
     /// the form when only one run kind fits, or `run` is given and fits,
     /// or narrows the kind picker to the compatible run kinds.
@@ -1453,6 +1483,21 @@ impl Window {
             }
             return;
         }
+        if let Act::SetupFacing(statement) = act {
+            let given = self.facing_fields(statement);
+            if let (Some(given), None) = (given, &self.adding) {
+                if let Some(mut adding) = Adding::begin_setup(given, self.entries()) {
+                    adding.ask(self.project(), None);
+                    adding.know(self.offsets());
+                    self.edits.editing = None;
+                    self.retarget = None;
+                    self.facing = false;
+                    self.adding = Some(adding);
+                    self.update(Message::Front(Kind::Properties));
+                }
+            }
+            return;
+        }
         if matches!(act, Act::Kept) {
             if self.part().is_some() {
                 let mut adding = self.adding.take();
@@ -1483,7 +1528,7 @@ impl Window {
             _ => None,
         };
         match act {
-            Act::Open | Act::RunFor { .. } | Act::Kept => {}
+            Act::Open | Act::RunFor { .. } | Act::SetupFacing(_) | Act::Kept => {}
             Act::Pick(at) => {
                 if let Stage::Kept(taking) = &mut adding.stage {
                     match taking.chosen.iter().position(|chosen| *chosen == at) {

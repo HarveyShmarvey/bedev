@@ -313,6 +313,9 @@ pub enum Row {
     Statement(usize),
     /// What opens the library's tools, at the foot of the tools.
     Kept,
+    /// What asks for the face a new setup should hold up, at the foot of
+    /// the setups.
+    Facing,
 }
 
 /// The rows of the grouped outline, in the order they stand: each
@@ -322,7 +325,8 @@ pub enum Row {
 /// reaches, each under a row that says which, where the machine says
 /// which setups reach them. Within each the statements stand as they
 /// are written. The tools' section stands with no tools too, and at its
-/// foot what opens the library's.
+/// foot what opens the library's. At the foot of the setups stands what
+/// makes one from a face.
 pub fn rows(entries: &[Entry], collapsed: Collapsed) -> Vec<Row> {
     let mut rows = Vec::with_capacity(entries.len() + Group::ALL.len() + 1);
     for group in Group::ALL {
@@ -340,6 +344,11 @@ pub fn rows(entries: &[Entry], collapsed: Collapsed) -> Vec<Row> {
         if tools {
             rows.extend(members.into_iter().map(Row::Statement));
             rows.push(Row::Kept);
+            continue;
+        }
+        if group == Group::Setups {
+            rows.extend(members.into_iter().map(Row::Statement));
+            rows.push(Row::Facing);
             continue;
         }
         let reached = |at: usize| entries[at].told.setup();
@@ -411,7 +420,7 @@ pub fn strip_grouped(
     let mut found: Option<f32> = None;
     for row in rows(entries, collapsed) {
         match row {
-            Row::Section(_) | Row::Kept => total += SECTION_WEIGHT,
+            Row::Section(_) | Row::Kept | Row::Facing => total += SECTION_WEIGHT,
             Row::Reached(_) => total += REACHED_WEIGHT,
             Row::Statement(at) => {
                 if at == target {
@@ -641,6 +650,17 @@ pub fn view<'a>(
             }
             Row::Reached(setup) => {
                 rows = rows.push(reached(setup, entries, palette));
+                continue;
+            }
+            Row::Facing => {
+                let word = text(crate::facing::FROM_FACE)
+                    .size(NUMBER)
+                    .wrapping(Wrapping::None);
+                let asks = button(word)
+                    .on_press(Message::Facing(true))
+                    .padding([1, 7])
+                    .style(move |_, status| palette.small(true, status));
+                rows = rows.push(container(asks).padding([1, 10]));
                 continue;
             }
             Row::Kept => {
@@ -1005,7 +1025,7 @@ setup Top(offset=G54, sits=0 0 0)
         let mut reached = Vec::new();
         for row in &rows[surfaces + 1..] {
             match *row {
-                Row::Section(_) | Row::Kept => break,
+                Row::Section(_) | Row::Kept | Row::Facing => break,
                 Row::Reached(setup) => {
                     reached.push(setup);
                     under = Some(setup);
