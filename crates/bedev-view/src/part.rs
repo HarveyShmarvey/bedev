@@ -1686,6 +1686,113 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
         }
     }
 
+    /// Where a ray from `from` along `way`, one long, first comes inside
+    /// the finished part within a ball of `reach` about `centre`, found
+    /// by going along it a twentieth of a millimetre at a time.
+    fn meets(project: &Project, from: P3, way: V3, centre: P3, reach: f64) -> Option<P3> {
+        let middle = (centre - from).dot(way);
+        let mut along = (middle - reach).max(0.0);
+        while along < middle + reach {
+            let place = from + way * along;
+            if project.finished(place) < 0.0 {
+                return Some(place);
+            }
+            along += 0.05;
+        }
+        None
+    }
+
+    #[test]
+    fn a_press_picks_no_face_the_part_stands_in_front_of() {
+        let text = include_str!("../../bedev-oracle/cases/side_slot_setups.part");
+        let project = Project::read(text).unwrap();
+        let blank = project.stock().unwrap();
+        let name = "side_slot_setups.part".to_string();
+        let part = Part::bare(name, text, &project, Some(&blank));
+        // The faces alone: a line is picked wherever it is drawn.
+        let mut shapes = part.shapes.0.clone();
+        for item in &part.drawing.items {
+            shapes[item.lines] = Arc::new(Shape {
+                lines: true,
+                vertices: Vec::new(),
+                indices: Vec::new(),
+            });
+        }
+        let centre = P3::new(
+            f64::from(part.centre[0]),
+            f64::from(part.centre[1]),
+            f64::from(part.centre[2]),
+        );
+        let (mut picked, mut hidden) = (0, Vec::new());
+        for held in [PLACED, turned(&project.setups[1])] {
+            for around in [-2.6, -1.8, -0.6, 0.0, 0.9, 1.7, 2.4, 3.1] {
+                for above in [-1.1, -0.4, 0.3, 0.6, 1.2] {
+                    let aim = Aim {
+                        around,
+                        above,
+                        ..Aim::default()
+                    };
+                    let eye = aim.eye(part.centre, part.reach, part.hold, 1.0, held);
+                    // The eye's place and the way a press points from it,
+                    // in the part's frame: the eye's frame is the part's,
+                    // turned and moved.
+                    let back = |v: [f32; 3]| -> [f64; 3] {
+                        std::array::from_fn(|k| {
+                            (0..3).map(|row| f64::from(eye.seen[k][row] * v[row])).sum()
+                        })
+                    };
+                    let [x, y, z] = back([-eye.seen[3][0], -eye.seen[3][1], -eye.seen[3][2]]);
+                    let from = P3::new(x, y, z);
+                    let scale = 300.0 / (eye.fov / 2.0).tan();
+                    for at in [
+                        [300.0, 300.0],
+                        [220.0, 300.0],
+                        [380.0, 330.0],
+                        [300.0, 240.0],
+                    ] {
+                        let ray = [(at[0] - 300.0) / scale, (300.0 - at[1]) / scale, -1.0];
+                        let [x, y, z] = back(ray);
+                        let way = V3::new(x, y, z);
+                        let way = way * way.length().recip();
+                        let found = part.drawing.pick(
+                            &shapes,
+                            &eye,
+                            [600.0, 600.0],
+                            at,
+                            |item| part.drawing.items[item].always,
+                            |p| project.finished(p),
+                        );
+                        let Some(item) = found else {
+                            continue;
+                        };
+                        picked += 1;
+                        // Both of the project's surfaces are flat: the
+                        // press is on one where the ray first meets the
+                        // part in its plane.
+                        let faces = &shapes[part.drawing.items[item].faces.unwrap()];
+                        let corner = |at: usize| {
+                            let v = faces.vertices[faces.indices[at] as usize];
+                            P3::new(f64::from(v[0]), f64::from(v[1]), f64::from(v[2]))
+                        };
+                        let normal = (corner(1) - corner(0)).cross(corner(2) - corner(0));
+                        let normal = normal * normal.length().recip();
+                        let off = meets(&project, from, way, centre, f64::from(part.reach))
+                            .map(|met| (met - corner(0)).dot(normal).abs());
+                        if off.is_none_or(|off| off > 0.2) {
+                            hidden.push((around, above, at, item, off));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(picked > 0, "no press was on a face");
+        assert!(
+            hidden.is_empty(),
+            "{} of {picked}: {hidden:?}",
+            hidden.len()
+        );
+    }
+
     #[test]
     fn a_narrow_picture_is_seen_from_farther_back_and_a_wide_one_is_not() {
         let camera = Camera::default();

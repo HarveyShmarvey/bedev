@@ -647,7 +647,50 @@ impl Picture {
     fn pixel(&self, deep: f32) -> f32 {
         deep / self.scale
     }
+
+    /// Where the cursor's way first comes inside the part, going from the
+    /// eye at `from` along `way`, one long, which is `long` for each unit
+    /// deeper, as far as `far` in front of the eye. `finished` is the
+    /// signed distance to the part, negative inside it.
+    ///
+    /// The way is gone along by as far as the part is known to be off,
+    /// and by a quarter of a pixel where it is nearer than that, so the
+    /// part is met no more than that far inside it. A way that has run
+    /// beside the part for [`STRIDES`] strides without coming inside it
+    /// meets it where it has got to.
+    fn meets(&self, from: P3, way: V3, long: f64, far: f32, finished: &impl Fn(P3) -> f64) -> Met {
+        let mut deep = f64::from(self.near);
+        if finished(from + way * (deep * long)) < 0.0 {
+            return Met::Within;
+        }
+        for _ in 0..STRIDES {
+            if deep > f64::from(far) {
+                return Met::Never;
+            }
+            let off = finished(from + way * (deep * long));
+            if off < 0.0 {
+                return Met::At(deep);
+            }
+            deep += off.max(f64::from(self.pixel(deep as f32)) / 4.0) / long;
+        }
+        Met::At(deep)
+    }
 }
+
+/// How the cursor's way meets the part.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Met {
+    /// The eye is inside the part.
+    Within,
+    /// It first comes inside the part this far in front of the eye.
+    At(f64),
+    /// It does not come inside the part.
+    Never,
+}
+
+/// The most strides the cursor's way is gone along to find where it meets
+/// the part.
+const STRIDES: usize = 256;
 
 /// Which triangle of a shape drawn `placed` stands nearest the eye under
 /// the cursor, by its place among the shape's triangles, in a picture
@@ -746,14 +789,18 @@ impl Drawing {
     /// left. `shapes` are the part's, and only the items `shown` says are
     /// drawn are picked.
     ///
-    /// A face is under the cursor only where the part is: a face is drawn
-    /// over the whole of its loop, and where it is in the air, such as
-    /// over the opening of a pocket, the cursor looks through it to what
-    /// is behind. `finished` is the signed distance to the finished part,
+    /// A face is under the cursor only where the cursor's way first meets
+    /// the part: a face is drawn over the whole of its loop, and where it
+    /// is in the air, such as over the opening of a pocket, the cursor
+    /// looks through it to what is behind, while a face the part stands
+    /// in front of, such as a floor seen from under the part, is hidden
+    /// by it. `finished` is the signed distance to the finished part,
     /// negative inside it, at a point of the frame the shapes are made in,
-    /// as [`Project::finished`] gives it. A face is in the air where the
-    /// part is neither just in front of it nor just behind it along the
-    /// cursor's way, a pixel there and [`AIR`] away.
+    /// as [`Project::finished`] gives it. A face is where the way meets
+    /// the part when that is within a pixel there and [`AIR`] of it. An
+    /// eye that is itself inside the part has nothing hidden from it: a
+    /// face is then under the cursor where the part is just in front of
+    /// it or just behind it.
     ///
     /// The face nearest the eye under the cursor is picked, unless a line
     /// the cursor is within [`NEAR`] of stands clearly in front of it. With
@@ -793,13 +840,25 @@ impl Drawing {
                 .sum()
         });
         let way = V3::new(way[0], way[1], way[2]);
-        let way = way * way.length().recip();
-        // A face is where the part is when the part is just in front of it
-        // or just behind it along the cursor's way, and in the air when it
-        // is neither.
-        let part = |place: P3, deep: f32| {
-            let off = way * (f64::from(picture.pixel(deep)) + AIR);
-            finished(place + off) < 0.0 || finished(place + -off) < 0.0
+        // How far the cursor's way goes for each unit deeper.
+        let long = way.length();
+        let way = way * long.recip();
+        // Where the eye is, in the frame the shapes are made in.
+        let from: [f64; 3] = std::array::from_fn(|k| {
+            (0..3)
+                .map(|row| -f64::from(eye.seen[k][row]) * f64::from(eye.seen[3][row]))
+                .sum()
+        });
+        let from = P3::new(from[0], from[1], from[2]);
+        let reach = |deep: f32| f64::from(picture.pixel(deep)) + AIR;
+        let met = picture.meets(from, way, long, eye.far, &finished);
+        let part = |place: P3, deep: f32| match met {
+            Met::At(met) => ((f64::from(deep) - met) * long).abs() <= reach(deep),
+            Met::Never => false,
+            Met::Within => {
+                let off = way * reach(deep);
+                finished(place + off) < 0.0 || finished(place + -off) < 0.0
+            }
         };
         let (mut line, mut face) = (None, None);
         for (index, item) in self.items.iter().enumerate() {
