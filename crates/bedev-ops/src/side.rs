@@ -1,15 +1,19 @@
 //! Cutting a loop's walls with the tool's flank, in a pass round them at
 //! each level.
 
+use bedev_math::Portable;
 use bedev_path::{Contact, Path, SetupId, ToolId};
 use bedev_stock::Stock;
 use bedev_surface::{Extrude, Outline, Piece, ToolSide};
 use bedev_tool::{Kind, Tool};
 
 use crate::curved::{clear_between, offset};
+use crate::entry::{in_air, Descent, Entry};
 use crate::outline::{deepest, from_nearest, grid, off_edge};
+use crate::under::{reaches, SKIN};
 use crate::{
-    flat_end, levels, moves, positive, stands, Direction, End, OpsError, Pass, Steps, EPS,
+    flat_end, levels, moves, positive, stands, steps_over, Direction, End, OpsError, Pass, Siding,
+    Steps, EPS,
 };
 
 /// A path that cuts a loop's walls with the tool's flank.
@@ -318,7 +322,205 @@ pub fn side_led(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let (end, leave) = sound(walls, tool, how, chord, lead)?;
+    side_passes(
+        walls,
+        tool,
+        stock,
+        how,
+        &Siding::ONCE,
+        chord,
+        lead,
+        direction,
+        setup,
+        id,
+    )
+}
+
+/// How far apart the times round walls lie when a tool of radius `r`
+/// takes no more than `stepover` across at a time: the stepover, and no
+/// more than the tool's radius where the outline turns inward or the tool
+/// is inside it, since there the times round a corner lie farther apart
+/// than they do along its sides.
+pub(crate) fn apart_round(walls: &Extrude, stepover: f64, r: f64) -> f64 {
+    if walls.tool_side() == ToolSide::Outside && walls.is_convex() {
+        stepover
+    } else {
+        stepover.min(r)
+    }
+}
+
+/// The times a tool goes round walls to take what stands `deep` beyond
+/// the pass at them, no more than `stepover` across at a time: the pass
+/// at the walls first, `off` from them, and each after it as far again
+/// from them as [`apart_round`] says. Where nowhere is so far inside the
+/// walls as a time round would be, those nearer them reach all there is
+/// and it is left out with every one beyond it. Where the walls stand too
+/// near each other for one time round to follow the whole of them that
+/// far out, it is refused, or with `as_far_as_goes` left out with every
+/// one beyond it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn times_round(
+    walls: &Extrude,
+    pass: Vec<[f64; 2]>,
+    off: f64,
+    r: f64,
+    deep: f64,
+    stepover: f64,
+    chord: Option<f64>,
+    direction: Direction,
+    as_far_as_goes: bool,
+) -> Result<Vec<Vec<[f64; 2]>>, OpsError> {
+    let apart = apart_round(walls, stepover, r);
+    let times = (deep / apart).ceil().max(1.0) as usize;
+    let mut rounds = vec![pass];
+    for k in 1..times {
+        match pass_round(walls, off + k as f64 * apart, chord, direction) {
+            Ok(round) => rounds.push(round),
+            Err(OpsError::NoRoom) => break,
+            Err(OpsError::Parted) if as_far_as_goes => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(rounds)
+}
+
+/// How many times as far along a time round as across to it the tool
+/// goes on its way there from the one before, where it can. Going
+/// straight across, the tool would meet the stock it steps into over
+/// nearly its whole width.
+const ALONG: f64 = 8.0;
+
+/// A time round walls begun where the way to it from `from`, a place on
+/// the time round before, ends: `ALONG` times `apart` along it past its
+/// point nearest `from`, in the direction it is cut, so that the tool
+/// steps across on a slant. Where that way would bring the tool nearer
+/// the walls than `near`, as far from them as this time round goes, it
+/// ends half as far along, and half as far again, and at last straight
+/// across. A way straight across that brings the tool nearer the walls
+/// than `off`, where the pass at them goes, is refused.
+fn stepped_to(
+    outline: &Outline,
+    round: &[[f64; 2]],
+    from: [f64; 2],
+    apart: f64,
+    near: f64,
+    off: f64,
+) -> Result<Vec<[f64; 2]>, OpsError> {
+    let n = round.len();
+    let side = |i: usize| (round[i], round[(i + 1) % n]);
+    let long = |i: usize| {
+        let (a, b) = side(i);
+        (b[0] - a[0]).phypot(b[1] - a[1])
+    };
+    let whole: f64 = (0..n).map(long).sum();
+    // The side nearest `from`, and how far along it its nearest point is.
+    let mut nearest = (f64::INFINITY, 0, 0.0);
+    for i in 0..n {
+        let (a, b) = side(i);
+        let (e, w) = ([b[0] - a[0], b[1] - a[1]], [from[0] - a[0], from[1] - a[1]]);
+        let len2 = e[0] * e[0] + e[1] * e[1];
+        let t = if len2 > 0.0 {
+            ((w[0] * e[0] + w[1] * e[1]) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let away = (w[0] - e[0] * t).phypot(w[1] - e[1] * t);
+        if away < nearest.0 {
+            nearest = (away, i, t * long(i));
+        }
+    }
+    let (_, first, gone) = nearest;
+    // The time round begun `ahead` along it past that point.
+    let begun = |ahead: f64| {
+        let (mut i, mut left) = (first, gone + ahead);
+        while left > long(i) {
+            left -= long(i);
+            i = (i + 1) % n;
+        }
+        let (a, b) = side(i);
+        let t = if long(i) > 0.0 { left / long(i) } else { 0.0 };
+        let at = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        let apart_from = |p: [f64; 2]| (p[0] - at[0]).phypot(p[1] - at[1]);
+        let mut begun = Vec::with_capacity(n + 1);
+        if apart_from(b) > EPS {
+            begun.push(at);
+        }
+        begun.extend((1..=n).map(|k| round[(i + k) % n]));
+        if apart_from(a) <= EPS {
+            begun.pop();
+        }
+        begun
+    };
+    let mut ahead = (ALONG * apart).min(0.25 * whole);
+    while ahead > 0.5 * apart {
+        let round = begun(ahead);
+        if clear_between(&[outline], from, round[0], near) {
+            return Ok(round);
+        }
+        ahead *= 0.5;
+    }
+    let round = begun(0.0);
+    if clear_between(&[outline], from, round[0], off) {
+        Ok(round)
+    } else {
+        Err(OpsError::NoWayAcross)
+    }
+}
+
+/// A path that cuts a loop's walls with the tool's flank as [`side_led`]
+/// does, and with what `more` states: in several times round at each
+/// level, with spring passes, by a way down other than a plunge, and
+/// short of the floor. With nothing stated there the path is `side_led`'s,
+/// pose for pose.
+///
+/// With a `stepover` the tool takes what stands beside the walls in
+/// several times round at each level, the farthest from the walls first
+/// and the last at the walls, [`apart_round`] apart, so that none takes
+/// more across than the stepover. How far from the walls that stock
+/// stands is the `width` stated. With none it is read from the stock, as
+/// far from the walls as anything stands between the heights of their two
+/// ends within the space on the tool's side of them, and the tool goes
+/// round as far out as it can: no farther than it fits beside a loop that
+/// bounds that space, or than one time round follows the whole of the
+/// walls. The tool feeds
+/// from where one time round closes to where the next starts, on a slant
+/// where it can, as [`stepped_to`] says, and a way there that would cut
+/// the walls is refused.
+///
+/// With `spring` the pass at the walls is gone round that many times more
+/// at each level, at the same place, before the tool leaves it.
+///
+/// With an `entry` other than a plunge and no `lead`, the tool comes
+/// down to each level as a pocket's does: straight down where all of its
+/// end comes down in air, as the stock is when the path starts, and
+/// otherwise by a ramp along the time round it is about to cut or down a
+/// helix beside its start. A time round too short to ramp along is
+/// refused, and so is a helix that does not fit. With a `lead` as well
+/// the tool comes straight down at the lead's far end, and where that is
+/// not in air the path is refused: it never comes straight down into
+/// material when another way down was stated.
+///
+/// With a `lead` and several times round, the tool comes down a lead off
+/// the start of the farthest, and feeds out a lead off the start of the
+/// pass at the walls, where it lifts.
+///
+/// With stock to leave on the floor the tip stops that far above the
+/// walls' low end, and what stands is counted and cut in levels from
+/// there.
+#[allow(clippy::too_many_arguments)]
+pub fn side_passes(
+    walls: &Extrude,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Pass,
+    more: &Siding,
+    chord: Option<f64>,
+    lead: Option<f64>,
+    direction: Direction,
+    setup: SetupId,
+    id: ToolId,
+) -> Result<Path, OpsError> {
+    let (end, leave) = sound(walls, tool, how, more, chord, lead)?;
     let r = end.r;
     // How far from the walls the tool's centre goes.
     let off = r + leave;
@@ -331,25 +533,84 @@ pub fn side_led(
     } else {
         chord.unwrap_or(0.0)
     };
-    let reach = leave + 2.0 * r + chords;
+    // The times round, the one at the walls first, and how far from it
+    // the farthest is.
+    let (rounds, wide) = match more.stepover {
+        None => (vec![pass], 0.0),
+        Some(stepover) => {
+            let deep = match more.width {
+                Some(width) => width - leave,
+                None => reaches(walls, stock)
+                    .map_or(0.0, |far| far - leave - SKIN - chord.unwrap_or(0.0)),
+            };
+            let apart = apart_round(walls, stepover, r);
+            // Stock read from the stock is gone round as far out as the
+            // tool can go: a time round it cannot go whole, or does not
+            // fit beside a loop that bounds the walls' space, is left out
+            // with every one beyond it. A width that is stated is gone
+            // round whole or refused.
+            let found = more.width.is_none();
+            let mut rounds =
+                times_round(walls, pass, off, r, deep, stepover, chord, direction, found)?;
+            if found {
+                let fits = |round: &Vec<[f64; 2]>| {
+                    fits_between(walls, round, None, |foot| r + end.clears(foot, 0.0)).is_ok()
+                };
+                let fitting = 1 + rounds[1..].iter().take_while(|round| fits(round)).count();
+                rounds.truncate(fitting);
+            } else if (rounds.len() as f64) < (deep / apart).ceil() {
+                return Err(OpsError::NoRoom);
+            }
+            // Each time round but the farthest begins where the way to
+            // it from the one before ends.
+            for k in (0..rounds.len() - 1).rev() {
+                let near = off + k as f64 * apart;
+                let from = rounds[k + 1][0];
+                rounds[k] = stepped_to(outline, &rounds[k], from, apart, near, off)?;
+            }
+            let wide = (rounds.len() - 1) as f64 * apart;
+            (rounds, wide)
+        }
+    };
+    let pass = &rounds[0];
+    let farthest = &rounds[rounds.len() - 1];
+    let reach = leave + 2.0 * r + chords + wide;
 
-    // Where the tool comes down, when it is led in. A climb cut keeps
-    // the walls on the tool's right, so away from them is to its left.
+    // Where the tool comes down, when it is led in, and where it lifts:
+    // a lead off the start of the farthest time round, and a lead off the
+    // start of the pass at the walls. A climb cut keeps the walls on the
+    // tool's right, so away from them is to its left.
     let led = match lead {
         None => None,
         Some(lead) => {
-            let from = lead_from(&pass, lead, direction == Direction::Climb);
-            if !clear_between(&[outline], from, pass[0], off) {
+            let left = direction == Direction::Climb;
+            let (from, out) = (lead_from(farthest, lead, left), lead_from(pass, lead, left));
+            if !clear_between(&[outline], from, farthest[0], off)
+                || !clear_between(&[outline], out, pass[0], off)
+            {
                 return Err(OpsError::NoLead);
             }
-            Some(from)
+            Some((from, out))
         }
     };
-    fits_between(walls, &pass, led, |foot| r + end.clears(foot, 0.0))?;
+    let needs = |foot: f64| r + end.clears(foot, 0.0);
+    fits_between(walls, pass, led.map(|(_, out)| out), needs)?;
+    for k in 1..rounds.len() {
+        // The time round, and the way from it to the next.
+        fits_between(walls, &rounds[k], None, needs)?;
+        fits_between(walls, &rounds[k - 1], Some(rounds[k][0]), needs)?;
+    }
+    if rounds.len() > 1 {
+        fits_between(walls, farthest, led.map(|(from, _)| from), needs)?;
+    }
     // How far from the walls the tool's end reaches on the way in.
-    let led_reach = lead.map_or(0.0, |lead| off + lead + r);
-    let start = pass[0];
-    let on_the_way_in = move |uv: [f64; 2]| led.is_some_and(|from| off_edge(uv, from, start) <= r);
+    let led_reach = lead.map_or(0.0, |lead| off + wide + lead + r);
+    let (start, last) = (farthest[0], pass[0]);
+    let on_the_way_in = move |uv: [f64; 2]| {
+        led.is_some_and(|(from, out)| {
+            off_edge(uv, from, start) <= r || off_edge(uv, out, last) <= r
+        })
+    };
 
     // Everywhere the tool's end goes: the band from its near side, on
     // the walls or the stock to leave off them, to its far side, and
@@ -373,31 +634,70 @@ pub fn side_led(
                 )
             }
         };
-    let low = walls.low();
+    // The height the tip goes down to.
+    let low = match more.leave_floor {
+        None => walls.low(),
+        Some(above) => walls.low() + above,
+    };
     let stands = stands(walls, low, stock, swept)?;
     let levels = levels(stands, how.stepdown, tool)?;
     let travel = low + stands + how.lift;
 
+    let descent = Descent {
+        on: walls,
+        stock,
+        entry: more.entry,
+        walls: std::iter::once(outline).chain(walls.bounding()).collect(),
+        first: off,
+        r,
+        chord,
+        travel,
+        feed: how.feed,
+        plunge: how.plunge,
+        open: None,
+    };
+    let spring = more.spring.unwrap_or(0);
     let mut path = Steps {
         on: walls,
         steps: Vec::new(),
     };
+    // The height each level cuts down from.
+    let mut top = low + stands;
     for above in levels {
         let height = low + above;
-        // Where the tool comes down and lifts.
-        let down = led.unwrap_or(pass[0]);
-        path.go(down, travel);
-        path.cut(down, height, Contact::Face, how.plunge);
+        // Where the tool lifts.
+        let up = led.map_or(pass[0], |(_, out)| out);
+        match led {
+            Some((from, _)) => {
+                if more.entry != Entry::Plunge && !in_air(walls, stock, r, from, travel, height) {
+                    return Err(OpsError::NoWayDown { lead });
+                }
+                path.go(from, travel);
+                path.cut(from, height, Contact::Face, how.plunge);
+                path.cut(farthest[0], height, Contact::Flank, how.feed);
+            }
+            None => {
+                if !descent.arrive(&mut path, &[], farthest, top, height)? {
+                    return Err(OpsError::NoRamp);
+                }
+            }
+        }
+        for (k, round) in rounds.iter().enumerate().rev() {
+            if k + 1 < rounds.len() {
+                path.cut(round[0], height, Contact::Flank, how.feed);
+            }
+            let times = if k == 0 { 1 + spring } else { 1 };
+            for _ in 0..times {
+                for &corner in round[1..].iter().chain(&round[..1]) {
+                    path.cut(corner, height, Contact::Flank, how.feed);
+                }
+            }
+        }
         if led.is_some() {
-            path.cut(pass[0], height, Contact::Flank, how.feed);
+            path.cut(up, height, Contact::Flank, how.feed);
         }
-        for &corner in pass[1..].iter().chain(&pass[..1]) {
-            path.cut(corner, height, Contact::Flank, how.feed);
-        }
-        if led.is_some() {
-            path.cut(down, height, Contact::Flank, how.feed);
-        }
-        path.go(down, travel);
+        path.go(up, travel);
+        top = height;
     }
     Ok(Path {
         setup,
@@ -406,16 +706,21 @@ pub fn side_led(
     })
 }
 
-/// What [`side_led`] refuses before it goes round the walls or looks at
-/// the stock: a tool that is not sound, has no flat end or is a cutter
+/// What [`side_passes`] refuses before it goes round the walls or looks
+/// at the stock: a tool that is not sound, has no flat end or is a cutter
 /// on a neck, choices a tool cannot move with, a corner tighter than the
-/// round at the walls' foot, a chord tolerance that is none and a lead
-/// that is not positive. Gives the tool's end and the stock to leave as
-/// a length.
+/// round at the walls' foot, a chord tolerance that is none, a lead that
+/// is not positive, a stepover that is not more than nothing or is wider
+/// than the tool, a width that is not positive or has no stepover to be
+/// taken by, no spring passes stated as a count, a way down whose own
+/// numbers are not ones a tool can come down by, and stock to leave on
+/// the floor that is less than nothing. Gives the tool's end and the
+/// stock to leave on the walls as a length.
 pub(crate) fn sound(
     walls: &Extrude,
     tool: &Tool,
     how: &Pass,
+    more: &Siding,
     chord: Option<f64>,
     lead: Option<f64>,
 ) -> Result<(End, f64), OpsError> {
@@ -433,6 +738,28 @@ pub(crate) fn sound(
     if lead.is_some_and(|lead| !positive(lead)) {
         return Err(OpsError::Lead);
     }
+    if more
+        .stepover
+        .is_some_and(|stepover| !steps_over(stepover, end))
+    {
+        return Err(OpsError::Stepover);
+    }
+    if more
+        .width
+        .is_some_and(|width| !positive(width) || more.stepover.is_none())
+    {
+        return Err(OpsError::Width);
+    }
+    if more.spring == Some(0) {
+        return Err(OpsError::Spring);
+    }
+    more.entry.check(chord)?;
+    if more
+        .leave_floor
+        .is_some_and(|leave| !(leave.is_finite() && leave >= 0.0))
+    {
+        return Err(OpsError::Leave);
+    }
     Ok((end, leave))
 }
 
@@ -449,6 +776,8 @@ mod tests {
     use bedev_path::Motion;
     use bedev_surface::{Outline, Region};
     use bedev_tool::Silhouette;
+
+    mod passes;
 
     const PASS: Pass = Pass {
         feed: 800.0,

@@ -10,7 +10,7 @@ use bedev_surface::{
 };
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
-use crate::given::{has_arc, may_point, steps_over, within, APART, PECKED, TURNED};
+use crate::given::{has_arc, may_point, within, APART, PECKED, TURNED};
 use crate::takes::{chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES};
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::{
@@ -911,9 +911,16 @@ impl Reading {
             }
         };
         // How the tool comes down into material, with the fields that
-        // way of coming down has and no others.
-        let entry = |body: &mut Body| {
-            let (at, said) = body.need(line, "entry")?;
+        // way of coming down has and no others. A run that need not say
+        // and does not comes straight down, and is read as saying
+        // nothing.
+        let entry = |body: &mut Body, needed: bool| {
+            let said = match needed {
+                true => Some(body.need(line, "entry")?),
+                false => body.take("entry"),
+            };
+            let says = said.is_some();
+            let (at, said) = said.unwrap_or((line, ENTRIES[0].0));
             let Some((word, has)) = ENTRIES.into_iter().find(|(word, _)| *word == said) else {
                 return fail(at, Fault::Value("entry"));
             };
@@ -928,11 +935,12 @@ impl Reading {
             };
             let angle = stated("ramp", has.contains(&"ramp"))?;
             let diameter = scaled(stated("helix", has.contains(&"helix"))?);
-            Ok(match (angle, diameter) {
+            let entry = match (angle, diameter) {
                 (Some(angle), Some(diameter)) => Entry::Helix { angle, diameter },
                 (Some(angle), None) => Entry::Ramp { angle },
                 _ => Entry::Plunge,
-            })
+            };
+            Ok(says.then_some(entry))
         };
         let cut = match kind {
             "Face" => Cut::Face {
@@ -944,7 +952,7 @@ impl Reading {
                 stepover: body.need_number(line, "stepover")? * per,
                 direction: direction(&mut body)?,
                 chord: scaled(body.number("chord")?),
-                entry: entry(&mut body)?,
+                entry: entry(&mut body, true)?.unwrap_or(Entry::Plunge),
             },
             "Edge" => Cut::Edge {
                 walls: surface,
@@ -957,11 +965,17 @@ impl Reading {
                 direction: direction(&mut body)?,
                 chord: scaled(body.number("chord")?),
                 lead: scaled(body.number("lead")?),
-                stepover: if steps_over(self.tools[tool].tool.kind) {
-                    scaled(body.number("stepover")?)
-                } else {
-                    None
+                stepover: scaled(body.number("stepover")?),
+                width: scaled(body.number("width")?),
+                spring: match body.take("spring") {
+                    None => None,
+                    Some((at, text)) => match text.parse::<usize>() {
+                        Ok(count) => Some(count),
+                        Err(_) => return fail(at, Fault::Value("spring")),
+                    },
                 },
+                entry: entry(&mut body, false)?,
+                leave_floor: scaled(body.number("leave_floor")?),
             },
         };
         // An edge is broken in one pass at one height: it has no
@@ -1003,7 +1017,10 @@ impl Reading {
             Cut::Pocket { chord, entry, .. } => {
                 (Some(*chord), matches!(entry, Entry::Helix { .. }))
             }
-            Cut::Side { chord, .. } | Cut::Edge { chord, .. } => (Some(*chord), false),
+            Cut::Side { chord, entry, .. } => {
+                (Some(*chord), matches!(entry, Some(Entry::Helix { .. })))
+            }
+            Cut::Edge { chord, .. } => (Some(*chord), false),
             _ => (None, false),
         };
         match chord.zip(has_arc(kind, &cuts.kind, helix)) {

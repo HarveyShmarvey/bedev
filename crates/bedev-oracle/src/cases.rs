@@ -93,6 +93,12 @@
 //! groove round three of its sides, the part over it and under it, cut by
 //! a cutter wider than its neck that comes down beside the block.
 //!
+//! `profile_boss_passes` and `profile_pocket_ramp` are no projects of the
+//! previous engine's: the walls of `profile_boss` cut in several times
+//! round with a spring pass, the stock beside them read from the block,
+//! and the slot of `profile_pocket` twice as deep, come down to by a ramp
+//! and stopped short of its floor and its walls.
+//!
 //! `pocket_foot` is no project of the previous engine's: a pocket with a
 //! boss standing in it and a round all the way along the foot of the
 //! walls of both, kept out of by a tool with a sharp corner and cut to
@@ -251,7 +257,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 14] = [
+pub const OWN: [&str; 16] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
@@ -262,6 +268,8 @@ pub const OWN: [&str; 14] = [
     "pocket_boss",
     "pocket_foot",
     "profile_boss_arcs",
+    "profile_boss_passes",
+    "profile_pocket_ramp",
     "round_pocket",
     "side_groove",
     "tilted_drill",
@@ -368,6 +376,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             arc_machine(),
         ),
         "profile_boss_lead" => (include_str!("../cases/profile_boss_lead.part"), machine()),
+        "profile_boss_passes" => (include_str!("../cases/profile_boss_passes.part"), machine()),
         "profile_pocket" => (include_str!("../cases/profile_pocket.part"), machine()),
         "profile_pocket_arc" => (include_str!("../cases/profile_pocket_arc.part"), machine()),
         "profile_pocket_clear" => (
@@ -378,6 +387,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             include_str!("../cases/profile_pocket_clear_rough.part"),
             machine(),
         ),
+        "profile_pocket_ramp" => (include_str!("../cases/profile_pocket_ramp.part"), machine()),
         "profile_pocket_lead" => (include_str!("../cases/profile_pocket_lead.part"), machine()),
         "profile_pocket_rough" => (
             include_str!("../cases/profile_pocket_rough.part"),

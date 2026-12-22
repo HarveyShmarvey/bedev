@@ -29,7 +29,7 @@ fn refused(from: &str, to: &str) -> (usize, Why, String) {
 }
 
 #[test]
-fn a_cutter_on_a_neck_has_a_stepover_and_no_other_tool_has_one() {
+fn a_pass_round_walls_may_state_a_stepover_with_any_tool() {
     let project = Project::read(GROOVED).expect("read");
     assert_eq!(
         project.runs[0].cut,
@@ -39,6 +39,10 @@ fn a_cutter_on_a_neck_has_a_stepover_and_no_other_tool_has_one() {
             chord: Some(0.01),
             lead: None,
             stepover: Some(3.0),
+            width: None,
+            spring: None,
+            entry: None,
+            leave_floor: None,
         }
     );
     let none = Project::read(&GROOVED.replace(" stepover=3,", "")).expect("read");
@@ -57,10 +61,8 @@ fn a_cutter_on_a_neck_has_a_stepover_and_no_other_tool_has_one() {
     };
     assert_eq!(stepover, 3.0 * 25.4);
     let mill = GROOVED.replace("TSlotCutter", "Endmill");
-    assert_eq!(
-        Project::read(&mill).err().map(|e| (e.line, e.fault)),
-        Some((8, Fault::Field("stepover".to_string())))
-    );
+    let mill = Project::read(&mill).expect("read");
+    assert_eq!(mill.runs[0].cut, project.runs[0].cut);
 }
 
 #[test]

@@ -281,6 +281,10 @@ impl Project {
                 chord: None,
                 lead: None,
                 stepover: None,
+                width: None,
+                spring: None,
+                entry: None,
+                leave_floor: None,
             },
             "Edge" => Cut::Edge {
                 walls: surface()?,

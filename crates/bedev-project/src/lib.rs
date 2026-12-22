@@ -42,9 +42,9 @@ use bedev_machine::{emit_said_in, EmitError, Emitted, Machine, MachineError, Say
 pub use bedev_machine::{LeftOut, Lines, Once, PathTime, Reached, Time, ToolChange, Unit};
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
-    drill, drill_sound, edge, edge_sound, face, face_sound, pocket_entered, pocket_sound, side_led,
-    side_ruled, side_ruled_sound, side_sound, side_under, side_under_sound, Cutting, Direction,
-    Drilling, Entry, Feeds, Hole, OpsError, Pass, Peck, DRILL_WITHIN,
+    drill, drill_sound, edge, edge_sound, face, face_sound, pocket_entered, pocket_sound,
+    side_passes, side_ruled, side_ruled_sound, side_sound, side_under, side_under_sound, Cutting,
+    Direction, Drilling, Entry, Feeds, Hole, OpsError, Pass, Peck, Siding, DRILL_WITHIN,
 };
 pub use bedev_path::between;
 use bedev_path::{Path, Pose, SetupId, ToolId};
@@ -423,10 +423,25 @@ pub enum Cut {
         /// With none it comes straight down onto the start, and a cutter
         /// on a neck as near as is clear of the stock by the lift.
         lead: Option<f64>,
-        /// The most a cutter on a neck takes across at a time, in
-        /// millimetres: it goes round farther from the walls first. With
-        /// none it goes round once. No other tool states one.
+        /// The most the tool takes across at a time, in millimetres: it
+        /// goes round farther from the walls first, and last at the
+        /// walls. With none it goes round once.
         stepover: Option<f64>,
+        /// How far from the walls the stock to take stands, in
+        /// millimetres. With none, and a stepover, it is read from the
+        /// stock. A cutter on a neck states none.
+        width: Option<f64>,
+        /// How many times more the pass at the walls is gone round at
+        /// each level, taking nothing further. A cutter on a neck states
+        /// none.
+        spring: Option<usize>,
+        /// How the tool comes down into material. With none it comes
+        /// straight down. A cutter on a neck states none.
+        entry: Option<Entry>,
+        /// The stock to leave on the floor: how far above the walls' low
+        /// end the tip stops, in millimetres. With none it goes to the
+        /// low end. A cutter on a neck states none.
+        leave_floor: Option<f64>,
     },
     /// Round holes drilled down their axes, in the order they are named.
     Drill {
@@ -546,6 +561,16 @@ pub(crate) fn wrong_kind(cut: &Cut, surface: &Surface) -> WrongKind {
         cuts: cut.cuts(),
         surface: surface.name.clone(),
         kind: surface.kind.word(),
+    }
+}
+
+/// Refuses a run that states a choice its path has no place for: the
+/// first of these that is stated, each a choice in words with whether it
+/// is. `path` is the path, in words.
+fn no_place(stated: &[(&'static str, bool)], path: &'static str) -> Result<(), Why> {
+    match stated.iter().find(|(_, is)| *is) {
+        Some(&(what, _)) => Err(Why::Plan(OpsError::NoPlace { what, path })),
+        None => Ok(()),
     }
 }
 
@@ -1468,9 +1493,22 @@ impl Project {
                 direction,
                 chord,
                 lead,
+                stepover,
+                width,
+                spring,
+                entry,
+                leave_floor,
                 ..
             } if self.aimed(&run.cut).is_ok_and(|s| s.ruled().is_some()) => {
                 let walls = self.ruled(&run.cut).map_err(Why::WrongKind)?;
+                let stated = [
+                    ("a stepover", stepover.is_some()),
+                    ("a width", width.is_some()),
+                    ("a spring pass", spring.is_some()),
+                    ("an entry", entry.is_some()),
+                    ("stock to leave on the floor", leave_floor.is_some()),
+                ];
+                no_place(&stated, "a pass along ruled walls")?;
                 match through {
                     Some((stock, _)) => side_ruled(
                         walls, tool, stock, &run.how, chord, lead, direction, setup, id,
@@ -1484,9 +1522,20 @@ impl Project {
                 chord,
                 lead,
                 stepover,
+                width,
+                spring,
+                entry,
+                leave_floor,
                 ..
             } if tool.kind == Kind::TSlotCutter => {
                 let walls = self.walls(&run.cut).map_err(Why::WrongKind)?;
+                let stated = [
+                    ("a width", width.is_some()),
+                    ("a spring pass", spring.is_some()),
+                    ("an entry", entry.is_some()),
+                    ("stock to leave on the floor", leave_floor.is_some()),
+                ];
+                no_place(&stated, "a pass with a cutter on a neck")?;
                 match through {
                     Some((stock, _)) => side_under(
                         walls,
@@ -1510,15 +1559,27 @@ impl Project {
                 direction,
                 chord,
                 lead,
+                stepover,
+                width,
+                spring,
+                entry,
+                leave_floor,
                 ..
             } => {
                 let walls = self.walls(&run.cut).map_err(Why::WrongKind)?;
+                let more = Siding {
+                    stepover,
+                    width,
+                    spring,
+                    entry: entry.unwrap_or(Entry::Plunge),
+                    leave_floor,
+                };
                 match through {
-                    Some((stock, _)) => side_led(
-                        walls, tool, stock, &run.how, chord, lead, direction, setup, id,
+                    Some((stock, _)) => side_passes(
+                        walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
                     )
                     .map(Some),
-                    None => side_sound(walls, tool, &run.how, chord, lead).map(|()| None),
+                    None => side_sound(walls, tool, &run.how, &more, chord, lead).map(|()| None),
                 }
             }
             Cut::Edge {

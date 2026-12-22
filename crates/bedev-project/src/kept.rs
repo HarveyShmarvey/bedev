@@ -58,6 +58,10 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                 chord: ca,
                 lead: la,
                 stepover: sa,
+                width: wa,
+                spring: pa,
+                entry: ea,
+                leave_floor: fa,
                 ..
             },
             Cut::Side {
@@ -65,13 +69,23 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                 chord: cb,
                 lead: lb,
                 stepover: sb,
+                width: wb,
+                spring: pb,
+                entry: eb,
+                leave_floor: fb,
                 ..
             },
         ) => {
             // A cutter on a neck is held to the finished part over the
             // walls, which every surface shapes.
             let under = old.tools[a.tool].tool.kind == Kind::TSlotCutter;
-            da == db && ca == cb && la == lb && sa == sb && (!under || old.surfaces == new.surfaces)
+            let more = wa == wb && pa == pb && ea == eb && fa == fb;
+            da == db
+                && ca == cb
+                && la == lb
+                && sa == sb
+                && more
+                && (!under || old.surfaces == new.surfaces)
         }
         (
             Cut::Drill {

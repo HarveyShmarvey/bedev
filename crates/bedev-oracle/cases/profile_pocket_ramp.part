@@ -1,0 +1,26 @@
+# profile_pocket_ramp: profile_pocket's slot, 4 deep in two levels, come
+# down to by a ramp. Nothing is cleared first, so the tool would come
+# straight down into the block: it goes down along the pass instead, no
+# steeper than 3 degrees, and then cuts the pass at its height. It stops
+# 0.2 above the walls' low end and stays 0.3 off the walls. It is no
+# project of the previous engine's.
+units mm
+machine "mill.machine"
+
+stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck
+    20 20
+    80 20
+    80 80
+    20 80
+)
+surface Window Extrude(loop=Rim, low=-4, high=0, side=inside)
+
+run Side(setup=Top, tool=T5, walls=Window, direction=climb, stepdown=2,
+         entry=ramp, ramp=3, leave=0.3, leave_floor=0.2, feed=800,
+         plunge=300, lift=5, spindle=3000, coolant=on)
