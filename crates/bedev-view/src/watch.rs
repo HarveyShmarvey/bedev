@@ -210,7 +210,7 @@ impl Unplanned {
     /// what can be told of them. Nothing when the text does not read.
     fn named(name: &str, text: &str) -> Option<Self> {
         Some(Self::read(
-            Arc::new(Project::read(text).ok()?),
+            Arc::new(Project::read(text).ok()?.from_file(name)),
             text,
             Some(name),
         ))
@@ -408,7 +408,9 @@ impl Loaded {
     /// A text read, with none of its runs planned yet. A text that does
     /// not read is refused.
     pub(crate) fn read(name: String, text: &str) -> Result<Self, LoadError> {
-        let project = Arc::new(Project::read(text).map_err(LoadError::Project)?);
+        // The project is its file's, by name: a program says the name.
+        let project = Project::read(text).map_err(LoadError::Project)?;
+        let project = Arc::new(project.from_file(&name));
         let machine = machine_stamp(&name, &project);
         let blank = project.stock().ok();
         let part = Arc::new(Part::bare(name.clone(), text, &project, blank.as_ref()));
@@ -486,7 +488,7 @@ impl Loaded {
         if !self.unplanned {
             return None;
         }
-        let project = Project::read(text).ok()?;
+        let project = Project::read(text).ok()?.from_file(&self.name);
         let blank = project.stock().ok();
         let part = Part::bare(self.name.clone(), text, &project, blank.as_ref());
         self.project = Arc::new(project);
@@ -605,7 +607,8 @@ impl Loaded {
         text: &str,
         on: &mut dyn FnMut(Option<Update>) -> bool,
     ) -> Result<Option<(Arc<Part>, usize)>, LoadError> {
-        let project = Arc::new(Project::read(text).map_err(LoadError::Project)?);
+        let project = Project::read(text).map_err(LoadError::Project)?;
+        let project = Arc::new(project.from_file(&self.name));
         // A run in a setup that does not reach what it is pointed at
         // cannot be written, and planning, which knows no machine, would
         // take what it cuts from the stock: the core refuses the project
@@ -1468,6 +1471,40 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
             .unwrap();
         assert_eq!(all.runs, loaded.checked().runs);
         assert_eq!(all.leftover, loaded.checked().leftover);
+    }
+
+    #[test]
+    fn the_windows_program_for_a_file_is_the_one_the_core_writes_for_it_by_its_name() {
+        let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
+        let file = cases.join("drilled_plate.part");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let name = file.to_string_lossy().into_owned();
+        let project = Project::read(&text).unwrap().from_file(&name);
+        let machine = crate::program::load_machine(&file, &project).unwrap();
+        let planned = project.plan().unwrap();
+        let core = project.programs(&machine, &planned).unwrap();
+        let core: Vec<&str> = core.iter().map(|program| program.text.as_str()).collect();
+        // The program says the file's name, and not the folders it is in.
+        assert!(
+            core[0].contains("(PROJECT DRILLED_PLATE.PART "),
+            "{}",
+            core[0]
+        );
+
+        let window = |loaded: &Loaded| -> Vec<String> {
+            let program = loaded.part.program.as_ref().unwrap();
+            program.texts().into_iter().map(|(_, text)| text).collect()
+        };
+        // Opened, and read again after a save.
+        let mut loaded = Loaded::open(name, &text).unwrap();
+        assert_eq!(window(&loaded), core);
+        loaded.reload(&text).unwrap();
+        assert_eq!(window(&loaded), core);
+        // Without its name the program is another, which is why the
+        // window gives it.
+        let unnamed = Project::read(&text).unwrap();
+        let unnamed = unnamed.programs(&machine, &planned).unwrap();
+        assert_ne!(unnamed[0].text, core[0]);
     }
 
     #[test]

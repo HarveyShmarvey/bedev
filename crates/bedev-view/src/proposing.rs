@@ -297,6 +297,59 @@ pub enum Act {
     Apply,
     /// Drop what is proposed, or being proposed.
     Cancel,
+    /// Stop saying what was put in.
+    Dismiss,
+}
+
+/// What `apply` put into a text, kept until that text is planned.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Landing {
+    /// The text they were put into, as it was written.
+    pub text: String,
+    /// The statements of the runs put in.
+    pub runs: Vec<String>,
+    /// How many tools were put in with them.
+    pub tools: usize,
+    /// How many runs proposed were dropped before `apply`.
+    pub dropped: usize,
+    /// What was left out, by its name, and why in the core's words.
+    pub left: Vec<(String, String)>,
+}
+
+/// How many of what was left out are said by name with why.
+const LEFT_SAID: usize = 3;
+
+/// What stops saying what was put in.
+const DISMISS: &str = "dismiss";
+
+/// What is said of what `apply` put in, in one line: the runs and tools,
+/// how long the core says the runs take, and what was left out and why.
+pub fn landed_said(landing: &Landing, runs: usize, time: Option<&bedev_project::Time>) -> String {
+    let mut said = format!("added {}", facts::counted(runs, "run", "runs"));
+    if landing.tools > 0 {
+        said += &format!(" and {}", facts::counted(landing.tools, "tool", "tools"));
+    }
+    if let Some(time) = time {
+        said += &format!(
+            ": {}: {}",
+            crate::timeline::whole_said(time),
+            crate::timeline::parts_said(time)
+        );
+    }
+    if landing.dropped > 0 {
+        let dropped = facts::counted(landing.dropped, "run", "runs");
+        said += &format!("; {dropped} proposed dropped");
+    }
+    if landing.left.is_empty() {
+        return said + "; nothing left out";
+    }
+    let whys = landing.left.iter().take(LEFT_SAID);
+    let whys: Vec<String> = whys.map(|(name, why)| format!("{name}: {why}")).collect();
+    said += &format!("; left out: {}", whys.join("; "));
+    if let Some(more) = landing.left.len().checked_sub(LEFT_SAID).filter(|m| *m > 0) {
+        said += &format!("; and {more} more");
+    }
+    said
 }
 
 /// The materials the library's presets are for, in the order they are
@@ -537,7 +590,96 @@ impl Window {
                 }
             }
             Act::Cancel => self.proposing = None,
+            Act::Dismiss => self.landed = None,
         }
+    }
+
+    /// What `apply` puts into the text it writes as `text`, with what the
+    /// proposal looked over left out.
+    pub(crate) fn landing_of(&self, applied: &Applied, text: &str) -> Landing {
+        let proposal = match self.proposing.as_ref().map(|p| &p.state) {
+            Some(State::Came(review)) => Some(&review.drafted.proposal),
+            _ => None,
+        };
+        let left = |skipped: &Skipped| (skipped.name.clone(), why(&skipped.why));
+        Landing {
+            text: text.to_string(),
+            runs: applied.runs.iter().map(|run| run.text.clone()).collect(),
+            tools: applied.tools.len(),
+            dropped: proposal.map_or(0, |p| p.runs.len().saturating_sub(applied.runs.len())),
+            left: proposal.map_or_else(Vec::new, |p| p.skipped.iter().map(left).collect()),
+        }
+    }
+
+    /// Looks at what `apply` put in, now that `part` is its text planned:
+    /// the first of the runs put in is chosen, so that its path and what
+    /// plays it are shown, and what was put in is said in one line. A
+    /// part of another text is not what was put in.
+    pub(crate) fn land(&mut self, part: &crate::part::Part, landing: &Landing) {
+        if part.text.text() != landing.text {
+            return;
+        }
+        // A run put in stands as its statement was written.
+        let written = |entry: &Entry| {
+            let lines = (entry.placed.first..=entry.placed.last).filter_map(|n| part.text.line(n));
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        let put_in = |entry: &Entry| {
+            let written = written(entry);
+            landing.runs.iter().any(|run| run.trim() == written.trim())
+        };
+        let runs = part.outline.iter().enumerate();
+        let runs = runs.filter(|(_, entry)| entry.placed.line == Line::Run && put_in(entry));
+        let runs: Vec<(usize, usize)> = runs.map(|(at, entry)| (at, entry.placed.index)).collect();
+        let Some((first, _)) = runs.first().copied() else {
+            return;
+        };
+        self.chosen = Some(first);
+        self.also.clear();
+        if let Some(stage) = part.outline[first].stage {
+            self.stage = stage;
+        }
+        if self.properties_auto_hidden {
+            self.bring_front(Kind::Properties);
+        }
+        // How long they take is the core's sum of what it says each
+        // takes, where the project has a program.
+        let times = part.program.as_ref().ok().and_then(|program| {
+            let times = runs.iter().map(|(_, run)| program.time_of(*run).copied());
+            times.collect::<Option<Vec<_>>>()
+        });
+        let time = times.map(|times| bedev_project::Time::of(&times));
+        let said = landed_said(landing, runs.len(), time.as_ref());
+        println!("applied: {said}");
+        self.landed = Some((landing.text.clone(), said));
+    }
+
+    /// What is said of what `apply` put in, over the strip along the
+    /// window's bottom, with what stops saying it.
+    pub(crate) fn landed_view(&self) -> Option<Element<'_, Message>> {
+        let palette = self.palette;
+        let (_, landed) = self.landed.as_ref()?;
+        let dismiss = button(text(DISMISS).size(STATUS).wrapping(Wrapping::None))
+            .on_press(Message::Propose(Act::Dismiss))
+            .padding([1, 8])
+            .style(move |_, status| palette.small(true, status));
+        let line = row![
+            text(landed.clone())
+                .size(STATUS)
+                .color(palette.text)
+                .width(Fill)
+                .wrapping(Wrapping::WordOrGlyph),
+            dismiss
+        ]
+        .spacing(10)
+        .align_y(Center);
+        Some(
+            container(line)
+                .padding([5, 12])
+                .width(Fill)
+                .style(move |_| palette.status())
+                .into(),
+        )
     }
 
     fn review_mut(&mut self) -> Option<&mut Review> {

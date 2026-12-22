@@ -33,7 +33,7 @@ impl Window {
     }
 
     /// The run whose stage is shown, if a run's is.
-    fn stage_run(&self) -> Option<usize> {
+    pub(crate) fn stage_run(&self) -> Option<usize> {
         let part = self.part()?;
         part.outline
             .iter()
@@ -175,7 +175,7 @@ impl Window {
         let warned = shown
             .ok()
             .flatten()
-            .filter(|program| fresh && !program.warnings.is_empty())
+            .filter(|program| fresh && program.warned())
             .map(|program| self.warned(program));
         let body: Element<'_, Message> = match shown {
             Ok(Some(program)) => lines::view(
@@ -231,6 +231,13 @@ impl Window {
     fn warned<'a>(&'a self, program: &'a SetupProgram) -> Element<'a, Message> {
         let palette = self.palette;
         let mut rows = column![].spacing(2);
+        // That it does not say what it was written from is said first.
+        if !program.versions {
+            let said = text(crate::program::UNSAID)
+                .color(palette.fault)
+                .wrapping(Wrapping::WordOrGlyph);
+            rows = rows.push(container(said).padding([2, 6]).width(Fill));
+        }
         for warning in &program.warnings {
             let voice = crate::program::voice(warning);
             let said = text(warning.to_string())

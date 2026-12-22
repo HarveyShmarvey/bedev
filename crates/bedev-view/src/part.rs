@@ -567,6 +567,17 @@ impl Part {
             ..Stage::default()
         }];
         let several = project.setups.len() > 1;
+        // The program is written first, for a run is played in the time
+        // the core says it takes there.
+        let loaded = program::load_machine(std::path::Path::new(&name), project);
+        let (machine, program) = match loaded {
+            Ok(machine) => {
+                let program = Program::emit(&machine, project, planned);
+                (Some(Arc::new(machine)), program)
+            }
+            Err(why) => (None, Err(why)),
+        };
+        let time_of = |run: usize| program.as_ref().ok()?.time_of(run);
         let mut before = blank;
         for (index, (run, planned)) in project.runs.iter().zip(planned).enumerate() {
             let (word, cuts) = (run.cut.word(), project.cut_names(&run.cut));
@@ -581,9 +592,11 @@ impl Part {
                 shapes.push(Arc::new(moves(&planned.path, true)));
                 shapes.push(Arc::new(moves(&planned.path, false)));
             }
-            // A run that is what it was is played as it was, so what was
-            // made to play it is kept.
+            // A run that is what it was and takes what it did is played
+            // as it was, so what was made to play it is kept.
+            let time = time_of(index);
             let was = kept.and_then(|p| p.part.stages.get(index + 1)?.played.clone());
+            let was = was.filter(|was| was.time() == time);
             let tool = &project.tools[run.tool].tool;
             stages.push(Stage {
                 label: format!("{word} {cuts}"),
@@ -593,7 +606,7 @@ impl Part {
                     (first + 2, Paint::Repositions),
                 ],
                 played: Some(
-                    was.unwrap_or_else(|| Arc::new(Played::of(&planned.path, tool, before))),
+                    was.unwrap_or_else(|| Arc::new(Played::of(&planned.path, tool, before, time))),
                 ),
                 // The tools' shapes are made after the drawing's.
                 tool: Vec::new(),
@@ -699,14 +712,6 @@ impl Part {
         }
         let segment = keep(revolved::segment(), prior.map(|p| p.part.segment));
         let marker = keep(revolved::marker(), prior.map(|p| p.part.marker));
-        let loaded = program::load_machine(std::path::Path::new(&name), project);
-        let (machine, program) = match loaded {
-            Ok(machine) => {
-                let program = Program::emit(&machine, project, planned);
-                (Some(Arc::new(machine)), program)
-            }
-            Err(why) => (None, Err(why)),
-        };
         let mut hold = drawing.reach.max(reach + tallest);
         if let Some(machine) = &machine {
             let dist = |shape: &Shape| -> f32 {
@@ -796,13 +801,22 @@ impl Part {
     }
 
     /// This part with another program, and all else what it is: its
-    /// shapes, stages and paths are the same ones.
+    /// shapes, stages and paths are the same ones, but that a run the
+    /// program gives another time is played by that time.
     pub fn with_program(
         &self,
         program: Result<Program, NoProgram>,
         machine: Option<Arc<Machine>>,
     ) -> Part {
-        self.with(program, machine, self.shapes.clone(), self.finished)
+        let mut part = self.with(program, machine, self.shapes.clone(), self.finished);
+        // A run the new program gives another time is played by it.
+        for (run, stage) in part.stages.iter_mut().skip(1).enumerate() {
+            let time = part.program.as_ref().ok().and_then(|p| p.time_of(run));
+            if let Some(played) = stage.played.as_mut().filter(|p| p.time() != time) {
+                *played = Arc::new(played.retimed(time));
+            }
+        }
+        part
     }
 
     /// This part with the finished part's shape after its own, and all

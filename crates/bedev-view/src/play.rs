@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use bedev_math::P3;
 use bedev_path::{Motion, Path, Pose};
-use bedev_project::between;
+use bedev_project::{between, PathTime};
 use bedev_stock::Stock;
 use bedev_tool::Tool;
 
-/// How fast a reposition is played, in millimetres a minute. A path does
-/// not say and a machine's file states no rate, so every reposition is
-/// played at this one.
+/// How fast a reposition is played where nothing says how long the run's
+/// take, in millimetres a minute: a path does not say, and the core times
+/// them only for a machine whose file states its rapid rates.
 pub const RAPID: f64 = 5000.0;
 
 /// How many times faster than the feeds a run may be played. The first is
@@ -30,37 +30,114 @@ pub struct Played {
     pub tool: Tool,
     /// The stock before the run.
     pub before: Stock,
-    /// The seconds from the first step to each step, played at the feeds.
-    /// The first step takes none: how the tool came to it is not in the
-    /// path.
+    /// The seconds from the first step to each step, as it is played. The
+    /// first step takes none: how the tool came to it is not in the path.
     seconds: Vec<f64>,
+    /// Of those seconds, the ones the core's time of the run counts: all
+    /// of them where it times the moves that do not cut, and where it
+    /// does not, those of the moves that cut alone.
+    timed: Vec<f64>,
     /// Of the moves that arrive at the steps up to each step, how many
     /// cut. The rest reposition.
     cuts: Vec<u32>,
+    /// How long the core says the run takes, which it is played by.
+    /// Nothing for a run of a project with no program.
+    time: Option<PathTime>,
+}
+
+/// The seconds up to a place along a path, of those up to each step.
+fn upto(seconds: &[f64], step: usize, share: f64) -> f64 {
+    match (seconds.get(step), seconds.get(step + 1)) {
+        (Some(from), Some(to)) => from + (to - from) * share,
+        (Some(from), None) => *from,
+        _ => 0.0,
+    }
+}
+
+/// The place along a path so many of the seconds up to each step are up
+/// to. At a moment several steps share, it is the last of them.
+fn place(all: &[f64], seconds: f64) -> f64 {
+    let whole = all.last().copied().unwrap_or(0.0);
+    if seconds >= whole {
+        return all.len().saturating_sub(1) as f64;
+    }
+    let passed = all.partition_point(|s| *s <= seconds);
+    let Some(step) = passed.checked_sub(1) else {
+        return 0.0;
+    };
+    let (from, to) = (all[step], all[step + 1]);
+    step as f64 + (seconds.max(from) - from) / (to - from)
 }
 
 impl Played {
-    pub fn of(path: &Path, tool: &Tool, before: &Stock) -> Played {
-        let mut seconds = Vec::with_capacity(path.steps.len());
-        let mut cuts = Vec::with_capacity(path.steps.len());
-        let (mut clock, mut cut) = (0.0, 0);
-        for (at, step) in path.steps.iter().enumerate() {
-            if let Some(before) = at.checked_sub(1) {
-                let far = (step.pose.tip - path.steps[before].pose.tip).length();
-                let rate = match step.motion {
-                    Motion::Cut { feed, .. } => {
-                        cut += 1;
-                        feed
+    /// A run as it is played. `time` is how long the core says it takes
+    /// in its setup's program, and it is played in that time: the moves
+    /// that cut at their feeds, and the moves that do not in the time the
+    /// core gives them together, each its share by how far the tip goes,
+    /// for the core says no more of them than their sum. Where the core
+    /// does not time those, each is played at [`RAPID`].
+    pub fn of(path: &Path, tool: &Tool, before: &Stock, time: Option<&PathTime>) -> Played {
+        // What each move takes at its feed, or how far it goes without
+        // cutting.
+        let moves: Vec<(bool, f64)> = path
+            .steps
+            .windows(2)
+            .map(|pair| {
+                let far = (pair[1].pose.tip - pair[0].pose.tip).length();
+                match pair[1].motion {
+                    // A feed that is not a rate takes no time, and is no
+                    // path's that was written as a program.
+                    Motion::Cut { feed, .. } if feed.is_finite() && feed > 0.0 => {
+                        (true, far / feed * 60.0)
                     }
-                    Motion::Reposition => RAPID,
-                };
-                // A feed that is not a rate takes no time, and is no
-                // path's that was written as a program.
-                if rate.is_finite() && rate > 0.0 {
-                    clock += far / rate * 60.0;
+                    Motion::Cut { .. } => (true, 0.0),
+                    Motion::Reposition => (false, far),
+                }
+            })
+            .collect();
+        let sum = |cut: bool| -> f64 {
+            let of = moves.iter().filter(|(cuts, _)| *cuts == cut);
+            of.map(|(_, took)| took).sum()
+        };
+        let (fed, far) = (sum(true), sum(false));
+        let repositions = moves.iter().filter(|(cuts, _)| !cuts).count();
+        // The moves that cut take what the core says they do together,
+        // which is their lengths at their feeds but where the part turns.
+        let stretch = match time {
+            Some(time) if fed > 0.0 => time.cutting * 60.0 / fed,
+            _ => 1.0,
+        };
+        let stated = time.and_then(|time| time.repositioning);
+        let mut seconds = Vec::with_capacity(path.steps.len());
+        let mut timed = Vec::with_capacity(path.steps.len());
+        let mut cuts = Vec::with_capacity(path.steps.len());
+        let (mut clock, mut counted, mut cut) = (0.0, 0.0, 0);
+        if !path.steps.is_empty() {
+            seconds.push(clock);
+            timed.push(counted);
+            cuts.push(cut);
+        }
+        for (cutting, took) in &moves {
+            if *cutting {
+                cut += 1;
+                clock += took * stretch;
+                counted += took * stretch;
+            } else {
+                match stated {
+                    Some(minutes) => {
+                        let share = if far > 0.0 {
+                            took / far
+                        } else {
+                            1.0 / repositions as f64
+                        };
+                        clock += minutes * 60.0 * share;
+                        counted += minutes * 60.0 * share;
+                    }
+                    None => clock += took / RAPID * 60.0,
                 }
             }
             seconds.push(clock);
+            timed.push(counted);
             cuts.push(cut);
         }
         Played {
@@ -68,8 +145,28 @@ impl Played {
             tool: tool.clone(),
             before: before.clone(),
             seconds,
+            timed,
             cuts,
+            time: time.copied(),
         }
+    }
+
+    /// The same run, played by another time.
+    pub fn retimed(&self, time: Option<&PathTime>) -> Played {
+        Played::of(&self.path, &self.tool, &self.before, time)
+    }
+
+    /// How long the core says the run takes, which it is played by.
+    pub fn time(&self) -> Option<&PathTime> {
+        self.time.as_ref()
+    }
+
+    /// True when the run has moves that do not cut and nothing says how
+    /// long they take, so that they are played at [`RAPID`].
+    pub fn assumes(&self) -> bool {
+        let stated = self.time.and_then(|time| time.repositioning).is_some();
+        let repositions = self.cuts.last().map_or(0, |cuts| self.end() as u32 - cuts);
+        !stated && repositions > 0
     }
 
     /// Where along the path its end is: the playhead is counted in steps
@@ -79,7 +176,7 @@ impl Played {
         self.path.steps.len().saturating_sub(1) as f64
     }
 
-    /// The seconds the whole run takes.
+    /// The seconds the whole run takes to play.
     pub fn whole(&self) -> f64 {
         self.seconds.last().copied().unwrap_or(0.0)
     }
@@ -95,25 +192,32 @@ impl Played {
     /// The seconds from the first step to the playhead.
     pub fn seconds(&self, at: f64) -> f64 {
         let (step, share) = self.split(at);
-        match (self.seconds.get(step), self.seconds.get(step + 1)) {
-            (Some(from), Some(to)) => from + (to - from) * share,
-            (Some(from), None) => *from,
-            _ => 0.0,
-        }
+        upto(&self.seconds, step, share)
     }
 
     /// Where the playhead is so many seconds from the first step. At a
     /// moment several steps share, it is at the last of them.
     pub fn at(&self, seconds: f64) -> f64 {
-        if seconds >= self.whole() {
-            return self.end();
-        }
-        let passed = self.seconds.partition_point(|s| *s <= seconds);
-        let Some(step) = passed.checked_sub(1) else {
+        place(&self.seconds, seconds)
+    }
+
+    /// The share of the time the core counts of the run that is gone at
+    /// the playhead, from nothing to one. Nothing of a run none of whose
+    /// time it counts.
+    pub fn share(&self, at: f64) -> f64 {
+        let whole = self.timed.last().copied().unwrap_or(0.0);
+        if whole <= 0.0 {
             return 0.0;
-        };
-        let (from, to) = (self.seconds[step], self.seconds[step + 1]);
-        step as f64 + (seconds.max(from) - from) / (to - from)
+        }
+        let (step, share) = self.split(at);
+        (upto(&self.timed, step, share) / whole).clamp(0.0, 1.0)
+    }
+
+    /// Where the playhead is when this share of the time the core counts
+    /// of the run is gone.
+    pub fn at_share(&self, share: f64) -> f64 {
+        let whole = self.timed.last().copied().unwrap_or(0.0);
+        place(&self.timed, whole * share.clamp(0.0, 1.0))
     }
 
     /// Where the tool is at the playhead: between two steps its tip is on
@@ -359,6 +463,11 @@ pub(crate) mod tests {
 
     /// A run of `steps` on a small block, with a rod.
     pub(crate) fn played(steps: Vec<Step>) -> Arc<Played> {
+        timed(steps, None)
+    }
+
+    /// The same, played by the time the core says it takes.
+    pub(crate) fn timed(steps: Vec<Step>, time: Option<&PathTime>) -> Arc<Played> {
         let path = Path {
             setup: SetupId(0),
             tool: ToolId(1),
@@ -369,7 +478,12 @@ pub(crate) mod tests {
             max: P3::new(8.0, 8.0, 8.0),
         };
         let stock = Stock::new(blank, Some(1.0)).expect("a blank");
-        Arc::new(Played::of(&path, &Tool::new(Kind::Endmill, 2.0), &stock))
+        Arc::new(Played::of(
+            &path,
+            &Tool::new(Kind::Endmill, 2.0),
+            &stock,
+            time,
+        ))
     }
 
     /// Down at 300, along at 600 and at 1200, a step that goes nowhere,
@@ -415,6 +529,56 @@ pub(crate) mod tests {
         let none = played(Vec::new());
         assert_eq!((none.end(), none.whole(), none.at(1.0)), (0.0, 0.0, 0.0));
         assert!(none.pose(0.0).is_none());
+    }
+
+    #[test]
+    fn a_run_is_played_in_the_time_the_core_says_it_takes() {
+        use bedev_project::ToolChange;
+        let steps = || run().path.steps.clone();
+        let time = |cutting: f64, rapid: Option<f64>| PathTime {
+            tool_change: ToolChange::Kept,
+            cutting,
+            repositioning: rapid,
+            untimed: 1,
+        };
+        // Twice as long cutting as its feeds say, as where the part
+        // turns, and six seconds for its one move that does not cut.
+        let stated = timed(steps(), Some(&time(22.0 / 60.0, Some(0.1))));
+        assert!(!stated.assumes());
+        assert!(near(stated.whole(), 28.0));
+        for (at, seconds) in [(1.0, 4.0), (2.0, 16.0), (4.0, 22.0), (4.5, 25.0)] {
+            assert!(near(stated.seconds(at), seconds), "{at}");
+            assert!(near(stated.share(at), seconds / 28.0), "{at}");
+        }
+        assert!(near(stated.at_share(0.5), 1.0 + 10.0 / 12.0));
+        assert_eq!((stated.at_share(0.0), stated.at_share(1.0)), (0.0, 5.0));
+
+        // Where the core does not time the moves that do not cut, they
+        // are played at a rate of the window's own, which is said, and
+        // are none of the time the core counts.
+        let cutting = timed(steps(), Some(&time(11.0 / 60.0, None)));
+        assert!(cutting.assumes());
+        assert!(near(cutting.whole(), 11.0 + 50.0 / RAPID * 60.0));
+        assert!(near(cutting.share(1.0), 2.0 / 11.0));
+        assert_eq!((cutting.share(4.0), cutting.share(5.0)), (1.0, 1.0));
+        assert!(near(cutting.at_share(0.5), 1.0 + 3.5 / 6.0));
+        assert_eq!(cutting.at_share(1.0), 5.0);
+        // Every share and the place it is at agree.
+        for tenth in 0..10 {
+            let share = f64::from(tenth) / 10.0;
+            assert!(near(cutting.share(cutting.at_share(share)), share));
+            assert!(near(stated.share(stated.at_share(share)), share));
+        }
+
+        // A run of a project with no program is played at its feeds.
+        let bare = run();
+        assert!(bare.assumes() && bare.time().is_none());
+        assert_eq!(bare.share(5.0), 1.0);
+        // A run with no move that does not cut assumes nothing.
+        assert!(!played(steps()[1..4].to_vec()).assumes());
+        // A run none of whose time is counted has no share gone.
+        let still = timed(vec![steps()[0], steps()[5]], Some(&time(0.0, None)));
+        assert_eq!((still.share(1.0), still.at_share(0.5)), (0.0, 1.0));
     }
 
     #[test]

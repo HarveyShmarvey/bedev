@@ -203,6 +203,11 @@ impl Window {
         if let Some(making) = making {
             readout = readout.push(quiet(making));
         }
+        // Where nothing says how long the run's moves that do not cut
+        // take, what they are played at is said.
+        if head.of.assumes() {
+            readout = readout.push(quiet(assumed()));
+        }
         let strip = column![
             row![keys, bar, speed].spacing(8).align_y(Center),
             readout.wrap().vertical_spacing(2),
@@ -217,6 +222,15 @@ impl Window {
                 .into(),
         )
     }
+}
+
+/// What the transport says of a run whose moves that do not cut are
+/// played at a rate of the window's own.
+pub(crate) fn assumed() -> String {
+    format!(
+        "rapids played at {} mm/min: no rapid rate is stated",
+        play::RAPID
+    )
 }
 
 /// How many runs' ladders are kept at once.

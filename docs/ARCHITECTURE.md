@@ -542,6 +542,16 @@ neither reads what is remembered nor writes it.
   that cancels immediately on pointer input. Hovering a drawing item
   shows a tooltip naming it, and the transport bar shows the playhead's
   live tip coordinates and tool axis.
+- **A program is seen as time.** `timeline.rs` draws the program of the
+  setup shown along the window's bottom: each run a block as wide as
+  `Program::times` says it takes, coloured by its tool, the tool changes
+  between, and one bar that is dragged to any run and step. Every time
+  is the core's. What the core does not time has no width: a run of a
+  machine with no `rapid_rate` is as wide as its cutting, and a tool
+  change with no `tool_change_time` is a hollow mark of one fixed width.
+  A run is played in the time the core gives it (`play.rs`), and where
+  the core does not time its moves that do not cut, the transport says
+  the rate they are played at.
 - **The part is seen as it is held.** A stage with a run is drawn as the
   run's setup holds the part, the machine's Z up, so choosing a run of
   another setup turns it.
