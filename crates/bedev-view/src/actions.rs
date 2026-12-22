@@ -2,7 +2,7 @@
 //! 3D view: a run of each kind that may cut in it, runs proposed for it,
 //! and looking down its axis.
 
-use bedev_project::Line;
+use bedev_project::{Line, Project};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, opaque, row, text};
 use iced::{Bottom, Center, Element, Fill, Left};
@@ -18,11 +18,13 @@ pub fn begin(kind: &str) -> String {
 /// What the strip offers for the statements `chosen` of `entries`, the
 /// chosen one first, each with what it says and what it does: for one
 /// surface or hole a run of each kind that may cut in it, as the project
-/// says, and for several holes one run that drills them all. Nothing when
-/// what is chosen is none of those.
+/// says, and for several holes a run that drills them all and one of
+/// each other kind that goes down a hole for which a tool of `project`
+/// fits them all. Nothing when what is chosen is none of those.
 pub fn offered(
     chosen: &[usize],
     entries: &[Entry],
+    project: Option<&Project>,
 ) -> Option<(String, Vec<(String, adding::Act)>)> {
     match chosen {
         [] => None,
@@ -55,9 +57,9 @@ pub fn offered(
             Some((label, runs))
         }
         several => {
-            let drill = properties::drill_these(several, entries)?;
+            let runs = properties::runs_these(several, entries, project);
             let said = facts::counted(several.len(), "hole", "holes");
-            Some((said, vec![(properties::DRILL_THESE.to_string(), drill)]))
+            (!runs.is_empty()).then_some((said, runs))
         }
     }
 }
@@ -76,7 +78,7 @@ impl Window {
         }
         let chosen = self.every_chosen();
         let scope = proposing::named_scope(&chosen, self.entries());
-        let (said, mut runs) = match offered(&chosen, self.entries()) {
+        let (said, mut runs) = match offered(&chosen, self.entries(), self.project()) {
             Some((said, runs)) => (
                 said,
                 runs.into_iter()
@@ -178,7 +180,7 @@ mod tests {
     fn a_surface_no_setup_reaches_is_offered_no_run_and_says_so() {
         let entries = told_on_mill(&one_setup());
         let belly = at(&entries, "Belly");
-        let (said, runs) = offered(&[belly], &entries).unwrap();
+        let (said, runs) = offered(&[belly], &entries, None).unwrap();
         assert_eq!(said, "Belly: no setup reaches it");
         // What it is offered is a setup that holds it up.
         let [(offer, adding::Act::SetupFacing(facing))] = &runs[..] else {
@@ -188,12 +190,12 @@ mod tests {
             (offer.as_str(), *facing),
             ("add a setup facing this", belly)
         );
-        let (said, runs) = offered(&[at(&entries, "Deck")], &entries).unwrap();
+        let (said, runs) = offered(&[at(&entries, "Deck")], &entries, None).unwrap();
         assert_eq!(said, "Deck");
         assert!(runs.iter().any(|(said, _)| said == "+ Face"), "{runs:?}");
         // With a setup that reaches it, it is offered what cuts it.
         let entries = told_on_mill(UNDERSIDE);
-        let (said, runs) = offered(&[at(&entries, "Belly")], &entries).unwrap();
+        let (said, runs) = offered(&[at(&entries, "Belly")], &entries, None).unwrap();
         assert_eq!(said, "Belly");
         assert!(!runs.is_empty());
     }

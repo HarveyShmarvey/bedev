@@ -1446,6 +1446,9 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         for _ in 0..2 {
             assert!(loaded.measure());
         }
+        // Last, how much of each run's cutting meets no material.
+        assert!(loaded.checked().air.is_none());
+        assert!(loaded.measure());
         let whole = loaded.checked();
         assert!(!loaded.measure());
         // It is what a report of everything says.
@@ -1455,6 +1458,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
             .unwrap();
         assert_eq!(all.leftover, whole.leftover);
         assert_eq!(all.runs, whole.runs);
+        assert_eq!(all.air, whole.air);
 
         // With the second run changed, what was said of the first is
         // kept, and the rest is measured again.
@@ -1505,6 +1509,55 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         let unnamed = Project::read(&text).unwrap();
         let unnamed = unnamed.programs(&machine, &planned).unwrap();
         assert_ne!(unnamed[0].text, core[0]);
+    }
+
+    #[test]
+    fn how_much_cuts_air_is_measured_last_and_then_the_sheets_are_what_the_core_writes() {
+        let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
+        let file = cases.join("drilled_plate.part");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let name = file.to_string_lossy().into_owned();
+        let mut loaded = Loaded::open(name.clone(), &text).unwrap();
+        let runs = loaded.project.runs.len();
+        // Until how much cuts air is known there is no sheet, though
+        // everything else is.
+        for _ in 0..3 * runs + 1 {
+            assert!(loaded.measure());
+        }
+        let before = loaded.checked();
+        assert!(before.runs.iter().all(|run| run.engagement.is_some()));
+        assert!(before.air.is_none() && before.sheets.is_none());
+        assert!(loaded.measure());
+        assert!(!loaded.measure());
+        let whole = loaded.checked();
+
+        // It is what a report of everything says, and the sheets are the
+        // ones the core makes of that report, a setup to each.
+        let project = Project::read(&text).unwrap().from_file(&name);
+        let machine = crate::program::load_machine(&file, &project).unwrap();
+        let planned = project.plan().unwrap();
+        let report = project.report(&planned, Checks::ALL, TOLERANCE).unwrap();
+        assert_eq!(whole.air, report.air);
+        assert_eq!(whole.air.as_ref().map(Vec::len), Some(runs));
+        let programs = project.programs(&machine, &planned).unwrap();
+        let core = project.sheets(&machine, &programs, &report).unwrap();
+        let sheets = whole.sheets.as_deref().expect("the sheets are made");
+        let sheets = sheets.as_ref().expect("the core makes them");
+        assert_eq!(sheets.len(), core.len());
+        for ((sheet, core), program) in sheets.iter().zip(&core).zip(&programs) {
+            assert_eq!(sheet.text.text(), core.text());
+            assert_eq!(sheet.setup, program.setup);
+            assert_eq!(sheet.name, project.setups[program.setup].name);
+            assert!(sheet.text.text().contains("in air"), "{}", core.text());
+        }
+
+        // Said from now on of a part, the sheets are made again of that
+        // part's programs.
+        loaded.sheet.now_of(loaded.part.clone());
+        let again = loaded.checked();
+        let (made, was) = (again.sheets.unwrap(), whole.sheets.unwrap());
+        assert!(!Arc::ptr_eq(&made, &was));
+        assert_eq!(made, was);
     }
 
     #[test]

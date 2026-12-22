@@ -71,6 +71,7 @@ fn fake_part(name: &str, runs: usize) -> Arc<Part> {
         tools: Vec::new(),
         segment: 0,
         marker: 0,
+        fixtures: Vec::new(),
         bare: false,
         runs,
         finished: None,
@@ -343,6 +344,7 @@ fn programmed(name: &str, runs: usize) -> Arc<Part> {
     });
     Arc::new(Part {
         program: Ok(Program {
+            written: Arc::default(),
             setups: vec![SetupProgram {
                 setup: 0,
                 name: "Top".to_string(),
@@ -512,6 +514,7 @@ fn a_window_opens_the_panes_that_have_something_to_show() {
             Kind::Program,
             Kind::Properties,
             Kind::Report,
+            Kind::Sheet,
             Kind::Text
         ]
     );
@@ -954,6 +957,8 @@ fn the_part_is_its_to_do_list_only_while_it_is_switched_to_and_one_switch_from_t
         runs: Vec::new(),
         failed: None,
         fineness: None,
+        air: None,
+        sheets: None,
     })));
     window.list();
     let measured = window.todo().expect("still listed").clone();
@@ -1084,6 +1089,8 @@ fn checked(of: &Arc<Part>, runs: Vec<bedev_project::RunReport>) -> Message {
         leftover: None,
         failed: None,
         fineness: None,
+        air: None,
+        sheets: None,
     }))
 }
 
@@ -1322,7 +1329,10 @@ fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
     assert_eq!(window.entries().len(), 2);
     assert!(window.wrote.is_empty());
     for kind in Kind::ALL {
-        let said = matches!(kind, Kind::View | Kind::Program | Kind::Report);
+        let said = matches!(
+            kind,
+            Kind::View | Kind::Program | Kind::Report | Kind::Sheet
+        );
         assert_eq!(window.stale(kind).is_some(), said, "{}", kind.word());
     }
     window.update(Message::SaveProgram);
@@ -1816,6 +1826,8 @@ fn verify_badge_reports_checking_clean_and_findings() {
         }),
         failed: None,
         fineness: None,
+        air: None,
+        sheets: None,
     });
     window.update(Message::Checked(clean));
     assert_eq!(
@@ -1842,6 +1854,8 @@ fn verify_badge_reports_checking_clean_and_findings() {
         }),
         failed: None,
         fineness: None,
+        air: None,
+        sheets: None,
     });
     window.update(Message::Checked(dirty));
     assert_eq!(
@@ -1880,6 +1894,8 @@ fn how_finely_a_check_looked_is_said_wherever_what_it_found_is() {
             }),
             failed: None,
             fineness,
+            air: None,
+            sheets: None,
         })
     };
     // While it is still checking the badge says nothing found, and so
@@ -1939,6 +1955,7 @@ fn a_warning_that_names_a_run_is_pressed_to_choose_it() {
 #[test]
 fn topbar_progressively_trims_optional_controls_as_window_narrows() {
     let wide = TopbarFit::for_width(1320.0, true, true);
+    assert_eq!(wide, TopbarFit::for_width(1302.0, true, true));
     assert_eq!(
         wide,
         TopbarFit {
@@ -1950,11 +1967,11 @@ fn topbar_progressively_trims_optional_controls_as_window_narrows() {
         }
     );
 
-    let default_w = TopbarFit::for_width(1100.0, true, true);
+    let default_w = TopbarFit::for_width(1150.0, true, true);
     assert_eq!(default_w.recents, 1);
     assert!(default_w.file_actions && default_w.history && default_w.panes && default_w.badge);
 
-    let compact = TopbarFit::for_width(720.0, true, true);
+    let compact = TopbarFit::for_width(766.0, true, true);
     assert_eq!(compact.recents, 0);
     assert!(!compact.history && !compact.file_actions);
     assert!(compact.panes && compact.badge);
@@ -2020,6 +2037,8 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
         }),
         failed: None,
         fineness: None,
+        air: None,
+        sheets: None,
     });
     window.update(Message::Checked(clean));
     window.update(Message::SaveProgram);
@@ -2050,6 +2069,8 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
         }),
         failed: None,
         fineness: None,
+        air: None,
+        sheets: None,
     });
     window.update(Message::Checked(dirty));
     window.update(Message::SaveProgram);
@@ -2088,6 +2109,7 @@ fn two_setups() -> Arc<Part> {
     };
     let mut part = unshared(fake_part("a.part", 3));
     part.program = Ok(Program {
+        written: Arc::default(),
         setups: vec![program(0, "Top", 0..2, 2), program(1, "Side", 2..3, 4)],
     });
     for stage in &mut part.stages[1..] {
@@ -2188,6 +2210,68 @@ fn the_bar_of_the_timeline_chooses_the_run_under_it_and_the_step_within_it() {
     // On no project there is none.
     let solids = Arc::new(Shapes(Vec::new()));
     assert!(opened(Show::Solids(solids)).timeline().is_none());
+}
+
+#[test]
+fn the_sheet_pane_waits_for_checking_and_then_shows_and_saves_the_sheet_of_the_setup_shown() {
+    let mut window = opened(Show::Part(two_setups()));
+    let part = shown(&window).clone();
+    let said = |sheets| {
+        Arc::new(Checked {
+            of: part.clone(),
+            runs: vec![bedev_project::RunReport::default(); 3],
+            leftover: None,
+            failed: None,
+            fineness: None,
+            air: None,
+            sheets,
+        })
+    };
+    // Until checking has said all a sheet says there is none to show or
+    // to write.
+    window.update(Message::Checked(said(None)));
+    assert!(window.shown_sheet().is_none() && window.sheets_to_write().is_none());
+    let _ = window.sheet();
+    window.update(Message::SaveSheet);
+    assert_eq!(window.take_want(), None);
+
+    let sheet = |setup: usize, name: &str| report::SetupSheet {
+        setup,
+        name: name.to_string(),
+        text: Numbered::of(format!("SETUP SHEET\n\nname  {name}\n")),
+    };
+    let sheets = vec![sheet(0, "Top"), sheet(1, "Side")];
+    window.update(Message::Checked(said(Some(Arc::new(Ok(sheets.clone()))))));
+    // The sheet shown is that of the setup whose program is shown.
+    let mut seen = Vec::new();
+    for run in [0, 2] {
+        let statement = outline::nth(&part.outline, Line::Run, run).unwrap();
+        window.update(Message::Choose(statement));
+        let setup = window.shown_program().unwrap().setup;
+        assert_eq!(window.shown_sheet().map(|sheet| sheet.setup), Some(setup));
+        let _ = window.sheet();
+        seen.push(setup);
+    }
+    assert_eq!(seen, [0, 1]);
+    // Every setup's is written, each by its setup's name.
+    window.update(Message::SaveSheet);
+    let Some(file::Want::Sheets { project, sheets }) = window.take_want() else {
+        panic!("the sheets are to be written");
+    };
+    assert_eq!(project, PathBuf::from(&part.name));
+    let names: Vec<&str> = sheets.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["Top", "Side"]);
+    assert!(sheets[1].1.contains("name  Side"));
+    window.update(Message::Filing(None));
+
+    // Why the core makes none is said in the sheets' place, and nothing
+    // is written.
+    let unchecked = bedev_project::SheetError::Unchecked { line: 7 };
+    window.update(Message::Checked(said(Some(Arc::new(Err(unchecked))))));
+    assert!(window.shown_sheet().is_none() && window.sheets_to_write().is_none());
+    let _ = window.sheet();
+    window.update(Message::SaveSheet);
+    assert_eq!(window.take_want(), None);
 }
 
 /// Answers where to write a file with one place, once.
@@ -2298,6 +2382,7 @@ pub(crate) fn plate(changed: impl Fn(String) -> String) -> Arc<Part> {
         tools: Vec::new(),
         segment: 0,
         marker: 0,
+        fixtures: Vec::new(),
         bare: false,
         runs: project.runs.len(),
         finished: None,
@@ -2470,7 +2555,8 @@ fn topped_plate() -> Window {
 
 /// What the strip over the 3D view says, and what each of its runs is.
 fn offered(window: &Window) -> Option<(String, Vec<String>)> {
-    let (said, runs) = actions::offered(&window.every_chosen(), window.entries())?;
+    let (said, runs) =
+        actions::offered(&window.every_chosen(), window.entries(), window.project())?;
     Some((said, runs.into_iter().map(|(said, _)| said).collect()))
 }
 
@@ -2491,7 +2577,8 @@ fn the_strip_over_the_3d_view_offers_the_runs_the_project_says_may_cut_what_is_c
     assert!(kinds.contains(&"+ Pocket".to_string()));
     assert_eq!(offered(&window), Some(("Lid".to_string(), kinds)));
     assert!(window.actions().is_some());
-    let (_, runs) = actions::offered(&window.every_chosen(), window.entries()).unwrap();
+    let (_, runs) =
+        actions::offered(&window.every_chosen(), window.entries(), window.project()).unwrap();
     let pocket = runs.iter().find(|(said, _)| said == "+ Pocket").unwrap();
     let adding::Act::RunFor {
         target,
@@ -2534,19 +2621,52 @@ fn the_strip_over_the_3d_view_offers_the_runs_the_project_says_may_cut_what_is_c
     // Several holes are drilled together; a hole and a surface are not.
     let h2 = named(&window, "H2");
     window.update(Message::ChooseAll(vec![h1, h2]));
-    assert_eq!(
-        offered(&window),
-        Some((
-            "2 holes".to_string(),
-            vec![properties::DRILL_THESE.to_string()]
-        ))
-    );
+    let (said, runs) = offered(&window).unwrap();
+    assert_eq!(said, "2 holes");
+    assert_eq!(runs[0], properties::DRILL_THESE);
     window.update(Message::ChooseAll(vec![h1, lid]));
     assert!(offered(&window).is_none());
 
     // Nothing is offered for what no run cuts in.
     window.update(Message::Choose(named(&window, "T3")));
     assert!(offered(&window).is_none());
+}
+
+#[test]
+fn several_holes_are_offered_each_kind_of_run_one_tool_of_the_projects_fits_them_all_for() {
+    // The plate with a reamer as wide as its corner holes.
+    let reamer = "tool T5 Reamer(dia=3.4, flute_len=20)\n";
+    let part = plate(|text| text.replace("\nsetup Top", &format!("{reamer}\nsetup Top")));
+    let mut window = Window::new(Show::Part(part), Remembered::default());
+    let (h1, h2) = (named(&window, "H1"), named(&window, "H2"));
+    let middle = named(&window, "Middle");
+    window.update(Message::ChooseAll(vec![h1, h2]));
+    let project = window.project().unwrap();
+    let curve = |name: &str| project.curves.iter().position(|c| c.name == name).unwrap();
+    let fits = |kind: &str, holes: &[&str]| {
+        let holes: Vec<usize> = holes.iter().map(|name| curve(name)).collect();
+        project.tools_for(kind, &holes).is_ok_and(|t| !t.is_empty())
+    };
+    // The core says a tool fits both to ream them, and none to tap them.
+    assert!(fits("Ream", &["H1", "H2"]) && !fits("Tap", &["H1", "H2"]));
+    let (said, runs) = offered(&window).unwrap();
+    assert_eq!(said, "2 holes");
+    assert_eq!(runs[0], properties::DRILL_THESE);
+    assert!(runs.contains(&"+ ream these".to_string()), "{runs:?}");
+    assert!(!runs.contains(&"+ tap these".to_string()), "{runs:?}");
+    // What is offered besides a drill is what the core says, kind by kind.
+    for takes in adding::runs_for(Line::Curve, "Circle") {
+        let kind = takes.kind.unwrap();
+        if kind != "Drill" {
+            let word = properties::these_word(kind);
+            assert_eq!(runs.contains(&word), fits(kind, &["H1", "H2"]), "{kind}");
+        }
+    }
+    // No one reamer fits a hole 3.4 across and one 6 across.
+    assert!(!fits("Ream", &["H1", "Middle"]));
+    window.update(Message::ChooseAll(vec![h1, middle]));
+    let (_, runs) = offered(&window).unwrap();
+    assert!(!runs.contains(&"+ ream these".to_string()), "{runs:?}");
 }
 
 #[test]
@@ -2613,6 +2733,8 @@ fn what_puts_a_statement_in_stays_at_the_outlines_foot_as_checking_comes_and_goe
             }),
             failed: None,
             fineness: None,
+            air: None,
+            sheets: None,
         }))
     };
     window.update(left(4));
@@ -2697,6 +2819,8 @@ fn zero_run_project_omits_left_standing_row_under_outline() {
         }),
         failed: None,
         fineness: None,
+        air: None,
+        sheets: None,
     })));
     assert_eq!(window.under_outline(), vec![Under::Adding]);
 }

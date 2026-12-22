@@ -8,8 +8,13 @@
 //! width: a run of a machine that states no rapid rate is as wide as its
 //! cutting, and a tool change of no stated time is a mark of one fixed
 //! width that is drawn hollow and takes none of the program's time.
+//!
+//! Where checking says a run's longest stretch of cutting that meets no
+//! material is, that part of the run's block is drawn washed out,
+//! between a line along its top and one along its foot.
 
 use bedev_project::{Line, PathTime, Time, ToolChange};
+use bedev_verify::{Air, AirStretch};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::text::{self, Paragraph as _};
@@ -22,6 +27,7 @@ use iced::{
 };
 
 use crate::palette::{Palette, SMALL};
+use crate::play::Played;
 use crate::program::{NoProgram, SetupProgram};
 use crate::{facts, outline, Message, Window, STATUS, STRONG, TAB};
 
@@ -56,6 +62,16 @@ const EVERY: [f64; 12] = [
 /// it has yet to come to.
 const DONE: f32 = 0.92;
 const TO_COME: f32 = 0.42;
+
+/// How much of the pane's colour lies over the part of a block where the
+/// run's longest stretch of cutting in air is, and how high the lines of
+/// the block's own colour are that are left along its top and foot.
+const AIR: f32 = 0.62;
+const AIR_EDGE: f32 = 2.0;
+
+/// The least width that part of a block is drawn with, so that a short
+/// stretch is seen.
+const AIR_LEAST: f32 = 2.0;
 
 /// What is done to the timeline.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,6 +150,12 @@ pub fn run_said(time: &PathTime) -> String {
         ToolChange::Changed(Some(minutes)) => format!("{run}, tool change {}", clock(minutes)),
         ToolChange::Changed(None) => format!("{run}, tool change not timed"),
     }
+}
+
+/// How long the part of a run's cutting takes that meets no material, at
+/// its feeds, under the word a setup's sheet heads it with.
+pub fn air_said(air: &Air) -> String {
+    format!("{} {}", crate::report::IN_AIR, clock(air.air.minutes))
 }
 
 /// Where one run stands along a timeline so wide: its block, and before
@@ -235,6 +257,25 @@ pub fn bar_at(spans: &[Span], run: usize, share: f64) -> Option<f32> {
     Some(span.from + span.wide * share.clamp(0.0, 1.0) as f32)
 }
 
+/// The shares of a run's counted time between which its longest stretch
+/// of cutting that meets no material lies, as the run is played: from
+/// where the cut that arrives at the stretch's first step begins to its
+/// last step. Nothing for a stretch that takes none of that time.
+pub fn air_shares(played: &Played, longest: &AirStretch) -> Option<(f64, f64)> {
+    let from = played.share(longest.first.saturating_sub(1) as f64);
+    let to = played.share(longest.last as f64);
+    (to > from).then_some((from, to))
+}
+
+/// Where along a timeline the part of a run's block lies that is between
+/// two shares of its counted time: where it begins, and how wide it is,
+/// never narrower than can be seen nor wider than the block.
+pub fn air_at(span: &Span, shares: (f64, f64)) -> (f32, f32) {
+    let wide = (span.wide * (shares.1 - shares.0) as f32).max(AIR_LEAST.min(span.wide));
+    let from = span.from + span.wide * shares.0 as f32;
+    (from.min(span.from + span.wide - wide).max(span.from), wide)
+}
+
 /// The colour a tool's runs have: one of the colours the texts are
 /// written in, by which of the project's tools it is.
 pub fn tool_colour(palette: &Palette, tool: usize) -> Color {
@@ -255,6 +296,10 @@ struct Track<'a> {
     program: &'a SetupProgram,
     /// What each run's block says when there is room: its tool's name.
     names: Vec<&'a str>,
+    /// For each run, the shares of its counted time between which its
+    /// longest stretch of cutting that meets no material lies, where
+    /// checking says one.
+    air: Vec<Option<(f64, f64)>>,
     /// The run the bar is on, and the share of its counted time gone.
     bar: Option<(usize, f64)>,
     /// The run chosen, and the one the cursor was last said to be over.
@@ -419,6 +464,27 @@ where
                 renderer.fill_quad(
                     quad(passed, top, to - passed, BLOCKS, 0.0),
                     faded(colour, TO_COME * cover),
+                );
+            }
+            // The longest stretch of its cutting that meets no material
+            // is washed out, between a line along the block's top and
+            // one along its foot.
+            let air = self.air.get(span.run - self.program.held.start);
+            if let Some(shares) = air.copied().flatten() {
+                let (at, wide) = air_at(span, shares);
+                let wash = Color {
+                    a: AIR * cover,
+                    ..palette.pane
+                };
+                renderer.fill_quad(
+                    quad(
+                        left + at,
+                        top + AIR_EDGE,
+                        wide,
+                        BLOCKS - 2.0 * AIR_EDGE,
+                        0.0,
+                    ),
+                    wash,
                 );
             }
             if self.over == Some(span.run) && self.live {
@@ -656,14 +722,22 @@ impl Window {
                 let chosen = chosen.or_else(|| self.stage_run());
                 let chosen = chosen.filter(|run| program.held.contains(run));
                 let over = self.timeline_over.filter(|run| program.held.contains(run));
+                // How much of its cutting is in air is said with a
+                // run's time once it is measured.
+                let air = self.checked().and_then(|checked| checked.air.as_ref());
                 let told = over.or(chosen).and_then(|run| {
                     let time = program.time_of(run)?;
-                    Some(format!(
-                        "{} \u{b7} {}",
-                        self.run_named(run)?,
-                        run_said(time)
-                    ))
+                    let said = format!("{} \u{b7} {}", self.run_named(run)?, run_said(time));
+                    Some(match air.and_then(|air| air.get(run)) {
+                        Some(air) => format!("{said}, {}", air_said(air)),
+                        None => said,
+                    })
                 });
+                let stretch = |run: usize| {
+                    let longest = air?.get(run)?.longest?;
+                    let played = part.stages.get(run + 1)?.played.as_ref()?;
+                    air_shares(played, &longest)
+                };
                 head = head.push(
                     container(quiet(told.unwrap_or_default()))
                         .width(Fill)
@@ -700,6 +774,7 @@ impl Window {
                 Element::new(Track {
                     program,
                     names: names.collect(),
+                    air: program.held.clone().map(stretch).collect(),
                     bar: self
                         .timeline_bar()
                         .filter(|(run, _)| program.held.contains(run)),
@@ -812,6 +887,49 @@ mod tests {
             versions: true,
             times,
         }
+    }
+
+    #[test]
+    fn the_longest_stretch_in_air_lies_in_its_runs_block_where_it_is_played() {
+        use bedev_verify::Travel;
+        // Down in 2 seconds, along in 6 and in 3: the cut that arrives
+        // at the third step takes from 2 to 8 of the 11 the core counts.
+        let played = crate::play::tests::run();
+        let stretch = |first: usize, last: usize| AirStretch {
+            first,
+            last,
+            travel: Travel::default(),
+        };
+        let (from, to) = air_shares(&played, &stretch(2, 2)).unwrap();
+        assert!((from - 2.0 / 11.0).abs() < 1e-9 && (to - 8.0 / 11.0).abs() < 1e-9);
+        let (from, to) = air_shares(&played, &stretch(1, 3)).unwrap();
+        assert!(from == 0.0 && (to - 1.0).abs() < 1e-9);
+        // A stretch that takes none of the time has no part of the block.
+        assert_eq!(air_shares(&played, &stretch(4, 4)), None);
+
+        // It lies in the block by those shares, and one too short to see
+        // is drawn as wide as can be seen, inside the block.
+        let program = program(vec![time(ToolChange::Kept, 1.0, None); 2]);
+        let spans = spans(&program, 220.0);
+        assert_eq!(air_at(&spans[1], (0.25, 0.75)), (137.5, 55.0));
+        assert_eq!(air_at(&spans[1], (0.5, 0.5001)).1, AIR_LEAST);
+        let (at, wide) = air_at(&spans[1], (0.9999, 1.0));
+        assert_eq!((at + wide, wide), (220.0, AIR_LEAST));
+
+        // What is said with a run's time is how long its cuts in air
+        // take, under the sheet's word for it.
+        let air = Air {
+            cuts: Travel {
+                length: 100.0,
+                minutes: 2.0,
+            },
+            air: Travel {
+                length: 25.0,
+                minutes: 0.5,
+            },
+            longest: Some(stretch(2, 2)),
+        };
+        assert_eq!(air_said(&air), "in air 0:30.0");
     }
 
     #[test]
