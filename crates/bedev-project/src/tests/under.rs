@@ -43,6 +43,7 @@ fn a_pass_round_walls_may_state_a_stepover_with_any_tool() {
             spring: None,
             entry: None,
             leave_floor: None,
+            wear: false,
         }
     );
     let none = Project::read(&GROOVED.replace(" stepover=3,", "")).expect("read");

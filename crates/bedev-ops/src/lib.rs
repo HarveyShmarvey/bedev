@@ -67,10 +67,10 @@ pub use face::{face, face_less_air};
 pub use holes::{bore, spot, tap, tap_feed, Boring, SpotTo, Spotting, Tapping};
 pub use pocket::{pocket, pocket_entered, pocket_less_air, pocket_round};
 pub use ruled::side_ruled;
-pub use side::{side, side_led, side_less_air, side_passes};
+pub use side::{side, side_led, side_less_air, side_passes, side_worn, side_worn_less_air};
 pub use sound::{
     bore_sound, drill_sound, edge_sound, face_sound, pocket_sound, side_ruled_sound, side_sound,
-    side_under_sound, spot_sound, tap_sound,
+    side_under_sound, side_worn_sound, spot_sound, tap_sound,
 };
 pub use under::side_under;
 
@@ -263,6 +263,10 @@ pub enum OpsError {
     /// The tool cannot stand a lead off the pass's start, or go from
     /// there to the start, without cutting the walls.
     NoLead,
+    /// Wear compensation is asked for and no lead is stated, so the pass
+    /// has no straight move off the walls for the shift to come on and
+    /// go off during.
+    WearLead,
     /// The walls state no chamfer and no round at their high end, so
     /// there is no edge to break.
     NoBreak,
@@ -445,6 +449,10 @@ impl fmt::Display for OpsError {
             OpsError::NoLead => write!(
                 f,
                 "the tool cannot come in from a lead off the pass's start without cutting the walls"
+            ),
+            OpsError::WearLead => write!(
+                f,
+                "wear compensation needs a lead: a straight move off the walls for it to come on and go off during"
             ),
             OpsError::NoBreak => write!(
                 f,

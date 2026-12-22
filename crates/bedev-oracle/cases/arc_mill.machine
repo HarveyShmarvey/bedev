@@ -1,6 +1,7 @@
 # The same mill as `mill.machine`, taking arcs: in each plane two of its
 # slides span, a full circle to a line, with the third slide still. How
-# near the poses an arc must lie is a stand-in.
+# near the poses an arc must lie is a stand-in. It takes wear
+# compensation too.
 units mm
 
 spindle 0 0 1
@@ -45,3 +46,11 @@ arc_helix no
 arc_plane X Y Centre(words=I J, select=G17)
 arc_plane Z X Centre(words=K I, select=G18)
 arc_plane Y Z Centre(words=J K, select=G19)
+
+# Wear compensation, in the plane arcs lie in: the tool is shifted to one
+# side of its way by what the register of its own number holds. The
+# least length of the move it comes on or goes off during is a stand-in.
+wear_left "G41 D{tool}"
+wear_right "G42 D{tool}"
+wear_off "G40"
+wear_lead 1

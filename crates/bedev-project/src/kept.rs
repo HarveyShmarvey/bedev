@@ -69,6 +69,7 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                 spring: pa,
                 entry: ea,
                 leave_floor: fa,
+                wear: ra,
                 ..
             },
             Cut::Side {
@@ -80,13 +81,14 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                 spring: pb,
                 entry: eb,
                 leave_floor: fb,
+                wear: rb,
                 ..
             },
         ) => {
             // A cutter on a neck is held to the finished part over the
             // walls, which every surface shapes.
             let under = old.tools[a.tool].tool.kind == Kind::TSlotCutter;
-            let more = wa == wb && pa == pb && ea == eb && fa == fb;
+            let more = wa == wb && pa == pb && ea == eb && fa == fb && ra == rb;
             da == db
                 && ca == cb
                 && la == lb

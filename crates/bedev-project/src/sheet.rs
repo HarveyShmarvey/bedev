@@ -114,6 +114,11 @@ pub struct SheetRun {
     /// How much of its cutting meets no material, where the report says
     /// it: how far the tip goes, and how long at the path's feeds.
     pub air: Option<Travel>,
+    /// The words its lines turn wear compensation on with, the tool's
+    /// number in them, as the program holds them: they say which
+    /// register of the machine the size it cuts is changed in. None for
+    /// a run cut without it.
+    pub wear: Vec<String>,
 }
 
 impl SheetRun {
@@ -272,6 +277,7 @@ impl Project {
                 left_out: program.left_out[at].clone(),
                 findings: found.len() + body.touches.len(),
                 air: report.air.as_ref().and_then(|air| Some(air.get(i)?.air)),
+                wear: program.worn[at].clone(),
             });
         }
         let unit = machine
@@ -699,6 +705,26 @@ impl Sheet {
         );
         for run in self.runs.iter().filter(|run| !run.whole()) {
             wrapped(&mut out, &format!("{}.", self.left_out_said(run)), 2);
+        }
+
+        // Said only of a program that has such a run.
+        if self.runs.iter().any(|run| !run.wear.is_empty()) {
+            out.push_str("\nWEAR\n");
+            wrapped(
+                &mut out,
+                "These runs are cut with wear compensation: the size they cut is changed at the machine, in the register their words name, and is as planned while that holds nothing.",
+                0,
+            );
+            for run in self.runs.iter().filter(|run| !run.wear.is_empty()) {
+                let words: Vec<String> = run.wear.iter().map(|w| format!("`{w}`")).collect();
+                let said = format!(
+                    "run {} at line {}: {}",
+                    run.number,
+                    run.begins,
+                    listed(&words)
+                );
+                wrapped(&mut out, &said, 2);
+            }
         }
 
         out.push_str("\nWARNINGS\n");

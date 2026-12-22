@@ -1,0 +1,38 @@
+# profile_wear: walls brought to size at the machine. A 10 mm end mill
+# goes round an 80 by 80 boss, outside its walls, and then round a 20 by
+# 20 window in it, inside those, each led in and out and each with wear
+# compensation: the machine shifts the tool off the walls by what the
+# operator enters in the tool's register. Both are climb cuts, so both
+# keep the walls on the tool's right and are shifted to its left. The
+# boss is gone round twice, the time round farther out with no shift. It
+# is no project of the previous engine's.
+units mm
+machine "arc_mill.machine"
+
+stock Box(w=100, l=100, h=20, x=0, y=0, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Edge Loop(frame=Deck
+    10 10
+    10 90
+    90 90
+    90 10
+)
+curve Rim Loop(frame=Deck
+    40 40
+    60 40
+    60 60
+    40 60
+)
+surface Outline Extrude(loop=Edge, low=-2, high=0, side=outside)
+surface Window Extrude(loop=Rim, low=-2, high=0, side=inside)
+
+run Side(setup=Top, tool=T5, walls=Outline, direction=climb, stepdown=2,
+         stepover=4, width=8, lead=6, wear=on, chord=0.001, feed=800,
+         plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T5, walls=Window, direction=climb, stepdown=2,
+         lead=4, wear=on, feed=800, plunge=300, lift=5, spindle=3000,
+         coolant=on)

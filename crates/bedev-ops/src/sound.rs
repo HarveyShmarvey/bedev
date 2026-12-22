@@ -60,6 +60,19 @@ pub fn side_sound(
     crate::side::sound(walls, tool, how, more, chord, lead).map(drop)
 }
 
+/// What [`crate::side_worn`] refuses before it goes round the walls or
+/// looks at the stock.
+pub fn side_worn_sound(
+    walls: &Extrude,
+    tool: &Tool,
+    how: &Pass,
+    more: &Siding,
+    chord: Option<f64>,
+    lead: Option<f64>,
+) -> Result<(), OpsError> {
+    crate::side::worn_sound(walls, tool, how, more, chord, lead)
+}
+
 /// What [`crate::side_ruled`] refuses before it goes along the walls or
 /// looks at the stock.
 pub fn side_ruled_sound(

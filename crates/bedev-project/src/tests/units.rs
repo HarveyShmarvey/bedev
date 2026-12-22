@@ -156,6 +156,7 @@ fn every_length_and_feed_written_in_inches_is_read_into_millimetres() {
             spring: None,
             entry: None,
             leave_floor: None,
+            wear: false,
         }
     );
     // A round blank is read so too.

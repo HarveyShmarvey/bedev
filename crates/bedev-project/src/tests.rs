@@ -20,6 +20,7 @@ mod timed;
 mod under;
 mod units;
 mod warned;
+mod wear;
 
 use super::*;
 use bedev_machine::{Carried, Joint, Words};
@@ -96,6 +97,7 @@ fn mill() -> Machine {
             comment: None,
             dwell: None,
             cycles: None,
+            wear: None,
         },
         fingerprint: None,
     }
@@ -1075,6 +1077,7 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
                 spring: None,
                 entry: None,
                 leave_floor: None,
+                wear: false,
             },
             how: Pass {
                 feed: 600.0,
@@ -1113,6 +1116,7 @@ fn walls_and_the_pass_round_them_are_read_into_what_they_say() {
             spring: None,
             entry: None,
             leave_floor: None,
+            wear: false,
         }
     );
 }
@@ -1316,6 +1320,7 @@ fn a_run_pointed_at_a_surface_it_does_not_cut_is_not_planned() {
         spring: None,
         entry: None,
         leave_floor: None,
+        wear: false,
     };
     assert_eq!(
         project.plan().err(),
@@ -1548,6 +1553,7 @@ fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_
             spring: None,
             entry: None,
             leave_floor: None,
+            wear: false,
         }
     );
     assert_eq!(
@@ -2210,7 +2216,7 @@ fn the_machine_is_told_how_far_up_each_runs_tool_cuts() {
             steps: Vec::new(),
         };
         project
-            .told(&mill(), &project.runs[0], &path, &[])
+            .told(&mill(), &project.runs[0], &path, &[], &[])
             .expect("told")
             .cutting
     };

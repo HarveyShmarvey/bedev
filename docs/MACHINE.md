@@ -81,6 +81,8 @@ end "%"
 | `dwell "line"` | The line that has the tool wait where it is. It holds `{seconds}` or `{milliseconds}` once. Once, or left out. See below. |
 | `cycle_drill "line"`, `cycle_dwell "line"`, `cycle_tap "line"` | The machine's own cycles that go down a hole: one that drills, one that drills and waits at the bottom, and one that taps. Each holds `{hole}`, `{bottom}`, `{clear}` and `{feed}`, and `cycle_dwell` holds `{seconds}` or `{milliseconds}` as well. Each once, or left out. See below. |
 | `cycle_cancel "line"` | The line that ends a cycle. Once, on a machine that states a cycle. |
+| `wear_left "words"`, `wear_right "words"`, `wear_off "words"` | The words that shift the tool to the left of its way by what a register holds, to the right, and that end the shift. The first two may hold `{tool}`. All three, or none. See below. |
+| `wear_lead 1` | The least length of a move the shift comes on or goes off during, in millimetres. Once, or left out, and only with the three above. |
 | `comment "line"` | How a comment is written: a line the control does not act on. The line holds `{text}` once, where what the comment says is written, and something before it. Once, or left out on a machine whose programs hold no comment. See below. |
 | `comment_longest n` | The most characters one line of a comment holds, with what stands round `{text}` counted. Once, or left out, which is any length. |
 | `comment_capitals yes` or `comment_capitals no` | Whether a comment's letters are all written as capitals. Once, or left out, which is `no`. |
@@ -578,6 +580,78 @@ spindle to the feed, is not yet written for.
 A machine needs one slide alone along its spindle, and another across
 it, to state a cycle. No cycle line may begin as another does, or as
 the `dwell` line does, and none may begin with a word that moves.
+
+## Wear compensation
+
+```
+wear_left "G41 D{tool}"
+wear_right "G42 D{tool}"
+wear_off "G40"
+wear_lead 1
+```
+
+A `Side` run may ask for the pass at its walls to be cut with wear
+compensation (`wear=on`, in `PART.md`): the control shifts the tool to
+one side of the way it goes by the length in a register, which the
+operator changes to bring walls to size. How a control is told is its
+own words, so they are said here.
+
+The words are not a line of their own. They are written on the line of
+a straight move that cuts, after the word that begins it, and the shift
+comes on or goes off as that move is made:
+
+```
+G17
+G01 G41 D5 X45.000 Y45.000 Z-2.000 F800.000
+G01 X55.000 Y45.000 Z-2.000
+...
+G01 G40 X47.828 Y47.828 Z-2.000
+```
+
+- **`{tool}`** is filled with the tool's number, as in a `ready` line:
+  the register is the tool's own. `wear_off` holds no blank that is
+  another's either.
+- **Which is left** is seen from the side the rising values of the
+  plane's third slide take the tool to, looking back, as which way an
+  arc goes round is. A path says its side about the tool's own axis, and
+  where that slide's rising values take the tool down its axis the other
+  word is written.
+- **The plane** is the one of the `arc_plane` lines that the tool stands
+  square to. The line that chooses it is written before the line the
+  shift comes on with, unless the path's lines have chosen it already. So
+  a file that states these words states `arc_plane` lines too, and is
+  refused without.
+- **`wear_lead`** is the least length of the move the shift comes on
+  during, and of the one it goes off during. A control needs room to
+  bring the shift on, more than the length in the register. With none
+  stated each of the two moves need only go somewhere.
+
+The path's poses are where the tool's axis goes with nothing in the
+register, and a program with these words reads back to the same poses
+as one without. What is read besides is where the shift is on and to
+which side, which is held against what the path says: a program with the
+words missing, or on another line, or for the other side, is refused.
+
+A run is refused, and nothing is written, where no control could shift
+the tool rightly:
+
+- the machine's file states none of these words;
+- the tool does not stand square to a plane the file states, as on a
+  machine whose head tilts the spindle off its slides;
+- between the move the shift comes on during and the one it goes off
+  during, a joint that is not one of the plane's two slides moves: the
+  tool leaves the plane, as down a ramp, or the part turns. A part
+  turned and then held still is cut in the plane of the spindle like any
+  other;
+- one of those two moves goes nowhere, or is shorter than `wear_lead`.
+
+An arc inside the stretch is written as it is with no shift. The two
+moves the shift comes on and goes off during are always written
+straight, and an arc that would have taken one of them in begins after
+it or ends before it.
+
+None of the three may begin with a word that moves, a joint's word or
+the feed's, and no two may begin with the same word.
 
 ## A joint's limits
 
