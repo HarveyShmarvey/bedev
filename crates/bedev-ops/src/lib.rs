@@ -254,7 +254,12 @@ impl fmt::Display for OpsError {
         match self {
             OpsError::BadTool(e) => write!(f, "{e}"),
             OpsError::Tool(kind) => {
-                write!(f, "this path is not planned for a {}", kind.name())
+                // Of the kinds of tool, only `Endmill` begins with a vowel.
+                let article = match kind {
+                    Kind::Endmill => "an",
+                    _ => "a",
+                };
+                write!(f, "this path is not planned for {article} {}", kind.name())
             }
             OpsError::Stepover => write!(
                 f,
@@ -863,6 +868,18 @@ pub(crate) mod tests {
                 level: 4.0,
                 cuts: 3.0
             })
+        );
+    }
+
+    #[test]
+    fn a_tool_a_path_is_not_planned_for_is_said_with_its_article() {
+        assert_eq!(
+            OpsError::Tool(Kind::Endmill).to_string(),
+            "this path is not planned for an Endmill"
+        );
+        assert_eq!(
+            OpsError::Tool(Kind::Drill).to_string(),
+            "this path is not planned for a Drill"
         );
     }
 

@@ -403,6 +403,7 @@ pub fn why(skip: &Skip) -> String {
         }
         Skip::Refused(Refusal::Read(e)) => format!("the text refuses it: {e}"),
         Skip::Refused(Refusal::Plan(e)) => format!("it cannot be planned: {e}"),
+        Skip::Refused(Refusal::Touches(e)) => format!("it cannot be cut: {e}"),
     }
 }
 

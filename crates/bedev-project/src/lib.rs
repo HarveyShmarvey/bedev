@@ -66,7 +66,8 @@ pub use library::{
 pub use machine::machine;
 use nearby::Nearby;
 pub use propose::{
-    propose, Asked, Proposal, ProposeError, ProposedRun, Refusal, Scope, Skip, Skipped,
+    propose, Asked, Proposal, ProposeError, ProposedRun, Refusal, Scope, Skip, Skipped, Touches,
+    Tried,
 };
 pub use report::{Checks, Report, RunReport};
 pub use takes::{Holds, Names, Takes, TAKES};
@@ -500,12 +501,22 @@ pub struct WrongKind {
     pub kind: &'static str,
 }
 
+/// The article a word takes where a sentence says one of its kind: `an`
+/// before a vowel, as `an Edge`, and `a` before anything else.
+pub(crate) fn article(word: &str) -> &'static str {
+    match word.chars().next().map(|c| c.to_ascii_lowercase()) {
+        Some('a' | 'e' | 'i' | 'o' | 'u') => "an",
+        _ => "a",
+    }
+}
+
 impl fmt::Display for WrongKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let cuts: Vec<String> = self.cuts.iter().map(|kind| format!("`{kind}`")).collect();
         write!(
             f,
-            "a `{}` run cuts a surface that is {}, and `{}` is `{}`",
+            "{} `{}` run cuts a surface that is {}, and `{}` is `{}`",
+            article(self.run),
             self.run,
             cuts.join(" or "),
             self.surface,
@@ -932,8 +943,13 @@ fn tool_field(e: &ToolError) -> Option<&'static str> {
 
 impl fmt::Display for ProjectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}: ", self.line)?;
-        match &self.fault {
+        write!(f, "line {}: {}", self.line, self.fault)
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
             Fault::Bracket => write!(
                 f,
                 "a bracket must open once, close once and end its statement"
@@ -1140,8 +1156,13 @@ pub enum Why {
 
 impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}: ", self.line)?;
-        match &self.why {
+        write!(f, "line {}: {}", self.line, self.why)
+    }
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
             Why::Stock(e) => write!(f, "{e}"),
             Why::Plan(e) => write!(f, "{e}"),
             Why::WrongKind(e) => write!(f, "{e}"),

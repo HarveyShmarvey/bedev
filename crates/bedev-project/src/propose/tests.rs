@@ -1,5 +1,6 @@
 use super::*;
 use crate::machine;
+use bedev_ops::OpsError;
 
 /// A mill with three slides, wide enough for anything here.
 const MILL: &str = "\
@@ -199,10 +200,10 @@ fn what_no_tool_fits_or_reaches_is_left_out_with_why() {
     let proposal = proposed(PART, &narrow);
     assert_eq!(why(&proposal, "Floor"), Some(&Skip::Corner { radius: 5.0 }));
     assert_eq!(why(&proposal, "Walls"), Some(&Skip::Corner { radius: 5.0 }));
-    let short = LIBRARY.replace("dia=8, flute_len=30", "dia=8, flute_len=5");
+    // The holes go 12 below the blank's top, and a point further.
+    let short = LIBRARY.replace("point=118, flute_len=30", "point=118, flute_len=12");
     let proposal = proposed(PART, &short);
-    // The floor is 6 below the blank's top.
-    assert_eq!(why(&proposal, "Floor"), Some(&Skip::TooDeep { depth: 6.0 }));
+    assert!(matches!(why(&proposal, "H1"), Some(Skip::TooDeep { depth }) if *depth > 13.0));
     let drills = LIBRARY.replace("tool T3 Drill(dia=4, point=118, flute_len=30)\n", "");
     let proposal = proposed(PART, &drills);
     assert_eq!(why(&proposal, "H1"), Some(&Skip::NoTool("Drill")));
@@ -450,12 +451,205 @@ fn a_run_refused_with_every_tool_is_left_out_with_the_first_tool_s_refusal() {
     );
     let proposal = proposed(&text, &library);
     match why(&proposal, "Ledge") {
-        Some(Skip::Refused(Refusal::Plan(e))) => assert_eq!(
-            e.to_string(),
-            format!("line {}: no material stands over the surface", e.line)
-        ),
+        Some(Skip::Refused(Refusal::Plan(tried))) => {
+            assert_eq!(
+                (tried.run, tried.tool.as_str(), tried.preset.as_str()),
+                ("Face", "T9", "Facing")
+            );
+            assert!(!tried.library);
+            assert_eq!(tried.why, Why::Plan(OpsError::NothingStands));
+        }
         other => panic!("{other:?}"),
     }
+    // What says so names the run that was tried, and no line: the line a
+    // refusal has is one of the text proposing wrote, not of the file's.
+    assert_eq!(
+        why(&proposal, "Ledge").unwrap().to_string(),
+        "it cannot be planned as a `Face` run with T9 and preset Facing: no material stands over the surface"
+    );
+}
+
+#[test]
+fn a_roughing_preset_that_lacks_a_field_leaves_the_finishing_run_out_with_it() {
+    let chordless = LIBRARY.replace(
+        "leave=0.2, direction=climb, entry=ramp, ramp=3, chord=0.005,",
+        "leave=0.2, direction=climb, entry=ramp, ramp=3,",
+    );
+    assert_ne!(chordless, LIBRARY);
+    let proposal = proposed(PART, &chordless);
+    // No finishing run is left to cut all that the roughing run would
+    // have taken.
+    assert!(
+        proposal.runs.iter().all(|r| r.surfaces != ["Floor"]),
+        "{}",
+        proposal.text()
+    );
+    assert_eq!(
+        why(&proposal, "Floor"),
+        Some(&Skip::PresetLacks {
+            run: "Pocket",
+            preset: "Clearing".to_string(),
+            fields: vec!["chord"],
+        })
+    );
+    // What is still proposed is as it was.
+    let whole = proposed(PART, LIBRARY);
+    let others = |p: &Proposal| -> Vec<String> {
+        let runs = p.runs.iter().filter(|r| r.surfaces != ["Floor"]);
+        runs.map(|r| r.text.clone()).collect()
+    };
+    assert_eq!(others(&proposal), others(&whole));
+}
+
+#[test]
+fn flutes_need_be_as_long_as_a_level_is_deep_and_no_longer() {
+    // The floor is 6 below the blank's top, and no run that cuts it or
+    // its walls has a level deeper than 4.
+    let short = LIBRARY.replace("dia=8, flute_len=30", "dia=8, flute_len=5");
+    let proposal = proposed(PART, &short);
+    assert_eq!(tool_of(&proposal, "Pocket", "Floor"), "T2");
+    assert_eq!(tool_of(&proposal, "Side", "Walls"), "T2");
+    let written = proposal.applied(PART).unwrap();
+    Project::read(&written).unwrap().plan().unwrap();
+    // A narrower tool whose flutes reach all the way down comes before
+    // it, where planning takes both.
+    let either = short.replace(
+        "tool T3 Drill",
+        "tool T4 Endmill(dia=6, flute_len=30)\ntool T3 Drill",
+    );
+    let proposal = proposed(PART, &either);
+    assert_eq!(tool_of(&proposal, "Pocket", "Floor"), "T4");
+    assert_eq!(tool_of(&proposal, "Side", "Walls"), "T4");
+    // The roughing run's two levels are each 1.9 deep.
+    let shorter = LIBRARY.replace("dia=8, flute_len=30", "dia=8, flute_len=1.5");
+    let proposal = proposed(PART, &shorter);
+    assert!(proposal.runs.iter().all(|r| r.surfaces != ["Floor"]));
+    match why(&proposal, "Floor") {
+        Some(Skip::Refused(Refusal::Plan(tried))) => {
+            assert!(tried.library);
+            assert!(
+                matches!(tried.why, Why::Plan(OpsError::TooDeep { cuts, .. }) if cuts == 1.5),
+                "{tried:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        why(&proposal, "Floor").unwrap().to_string(),
+        "it cannot be planned as a `Pocket` run with the library's T2 and preset Clearing: one level of the path is 1.900 mm deep and the tool cuts 1.500 mm deep"
+    );
+}
+
+#[test]
+fn a_run_whose_tool_goes_into_material_above_its_flutes_is_not_proposed() {
+    // The floor is 4 below the face over it. Flutes 3 long cut it in
+    // levels no deeper than 2, and the shank above them, wider than they
+    // are, then goes into the pocket's walls.
+    let wide = LIBRARY
+        .replace("dia=8, flute_len=30", "dia=8, flute_len=3, shank_dia=10")
+        .replace("stepover=3, stepdown=4,", "stepover=3, stepdown=2,");
+    assert_ne!(wide, LIBRARY);
+    let proposal = proposed(PART, &wide);
+    assert!(
+        proposal.runs.iter().all(|r| r.surfaces != ["Floor"]),
+        "{}",
+        proposal.text()
+    );
+    match why(&proposal, "Floor") {
+        Some(Skip::Refused(Refusal::Touches(tried))) => {
+            assert_eq!(
+                (tried.run, tried.tool.as_str(), tried.preset.as_str()),
+                ("Pocket", "T2", "Clearing")
+            );
+            assert!(tried.library);
+            assert_eq!(tried.why.part, bedev_verify::BodyPart::Shank);
+            assert_eq!(tried.why.into, bedev_verify::Touched::Stock);
+            assert!(tried.why.depth > TOLERANCE, "{tried:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let said = why(&proposal, "Floor").unwrap().to_string();
+    assert!(
+        said.starts_with(
+            "it cannot be cut as a `Pocket` run with the library's T2 and preset Clearing: its flutes do not reach all the way down, and the tool's shank goes "
+        ) && said.ends_with(" mm into the stock"),
+        "{said}"
+    );
+    // The next tool that fits is tried, and what is proposed with it
+    // touches nothing above its flutes.
+    let next = wide.replace(
+        "tool T3 Drill",
+        "tool T4 Endmill(dia=6, flute_len=3, shank_dia=6)\ntool T3 Drill",
+    );
+    let proposal = proposed(PART, &next);
+    assert_eq!(tool_of(&proposal, "Pocket", "Floor"), "T4");
+    let project = Project::read(&proposal.applied(PART).unwrap()).unwrap();
+    let planned = project.plan().unwrap();
+    let report = project.report(&planned, Checks::ALL, TOLERANCE).unwrap();
+    for (run, said) in proposal.runs.iter().zip(&report.runs) {
+        let body = said.body.as_ref().unwrap();
+        assert!(body.touches.is_empty(), "{}: {body:?}", run.text);
+    }
+}
+
+#[test]
+fn a_proposed_run_names_its_tool_as_its_text_does() {
+    let own = PART.replace(
+        "setup Top",
+        "tool T1 Endmill(dia=8, flute_len=30)\ntool T3 Endmill(dia=2, flute_len=6)\nsetup Top",
+    );
+    for (text, tools) in [
+        (PART, ["T1", "T2", "T2", "T2", "T3"]),
+        (own.as_str(), ["T2", "T1", "T1", "T1", "T4"]),
+    ] {
+        let proposal = proposed(text, LIBRARY);
+        let named: Vec<&str> = proposal.runs.iter().map(|r| r.tool.as_str()).collect();
+        assert_eq!(named, tools);
+        for run in &proposal.runs {
+            assert!(
+                run.text.contains(&format!("tool={},", run.tool)),
+                "{} is not said to be cut with {}",
+                run.text,
+                run.tool
+            );
+        }
+    }
+}
+
+#[test]
+fn what_is_said_of_a_run_has_the_article_its_word_takes() {
+    let lacks = Skip::PresetLacks {
+        run: "Edge",
+        preset: "Break".to_string(),
+        fields: vec!["chord"],
+    };
+    assert_eq!(
+        lacks.to_string(),
+        "preset Break gives an `Edge` run no `chord`"
+    );
+    let none = Skip::NoPreset {
+        run: "Edge",
+        tool: "T20".to_string(),
+        materials: Vec::new(),
+    };
+    assert_eq!(none.to_string(), "no preset is for an `Edge` run with T20");
+    let none = Skip::NoPreset {
+        run: "Side",
+        tool: "T2".to_string(),
+        materials: Vec::new(),
+    };
+    assert_eq!(none.to_string(), "no preset is for a `Side` run with T2");
+    let refused = Skip::Refused(Refusal::Read(Tried {
+        run: "Edge",
+        tool: "T20".to_string(),
+        library: false,
+        preset: "Break".to_string(),
+        why: Fault::Bracket,
+    }));
+    assert_eq!(
+        refused.to_string(),
+        "the text refuses it as an `Edge` run with T20 and preset Break: a bracket must open once, close once and end its statement"
+    );
 }
 
 /// The ribbed disc as its case has it, with none of its runs.

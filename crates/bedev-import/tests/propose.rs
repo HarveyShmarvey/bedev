@@ -1,5 +1,6 @@
 //! Runs proposed from a library for the surfaces every carried model is
-//! imported as: what is proposed reads, plans and gouges nothing, every
+//! imported as: what is proposed reads, plans, gouges nothing and takes
+//! no tool with flutes too short into anything above them, every
 //! surface is cut by a run or left out with why, and the same model gives
 //! the same text.
 
@@ -7,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bedev_import::{propose_from, Allowance, Model};
-use bedev_project::{machine, propose, Asked, Library, Project, Proposal, Scope, TOLERANCE};
+use bedev_project::{
+    machine, propose, Asked, Checks, Library, Project, Proposal, Scope, TOLERANCE,
+};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sidecar/fixtures")
@@ -42,11 +45,17 @@ fn carried() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The test library, and where it is.
+fn kept() -> (PathBuf, Library) {
+    let path = here().join("library.txt");
+    let library = Library::read(&read(&path)).unwrap();
+    (path, library)
+}
+
 /// What the test library proposes for a project's text, on the machine
 /// it keeps.
 fn proposed(name: &str, text: &str, scope: Scope) -> Proposal {
-    let path = here().join("library.txt");
-    let library = Library::read(&read(&path)).unwrap();
+    let (path, library) = kept();
     let mill = machine(&read(&library.machines[0].path(&path))).unwrap();
     let asked = Asked {
         scope,
@@ -56,8 +65,9 @@ fn proposed(name: &str, text: &str, scope: Scope) -> Proposal {
 }
 
 /// The proposal for one carried model, put into its text, and checked:
-/// it reads, plans and gouges nothing, and every surface is cut by a run
-/// or left out.
+/// it reads, plans and gouges nothing, no tool whose flutes do not reach
+/// goes into anything above them, and every surface is cut by a run or
+/// left out.
 fn holds(name: &str, text: &str) {
     let proposal = proposed(name, text, Scope::Project);
     let written = proposal
@@ -79,9 +89,37 @@ fn holds(name: &str, text: &str) {
     let planned = project
         .plan()
         .unwrap_or_else(|e| panic!("{name}: {e}\n{}", proposal.text()));
-    let found = project.check(&planned, TOLERANCE).unwrap();
-    for (run, found) in proposal.runs.iter().zip(&found) {
+    let checks = Checks {
+        findings: true,
+        engagement: false,
+        body: true,
+        leftover: false,
+    };
+    let report = project.report(&planned, checks, TOLERANCE).unwrap();
+    for (run, said) in proposal.runs.iter().zip(&report.runs) {
+        let found = said.findings.as_ref().unwrap();
         assert!(found.is_empty(), "{name}: {}: {found:?}", run.text);
+    }
+    // A pocket or walls cut with flutes that do not reach as far below
+    // the blank's top as they go is proposed only where the tool above
+    // its flutes goes into nothing.
+    let (path, library) = kept();
+    let mill = machine(&read(&library.machines[0].path(&path))).unwrap();
+    for (run, said) in project.runs.iter().zip(&report.runs) {
+        let tool = &project.tools[run.tool];
+        let short = ["Pocket", "Side"].contains(&run.cut.word())
+            && run.cut.surface().is_some_and(|surface| {
+                let facts = project.surface_facts(surface, Some(&mill)).unwrap();
+                let reach = tool.tool.flute_len.unwrap_or(0.0) + tool.tool.neck_len.unwrap_or(0.0);
+                reach < facts.heights.below_top - 0.001
+            });
+        let body = said.body.as_ref().unwrap();
+        assert!(
+            !short || body.touches.is_empty(),
+            "{name}: the `{}` run on line {}: {body:?}",
+            run.cut.word(),
+            run.line
+        );
     }
 }
 
