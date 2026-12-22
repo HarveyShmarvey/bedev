@@ -231,6 +231,18 @@ fn a_hole_a_drill_cannot_make_is_refused_by_name_when_it_is_planned() {
         e.to_string(),
         "line 14: `H2` is 4.5 mm across and `T3` is 4 mm: a drill makes a hole of its own diameter, to within 0.001 mm"
     );
+    // A diameter is said as a project writes it, whatever its last bits.
+    let odd = Why::Diameter {
+        hole: "H1".to_string(),
+        dia: 3.3999999999999986,
+        tool: "T3".to_string(),
+        drill: 4.000000000000001,
+        within: 0.001,
+    };
+    assert_eq!(
+        odd.to_string(),
+        "`H1` is 3.4 mm across and `T3` is 4 mm: a drill makes a hole of its own diameter, to within 0.001 mm"
+    );
     // The holes of one run stand along one direction.
     let other = DRILLED
         .replace(

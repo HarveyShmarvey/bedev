@@ -84,8 +84,11 @@ to one side: it may depend on any core crate and nothing depends on it.
   `bedev_project::sound` reads a text and hands every run to them with
   nothing planned, so a text that reads and would stop its runs being
   planned can be refused before it is written; `Project::tools_for` asks
-  them of each tool for a kind of run and what it is pointed at. What
-  depends on the stock is still planning's to find.
+  them of each tool for a kind of run and what it is pointed at, and
+  then what proposing asks of a tool it tries, by the same functions
+  (`sound.rs` of `bedev-project`): whether it goes where the surface's
+  loops let one, and whether a drill's flutes reach as deep as its hole.
+  What depends on the stock is still planning's to find.
 - **A run its setup does not reach is refused.** Planning knows no
   machine, and would plan such a run and take what it cuts from the
   stock, though no program can be written for it. `Project::reached`,
