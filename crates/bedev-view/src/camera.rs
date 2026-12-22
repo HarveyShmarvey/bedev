@@ -113,9 +113,16 @@ impl Window {
         let item = part.drawing.items.get(hover.item)?;
         let entry = part.outline.get(item.statement)?;
         let kind = outline::word(entry.placed.line);
-        Some(match entry.label.as_deref().filter(|s| !s.is_empty()) {
+        let named = match entry.label.as_deref().filter(|s| !s.is_empty()) {
             Some(label) => format!("{kind} {label}"),
             None => kind.to_string(),
+        };
+        // While the part is its to-do list, what is not cut, or has
+        // something standing on it, says why under its name.
+        let why = self.todo().and_then(|todo| todo.why(item.statement));
+        Some(match why {
+            Some(why) => format!("{named}\n{why}"),
+            None => named,
         })
     }
 
@@ -130,14 +137,17 @@ impl Window {
             return scene;
         }
         match &self.show {
-            Show::Solids(shapes) => shader(viewport::Turning {
-                shapes: shapes.clone(),
-                seconds: self.last.duration_since(self.opened).as_secs_f32(),
-                colours: self.palette.solids.map(palette::floats),
-            })
-            .width(Fill)
-            .height(Fill)
-            .into(),
+            Show::Solids(shapes) => {
+                let turning = shader(viewport::Turning {
+                    shapes: shapes.clone(),
+                    seconds: self.last.duration_since(self.opened).as_secs_f32(),
+                    colours: self.palette.solids.map(palette::floats),
+                })
+                .width(Fill)
+                .height(Fill);
+                // With no project the window says how to come by one.
+                iced::widget::stack![turning, self.invite()].into()
+            }
             Show::Part(part) => {
                 let view = shader(part::Showing {
                     part,
@@ -148,6 +158,11 @@ impl Window {
                             tinted,
                             shown.is_some_and(|shown| std::ptr::eq(shown, tinted)),
                         )
+                    }),
+                    todo: self.todo().map(|todo| &**todo),
+                    faced: self.painted.as_deref().filter(|painted| {
+                        let shown = self.by_surface().map(|faced| &**faced);
+                        shown.is_some_and(|shown| std::ptr::eq(shown, *painted))
                     }),
                     stage: self.stage,
                     head: self.head.as_ref(),
@@ -254,6 +269,9 @@ impl Window {
                 if let Some(legend) = self.legend() {
                     scene = scene.push(legend);
                 }
+                if let Some(card) = self.todo_card() {
+                    scene = scene.push(card);
+                }
                 if let Some(card) = card {
                     scene = scene.push(card);
                 }
@@ -311,9 +329,10 @@ impl Window {
                 if layer == views::Layer::Drawing && !self.layers.drawing {
                     self.hovered = None;
                 }
-                // Whether the stock is coloured is not remembered.
-                self.changed |= layer != views::Layer::Leftover;
+                self.changed = true;
             }
+            // What the part is coloured by is not remembered.
+            views::Act::Seen(seen) => self.layers.seen = seen,
             views::Act::Typed(typed) => self.view_draft = typed,
             views::Act::Save => {
                 if self.saved_views.len() < views::MAX_SAVED {

@@ -7,6 +7,7 @@ use iced::{Border, Color, Shadow};
 
 use crate::leftover::{Band, Thick};
 use crate::theme::{mix, readable, Theme};
+use crate::todo::Done;
 
 /// What a colour of the window is for. Each goes by a word, which is how a
 /// colour of the user's own names the one it stands in for.
@@ -590,6 +591,20 @@ impl Palette {
         }
     }
 
+    /// What a window on no project says in the middle of its 3D view: a
+    /// pane's ground, edged as what is chosen is while a file is held
+    /// over the window.
+    pub fn invite(&self, lit: bool) -> container::Style {
+        container::Style {
+            background: Some(self.pane.into()),
+            text_color: Some(self.text),
+            border: iced::border::rounded(ROUND)
+                .color(if lit { self.accent } else { self.edge })
+                .width(if lit { 2 } else { 1 }),
+            ..container::Style::default()
+        }
+    }
+
     /// A contextual card inside properties (target link, machine summary).
     pub fn card(&self) -> container::Style {
         container::Style {
@@ -837,6 +852,18 @@ impl Palette {
             Band::Left(Thick::Thicker) => mix(self.cuts, self.marked, 0.45),
             Band::Left(Thick::Thickest) => self.marked,
             Band::Gouged => self.repositions,
+        }
+    }
+
+    /// The colour of a surface or a hole by how far it is done: warm
+    /// where no run is pointed at it, the colour of a cut, cool where it
+    /// is cut, the colour of the drawing, and between the two where a run
+    /// is pointed at it and material still stands on it.
+    pub fn done(&self, done: Done) -> Color {
+        match done {
+            Done::NotCut => self.cuts,
+            Done::Standing => mix(self.cuts, self.drawn_hovered, 0.5),
+            Done::Cut => self.drawn_hovered,
         }
     }
 

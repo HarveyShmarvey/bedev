@@ -305,7 +305,8 @@ impl Window {
     /// leftover is shown and the part has runs planned.
     fn colouring_of(&self) -> Option<Of> {
         let part = self.part().filter(|part| !part.bare)?;
-        self.layers.leftover.then_some((part.reading, self.stage))
+        let shown = self.layers.seen == crate::views::Seen::Leftover;
+        shown.then_some((part.reading, self.stage))
     }
 
     /// The shape of the stock of the stage shown.

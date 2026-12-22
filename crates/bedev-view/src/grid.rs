@@ -165,14 +165,26 @@ impl Window {
             };
             let layers = self.layers;
             controls = controls.push(switch(views::Layer::Drawing, layers.drawing, hint::DRAWING));
-            // The stock is coloured only where runs are planned.
-            if !part.bare {
-                controls = controls.push(switch(
-                    views::Layer::Leftover,
-                    layers.leftover,
-                    hint::LEFTOVER,
-                ));
+            // What the part is coloured by: one of them at a time, side
+            // by side. The stock is coloured only where runs are planned.
+            let mut seen = row![].spacing(1).align_y(Center);
+            for by in views::Seen::ALL {
+                if by == views::Seen::Leftover && part.bare {
+                    continue;
+                }
+                let on = layers.seen == by;
+                let says = match by {
+                    views::Seen::Plain => hint::PLAIN,
+                    views::Seen::ToDo => hint::TODO,
+                    views::Seen::Leftover => hint::LEFTOVER,
+                };
+                let one = button(text(by.word()).size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::View(views::Act::Seen(by)))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.switch(on, status));
+                seen = seen.push(hinted(one, says, Side::Under, palette));
             }
+            controls = controls.push(seen);
             let fit = button(text(views::FIT).size(STATUS).wrapping(Wrapping::None))
                 .on_press(Message::View(views::Act::Fit))
                 .padding([2, 8])
