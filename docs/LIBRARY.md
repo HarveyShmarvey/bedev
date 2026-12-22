@@ -43,7 +43,7 @@ comment.
 | `units mm` or `units inch` | The unit the library's lengths and feeds are written in. Once. |
 | `machine Name "file"` | A machine: a name for it and its `.machine` file, a whole path or one from the folder the library is in. |
 | `tool T1 Kind(dia=, ...)` | A tool, written as a project's `tool` line is and read by the same reader. It may have `note="..."` as well, which the library keeps and a project is never given. |
-| `preset Name Run(...)` | Values for a run's choices, kept to be written into runs of one kind. `Run` is the kind: `Face`, `Pocket`, `Side`, `Edge` or `Drill`. |
+| `preset Name Run(...)` | Values for a run's choices, kept to be written into runs of one kind. `Run` is the kind: `Face`, `Pocket`, `Side`, `Edge`, `Drill`, `Spot`, `Tap`, `Ream` or `Bore`. |
 
 A name is letters, digits, `_` and `-`, and no two machines, tools or
 presets share one.
@@ -180,9 +180,34 @@ fact of the project or a value of a preset. None is made up.
   drilled, and holes of one diameter, axis, depth and bottom in one
   setup are drilled by one run, to the depth their walls go. Walls that
   state a `chamfer` or a `round` have an `Edge` run as well.
-- **The order.** A setup's runs are its faces, pockets, walls, holes and
-  edges, in that order, the higher of each before the lower. The setups
-  come in the project's order.
+- **Spots.** Where the library keeps a `Spot` preset, each hole that is
+  drilled is spotted first, with a `Spot` run before the setup's `Drill`
+  runs. A library with no `Spot` preset spots nothing, and nothing is
+  said of it. A hole whose walls state a `chamfer` is spotted to it, with
+  `chamfer=`, which cuts the chamfer; any other to `mouth=` its own
+  diameter, the widest a cone goes and stays inside the hole
+  (`docs/PART.md`). Holes spotted alike are one run. A hole that is not
+  drilled is not spotted.
+- **Reamed and bored holes.** A project says a hole is opened narrower
+  and brought to size as `docs/PART.md` does: with a narrower `Circle`
+  that no surface is made from, at the hole's centre on its mouth's
+  plane. Where a hole that goes through has one and the library keeps a
+  `Reamer` or a `BoringBar` of the hole's diameter, the circle is drilled
+  with a drill of its own diameter, to the depth the hole's walls go, and
+  the hole is reamed, or failing that bored, to the same depth; the spot
+  is at the circle. Where the circle is drilled already the hole is
+  reamed or bored alone. Where none of that is taken the hole is drilled
+  as any other, if a drill is of its diameter, and the circle is left out
+  with why. A reamer or a boring bar of the diameter of a hole with no
+  such circle is not proposed, and that is said of the hole.
+- **Threads.** No `Tap` run is proposed: nothing in a project's text says
+  a hole has a thread, and a hole as wide as a tap's `hole_dia` may be a
+  plain one. Where the library keeps such a tap, that is said of each
+  hole it would go into, and the run is the user's to add.
+- **The order.** A setup's runs are its faces, pockets, walls, spots,
+  holes and edges, in that order, the higher of each before the lower. A
+  `Ream` or a `Bore` comes right after the `Drill` that opens its holes.
+  The setups come in the project's order.
 - **The tool.** For a pocket or walls, the widest end mill whose radius
   fits the narrowest inside arc of what it cuts and that is no wider
   than the narrowest gap between its loops; one with no corner before
@@ -203,7 +228,11 @@ fact of the project or a value of a preset. None is made up.
   end mill that it can run past the region's edges with. A hole takes a
   drill of its diameter whose point leaves the cone the hole ends in to
   within 0.005, and whose flutes reach from the blank's top to its depth
-  and the point. An edge takes a `ChamferMill` whose `angle` and
+  and the point. A spot takes a tool the library keeps a `Spot` preset
+  for, a `Drill` with a `point` or a `ChamferMill`, whose cone is as wide
+  as the mouth or the chamfer asks, at 90 degrees for a chamfer, and
+  whose tip goes no deeper than the tip of the point a hole ends in: one
+  a preset names before one a preset for its kind fits. An edge takes a `ChamferMill` whose `angle` and
   `angle_error` make 90 degrees, or a `CornerRounder` whose `radius` and
   `radius_error` make the round's. Of the tools that fit, the project's
   own come first and then the library's, in their order, and one of the
@@ -215,7 +244,9 @@ fact of the project or a value of a preset. None is made up.
   and of each those for the tool by its name, then its kind, then any. A
   field the run has no place for, given its others, is left out of it: a
   `chord` round a loop with no corner to go round. A drill's `depth` is
-  the hole's, whatever the preset says. Where the roughing preset or
+  the hole's, whatever the preset says, and so are a reamer's and a
+  boring bar's, and a spot's `mouth` or `chamfer`: what a `Spot` preset
+  says of `depth`, `mouth` or `chamfer` is not used. Where the roughing preset or
   the finishing one gives no value for a field its run needs, neither
   run is proposed with that tool: a finishing run is never proposed
   without the roughing run it was to follow.
@@ -245,6 +276,9 @@ What is left out, and why:
 | `no drill that fits it has flutes ... long` | The hole and its point go deeper below the blank's top than the flutes of any drill that fits it reach. |
 | `no drill is ... across with a point that leaves its bottom` | No drill is the hole's diameter, or its point does not leave the cone the hole ends in. |
 | `no walls say how deep the hole goes` | A `Circle` no surface is made from. |
+| ``no tool with a `Spot` preset has a cone ... across at its mouth that stays inside it`` | The hole is drilled and not spotted: no tool a `Spot` preset is for makes the mouth or the chamfer with its cone, or its tip would go deeper than the hole's point. |
+| `nothing says it has a thread, which ... would cut` | The hole is drilled. A tap of the project's or the library's goes into a hole of its diameter, and no `Tap` run is proposed. |
+| ``no narrower `Circle` at its centre says it is opened for ...`` | The hole is drilled. A reamer or a boring bar is of its diameter, and nothing says it is opened narrower first. |
 | ``the part stands over them and no `TSlotCutter` fits them`` | The walls are overhung and no cutter on a neck is thin enough for them. |
 | `no end mill has a corner of radius ...` | No end mill's corner is the walls' `foot_round`. |
 | ``no `ChamferMill` ...``, ``no `CornerRounder` ...`` | No tool cuts the walls' break. |
