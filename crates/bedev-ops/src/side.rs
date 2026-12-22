@@ -8,7 +8,9 @@ use bedev_tool::{Kind, Tool};
 
 use crate::curved::{clear_between, offset};
 use crate::outline::{deepest, from_nearest, grid, off_edge};
-use crate::{flat_end, levels, moves, positive, stands, Direction, OpsError, Pass, Steps, EPS};
+use crate::{
+    flat_end, levels, moves, positive, stands, Direction, End, OpsError, Pass, Steps, EPS,
+};
 
 /// A path that cuts a loop's walls with the tool's flank.
 ///
@@ -316,23 +318,10 @@ pub fn side_led(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let end = flat_end(tool)?;
+    let (end, leave) = sound(walls, tool, how, chord, lead)?;
     let r = end.r;
-    // A disc with teeth on its rim alone cannot come down onto the walls.
-    if tool.kind == Kind::TSlotCutter {
-        return Err(OpsError::Tool(tool.kind));
-    }
-    let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
-    if end.clears(walls.foot(), leave) > 0.0 {
-        let (corner, foot) = (end.corner, walls.foot());
-        return Err(OpsError::Foot { corner, foot });
-    }
     // How far from the walls the tool's centre goes.
     let off = r + leave;
-    holds(chord, r)?;
-    if lead.is_some_and(|lead| !positive(lead)) {
-        return Err(OpsError::Lead);
-    }
     let outline = walls.true_outline();
     let (lo, hi) = outline.bounds();
     let pass = pass_round(walls, off, chord, direction)?;
@@ -415,6 +404,36 @@ pub fn side_led(
         tool: id,
         steps: path.steps,
     })
+}
+
+/// What [`side_led`] refuses before it goes round the walls or looks at
+/// the stock: a tool that is not sound, has no flat end or is a cutter
+/// on a neck, choices a tool cannot move with, a corner tighter than the
+/// round at the walls' foot, a chord tolerance that is none and a lead
+/// that is not positive. Gives the tool's end and the stock to leave as
+/// a length.
+pub(crate) fn sound(
+    walls: &Extrude,
+    tool: &Tool,
+    how: &Pass,
+    chord: Option<f64>,
+    lead: Option<f64>,
+) -> Result<(End, f64), OpsError> {
+    let end = flat_end(tool)?;
+    // A disc with teeth on its rim alone cannot come down onto the walls.
+    if tool.kind == Kind::TSlotCutter {
+        return Err(OpsError::Tool(tool.kind));
+    }
+    let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
+    if end.clears(walls.foot(), leave) > 0.0 {
+        let (corner, foot) = (end.corner, walls.foot());
+        return Err(OpsError::Foot { corner, foot });
+    }
+    holds(chord, end.r)?;
+    if lead.is_some_and(|lead| !positive(lead)) {
+        return Err(OpsError::Lead);
+    }
+    Ok((end, leave))
 }
 
 #[cfg(test)]

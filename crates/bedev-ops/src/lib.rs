@@ -44,6 +44,7 @@ mod pocket;
 mod rounds;
 mod ruled;
 mod side;
+mod sound;
 mod under;
 
 use std::fmt;
@@ -61,6 +62,10 @@ pub use face::face;
 pub use pocket::{pocket, pocket_entered, pocket_round};
 pub use ruled::side_ruled;
 pub use side::{side, side_led};
+pub use sound::{
+    drill_sound, edge_sound, face_sound, pocket_sound, side_ruled_sound, side_sound,
+    side_under_sound,
+};
 pub use under::side_under;
 
 /// Lengths nearer than this are the same length.

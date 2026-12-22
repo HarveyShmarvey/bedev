@@ -105,48 +105,9 @@ pub fn drill(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    tool.check().map_err(OpsError::BadTool)?;
-    if tool.kind != Kind::Drill {
-        return Err(OpsError::Tool(tool.kind));
-    }
-    let Some(point_len) = tool.point_len() else {
-        return Err(OpsError::NoPoint);
-    };
-    if !positive(how.feed) {
-        return Err(OpsError::Feed);
-    }
-    if !positive(how.lift) {
-        return Err(OpsError::Lift);
-    }
-    if !positive(how.depth) {
-        return Err(OpsError::Depth);
-    }
-    if let Some(peck) = how.peck {
-        if !positive(peck.takes) {
-            return Err(OpsError::Peck);
-        }
-        if !positive(peck.back) {
-            return Err(OpsError::Back);
-        }
-    }
-    let Some(first) = holes.first() else {
-        return Err(OpsError::NoHoles);
-    };
+    let point_len = sound(holes, tool, how)?;
+    let first = &holes[0];
     let axis = first.axis;
-    for (hole, at) in holes.iter().enumerate() {
-        if (at.axis - axis).length() > EPS || (axis.length() - 1.0).abs() > EPS {
-            return Err(OpsError::Axes { hole });
-        }
-        // A diameter that is no number is not the drill's either.
-        let fits = (at.dia - tool.dia).abs() <= DRILL_WITHIN;
-        if !fits {
-            return Err(OpsError::Diameter {
-                hole,
-                dia: at.dia,
-                drill: tool.dia,
-            });
-        }
-    }
     let r = tool.dia / 2.0;
     let (u, v) = across(axis);
     // How high a point is along the axis, above the first mouth.
@@ -263,6 +224,57 @@ pub fn drill(
         tool: id,
         steps,
     })
+}
+
+/// What [`drill`] refuses before it looks at the stock: a tool that is
+/// not a sound drill with a point, a feed, a lift, a depth, a peck or a
+/// way back that is not positive, no holes, holes along more than one
+/// direction, and a hole that is not of the drill's diameter. Gives the
+/// length of the drill's point.
+pub(crate) fn sound(holes: &[Hole], tool: &Tool, how: &Drilling) -> Result<f64, OpsError> {
+    tool.check().map_err(OpsError::BadTool)?;
+    if tool.kind != Kind::Drill {
+        return Err(OpsError::Tool(tool.kind));
+    }
+    let Some(point_len) = tool.point_len() else {
+        return Err(OpsError::NoPoint);
+    };
+    if !positive(how.feed) {
+        return Err(OpsError::Feed);
+    }
+    if !positive(how.lift) {
+        return Err(OpsError::Lift);
+    }
+    if !positive(how.depth) {
+        return Err(OpsError::Depth);
+    }
+    if let Some(peck) = how.peck {
+        if !positive(peck.takes) {
+            return Err(OpsError::Peck);
+        }
+        if !positive(peck.back) {
+            return Err(OpsError::Back);
+        }
+    }
+    let Some(first) = holes.first() else {
+        return Err(OpsError::NoHoles);
+    };
+    let axis = first.axis;
+    for (hole, at) in holes.iter().enumerate() {
+        if (at.axis - axis).length() > EPS || (axis.length() - 1.0).abs() > EPS {
+            return Err(OpsError::Axes { hole });
+        }
+        // A diameter that is no number is not the drill's either.
+        let fits = (at.dia - tool.dia).abs() <= DRILL_WITHIN;
+        if !fits {
+            return Err(OpsError::Diameter {
+                hole,
+                dia: at.dia,
+                drill: tool.dia,
+            });
+        }
+    }
+    Ok(point_len)
 }
 
 #[cfg(test)]

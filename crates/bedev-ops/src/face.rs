@@ -94,11 +94,8 @@ pub fn face(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let (end, leave) = flat_radius(tool, how)?;
+    let (end, leave) = sound(flat, tool, how)?;
     let r = end.r;
-    if flat.foot() > 0.0 {
-        return Err(OpsError::FacedFoot { foot: flat.foot() });
-    }
     let outline = flat.true_outline();
     let (lo, hi) = outline.bounds();
     // Whether every band between the outline's low and high sides
@@ -219,6 +216,18 @@ pub fn face(
         tool: id,
         steps: path.steps,
     })
+}
+
+/// What [`face`] refuses before it looks at the stock: a tool that is
+/// not sound or has no flat end, choices a tool cannot move with, and a
+/// region with a round at its foot. Gives the tool's end and the stock
+/// to leave as a length.
+pub(crate) fn sound(flat: &Region, tool: &Tool, how: &Cutting) -> Result<(End, f64), OpsError> {
+    let found = flat_radius(tool, how)?;
+    if flat.foot() > 0.0 {
+        return Err(OpsError::FacedFoot { foot: flat.foot() });
+    }
+    Ok(found)
 }
 
 #[cfg(test)]

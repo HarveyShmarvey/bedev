@@ -13,7 +13,7 @@ use bedev_path::Pose;
 use bedev_stock::Blank;
 use bedev_surface::{Break, Edge, Extrude, Outline, ToolSide};
 
-use crate::{Project, Surface, SurfaceKind};
+use crate::{PlanError, Project, Setup, Surface, SurfaceKind, Why};
 
 /// How far a corner of a loop may turn and still be taken not to turn, in
 /// radians: where a line meets an arc it is tangent to, as the numbers a
@@ -217,6 +217,33 @@ fn blank_along(blank: &Blank, axis: V3) -> (f64, f64) {
     }
 }
 
+/// The axes a run on a surface stands the tool along, each with a point
+/// on the part it stands at: the surface's own axis, and for ruled walls
+/// each ruling a tool is laid along.
+fn stood_along(s: &Surface) -> Vec<(P3, V3)> {
+    let axis = s.axis();
+    match &s.kind {
+        SurfaceKind::Region(floor) => vec![(floor.at([0.0, 0.0], 0.0), axis)],
+        SurfaceKind::Extrude(walls) => vec![(walls.at([0.0, 0.0], walls.low()), axis)],
+        SurfaceKind::Ruled(walls) => {
+            let rulings = (0..walls.pieces())
+                .flat_map(|piece| ALONG.iter().map(move |&along| walls.ruling(piece, along)));
+            rulings
+                .map(|(low, high)| (low, (high - low).unit().unwrap_or(axis)))
+                .collect()
+        }
+    }
+}
+
+/// Whether the machine can hold the tool, in a setup, along every one of
+/// these axes, each with a point on the part it stands at.
+fn reaches(machine: &Machine, setup: &Setup, axes: &[(P3, V3)]) -> bool {
+    axes.iter().all(|&(tip, axis)| {
+        let pose = setup.on_machine(&Pose { tip, axis });
+        machine.values(&pose, setup.sits).is_some()
+    })
+}
+
 fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
     a[0] * b[1] - a[1] * b[0]
 }
@@ -284,7 +311,7 @@ impl Project {
         let mut corners = InsideCorners::NONE;
         let mut gap: Option<f64> = None;
         let mut narrows = |apart: f64| gap = Some(gap.map_or(apart, |least| least.min(apart)));
-        let (heights, bounds, axes, walls) = match &s.kind {
+        let (heights, bounds, walls) = match &s.kind {
             SurfaceKind::Region(floor) => {
                 corners.add(floor.true_outline(), ToolSide::Inside);
                 for island in floor.true_islands() {
@@ -299,12 +326,7 @@ impl Project {
                     }
                 }
                 let at = height(floor.at([0.0, 0.0], 0.0), axis);
-                (
-                    (at, at),
-                    floor.true_outline().bounds(),
-                    vec![(floor.at([0.0, 0.0], 0.0), axis)],
-                    None,
-                )
+                ((at, at), floor.true_outline().bounds(), None)
             }
             SurfaceKind::Extrude(walls) => {
                 corners.add(walls.true_outline(), walls.tool_side());
@@ -319,7 +341,6 @@ impl Project {
                 (
                     (height(low, axis), height(high, axis)),
                     walls.true_outline().bounds(),
-                    vec![(low, axis)],
                     Some(WallFacts {
                         side: walls.tool_side(),
                         broken: walls.broken(),
@@ -334,16 +355,9 @@ impl Project {
                     walls.at([0.0, 0.0], 0.0),
                     walls.at([0.0, 0.0], walls.height()),
                 );
-                // A tool is laid along each ruling.
-                let rulings = (0..walls.pieces())
-                    .flat_map(|piece| ALONG.iter().map(move |&along| walls.ruling(piece, along)));
-                let axes = rulings
-                    .map(|(low, high)| (low, (high - low).unit().unwrap_or(axis)))
-                    .collect();
                 (
                     (height(low, axis), height(high, axis)),
                     walls.low().bounds(),
-                    axes,
                     Some(WallFacts {
                         side: walls.tool_side(),
                         broken: None,
@@ -353,7 +367,7 @@ impl Project {
             }
         };
         Ok(SurfaceFacts {
-            setups: machine.map(|machine| self.reaching(machine, &axes)),
+            setups: machine.map(|machine| self.reaching(machine, &stood_along(s))),
             heights: Heights::of(&self.stock, axis, heights.0, heights.1),
             corners,
             chord: s.needs_chord(),
@@ -394,15 +408,51 @@ impl Project {
     /// The setups in which the machine can hold the tool along every one
     /// of these axes, each with a point on the part it stands at.
     fn reaching(&self, machine: &Machine, axes: &[(P3, V3)]) -> Vec<usize> {
-        let reaches = |setup: &crate::Setup| {
-            axes.iter().all(|&(tip, axis)| {
-                let pose = setup.on_machine(&Pose { tip, axis });
-                machine.values(&pose, setup.sits).is_some()
-            })
-        };
         (0..self.setups.len())
-            .filter(|&at| reaches(&self.setups[at]))
+            .filter(|&at| reaches(machine, &self.setups[at], axes))
             .collect()
+    }
+
+    /// Whether every run is in a setup that reaches what it is pointed
+    /// at, as [`SurfaceFacts::setups`] and [`HoleFacts::setups`] say
+    /// which do: the first run that is not, in the runs' order, with its
+    /// setup and what it is pointed at by name.
+    ///
+    /// A run in a setup that does not reach what it cuts cannot be
+    /// written as a program. Planning knows no machine and would plan
+    /// it, and what it cut would be gone from the stock every later run
+    /// and every check starts from. So a project with such a run is
+    /// refused whole, here, before it is planned.
+    pub fn reached(&self, machine: &Machine) -> Result<(), PlanError> {
+        (0..self.runs.len()).try_for_each(|run| self.run_reached(machine, run))
+    }
+
+    /// Whether the run at this place is in a setup that reaches what it
+    /// is pointed at.
+    pub(crate) fn run_reached(&self, machine: &Machine, run: usize) -> Result<(), PlanError> {
+        let run = &self.runs[run];
+        let axes: Vec<(P3, V3)> = match run.cut.surface() {
+            Some(at) => stood_along(&self.surfaces[at]),
+            // A curve that is no circle is no hole, which planning says.
+            None => {
+                let holes = run.cut.holes().iter();
+                holes
+                    .filter_map(|&curve| self.shape(curve).ok())
+                    .map(|hole| (hole.mouth, hole.axis))
+                    .collect()
+            }
+        };
+        let setup = &self.setups[run.setup];
+        if reaches(machine, setup, &axes) {
+            return Ok(());
+        }
+        Err(PlanError {
+            line: run.line,
+            why: Why::NotReached {
+                setup: setup.name.clone(),
+                target: self.cut_names(&run.cut),
+            },
+        })
     }
 
     /// Whether nothing of the finished part lies just past the low end of

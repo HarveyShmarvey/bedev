@@ -54,7 +54,7 @@ pub struct Feeds {
 
 /// How a tool is set on an edge to cut its break.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Setting {
+pub(crate) struct Setting {
     /// How far from the walls the tool's axis goes, on the tool's side.
     off: f64,
     /// How far below the walls' high end the tool's tip is.
@@ -292,17 +292,7 @@ pub fn edge(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let settings = settings(walls, tool)?;
-    let how_broken = walls.broken().ok_or(OpsError::NoBreak)?;
-    if !(positive(how.feed) && positive(how.plunge)) {
-        return Err(OpsError::Feed);
-    }
-    if !positive(how.lift) {
-        return Err(OpsError::Lift);
-    }
-    if lead.is_some_and(|lead| !positive(lead)) {
-        return Err(OpsError::Lead);
-    }
+    let (settings, how_broken) = sound(walls, tool, how, lead)?;
     let outline = walls.true_outline();
     let plain = walls.is_convex() && !walls.has_arc();
     let sharp = plain && walls.tool_side() == ToolSide::Inside;
@@ -423,6 +413,30 @@ pub fn edge(
         tool: id,
         steps: path.steps,
     })
+}
+
+/// What [`edge`] refuses before it goes round the walls or looks at the
+/// stock: walls with no break, a tool that is not sound or does not cut
+/// their break, a feed or a lift that is not positive and a lead that is
+/// not. Gives where the tool may be set on the edge and the break.
+pub(crate) fn sound(
+    walls: &Extrude,
+    tool: &Tool,
+    how: &Feeds,
+    lead: Option<f64>,
+) -> Result<(Vec<Setting>, Break), OpsError> {
+    let settings = settings(walls, tool)?;
+    let how_broken = walls.broken().ok_or(OpsError::NoBreak)?;
+    if !(positive(how.feed) && positive(how.plunge)) {
+        return Err(OpsError::Feed);
+    }
+    if !positive(how.lift) {
+        return Err(OpsError::Lift);
+    }
+    if lead.is_some_and(|lead| !positive(lead)) {
+        return Err(OpsError::Lead);
+    }
+    Ok((settings, how_broken))
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use bedev_tool::{Kind, Silhouette, Tool};
 use crate::curved::clear_between;
 use crate::outline::{bounds, grid, off_edge};
 use crate::side::{fits_between, holds, lead_from, pass_round};
-use crate::{flat_end, levels, moves, positive, top, Direction, OpsError, Pass, Steps, EPS};
+use crate::{flat_end, levels, moves, positive, top, Direction, End, OpsError, Pass, Steps, EPS};
 
 /// What is thinner than this and the chord tolerance, in millimetres, is
 /// not counted as standing beside walls: the chords a pass is written as
@@ -84,39 +84,11 @@ pub fn side_under(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let end = flat_end(tool)?;
+    let (end, leave, [cutter, neck_dia, neck_len]) =
+        sound(walls, tool, how, stepover, chord, lead)?;
     let r = end.r;
-    let (Kind::TSlotCutter, Some(cutter), Some(neck_dia), Some(neck_len)) =
-        (tool.kind, tool.flute_len, tool.neck_dia, tool.neck_len)
-    else {
-        return Err(OpsError::Tool(tool.kind));
-    };
-    let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
-    if end.clears(walls.foot(), leave) > 0.0 {
-        let (corner, foot) = (end.corner, walls.foot());
-        return Err(OpsError::Foot { corner, foot });
-    }
-    holds(chord, r)?;
-    if stepover.is_some_and(|s| !(positive(s) && s <= 2.0 * r + EPS)) {
-        return Err(OpsError::Stepover);
-    }
-    if lead.is_some_and(|lead| !positive(lead)) {
-        return Err(OpsError::Lead);
-    }
     let (low, high) = (walls.low(), walls.high());
     let tall = high - low;
-    if cutter > tall + EPS {
-        return Err(OpsError::Thick {
-            cutter,
-            walls: tall,
-        });
-    }
-    if cutter > how.stepdown + EPS {
-        return Err(OpsError::Bite {
-            cutter,
-            stepdown: how.stepdown,
-        });
-    }
     let count = levels(tall, how.stepdown, tool)?.len();
     // Where the tip is at each level: the cutter's top at the walls' high
     // end for the first, and the tip at their low end for the last.
@@ -575,6 +547,56 @@ fn begun_on(round: &[[f64; 2]], start: [f64; 2], away: [f64; 2]) -> Option<(f64,
         begun.insert(0, at);
     }
     Some((far, begun))
+}
+
+/// What [`side_under`] refuses before it goes round the walls or looks
+/// at the stock: a tool that is not a sound cutter on a neck, choices a
+/// tool cannot move with, a round at the walls' foot, a chord tolerance
+/// that is none, a stepover or a lead that is not one, and a cutter
+/// thicker than the walls are high or than the stepdown. Gives the
+/// tool's end, the stock to leave as a length, and the cutter's
+/// thickness with its neck's diameter and length.
+pub(crate) fn sound(
+    walls: &Extrude,
+    tool: &Tool,
+    how: &Pass,
+    stepover: Option<f64>,
+    chord: Option<f64>,
+    lead: Option<f64>,
+) -> Result<(End, f64, [f64; 3]), OpsError> {
+    let end = flat_end(tool)?;
+    let r = end.r;
+    let (Kind::TSlotCutter, Some(cutter), Some(neck_dia), Some(neck_len)) =
+        (tool.kind, tool.flute_len, tool.neck_dia, tool.neck_len)
+    else {
+        return Err(OpsError::Tool(tool.kind));
+    };
+    let leave = moves(how.feed, how.plunge, how.lift, how.stepdown, how.leave)?;
+    if end.clears(walls.foot(), leave) > 0.0 {
+        let (corner, foot) = (end.corner, walls.foot());
+        return Err(OpsError::Foot { corner, foot });
+    }
+    holds(chord, r)?;
+    if stepover.is_some_and(|s| !(positive(s) && s <= 2.0 * r + EPS)) {
+        return Err(OpsError::Stepover);
+    }
+    if lead.is_some_and(|lead| !positive(lead)) {
+        return Err(OpsError::Lead);
+    }
+    let tall = walls.high() - walls.low();
+    if cutter > tall + EPS {
+        return Err(OpsError::Thick {
+            cutter,
+            walls: tall,
+        });
+    }
+    if cutter > how.stepdown + EPS {
+        return Err(OpsError::Bite {
+            cutter,
+            stepdown: how.stepdown,
+        });
+    }
+    Ok((end, leave, [cutter, neck_dia, neck_len]))
 }
 
 #[cfg(test)]

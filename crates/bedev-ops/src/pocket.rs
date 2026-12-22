@@ -9,7 +9,9 @@ use crate::curved::{depth_within, offset_within};
 use crate::entry::{Descent, Entry};
 use crate::open::opened;
 use crate::outline::{deepest, depth_inside, from_nearest, grid, inset};
-use crate::{flat_radius, levels, positive, stands, top, Cutting, Direction, OpsError, Steps, EPS};
+use crate::{
+    flat_radius, levels, positive, stands, top, Cutting, Direction, End, OpsError, Steps, EPS,
+};
 
 /// How far inside the walls each loop of a pocket path runs, innermost
 /// first, for a tool whose end is flat to `r` from its axis in an outline
@@ -274,13 +276,8 @@ pub fn pocket_entered(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
-    let (end, leave) = flat_radius(tool, how)?;
+    let (end, leave) = sound(tool, how, chord, entry)?;
     let r = end.r;
-    // A tolerance too small to change the radius it is added to is none.
-    if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
-        return Err(OpsError::Chord);
-    }
-    entry.check(chord)?;
     // How far off the walls the tool's side stays: the stock to leave,
     // and as much more as the rounds at their foot need.
     let foot = flat
@@ -454,6 +451,27 @@ pub fn pocket_entered(
         tool: id,
         steps: path.steps,
     })
+}
+
+/// What [`pocket_entered`] refuses before it looks at the floor or the
+/// stock: a tool that is not sound or has no flat end, choices a tool
+/// cannot move with, a chord tolerance that is none, and a way down
+/// whose own numbers are not ones a tool can come down by. Gives the
+/// tool's end and the stock to leave as a length.
+pub(crate) fn sound(
+    tool: &Tool,
+    how: &Cutting,
+    chord: Option<f64>,
+    entry: Entry,
+) -> Result<(End, f64), OpsError> {
+    let (end, leave) = flat_radius(tool, how)?;
+    let r = end.r;
+    // A tolerance too small to change the radius it is added to is none.
+    if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
+        return Err(OpsError::Chord);
+    }
+    entry.check(chord)?;
+    Ok((end, leave))
 }
 
 #[cfg(test)]

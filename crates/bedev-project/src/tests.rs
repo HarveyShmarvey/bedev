@@ -9,6 +9,7 @@ mod islands;
 mod round;
 mod ruled;
 mod setups;
+mod sound;
 mod under;
 mod units;
 mod warned;
