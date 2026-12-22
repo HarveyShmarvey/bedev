@@ -19,12 +19,13 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window as Shown, WindowId};
 
+use crate::caught::{caught, Panicked};
 use crate::chrome;
 use crate::edit::{Act, Typing};
 use crate::file::{self, Came, Dialogs};
 use crate::ladder::Maker;
 use crate::library;
-use crate::remembered::{Remembered, Saver};
+use crate::remembered::{Bounds, Remembered, Saver};
 use crate::timing::{Part, Timing};
 use crate::watch::{Faulted, Source, Update, Watching};
 use crate::write::Writer;
@@ -90,9 +91,18 @@ struct Standing {
     /// True once the room the glyphs are drawn from has been made large.
     grown: bool,
     window: Window,
+    /// How the window stood before it last began to move or change its
+    /// size, and when it last did either: what a window that is then
+    /// found maximized goes back to.
+    steady: (Bounds, Instant),
     /// Where the time of the frames goes, while the environment asks.
     timing: Option<Timing>,
 }
+
+/// How long a window is still moving or changing its size after it last did
+/// either. On its way to being maximized a window is, for a moment, as
+/// large as the screen and not yet maximized.
+const SETTLES: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The size, in physical pixels, of the letter that makes the room the
 /// glyphs are drawn from large. A capital I this size is taller than half of
@@ -182,12 +192,40 @@ fn stand(
     show: Show,
     remembered: Remembered,
 ) -> Result<Standing, HostError> {
-    let attributes = Shown::default_attributes()
+    // The window stands as large as it is remembered to, and where it
+    // was if it would be seen there.
+    let bounds = remembered.bounds;
+    let size = bounds
+        .size
+        .map_or(SIZE, |[wide, high]| (wide as f32, high as f32));
+    let mut attributes = Shown::default_attributes()
         .with_title("bedev")
-        .with_inner_size(winit::dpi::LogicalSize::new(SIZE.0, SIZE.1))
+        .with_inner_size(winit::dpi::LogicalSize::new(size.0, size.1))
         .with_min_inner_size(winit::dpi::LogicalSize::new(360.0, 260.0))
         .with_transparent(true)
         .with_visible(false);
+    let screens: Vec<([i32; 2], [u32; 2], f64)> = event_loop
+        .available_monitors()
+        .map(|screen| {
+            let (at, size) = (screen.position(), screen.size());
+            (
+                [at.x, at.y],
+                [size.width, size.height],
+                screen.scale_factor(),
+            )
+        })
+        .collect();
+    // How many pixels it is across is known once it is made: the least it
+    // may be on any screen is asked to be seen.
+    let least = screens.iter().map(|screen| screen.2).fold(1.0, f64::min);
+    let across = [
+        (f64::from(size.0) * least) as u32,
+        (f64::from(size.1) * least) as u32,
+    ];
+    let screens: Vec<_> = screens.iter().map(|screen| (screen.0, screen.1)).collect();
+    if let Some([x, y]) = bounds.seen(across, &screens) {
+        attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+    }
     #[cfg(windows)]
     let attributes = {
         use winit::platform::windows::WindowAttributesExtWindows;
@@ -200,6 +238,26 @@ fn stand(
     );
     let zones = Arc::new(chrome::HitZones::default());
     let custom_chrome = chrome::install(&*shown, zones.clone());
+    // A window whose top bar is its own is as large inside as the system
+    // made it outside, so larger than was asked by the system's edges: it
+    // is asked to be that much smaller, to stand as large as it did. It is
+    // maximized only then, so that it goes back to that size.
+    if let Some([wide, high]) = bounds.size {
+        let asked = winit::dpi::LogicalSize::new(f64::from(wide), f64::from(high));
+        let asked: winit::dpi::PhysicalSize<u32> = asked.to_physical(shown.scale_factor());
+        let has = shown.inner_size();
+        let less = |asked: u32, has: u32| (2 * asked).saturating_sub(has).max(1);
+        if has != asked {
+            let fitted = winit::dpi::PhysicalSize::new(
+                less(asked.width, has.width),
+                less(asked.height, has.height),
+            );
+            let _ = shown.request_inner_size(fitted);
+        }
+    }
+    if bounds.maximized {
+        shown.set_maximized(true);
+    }
 
     let instance = instance();
     let surface = instance
@@ -290,6 +348,7 @@ fn stand(
         chrome,
         zones,
         grown: false,
+        steady: (window.bounds(), Instant::now()),
         window,
         timing: Timing::asked(),
     };
@@ -309,6 +368,41 @@ fn stand(
 impl Standing {
     fn scale(&self) -> f32 {
         self.shown.scale_factor() as f32
+    }
+
+    /// Has the window remember how large it stands and where. Maximized,
+    /// it remembers that, and how it stood before; made small, nothing
+    /// new.
+    fn stands(&mut self) {
+        if self.shown.is_minimized() == Some(true) {
+            return;
+        }
+        let was = self.window.bounds();
+        let now = Instant::now();
+        let moving = now.duration_since(self.steady.1) < SETTLES;
+        let bounds = if self.shown.is_maximized() {
+            let before = if moving { self.steady.0 } else { was };
+            Bounds {
+                maximized: true,
+                ..before
+            }
+        } else {
+            if !moving && !was.maximized {
+                self.steady.0 = was;
+            }
+            self.steady.1 = now;
+            let size = self.shown.inner_size();
+            let size: winit::dpi::LogicalSize<f64> = size.to_logical(self.shown.scale_factor());
+            let place = self.shown.outer_position().ok();
+            Bounds {
+                size: Some([size.width.round() as u32, size.height.round() as u32])
+                    .filter(|[wide, high]| *wide > 0 && *high > 0)
+                    .or(was.size),
+                place: place.map(|at| [at.x, at.y]).or(was.place),
+                maximized: false,
+            }
+        };
+        self.window.stands(bounds);
     }
 
     /// The part of the surface the widgets are laid out on: all of it.
@@ -466,17 +560,24 @@ fn file_work(
             // A window that has closed has no use for it.
             let _ = said.send_event(Update::Filing(Some(doing)));
         };
-        let update = match file::carry_out(want, &mut dialogs, &sidecar, &mut doing) {
-            Ok(Some(Came::Opened(opened))) => Update::Opened(opened),
-            Ok(Some(Came::Picked(step))) => Update::Picked(step),
-            Ok(Some(Came::Wrote(files))) => Update::Wrote(files),
-            Ok(Some(Came::Machines(files))) => Update::Machines(files),
-            Ok(Some(Came::Machine(name))) => Update::Copied(name),
-            Ok(None) => Update::Filing(None),
-            Err(why) => Update::Unopened(Arc::new(why)),
-        };
-        let _ = proxy.send_event(update);
+        let came = caught(|| file::carry_out(want, &mut dialogs, &sidecar, &mut doing));
+        let _ = proxy.send_event(filed(came));
     });
+}
+
+/// What the window is told came of what it asked for of a file, which
+/// may have panicked.
+fn filed(came: Result<Result<Option<Came>, file::FileError>, Panicked>) -> Update {
+    match came {
+        Ok(Ok(Some(Came::Opened(opened)))) => Update::Opened(opened),
+        Ok(Ok(Some(Came::Picked(step)))) => Update::Picked(step),
+        Ok(Ok(Some(Came::Wrote(files)))) => Update::Wrote(files),
+        Ok(Ok(Some(Came::Machines(files)))) => Update::Machines(files),
+        Ok(Ok(Some(Came::Machine(name)))) => Update::Copied(name),
+        Ok(Ok(None)) => Update::Filing(None),
+        Ok(Err(why)) => Update::Unopened(Arc::new(why)),
+        Err(panicked) => Update::Unopened(Arc::new(file::FileError::Panicked(panicked))),
+    }
 }
 
 /// Has the sidecar look at a STEP file on a thread of its own, and wakes
@@ -487,7 +588,8 @@ fn look_work(
     proxy: EventLoopProxy<Update>,
 ) {
     std::thread::spawn(move || {
-        let looked = crate::preview::look(&sidecar, &look.step, look.solid);
+        let looked = caught(|| crate::preview::look(&sidecar, &look.step, look.solid))
+            .unwrap_or_else(|panicked| Err(file::FileError::Panicked(panicked)));
         let looked = looked.map(Arc::new).map_err(Arc::new);
         // A window that has closed has no use for it.
         let _ = proxy.send_event(Update::Looked(look.serial, looked));
@@ -498,7 +600,9 @@ fn look_work(
 /// what came.
 fn propose_work(job: crate::proposing::Job, proxy: EventLoopProxy<Update>) {
     std::thread::spawn(move || {
-        let came = crate::proposing::draft(&job);
+        let came = caught(|| crate::proposing::draft(&job)).unwrap_or_else(|panicked| {
+            Err(Arc::new(crate::proposing::Unproposed::Panicked(panicked)))
+        });
         // A window that has closed, or dropped the proposal, has no use
         // for it.
         let _ = proxy.send_event(Update::Proposed(job.serial, came));
@@ -509,7 +613,9 @@ fn propose_work(job: crate::proposing::Job, proxy: EventLoopProxy<Update>) {
 /// loop with what came of it.
 fn shelf_work(job: library::Shelving, proxy: EventLoopProxy<Update>) {
     std::thread::spawn(move || {
-        let shelved = library::shelve(&job).map(|()| job.done).map_err(Arc::new);
+        let shelved = caught(|| library::shelve(&job))
+            .unwrap_or_else(|panicked| Err(library::Unshelved::Panicked(panicked)));
+        let shelved = shelved.map(|()| job.done).map_err(Arc::new);
         // A window that has closed has no use for it.
         let _ = proxy.send_event(Update::Shelved(shelved));
     });
@@ -693,7 +799,9 @@ impl ApplicationHandler<Update> for Host {
                 if let (Some(timing), Some(began)) = (&mut standing.timing, began) {
                     timing.handed("resized", began.elapsed());
                 }
+                standing.stands();
             }
+            WindowEvent::Moved(_) => standing.stands(),
             WindowEvent::ModifiersChanged(modifiers) => standing.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 standing.cursor =

@@ -14,6 +14,7 @@ use std::thread::{self, JoinHandle};
 use bedev_project::through;
 use bedev_stock::{StockError, SurfacePiece, SurfacePieces};
 
+use crate::caught::{caught, Panicked};
 use crate::play::Played;
 use crate::scene::Shape;
 
@@ -139,8 +140,28 @@ pub fn bytes(shape: &Shape) -> usize {
 #[derive(Debug)]
 pub struct Made {
     pub of: Arc<Played>,
-    pub rung: Result<Rung, StockError>,
+    pub rung: Result<Rung, Unmade>,
 }
+
+/// Why a ladder has no more rungs to come.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unmade {
+    /// The run could not be cut through.
+    Stock(StockError),
+    /// What was making the rungs panicked.
+    Panicked(Panicked),
+}
+
+impl std::fmt::Display for Unmade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unmade::Stock(_) => write!(f, "the stock could not be cut through"),
+            Unmade::Panicked(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Unmade {}
 
 /// A ladder to make.
 pub struct Job {
@@ -148,6 +169,9 @@ pub struct Job {
     /// True once nothing holds the ladder any more.
     pub dropped: Arc<AtomicBool>,
 }
+
+/// What makes the rungs of a run's ladder, as [`make`] does.
+type Making = fn(&Played, usize, &mut dyn FnMut(Rung) -> bool) -> Result<(), StockError>;
 
 /// The thread that makes ladders, one after another.
 pub struct Maker {
@@ -159,7 +183,14 @@ pub struct Maker {
 impl Maker {
     /// Starts the thread. Each rung of each ladder handed to it is given
     /// to `send` as it is made, until `send` says no.
-    pub fn spawn(mut send: impl FnMut(Made) -> bool + Send + 'static) -> Self {
+    pub fn spawn(send: impl FnMut(Made) -> bool + Send + 'static) -> Self {
+        Self::spawn_making(make, send)
+    }
+
+    /// As [`Maker::spawn`], with each ladder's rungs made by `make`. A
+    /// ladder whose making panics is handed over as one with no more rungs
+    /// to come, and the ladder asked for next is made.
+    fn spawn_making(make: Making, mut send: impl FnMut(Made) -> bool + Send + 'static) -> Self {
         let (jobs, asked) = mpsc::channel::<Job>();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
@@ -170,13 +201,19 @@ impl Maker {
                 if !wanted() {
                     continue;
                 }
-                let made = make(&job.of, RUNGS, &mut |rung| {
-                    let made = Made {
-                        of: job.of.clone(),
-                        rung: Ok(rung),
-                    };
-                    wanted() && send(made)
+                let made = caught(|| {
+                    make(&job.of, RUNGS, &mut |rung| {
+                        let made = Made {
+                            of: job.of.clone(),
+                            rung: Ok(rung),
+                        };
+                        wanted() && send(made)
+                    })
                 });
+                let made = match made {
+                    Ok(made) => made.map_err(Unmade::Stock),
+                    Err(panicked) => Err(Unmade::Panicked(panicked)),
+                };
                 if let Err(why) = made {
                     send(Made {
                         of: job.of.clone(),
@@ -223,7 +260,7 @@ pub struct Ladder {
     pub left: usize,
     /// Why no more rungs are to come, when the run could not be cut
     /// through.
-    pub failed: Option<StockError>,
+    pub failed: Option<Unmade>,
     /// Set when the ladder is let go, so that no more of it is made.
     dropped: Arc<AtomicBool>,
 }
@@ -393,7 +430,7 @@ mod tests {
         assert_eq!((failing.left, failing.failed.is_some()), (5, false));
         failing.take(&Made {
             of: run.clone(),
-            rung: Err(StockError::CellSize),
+            rung: Err(Unmade::Stock(StockError::CellSize)),
         });
         assert_eq!((failing.left, failing.failed.is_some()), (0, true));
         assert_eq!(failing.shown(2.0, 1).map(|rung| rung.at), Some(1.0));
@@ -498,5 +535,26 @@ run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, stepdown=5,
         })
         .unwrap();
         assert_eq!(made, 2);
+    }
+
+    #[test]
+    fn a_ladder_whose_making_panics_has_no_more_rungs_and_the_next_is_made() {
+        fn make(_: &Played, _: usize, _: &mut dyn FnMut(Rung) -> bool) -> Result<(), StockError> {
+            panic!("the ladder went wrong")
+        }
+        let (send, got) = mpsc::channel();
+        let maker = Maker::spawn_making(make, move |made| send.send(made).is_ok());
+        let wait = std::time::Duration::from_secs(5);
+        for _ in 0..2 {
+            let mut ladder = Ladder::of(run());
+            maker.send(ladder.job());
+            let made = got.recv_timeout(wait).unwrap();
+            ladder.take(&made);
+            assert_eq!(ladder.left, 0);
+            let Some(Unmade::Panicked(why)) = &ladder.failed else {
+                panic!("{:?}", ladder.failed);
+            };
+            assert!(why.to_string().contains("the ladder went wrong"), "{why}");
+        }
     }
 }

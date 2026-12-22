@@ -40,6 +40,10 @@ pub struct Told {
     /// The setup the first run pointed at it is cut in, by its place
     /// among the project's setups.
     pub cut_in: Option<usize>,
+    /// For a run, whether the setup it is cut in reaches all it is
+    /// pointed at. Nothing for any other statement, and where which
+    /// setups reach what is not known.
+    pub reached: Option<bool>,
 }
 
 impl Told {
@@ -57,12 +61,34 @@ impl Told {
         let setups = self.facts.as_ref()?.setups()?;
         Some(self.cut_in.or(setups.first().copied()))
     }
+
+    /// True for a surface or a hole that none of the project's setups is
+    /// known to reach: a run pointed at it could not be written.
+    pub fn unreached(&self) -> bool {
+        let setups = self.facts.as_ref().and_then(Facts::setups);
+        setups.is_some_and(<[usize]>::is_empty)
+    }
 }
+
+/// What is said of a surface or a hole no setup reaches.
+pub const NO_SETUP: &str = "no setup reaches it";
+
+/// What is said under a run's setup when no setup reaches what the run
+/// is pointed at.
+pub const NO_SETUP_FOR_RUN: &str = "no setup reaches what the run is pointed at";
+
+/// What is said with what is left standing while a run is in a setup that
+/// does not reach what it is pointed at.
+pub const LEFT_COUNTS: &str = "what a run that is not reached would cut is counted as cut here";
 
 /// Tells each of `entries`, the project's statements as the outline lists
 /// them, what can be told of it. `machine` is the one the project names,
 /// where it was read: without it, which setups reach what is not told.
+/// A run in a setup that does not reach what it is pointed at cannot be
+/// written, and is not counted among the runs that cut it.
 pub fn tell(entries: &mut [Entry], project: &Project, machine: Option<&Machine>) {
+    // The runs pointed at each surface or hole, with its place.
+    let mut cut_by: Vec<(usize, Vec<usize>)> = Vec::new();
     // The runs pointed at a surface, or that drill a hole, by their places.
     let pointed = |at: &dyn Fn(&Cut) -> bool| -> Vec<usize> {
         let runs = project.runs.iter().enumerate();
@@ -103,13 +129,45 @@ pub fn tell(entries: &mut [Entry], project: &Project, machine: Option<&Machine>)
             }
             _ => None,
         };
-        if let Some(runs) = runs {
-            told.runs = Some(runs.len());
-            told.cut_in = runs.first().map(|&run| project.runs[run].setup);
-        }
+        cut_by.extend(runs.map(|runs| (at, runs)));
         entry.told = told;
     }
+    // Whether each run's setup reaches all it is pointed at: what is told
+    // of each surface and hole says which setups reach it.
+    let reach = |line: Line, index: usize| {
+        let found = entries
+            .iter()
+            .find(|e| e.placed.line == line && e.placed.index == index);
+        found?.told.facts.as_ref()?.setups()
+    };
+    let reached: Vec<Option<bool>> = project
+        .runs
+        .iter()
+        .map(|run| {
+            let surface = run.cut.surface().map(|at| (Line::Surface, at));
+            let holes = run.cut.holes().iter().map(|&at| (Line::Curve, at));
+            let mut all = true;
+            for (line, at) in surface.into_iter().chain(holes) {
+                all &= reach(line, at)?.contains(&run.setup);
+            }
+            Some(all)
+        })
+        .collect();
+    let unreached = |run: &usize| reached.get(*run) == Some(&Some(false));
+    for (at, runs) in cut_by {
+        let cut: Vec<usize> = runs.into_iter().filter(|run| !unreached(run)).collect();
+        let told = &mut entries[at].told;
+        told.runs = Some(cut.len());
+        told.cut_in = cut.first().map(|&run| project.runs[run].setup);
+    }
+    for entry in entries.iter_mut().filter(|e| e.placed.line == Line::Run) {
+        entry.told.reached = reached.get(entry.placed.index).copied().flatten();
+    }
 }
+
+/// What a run's row says when its setup does not reach what it is pointed
+/// at.
+pub const UNREACHED: &str = "not reached";
 
 /// The comment above the statement at this place among the project's
 /// statements. A surface or a curve with none of its own has the one
@@ -178,7 +236,7 @@ pub fn said(told: &Told, setups: &[&str]) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
     let reached = |at: Option<&[usize]>| match at {
         None => "not known without the project's machine".to_string(),
-        Some([]) => "no setup reaches it".to_string(),
+        Some([]) => NO_SETUP.to_string(),
         Some(at) => named(at, setups),
     };
     let height = |low: f64, high: f64, below: f64| {
@@ -329,7 +387,7 @@ pub fn shared_setup(told: &[&Told]) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::outline;
 
@@ -391,6 +449,78 @@ run Drill(setup=Top, tool=T2, holes=One, depth=8, feed=100, lift=5, spindle=2000
         for entry in &entries {
             assert_eq!(entry.told.runs.is_some(), entry.told.facts.is_some());
         }
+    }
+
+    /// A part with a face on its underside, which of its two setups only
+    /// the one turned over reaches on a machine of three slides, and a
+    /// run in the other setup pointed at it.
+    pub(crate) const UNDERSIDE: &str = "units mm
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+setup Under(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)
+frame High(origin=0 0 -2, normal=0 0 1, u=1 0 0)
+curve Outer Loop(frame=High
+    0 0
+    60 0
+    60 60
+    0 60
+)
+surface Deck Region(loop=Outer)
+frame Low(origin=0 0 -18, normal=0 0 -1, u=1 0 0)
+curve Below Loop(frame=Low
+    0 0
+    60 0
+    60 60
+    0 60
+)
+surface Belly Region(loop=Below)
+run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=5,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Face(setup=Top, tool=T1, on=Belly, stepover=6.0, stepdown=5,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+";
+
+    /// The statements of `text` told what is known of them on a machine
+    /// of three slides.
+    pub(crate) fn told_on_mill(text: &str) -> Vec<Entry> {
+        let machine = include_str!("../../bedev-oracle/cases/mill.machine");
+        let machine = bedev_project::machine(machine).unwrap();
+        let project = Project::read(text).unwrap_or_else(|e| panic!("{e}"));
+        let mut entries = outline::unplanned(&project);
+        tell(&mut entries, &project, Some(&machine));
+        entries
+    }
+
+    #[test]
+    fn a_run_in_a_setup_that_does_not_reach_is_told_so_and_cuts_nothing() {
+        let text = UNDERSIDE;
+        let entries = told_on_mill(text);
+        let runs: Vec<&Entry> = entries
+            .iter()
+            .filter(|e| e.placed.line == Line::Run)
+            .collect();
+        assert_eq!(runs[0].told.reached, Some(true));
+        assert_eq!(runs[1].told.reached, Some(false));
+        // The run that cannot be written is not counted as having cut.
+        assert_eq!(named(&entries, "Deck").told.runs, Some(1));
+        assert_eq!(named(&entries, "Belly").told.runs, Some(0));
+        assert_eq!(named(&entries, "Belly").told.cut_in, None);
+        assert_eq!(named(&entries, "Belly").told.setup(), Some(Some(1)));
+
+        // In the setup that reaches, it is.
+        let turned = text.replace(
+            "setup=Top, tool=T1, on=Belly",
+            "setup=Under, tool=T1, on=Belly",
+        );
+        let entries = told_on_mill(&turned);
+        assert_eq!(named(&entries, "Belly").told.runs, Some(1));
+        assert_eq!(named(&entries, "Belly").told.cut_in, Some(1));
+        // Without the machine which setups reach is not known, and every
+        // run is counted.
+        let entries = told(text);
+        assert_eq!(named(&entries, "Belly").told.runs, Some(1));
+        assert!(entries.iter().all(|e| e.told.reached.is_none()));
     }
 
     #[test]
@@ -478,6 +608,7 @@ run Drill(setup=Top, tool=T2, holes=One, depth=8, feed=100, lift=5, spindle=2000
             runs: Some(0),
             comment: Vec::new(),
             cut_in: None,
+            reached: None,
         };
         let setups = |told: &Told| said(told, &["Top", "Back"])[3].1.clone();
         assert_eq!(setups(&told), "Back, Top");
