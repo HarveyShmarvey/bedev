@@ -13,7 +13,7 @@ use bedev_verify::{
 };
 
 use crate::nearby::Nearby;
-use crate::{Fineness, Planned, Project};
+use crate::{Fineness, Planned, Project, Stands};
 
 /// The most places of leftover a report lists.
 const LEFTOVER_PLACES: usize = 8;
@@ -86,6 +86,10 @@ pub struct Report {
     /// What the stock holds after the last path that the finished part
     /// does not keep. `None` when it was not asked for.
     pub leftover: Option<Leftover>,
+    /// Each place the leftover lists, in their order, with the surface
+    /// it stands on, how thick it stands along that surface's normal and
+    /// why it was left. `None` when the leftover was not asked for.
+    pub stands: Option<Vec<Stands>>,
     /// How much of each run's cutting meets no material, one for each
     /// run that has a path, in the runs' order: the stock is the one the
     /// runs before left, and what meets none is said to within how
@@ -108,7 +112,7 @@ enum Did {
     Engagement(usize, Engagement),
     Body(usize, BodyChecked),
     Air(Air),
-    Leftover(Leftover),
+    Leftover(Leftover, Vec<Stands>),
 }
 
 impl Project {
@@ -202,12 +206,15 @@ impl Project {
                 }
                 Work::Leftover => {
                     let last = planned.last().map_or(&blank, |last| &last.after);
-                    Did::Leftover(leftover(&part, last, tolerance, LEFTOVER_PLACES)?)
+                    let left = leftover(&part, last, tolerance, LEFTOVER_PLACES)?;
+                    let stands = left.places.iter();
+                    let stands = stands.map(|place| self.stands(last, place, tolerance));
+                    Did::Leftover(left.clone(), stands.collect())
                 }
             })
         });
         // The first that went wrong, in the runs' order, is what is said.
-        let mut left = None;
+        let (mut left, mut stands) = (None, None);
         let mut in_air = Vec::with_capacity(count);
         for did in did {
             match did? {
@@ -216,13 +223,14 @@ impl Project {
                 Did::Body(i, found) => kept[i].body = Some(found),
                 // Asked for in the runs' order, and given in it.
                 Did::Air(found) => in_air.push(found),
-                Did::Leftover(found) => left = Some(found),
+                Did::Leftover(found, on) => (left, stands) = (Some(found), Some(on)),
             }
         }
         Ok(Report {
             fineness: Fineness::of(&blank, tolerance),
             runs: kept,
             leftover: left,
+            stands,
             air: checks.air.then_some(in_air),
         })
     }
@@ -376,6 +384,7 @@ run Face(setup=Top, tool=T2, on=Deck, stepover=8.0, stepdown=1,
                 assert_eq!(run.body, whole.body.clone().filter(|_| part.body));
             }
             assert_eq!(one.leftover, all.leftover.clone().filter(|_| part.leftover));
+            assert_eq!(one.stands, all.stands.clone().filter(|_| part.leftover));
             assert_eq!(one.air, all.air.clone().filter(|_| part.air));
         }
         assert_eq!(

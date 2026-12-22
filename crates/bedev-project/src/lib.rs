@@ -15,6 +15,7 @@
 
 mod compare;
 mod edit;
+mod facing;
 mod facts;
 mod fineness;
 mod fixture;
@@ -29,6 +30,7 @@ mod read;
 mod report;
 mod sheet;
 mod sound;
+mod standing;
 mod takes;
 #[cfg(test)]
 mod tests;
@@ -73,6 +75,7 @@ pub use edit::{
     move_before, remove_field, remove_row, remove_setup, remove_statement, set, set_fields,
     EditError, Spot,
 };
+pub use facing::{facing, Facing};
 pub use facts::{Bottom, FactsError, Heights, HoleFacts, InsideCorners, SurfaceFacts, WallFacts};
 pub use fineness::{Fineness, CELLS, TOLERANCE};
 pub use fixture::Fixture;
@@ -91,6 +94,7 @@ pub use propose::{
 pub use report::{Checks, Report, RunReport};
 pub use sheet::{Sheet, SheetError, SheetRun, SheetSetup, SheetTool, Turn};
 pub use sound::{sound, Unfit, Unsound};
+pub use standing::{Stands, WhyLeft};
 pub use takes::{Holds, Names, Takes, TAKES};
 pub use through::through;
 pub use warned::Warning;

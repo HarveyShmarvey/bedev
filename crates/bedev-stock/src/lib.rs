@@ -871,6 +871,60 @@ impl Stock {
         h.max(0.0)
     }
 
+    /// How far material goes on from `p` along the unit direction `way`
+    /// before the first air: nothing when `p` is in air.
+    ///
+    /// It is found by going on from `p` by the depth in material at each
+    /// stop, and by `within` where that is less, and then by halving
+    /// between the last stop in material and the first in air until they
+    /// are `within` apart. So it is never more than stands there but for
+    /// a gap of air narrower than `within`, which may be stepped over,
+    /// and is less than what stands by no more than `within`.
+    pub fn stands_along(&self, p: P3, way: V3, within: f64) -> f64 {
+        let (lo, hi) = self.blank.bounds();
+        let mut far = 0.0_f64;
+        for corner in 0..8 {
+            let c = [0, 1, 2].map(|a| if corner >> a & 1 == 0 { lo[a] } else { hi[a] });
+            far = far.max((to_point(c) - p).dot(way));
+        }
+        // Only a sweep whose box the way meets holds a stop on it. A
+        // sweep without a top goes on past its box beyond the field.
+        let (start, end) = (to_array(p), to_array(p + way * far));
+        let least = [0, 1, 2].map(|a| start[a].min(end[a]));
+        let most = [0, 1, 2].map(|a| start[a].max(end[a]));
+        let reach = self.reach();
+        let in_field = [p, p + way * far]
+            .iter()
+            .all(|&q| (q - reach.centre).length() <= reach.radius);
+        let met: Vec<usize> = (0..self.stamps.len())
+            .filter(|&i| {
+                let s = &self.stamps[i];
+                (!in_field && !s.ends()) || s.intersects(least, most, s.eps + BOX_SLACK)
+            })
+            .collect();
+        let step = within.max(TOP_EPS);
+        let (mut inside, mut t) = (0.0_f64, 0.0_f64);
+        for _ in 0..TOP_STOPS {
+            let d = self.raw_value(p + way * t, &met);
+            if d >= 0.0 {
+                break;
+            }
+            inside = t;
+            t += (-d).max(step);
+        }
+        // Past the blank's far side all is air.
+        let mut air = t;
+        while air - inside > step {
+            let middle = 0.5 * (inside + air);
+            if self.raw_value(p + way * middle, &met) < 0.0 {
+                inside = middle;
+            } else {
+                air = middle;
+            }
+        }
+        inside
+    }
+
     /// Which sweep was the first to hold `p`, and so removed what was
     /// there: the number of the cut it belongs to and of the step within
     /// that cut's path, both from zero. `None` where no sweep holds the
@@ -1088,6 +1142,37 @@ mod tests {
         let under = P3::new(8.0, 6.0, -6.0);
         assert!((cut.top_above(under, V3::Z) - 3.0).abs() < 1e-6);
         assert!((cut.top_above(P3::new(8.0, 10.0, -6.0), V3::Z) - 6.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn material_stands_along_a_direction_as_far_as_the_first_air() {
+        let stock = Stock::new(block(), Some(0.5)).unwrap();
+        let p = P3::new(8.0, 6.0, -3.0);
+        let lean = V3::new(0.6, 0.0, 0.8);
+        for (way, far) in [(V3::Z, 3.0), (V3::X, 8.0), (-V3::Y, 6.0), (lean, 3.75)] {
+            let stands = stock.stands_along(p, way, 1e-4);
+            assert!(
+                stands <= far + 1e-9 && stands > far - 1e-4,
+                "{way:?} {stands}"
+            );
+        }
+        // Nothing stands from a point in air.
+        assert_eq!(stock.stands_along(P3::new(8.0, 6.0, 1.0), V3::Z, 1e-4), 0.0);
+        assert_eq!(
+            stock.stands_along(P3::new(30.0, 6.0, -3.0), V3::X, 1e-4),
+            0.0
+        );
+        // Across the slot material stands as far as the slot's near wall,
+        // where the top the other way is the block's far side.
+        let cut = stock.cut(&flat(2.0), &slot()).unwrap();
+        let beside = P3::new(8.0, 1.0, -1.0);
+        let stands = cut.stands_along(beside, V3::Y, 1e-4);
+        assert!(stands <= 3.0 + 1e-9 && stands > 3.0 - 1e-4, "{stands}");
+        assert!((cut.top_above(beside, V3::Y) - 11.0).abs() < 1e-6);
+        // Under the slot it stands up to the slot's floor.
+        let under = P3::new(8.0, 6.0, -6.0);
+        let stands = cut.stands_along(under, V3::Z, 1e-4);
+        assert!(stands <= 3.0 + 1e-9 && stands > 3.0 - 1e-4, "{stands}");
     }
 
     #[test]

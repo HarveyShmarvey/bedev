@@ -754,7 +754,11 @@ neither reads what is remembered nor writes it.
   run, its findings, how much of the tool it put in the cut, where the
   tool above its flutes went into material and where any part of it
   went into a fixture of the run's setup, and for the project what is
-  left standing. `Checks` says which of those to make, and
+  left standing: how much (`Report::leftover`), and each place found
+  with the surface it stands on, how thick it stands along that
+  surface's normal and why it was left (`Report::stands`), which
+  `Project::left_said` says in lines. `Checks` says which of those to
+  make, and
   `Project::report_from` makes the ones a report given back to it lacks,
   so each part can be shown as soon as it is known. A report of the
   first paths alone goes no further than they do, which is how one run
@@ -766,6 +770,14 @@ neither reads what is remembered nor writes it.
   touch for each step, and `BodyChecked::stretches` gathers them: the
   first and last step and the deepest touch, which
   `Project::touches_said` says in one sentence.
+- **Many points at once.** `Project::finished_each` says how far each of
+  many points stands off the finished part, as `Project::finished` says
+  it of one, side by side: what colours every vertex a stock is drawn
+  with.
+- **A direction faced.** `bedev_project::facing` says how a part is
+  turned on a machine so that a direction of it can face the spindle: a
+  setup's `x` and `z`, and where the machine's joints that turn then
+  stand. The part is turned no more than those joints leave to do.
 - **What flows out.** The project's text, to its file. `bedev_project::set`
   writes one value of one statement anew, and `set_fields` several
   fields of one statement in one change. `insert_field` and
