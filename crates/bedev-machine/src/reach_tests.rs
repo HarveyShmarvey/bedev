@@ -42,6 +42,7 @@ fn run(path: &Path, origin: P3, gauge: Option<f64>) -> Run<'_> {
         once: Once::default(),
         dwells: &[],
         pitch: None,
+        wear: &[],
     }
 }
 

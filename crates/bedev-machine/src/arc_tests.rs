@@ -76,6 +76,7 @@ fn run(path: &Path) -> Run<'_> {
         once: Once::default(),
         dwells: &[],
         pitch: None,
+        wear: &[],
     }
 }
 
@@ -100,7 +101,7 @@ fn written(machine: &Machine, run: Run) -> String {
     let text = emit(machine, &[run]).expect("written");
     assert_eq!(emit(machine, &[run]).as_ref(), Ok(&text));
     let values = solve(machine, &[run]).expect("solved");
-    let stands = write(machine, &[run], &values, &crate::Says::default())
+    let stands = write(machine, &[run], &values, &[], &crate::Says::default())
         .stands
         .remove(0);
     let section = read(machine, &text).expect("read").remove(0);
@@ -442,6 +443,7 @@ fn on_a_turned_table_an_arc_is_written_where_the_slides_make_one() {
         once: Once::default(),
         dwells: &[],
         pitch: None,
+        wear: &[],
         ..run(path)
     };
     // About the tool's axis the tool goes round in the plane square to
@@ -603,6 +605,7 @@ fn a_move_is_followed_from_its_start_to_its_end() {
         }),
         held: vec![Held::Unsaid; 3],
         inverse: false,
+        shift: None,
     };
     let from = [60.0, 30.0, -2.0];
     let half = arc.along(&machine, &from, 0.5);

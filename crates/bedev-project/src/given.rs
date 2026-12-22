@@ -7,7 +7,7 @@
 use bedev_surface::ToolSide;
 use bedev_tool::Kind;
 
-use crate::takes::{chosen, ENTRIES, SIDES};
+use crate::takes::{chosen, ENTRIES, SIDES, WEARS};
 use crate::{Fault, Line, Project, SurfaceKind, Takes};
 
 /// Where a setup's part x and z point on the machine: both, or neither.
@@ -231,6 +231,10 @@ impl Takes {
                 if let (Some(surface), true) = (surface, self.may.contains(&"chord")) {
                     let helix = said("entry") == Some("helix");
                     rules.extend(has_arc(run, &surface.kind, helix).map(|has| ("chord", has)));
+                }
+                // Wear compensation comes on and goes off during a lead.
+                if said("wear").and_then(|word| chosen(&WEARS, word)) == Some(true) {
+                    rules.push(("lead", true));
                 }
                 if run == "Spot" {
                     // Where one way of saying how deep is given, the

@@ -92,6 +92,7 @@ fn a_wall_cut_with_the_tools_side_turns_the_trunnion_as_it_cuts() {
         once: Once::default(),
         dwells: &[],
         pitch: None,
+        wear: &[],
     };
     let text = emit(&machine, &[run]).expect("written");
     println!("{text}");

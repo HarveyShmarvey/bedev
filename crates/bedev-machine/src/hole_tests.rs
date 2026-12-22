@@ -47,6 +47,7 @@ fn run<'a>(path: &'a Path, dwells: &'a [Dwell]) -> Run<'a> {
         once: Once::default(),
         dwells,
         pitch: None,
+        wear: &[],
     }
 }
 
@@ -88,6 +89,7 @@ fn a_wait_or_a_tap_is_refused_and_never_written_as_plain_moves() {
     );
     let tapped = Run {
         pitch: Some(0.2),
+        wear: &[],
         ..run(&path, &[])
     };
     assert_eq!(

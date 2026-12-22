@@ -25,11 +25,14 @@
 //! A machine that can be told to wait says how in the line `dwell`, and
 //! one with cycles of its own that go down a hole states each in a line
 //! that begins `cycle_`.
+//!
+//! A machine that can be told to shift the tool by what a wear register
+//! holds says how in the lines that begin `wear_`.
 
 use crate::header::fingerprint;
 use bedev_machine::{
     ArcPlane, Arcs, Brake, Carried, Centre, Comment, Cycles, Joint, Machine, MachineError, Turning,
-    Unit, Words, Writes,
+    Unit, Wearing, Words, Writes,
 };
 use bedev_math::{P3, V3};
 
@@ -295,6 +298,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let mut dwell = None;
     let (mut cycle_drill, mut cycle_dwell, mut cycle_tap, mut cycle_cancel) =
         (None, None, None, None);
+    let (mut wear_left, mut wear_right, mut wear_off, mut wear_lead) = (None, None, None, None);
     for mut s in statements(text)? {
         let twice = |s: &Statement| fail(s.line, Fault::Twice(s.word.clone()));
         match s.word.as_str() {
@@ -384,6 +388,10 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 "cycle_tap \"G84 {hole} Z{bottom} R{clear} F{feed}\"",
             )?,
             "cycle_cancel" => once_line(&mut cycle_cancel, &s, "cycle_cancel \"G80\"")?,
+            "wear_left" => once_line(&mut wear_left, &s, "wear_left \"G41 D{tool}\"")?,
+            "wear_right" => once_line(&mut wear_right, &s, "wear_right \"G42 D{tool}\"")?,
+            "wear_off" => once_line(&mut wear_off, &s, "wear_off \"G40\"")?,
+            "wear_lead" => once_number(&mut wear_lead, &s, "wear_lead 1")?,
             "clamp" | "release" => {
                 let clamps = s.word == "clamp";
                 let way = if clamps {
@@ -596,6 +604,26 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
         None => None,
     };
     let dwell_line = dwell.as_ref().map_or(last, |(line, _)| *line);
+    // A file that states wear compensation states all three of its
+    // words, and its least length only with them.
+    let wear_lines: Vec<(usize, String)> = [&wear_left, &wear_right, &wear_off]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    let wear_lead_line = wear_lead.as_ref().map_or(last, |(line, _)| *line);
+    let wear = match (wear_left, wear_right, wear_off) {
+        (Some((_, left)), Some((_, right)), Some((_, off))) => Some(Wearing {
+            left,
+            right,
+            off,
+            lead: wear_lead.map(|(_, lead)| lead),
+        }),
+        (None, None, None) if wear_lead.is_none() => None,
+        (None, ..) => return Err(lacks("wear_left")),
+        (_, None, _) => return Err(lacks("wear_right")),
+        (.., None) => return Err(lacks("wear_off")),
+    };
     let machine = Machine {
         fingerprint: Some(fingerprint(text)),
         joints: joints.into_iter().map(|(_, joint)| joint).collect(),
@@ -624,6 +652,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             comment,
             dwell: line_of(dwell),
             cycles,
+            wear,
         },
     };
     if let Err(e) = machine.check() {
@@ -677,6 +706,12 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 .find(|(_, line)| line == text || line.starts_with(text.as_str()))
                 .map_or(last, |(line, _)| *line),
             MachineError::CycleSlide => cycle_lines.first().map_or(last, |(line, _)| *line),
+            MachineError::Wear(text) => wear_lines
+                .iter()
+                .find(|(_, line)| line == text)
+                .map_or(last, |(line, _)| *line),
+            MachineError::WearLead => wear_lead_line,
+            MachineError::WearPlane => wear_lines.first().map_or(last, |(line, _)| *line),
             MachineError::ArcLargest => largest_line,
             MachineError::ArcPlane(a, b) => planes
                 .enumerate()
@@ -827,6 +862,99 @@ cycle_cancel \"G80\"
         machine(&format!("{MILL}{}", CYCLED.replacen(from, to, 1)))
             .err()
             .map(|e| (e.line, e.fault))
+    }
+
+    /// The lines that say how a machine is told to shift the tool by
+    /// what a wear register holds.
+    const WORN: &str = "\
+wear_left \"G41 D{tool}\"
+wear_right \"G42 D{tool}\"
+wear_off \"G40\"
+wear_lead 1.5
+";
+
+    fn worn_fault(from: &str, to: &str) -> Option<(usize, Fault)> {
+        assert!(WORN.contains(from), "{from}");
+        machine(&format!("{MILL}{ARCS}{}", WORN.replacen(from, to, 1)))
+            .err()
+            .map(|e| (e.line, e.fault))
+    }
+
+    #[test]
+    fn a_machine_that_states_words_for_wear_compensation_is_read_with_them() {
+        let m = machine(&format!("{MILL}{ARCS}{WORN}")).expect("read");
+        let wear = m.words.wear.expect("the words");
+        assert_eq!(
+            (wear.left.as_str(), wear.right.as_str(), wear.off.as_str()),
+            ("G41 D{tool}", "G42 D{tool}", "G40")
+        );
+        assert_eq!(wear.lead, Some(1.5));
+        // A machine may state none of it, or no least length.
+        assert_eq!(machine(MILL).expect("read").words.wear, None);
+        let any = machine(&format!(
+            "{MILL}{ARCS}{}",
+            WORN.replace("wear_lead 1.5\n", "")
+        ));
+        assert_eq!(any.expect("read").words.wear.expect("the words").lead, None);
+    }
+
+    #[test]
+    fn words_for_wear_compensation_that_are_not_written_right_are_refused_on_their_line() {
+        let first = format!("{MILL}{ARCS}").lines().count() + 1;
+        let last = first + 2;
+        // All three, or none.
+        for (at, word) in ["wear_left", "wear_right", "wear_off"]
+            .into_iter()
+            .enumerate()
+        {
+            let line = WORN.lines().nth(at).expect("a line");
+            assert_eq!(
+                worn_fault(&format!("{line}\n"), ""),
+                Some((last, Fault::Lacks(word)))
+            );
+        }
+        let alone = machine(&format!("{MILL}{ARCS}wear_lead 1\n")).err();
+        assert_eq!(
+            alone.map(|e| (e.line, e.fault)),
+            Some((first, Fault::Lacks("wear_left")))
+        );
+        assert_eq!(
+            worn_fault("wear_off \"G40\"", "wear_off \"G40\"\nwear_off \"G40\""),
+            Some((first + 3, Fault::Twice("wear_off".to_string())))
+        );
+        let no = |text: &str| Fault::Machine(MachineError::Wear(text.to_string()));
+        // A blank that is not the tool's number.
+        assert_eq!(
+            worn_fault("G41 D{tool}", "G41 D{feed}"),
+            Some((first, no("G41 D{feed}")))
+        );
+        // Words a move's line could not be told from: a move's own, a
+        // joint's, and another of the three's.
+        assert_eq!(
+            worn_fault("G42 D{tool}", "G01 D{tool}"),
+            Some((first + 1, no("G01 D{tool}")))
+        );
+        assert_eq!(
+            worn_fault("\"G40\"", "\"X40\""),
+            Some((first + 2, no("X40")))
+        );
+        assert_eq!(
+            worn_fault("G42 D{tool}", "G41 E{tool}"),
+            Some((first + 1, no("G41 E{tool}")))
+        );
+        assert_eq!(
+            worn_fault("wear_lead 1.5", "wear_lead 0"),
+            Some((first + 3, Fault::Machine(MachineError::WearLead)))
+        );
+        // The shift is made in a plane, so the file states its planes.
+        let planeless = machine(&format!("{MILL}{WORN}")).err();
+        assert_eq!(
+            planeless.map(|e| (e.line, e.fault)),
+            Some((
+                MILL.lines().count() + 1,
+                Fault::Machine(MachineError::WearPlane)
+            ))
+        );
     }
 
     #[test]

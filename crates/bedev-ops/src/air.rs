@@ -33,9 +33,28 @@ pub(crate) fn less_air(
     starts: &[usize],
     tolerance: f64,
 ) -> Path {
+    let kept = kept_of(stock, tool, &path, starts, tolerance);
+    let mut steps = Vec::with_capacity(path.steps.len());
+    for &(from, to) in &kept {
+        steps.extend_from_slice(&path.steps[from..to]);
+    }
+    Path { steps, ..path }
+}
+
+/// The steps of a path that [`less_air`] keeps: each stretch from its
+/// first step to past its last, in the path's order. The path it gives
+/// is those stretches one after another.
+pub(crate) fn kept_of(
+    stock: &Stock,
+    tool: &Tool,
+    path: &Path,
+    starts: &[usize],
+    tolerance: f64,
+) -> Vec<(usize, usize)> {
+    let whole = vec![(0, path.steps.len())];
     let tool = Silhouette::of(tool);
-    let Ok(met) = stock.met_by(&tool, &path, tolerance) else {
-        return path;
+    let Ok(met) = stock.met_by(&tool, path, tolerance) else {
+        return whole;
     };
     // Each pass that has a step, from its first to past its last.
     let ends = starts.iter().skip(1).copied().chain([path.steps.len()]);
@@ -50,7 +69,7 @@ pub(crate) fn less_air(
         .map(|&(from, to)| met[from..to].iter().any(|&met| met))
         .collect();
     if keep.iter().all(|&keep| keep) || !keep.iter().any(|&keep| keep) {
-        return path;
+        return whole;
     }
     // The move that joins two passes kept with others left out between
     // them is one the path did not have: where it meets material, the
@@ -78,11 +97,8 @@ pub(crate) fn less_air(
         }
         last = Some(k);
     }
-    let mut steps = Vec::with_capacity(path.steps.len());
-    for (&(from, to), _) in passes.iter().zip(&keep).filter(|(_, &keep)| keep) {
-        steps.extend_from_slice(&path.steps[from..to]);
-    }
-    Path { steps, ..path }
+    let kept = passes.iter().zip(&keep).filter(|(_, &keep)| keep);
+    kept.map(|(&pass, _)| pass).collect()
 }
 
 #[cfg(test)]

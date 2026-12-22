@@ -63,6 +63,7 @@ fn run(path: &Path) -> Run<'_> {
         once: Once::default(),
         dwells: &[],
         pitch: None,
+        wear: &[],
     }
 }
 

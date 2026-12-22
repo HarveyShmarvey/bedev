@@ -51,6 +51,10 @@ pub(crate) const HEADERS: [(&str, bool); 2] = [("on", true), ("off", false)];
 /// The words a setup's `skip` holds: what its runs leave out.
 pub(crate) const SKIPS: [(&str, ()); 1] = [("air", ())];
 
+/// The words a run's `wear` holds, and whether each says the run is cut
+/// with wear compensation.
+pub(crate) const WEARS: [(&str, bool); 2] = [("on", true), ("off", false)];
+
 /// The words of a table of words and what each stands for.
 const fn words<T, const N: usize>(table: &[(&'static str, T); N]) -> [&'static str; N] {
     let mut out = [""; N];
@@ -69,6 +73,7 @@ const ENTRY_WORDS: [&str; 3] = words(&ENTRIES);
 const ONCE_WORDS: [&str; 2] = words(&ONCES);
 const HEADER_WORDS: [&str; 2] = words(&HEADERS);
 const SKIP_WORDS: [&str; 1] = words(&SKIPS);
+const WEAR_WORDS: [&str; 2] = words(&WEARS);
 
 /// What a word of a table stands for, if it is one of its words.
 pub(crate) fn chosen<T: Copy>(table: &[(&str, T)], word: &str) -> Option<T> {
@@ -314,6 +319,7 @@ pub const TAKES: [Takes; 29] = [
             "ramp",
             "helix",
             "leave_floor",
+            "wear",
         ],
     ),
     takes(
@@ -446,6 +452,7 @@ impl Takes {
             (Line::Run, "direction") => Holds::Words(&DIRECTION_WORDS),
             (Line::Run, "entry") => Holds::Words(&ENTRY_WORDS),
             (Line::Run, "coolant") => Holds::Words(&COOLANT_WORDS),
+            (Line::Run, "wear") => Holds::Words(&WEAR_WORDS),
             _ => Holds::Number,
         })
     }
@@ -528,7 +535,7 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
             (_, _, "walls") => "Walls",
             (_, _, "direction") => "climb",
             (_, _, "entry") => "plunge",
-            (_, _, "coolant") => "on",
+            (_, _, "coolant" | "wear") => "on",
             (Line::Surface, "Ruled", "low") => "Outer",
             (Line::Surface, "Ruled", "high") => "Upper",
             (_, _, "low") => "-5",

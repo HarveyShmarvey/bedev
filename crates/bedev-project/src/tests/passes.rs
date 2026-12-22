@@ -39,6 +39,7 @@ fn what_more_a_pass_round_walls_states_is_read_in_the_texts_unit() {
                 diameter: 6.0
             }),
             leave_floor: Some(0.2),
+            wear: false,
         }
     );
     // Lengths are in the text's unit, and a count and an angle are not.
@@ -138,6 +139,7 @@ fn ruled_walls_and_a_cutter_on_a_neck_refuse_what_they_have_no_place_for_and_say
         ("spring=1", "a spring pass"),
         ("entry=plunge", "an entry"),
         ("leave_floor=0.5", "stock to leave on the floor"),
+        ("lead=2, wear=on", "wear compensation"),
     ] {
         let said = refused(&cup(more));
         let ends = format!("{what} is stated, and a pass along ruled walls has no place for it");
@@ -149,6 +151,7 @@ fn ruled_walls_and_a_cutter_on_a_neck_refuse_what_they_have_no_place_for_and_say
         ("spring=1", "a spring pass"),
         ("entry=plunge", "an entry"),
         ("leave_floor=0.5", "stock to leave on the floor"),
+        ("lead=2, wear=on", "wear compensation"),
     ] {
         let said = refused(&groove(more));
         let ends =

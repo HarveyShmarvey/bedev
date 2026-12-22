@@ -75,7 +75,7 @@ that, in one level.
 | `surface Name Ruled(low=, high=, side=)` | Walls ruled between two loops: a straight line joins each point of the `low` loop to the point of the `high` loop in the same place. `side` is the side of the walls the tool is on, as on `Extrude`. A `Side` run cuts them with the tool's side along the straight lines. |
 | `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
 | `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
-| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. It may have `stepover=`, and with it `width=`, to walk in to the walls in several times round; `spring=`, to go round the last pass again; `entry=`, as a `Pocket` has it, with `ramp=` and `helix=`; and `leave_floor=`. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and of these it may have `stepover=` alone. |
+| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. It may have `stepover=`, and with it `width=`, to walk in to the walls in several times round; `spring=`, to go round the last pass again; `entry=`, as a `Pocket` has it, with `ramp=` and `helix=`; `leave_floor=`; and `wear=`, with `lead=`, to have the pass at the walls brought to size at the machine. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and of these it may have `stepover=` alone. |
 | `run Edge(setup=, tool=, walls=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that breaks the edge at the high end of walls, as the walls state it, in one pass along it with a `ChamferMill` or a `CornerRounder`. It may have `lead=` as well, and it has `chord=` where a `Side` run round the same walls has it. It has no `stepdown` and no `leave`. |
 | `run Drill(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that drills round holes, each down its own axis. `holes` names one or more `Circle` curves, with spaces between them. It may have `peck=` as well, and with it `back=`. |
 | `run Spot(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that takes the cone of a `Drill` or a `ChamferMill` a little way down each hole's axis: a spot before drilling, or the chamfer of a hole's mouth. In place of `depth=` it may have `mouth=` or `chamfer=`, and it may have `dwell=` as well. |
@@ -347,6 +347,55 @@ feeds out a lead off the last, where it lifts.
 walls' low end the tip stops. `leave` is the stock to leave on the walls
 alone, and a run with no `leave_floor` takes its tip to the low end. A
 `Pocket`'s `leave` is both, and it has no `leave_floor`.
+
+## Walls brought to size at the machine
+
+```
+run Side(setup=Top, tool=T5, walls=Outline, stepdown=2, direction=climb,
+         lead=6, wear=on, chord=0.001, feed=800, plunge=300, lift=5,
+         spindle=3000, coolant=on)
+```
+
+`wear` is `on` or `off`, and a run that does not say it is cut as with
+`off`. With `wear=on` the pass at the walls is cut with wear
+compensation: the machine shifts the tool to one side of its way by the
+length the operator has entered in the tool's wear register, so that
+walls which measure large or small are brought to size by changing that
+number, and the program is not written again.
+
+Nothing of the path changes. It is planned, checked and written where
+the tool's axis goes with nothing in the register, a radius and the
+`leave` off the walls, and what the program gains is the machine's words
+that turn the shift on and off, on two lines it already had. So the
+register holds what the walls are to move by, a small length either way,
+and never the tool's radius.
+
+- **Which side** is the side away from the walls, so that a length more
+  than nothing leaves the walls standing farther out. It follows from
+  where the walls stand beside the pass, seen down the tool's axis: a
+  `climb` cut keeps the walls on the tool's right and is shifted left,
+  inside walls and outside them, and a `conventional` cut the other way.
+- **Where it comes on and goes off.** It needs `lead`, and a run with
+  `wear=on` and none is refused. The shift comes on during the straight
+  move that brings the tool to the start of the pass at the walls: the
+  lead in, or with `stepover` the move across from the time round before.
+  It goes off during the lead out. Neither of those two moves is ever
+  written as part of an arc.
+- **What is cut with it.** The pass at the walls and its `spring`
+  passes. The times round farther from the walls that a `stepover` adds
+  are cut without it.
+- **At every level** it comes on and goes off again. The way down to a
+  level and the lift from it are out of the plane a control shifts the
+  tool in, and are made with no shift.
+
+In a setup that says `skip=air` a level left out takes its shift with
+it, and each level that is cut comes on and goes off as it did.
+
+It has no place on ruled walls, where the tool's axis turns as it goes
+round, or with a `TSlotCutter`: either is refused with the field. A
+machine whose file states no words for it cannot be given it, and
+`emit` refuses the run: see `MACHINE.md`. The setup's sheet lists the
+runs cut with it and the words that turn it on, which name the register.
 
 ## Ruled walls
 
@@ -1276,6 +1325,10 @@ and holds, in this order:
 - the program's whole time, as `emit` says it, with what is not known
   and how many moves are not timed;
 - what a restart rests on, below;
+- where a run is cut with wear compensation, each such run, the
+  program's line it begins at and the words that turn the shift on, as
+  the program has them: they name the register whose number changes the
+  size the run cuts. A program with no such run says nothing of it;
 - the warnings of the setup's program, and what is not judged: the
   parts above the flutes that a tool does not state;
 - how finely checking looked, and what it found.
@@ -1304,6 +1357,10 @@ that the lines before them said:
   word for a feed in a length a minute. Where none does, a control
   stopped among lines fed in inverse time reads the run's first feed in
   inverse time, and no run of that program is whole.
+
+A run cut with wear compensation turns the shift on in its own lines
+and off again before its last, so it is whole like any other: no run
+begins or ends with the shift on.
 
 The first run of a program is always whole in the first two. What the
 program begins with, the machine's `start` lines and the comments at its

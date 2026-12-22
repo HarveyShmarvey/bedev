@@ -61,9 +61,11 @@ pub use cycles::Cycles;
 pub use program::{
     emit, emit_lines, emit_lines_in, emit_reached_in, emit_said_in, read, Differs, EmitError,
     Emitted, Fault, LeftOut, Lines, Move, Once, PathTime, Reached, ReadError, Run, Says, Section,
-    Time, ToolChange,
+    Shift, Time, ToolChange,
 };
-pub use words::{ArcPlane, Arcs, Brake, Centre, Comment, Held, Turning, Unit, Words, Writes};
+pub use words::{
+    ArcPlane, Arcs, Brake, Centre, Comment, Held, Turning, Unit, Wearing, Words, Writes,
+};
 
 /// How far a direction may be from unit length, and two directions from
 /// the same.
@@ -275,6 +277,17 @@ pub enum MachineError {
     /// Cycles are stated, and the machine has not one slide alone along
     /// its spindle and another across it.
     CycleSlide,
+    /// These words for wear compensation cannot be written on a move's
+    /// line and told from its other words: they are nothing, begin or
+    /// end with a space, hold a blank that is not `{tool}`, or begin as
+    /// a move, a joint's value or the other words for it do.
+    Wear(String),
+    /// The least length of a move wear compensation comes on or goes
+    /// off during is not a length more than nothing.
+    WearLead,
+    /// Words for wear compensation are stated, and no plane for arcs:
+    /// nothing says which plane the control shifts the tool in.
+    WearPlane,
 }
 
 impl fmt::Display for MachineError {
@@ -391,6 +404,18 @@ impl fmt::Display for MachineError {
             MachineError::CycleSlide => write!(
                 f,
                 "a cycle goes down one slide along the spindle and across with another, and the machine has not both"
+            ),
+            MachineError::Wear(text) => write!(
+                f,
+                "`{text}` cannot be written on a move's line for wear compensation and told from its other words: it is words that begin with one of its own, and may hold {{tool}}"
+            ),
+            MachineError::WearLead => write!(
+                f,
+                "the least length of a move wear compensation comes on or goes off during must be more than nothing"
+            ),
+            MachineError::WearPlane => write!(
+                f,
+                "words for wear compensation are stated and no `arc_plane`, so nothing says which plane the tool is shifted in"
             ),
         }
     }
@@ -610,6 +635,9 @@ impl Machine {
         }
         if let Some(turning) = &mut words.turning {
             turning.within /= per;
+        }
+        if let Some(lead) = words.wear.as_mut().and_then(|w| w.lead.as_mut()) {
+            *lead /= per;
         }
         for (word, rate) in &mut words.rapid_rates {
             if self.joints.iter().any(|j| !j.turns() && j.word() == word) {
@@ -1016,6 +1044,7 @@ pub(crate) mod tests {
             comment: None,
             dwell: None,
             cycles: None,
+            wear: None,
         }
     }
 

@@ -575,7 +575,7 @@ fn a_level_of_a_side_begins_and_ends_with_the_tool_lifted_and_none_in_material_i
         let (setup, id) = ids();
         let tool = endmill(6.0);
         let climb = Direction::Climb;
-        let (path, levels) = side_in_levels(
+        let (path, levels, _) = side_in_levels(
             &walls,
             &tool,
             &stock,
