@@ -363,6 +363,7 @@ fn run(path: &Path) -> Run<'_> {
         offset: 0,
         origin: SITS,
         cutting: Some(0.0),
+        gauge: None,
     }
 }
 

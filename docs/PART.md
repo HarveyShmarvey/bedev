@@ -834,7 +834,12 @@ programs all the same, and the findings are still said. A tool that does
 not state its shank or its holder is warned of once, with the tool's
 line: what that part might touch is not judged. One more warning says how
 much is left standing that the finished part does not keep, and where it
-is thickest. A warning stops no program. If the project
+is thickest. Each setup's program is warned of where it rests on the
+setup's place on the machine: a run that turns the part in a setup that
+says `sits=0 0 0`, which is what is written where the place is not known,
+a joint taken past a limit, and a slide not judged because a tool states
+no `gauge_len`. `docs/MACHINE.md` says how a joint is held to its limits.
+A warning stops no program. If the project
 or the machine cannot be read, a run cannot be planned or the program
 does not read back to its poses, nothing is printed, the line at fault
 is named and the command ends with status 1.

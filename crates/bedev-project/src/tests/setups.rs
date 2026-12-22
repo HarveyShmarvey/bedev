@@ -275,15 +275,11 @@ fn a_project_with_one_setup_has_the_one_program_it_had() {
     let project = Project::read(POCKET).expect("read");
     let planned = project.plan().expect("planned");
     let (text, lines) = project.program_lines(&mill(), &planned).expect("written");
-    assert_eq!(
-        project.programs(&mill(), &planned),
-        Ok(vec![Program {
-            setup: 0,
-            runs: 0..1,
-            text,
-            lines
-        }])
-    );
+    let programs = project.programs(&mill(), &planned).expect("written");
+    assert_eq!(programs.len(), 1);
+    let one = &programs[0];
+    assert_eq!((one.setup, one.runs.clone()), (0, 0..1));
+    assert_eq!((&one.text, &one.lines), (&text, &lines));
     assert_eq!(
         project.programs(&mill(), &[]),
         Err(ProgramError::Paths { runs: 1, paths: 0 })
