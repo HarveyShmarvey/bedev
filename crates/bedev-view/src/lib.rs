@@ -411,6 +411,9 @@ enum Message {
     Checked(Arc<Checked>),
     /// Show where something was found.
     Mark(Mark),
+    /// Look at a surface or a hole the report says something of: choose
+    /// this statement, turn the eye to it, and mark this place on it.
+    Surface(usize, Option<bedev_math::P3>),
     /// Bring a kind of pane to the front of the pane it is a tab of.
     Front(Kind),
     /// Window caption action (minimize, maximize/restore, close).
@@ -921,6 +924,7 @@ impl Window {
             Message::Pressed(pane) => self.pressed = Some(pane),
             Message::Checked(checked) => away(self.checked.replace(checked)),
             Message::Mark(mark) => self.mark(mark),
+            Message::Surface(statement, at) => self.look_at(statement, at),
             Message::Front(kind) => {
                 if self.bring_front(kind) {
                     self.changed = true;
@@ -1093,7 +1097,19 @@ impl Window {
         // was said of the part shown stays.
         let stale = self.stale(Kind::Report).is_some();
         let checked = if stale { self.found() } else { self.checked() };
-        let report = report::view(checked, &self.unsaid, self.marked, !stale, self.palette);
+        // What is said of each surface is said of the statements listed.
+        let grouped = match self.project() {
+            Some(project) => report::grouped(self.entries(), project, checked),
+            None => report::Grouped::default(),
+        };
+        let report = report::view(
+            checked,
+            grouped,
+            &self.unsaid,
+            self.marked,
+            !stale,
+            self.palette,
+        );
         // A project with a run its setup does not reach is refused before
         // anything of it is planned or measured: the core's refusal
         // stands over what was said of the part before.

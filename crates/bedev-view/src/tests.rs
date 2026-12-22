@@ -813,6 +813,29 @@ fn a_ladder_is_handed_to_the_graphics_card_as_it_is_made() {
     assert_eq!((window.handed(), window.ladders.len()), (2, 1));
 }
 
+#[test]
+fn a_surface_of_the_report_pressed_is_chosen_looked_down_on_and_marked() {
+    let mut part = unshared(fake_part("a.part", 2));
+    part.normals[1] = Some([0.0, -0.5, 0.8660254]);
+    let mut window = opened(Show::Part(Arc::new(part)));
+    let (stage, at) = (window.stage, P3::new(1.0, 2.0, 3.0));
+    window.update(Message::Surface(1, Some(at)));
+    // It is chosen, the stock stays the one that was shown, the place
+    // found on it is marked, and the eye turns to look down on it.
+    assert_eq!((window.chosen, window.stage), (Some(1), stage));
+    assert_eq!(window.marked, Some(at));
+    let expected = views::Aim::along([0.0, -0.5, 0.8660254]).unwrap();
+    assert_aims_agree(window.target_aim(), expected);
+    // One with no place found on it marks none, and one that looks no
+    // way leaves the eye where it is.
+    window.glided(1.0);
+    window.update(Message::Surface(0, None));
+    assert_eq!((window.chosen, window.marked), (Some(0), None));
+    assert_aims_agree(window.target_aim(), expected);
+    // A run being pointed anew is not pointed at it by this.
+    assert!(window.retarget.is_none() && window.take_job().is_none());
+}
+
 /// Lets frames come to a window until the stock of the stage it shows
 /// is coloured and among its shapes.
 fn coloured(window: &mut Window) {

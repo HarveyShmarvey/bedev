@@ -24,6 +24,7 @@ pub const ON: &str = "on one step (Right)";
 pub const LAST: &str = "to the run's last step (End)";
 pub const SPEED: &str = "how fast the run plays; press for the next speed";
 pub const DRAWING: &str = "show or hide the drawing";
+pub const LEFTOVER: &str = "colour the stock by how far it stands off the finished part";
 pub const FIT: &str = "see the whole project (F)";
 pub const VIEWS: &str = "the views to look from";
 pub const AUTO: &str = "open properties when a statement is chosen, close it when none is";
