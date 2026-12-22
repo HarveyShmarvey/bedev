@@ -7,6 +7,7 @@ use std::thread;
 use bedev_project::{Checks, Planned, Project, RunReport};
 use bedev_verify::{BodyChecked, Engagement, Leftover, VerifyError};
 
+use crate::caught::{caught, Panicked};
 use crate::part::Part;
 use crate::report::Checked;
 use crate::watch::Update;
@@ -32,6 +33,26 @@ enum Piece {
     Engagement(usize),
 }
 
+/// Why no more of what checking says could be measured.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unmeasured {
+    /// Checking could not be done.
+    Verify(VerifyError),
+    /// What was measuring panicked.
+    Panicked(Panicked),
+}
+
+impl std::fmt::Display for Unmeasured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unmeasured::Verify(e) => write!(f, "{e}"),
+            Unmeasured::Panicked(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Unmeasured {}
+
 /// What a piece said once it was measured.
 enum Said {
     Run(usize, RunReport),
@@ -44,7 +65,7 @@ struct Known {
     of: Arc<Part>,
     runs: Vec<RunReport>,
     leftover: Option<Leftover>,
-    failed: Option<VerifyError>,
+    failed: Option<Unmeasured>,
     /// The pieces nobody has begun to measure, the first to be measured
     /// last.
     left: Vec<Piece>,
@@ -125,6 +146,8 @@ impl Sheet {
     }
 
     fn made(&self, piece: Piece) -> Result<Said, VerifyError> {
+        #[cfg(test)]
+        tests::trip(&self.project);
         let mut asked = Checks::NONE;
         let run = match piece {
             Piece::Leftover => {
@@ -170,12 +193,17 @@ impl Sheet {
         Ok(Said::Run(run, said))
     }
 
-    /// Measures the next piece. True when something was measured.
+    /// Measures the next piece. True when something was measured, or
+    /// could not be: a piece whose measuring panics is why no more is
+    /// measured.
     pub fn measure(&self) -> bool {
         let Some(piece) = self.next() else {
             return false;
         };
-        let made = self.made(piece);
+        let made = match caught(|| self.made(piece)) {
+            Ok(made) => made.map_err(Unmeasured::Verify),
+            Err(panicked) => Err(Unmeasured::Panicked(panicked)),
+        };
         let mut known = held(&self.known);
         match made {
             Err(why) => known.failed = Some(why),
@@ -275,5 +303,20 @@ impl<S: FnMut(Update) -> bool + Send + 'static> Drop for Measurer<S> {
     fn drop(&mut self) {
         held(&self.slot.0).closed = true;
         self.slot.1.notify_all();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// The name of a tool whose project panics where it is measured.
+    pub(crate) const TRIPS: &str = "T98";
+
+    /// Panics for a project that has a tool named [`TRIPS`].
+    pub(super) fn trip(project: &Project) {
+        if project.tools.iter().any(|tool| tool.name == TRIPS) {
+            panic!("tripped while measuring");
+        }
     }
 }

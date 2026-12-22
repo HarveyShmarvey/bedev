@@ -184,8 +184,12 @@ fn tokenize_gcode(line: &str) -> Vec<Span<'_>> {
             col += 1;
         }
         let word = &line[start..i];
-        let upper = word.as_bytes()[0].to_ascii_uppercase();
-        let rest = &word[1..];
+        // A word that begins with a character of more than one byte has
+        // no letter of a program's to be split after.
+        let (upper, rest) = match word.as_bytes()[0] {
+            first if first.is_ascii() => (first.to_ascii_uppercase(), &word[1..]),
+            _ => (0, word),
+        };
         match upper {
             b'G' => {
                 let token = match rest {
@@ -766,6 +770,26 @@ impl Operation for Places {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_word_that_begins_with_no_ascii_character_is_drawn_as_text() {
+        let line = "G1 X1 \u{d8}6 \u{b5}m (\u{e9}t\u{e9}) \u{2300}";
+        let words: Vec<&str> = tokenize_gcode(line).iter().map(|span| span.1).collect();
+        assert_eq!(
+            words,
+            [
+                "G1",
+                "X",
+                "1",
+                "\u{d8}6",
+                "\u{b5}m",
+                "(\u{e9}t\u{e9})",
+                "\u{2300}"
+            ]
+        );
+        let lone = tokenize_gcode("\u{d8}");
+        assert!(lone.iter().all(|span| span.2 == Token::Text));
+    }
 
     #[test]
     fn lines_are_numbered_from_one_and_come_without_their_ends() {

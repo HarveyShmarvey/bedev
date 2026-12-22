@@ -601,7 +601,8 @@ fn a_window_opens_as_it_is_remembered_and_remembers_what_changes() {
     )));
     assert_eq!(first.take_remembered(), None);
 
-    let remembered = remembered::read(&written).expect("what is written reads");
+    let (remembered, faults) = remembered::read(&written);
+    assert_eq!(faults, []);
     let again = Window::new(Show::Part(fake_part("b.part", 1)), remembered.clone());
     assert_eq!(Arrangement::of(&again.panes), Arrangement::of(&first.panes));
     assert_eq!(again.look, first.look);
@@ -621,10 +622,32 @@ fn a_window_opens_as_it_is_remembered_and_remembers_what_changes() {
     assert_eq!(kinds(&none), [Kind::View, Kind::Look, Kind::Outline]);
     assert_eq!(none.palette, first.palette);
     none.update(Message::Look(look::Act::Drift(false)));
-    let kept = remembered::read(&none.take_remembered().expect("the look has changed"));
-    let kept = kept.expect("what is written reads");
+    let (kept, faults) = remembered::read(&none.take_remembered().expect("the look has changed"));
+    assert_eq!(faults, []);
     assert_eq!(kept.arrangement, remembered.arrangement);
     assert!(!kept.look.drifting);
+}
+
+#[test]
+fn how_the_window_stands_is_remembered_and_another_builds_lines_are_kept() {
+    let (remembered, _) = remembered::read("version 3\ntimeline on\nsize 900 600\n");
+    let mut window = Window::new(Show::Part(fake_part("a.part", 1)), remembered);
+    assert_eq!(window.take_remembered(), None);
+    // Standing as it did, it has nothing new to remember.
+    let mut bounds = window.bounds;
+    assert_eq!(bounds.size, Some([900, 600]));
+    window.stands(bounds);
+    assert_eq!(window.take_remembered(), None);
+
+    bounds.place = Some([40, -20]);
+    bounds.size = Some([1280, 800]);
+    window.stands(bounds);
+    let written = window.take_remembered().expect("it stands elsewhere");
+    assert!(
+        written.starts_with("version 3\nsize 1280 800\nplace 40 -20\ntheme "),
+        "{written}"
+    );
+    assert!(written.contains("\ntimeline on\n"), "{written}");
 }
 
 /// A part like [`fake_part`]'s whose runs can be played, each the
@@ -1158,6 +1181,143 @@ surface Pit Region(loop=Outer)
 run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=plunge, stepdown=5,
        feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
+
+/// A window on [`TEXT`], its statements as the outline lists them.
+fn on_text() -> Window {
+    let project = bedev_project::Project::read(TEXT).unwrap();
+    let outline = outline::unplanned(&project);
+    let part = Arc::new(Part {
+        text: Numbered::of(TEXT.to_string()),
+        normals: vec![None; outline.len()],
+        outline,
+        ..unshared(fake_part("a.part", 2))
+    });
+    opened(Show::Part(part))
+}
+
+/// The fault of a text that reads and whose runs cannot all be planned,
+/// as the watcher hands it over.
+fn unplanned_fault(text: &str) -> watch::Faulted {
+    let why = Project::read(text).unwrap().plan().expect_err("a fault");
+    watch::Faulted {
+        why: Arc::new(LoadError::Plan(why)),
+        unread: None,
+        read: Some(Arc::new(Unplanned::of(text).expect("it reads"))),
+        bare: None,
+    }
+}
+
+#[test]
+fn a_value_that_stops_its_run_being_planned_is_refused_under_it_and_put_back() {
+    let mut window = on_text();
+    let face = 1;
+    window.update(Message::Choose(face));
+    let typed = |window: &mut Window, value: &str| {
+        let spot = edit::Spot::Field("feed".to_string());
+        window.update(Message::Edit(edit::Act::Open(spot)));
+        window.update(Message::Edit(edit::Act::Typed(value.to_string())));
+        window.update(Message::Edit(edit::Act::Commit));
+        let job = window.take_job().expect("a change is asked for");
+        let text = job.text().expect("the text reads");
+        let done = edit::Done {
+            job,
+            wrote: Ok(text.clone()),
+        };
+        window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+        text
+    };
+    let wrote = typed(&mut window, "-5");
+    assert!(wrote.contains("feed=-5"));
+    assert!(window.edits.editing.is_none());
+    assert!(window.edits.can_undo());
+
+    // The run cannot be planned: why is said under the value, by the
+    // run's name, and the text before is asked to be put back.
+    window.faulted(unplanned_fault(&wrote));
+    let editing = window.edits.editing.as_ref().expect("typed over again");
+    assert_eq!(editing.spot, edit::Spot::Field("feed".to_string()));
+    assert_eq!(editing.typed, "-5");
+    let why = editing.refused.as_deref().expect("why");
+    assert!(why.starts_with("run Face Deck: "), "{why}");
+    assert!(!why.contains("line "), "{why}");
+    assert!(!window.under_outline().contains(&Under::Fault));
+    let job = window.take_job().expect("the text before is put back");
+    assert_eq!(job.base, wrote);
+    let edit::Change::PutBack(step) = &job.change else {
+        panic!("{:?}", job.change);
+    };
+    assert_eq!(step.text, TEXT);
+    let done = edit::Done {
+        wrote: job.text(),
+        job,
+    };
+    window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+    // The change that was refused is not one to go back from.
+    assert!(!window.edits.can_undo());
+    assert_eq!(window.chosen, Some(face));
+
+    // What the text itself refuses is said the same way, and nothing is
+    // written.
+    let spot = edit::Spot::Field("feed".to_string());
+    window.update(Message::Edit(edit::Act::Open(spot)));
+    window.update(Message::Edit(edit::Act::Typed(String::new())));
+    window.update(Message::Edit(edit::Act::Commit));
+    let job = window.take_job().expect("a change is asked for");
+    let wrote = job.text();
+    assert!(wrote.is_err());
+    let done = edit::Done { job, wrote };
+    window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+    let editing = window.edits.editing.as_ref().expect("still typed over");
+    let why = editing.refused.as_deref().expect("why");
+    assert!(why.starts_with("run Face Deck: "), "{why}");
+    assert!(!why.contains("line "), "{why}");
+
+    // A text that cannot be put back leaves the fault the file's.
+    let mut window = on_text();
+    window.update(Message::Choose(face));
+    let wrote = typed(&mut window, "-5");
+    window.faulted(unplanned_fault(&wrote));
+    let job = window.take_job().expect("the text before is put back");
+    let done = edit::Done {
+        job,
+        wrote: Err(edit::Refused::Changed),
+    };
+    window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+    assert!(window.under_outline().contains(&Under::Fault));
+
+    // A fault in a run the change was not typed in is the file's: the
+    // tool every run uses is changed, and nothing is put back.
+    let mut window = on_text();
+    let tool = window
+        .entries()
+        .iter()
+        .position(|e| e.placed.line == Line::Tool)
+        .unwrap();
+    window.update(Message::Choose(tool));
+    let spot = edit::Spot::Field("dia".to_string());
+    window.update(Message::Edit(edit::Act::Open(spot)));
+    window.update(Message::Edit(edit::Act::Typed("-10".to_string())));
+    window.update(Message::Edit(edit::Act::Commit));
+    if let Some(job) = window.take_job() {
+        if let Ok(text) = job.text() {
+            let done = edit::Done {
+                job,
+                wrote: Ok(text.clone()),
+            };
+            window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+            if let Err(why) = Project::read(&text).unwrap().plan() {
+                window.faulted(watch::Faulted {
+                    why: Arc::new(LoadError::Plan(why)),
+                    unread: None,
+                    read: Some(Arc::new(Unplanned::of(&text).unwrap())),
+                    bare: None,
+                });
+                assert!(window.take_job().is_none());
+                assert!(window.under_outline().contains(&Under::Fault));
+            }
+        }
+    }
+}
 
 #[test]
 fn a_run_is_listed_with_its_stage_and_what_its_stage_is_called() {

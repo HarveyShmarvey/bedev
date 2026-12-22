@@ -22,6 +22,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, text, text_input};
 use iced::{Center, Element, Fill};
 
+use crate::caught::caught;
 use crate::edit::Refused;
 use crate::properties::{BESIDE, INSET};
 use crate::{report, Message, Window, STATUS};
@@ -45,6 +46,8 @@ pub(crate) enum Unread {
     File(std::io::Error),
     /// Its text does not read.
     Text(LibraryError),
+    /// What was reading it panicked.
+    Panicked(crate::caught::Panicked),
 }
 
 impl fmt::Display for Unread {
@@ -52,6 +55,7 @@ impl fmt::Display for Unread {
         match self {
             Unread::File(e) => write!(f, "{e}"),
             Unread::Text(e) => write!(f, "{e}"),
+            Unread::Panicked(e) => write!(f, "{e}"),
         }
     }
 }
@@ -125,7 +129,18 @@ pub(crate) struct Watch {
 impl Watch {
     /// Hands `send` what the file keeps now and after each change, until
     /// `send` says it is no longer wanted.
-    pub fn spawn(place: PathBuf, mut send: impl FnMut(Arc<Kept>) -> bool + Send + 'static) -> Self {
+    pub fn spawn(place: PathBuf, send: impl FnMut(Arc<Kept>) -> bool + Send + 'static) -> Self {
+        Self::spawn_reading(place, Kept::read, send)
+    }
+
+    /// As [`Watch::spawn`], with the file read by `read`. A read that
+    /// panics is handed over as a file that was not read, and the file is
+    /// read again when it next changes.
+    fn spawn_reading(
+        place: PathBuf,
+        read: fn(&Path) -> Kept,
+        mut send: impl FnMut(Arc<Kept>) -> bool + Send + 'static,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let told = stop.clone();
         let thread = thread::spawn(move || {
@@ -133,7 +148,10 @@ impl Watch {
             while !told.load(Ordering::Relaxed) {
                 let before = stamp(&place);
                 if seen != Some(before) {
-                    let kept = Kept::read(&place);
+                    let kept = caught(|| read(&place)).unwrap_or_else(|panicked| Kept {
+                        place: place.clone(),
+                        read: Err(Unread::Panicked(panicked)),
+                    });
                     // A file read while it was being written is read again.
                     if stamp(&place) == before {
                         seen = Some(before);
@@ -181,6 +199,8 @@ pub(crate) enum Unshelved {
     Changed,
     /// The file or its folder could not be written.
     File(PathBuf, std::io::Error),
+    /// What was writing it panicked.
+    Panicked(crate::caught::Panicked),
 }
 
 impl fmt::Display for Unshelved {
@@ -188,6 +208,7 @@ impl fmt::Display for Unshelved {
         match self {
             Unshelved::Changed => write!(f, "the library has changed since it was read"),
             Unshelved::File(path, e) => write!(f, "{}: {e}", path.display()),
+            Unshelved::Panicked(e) => write!(f, "{e}"),
         }
     }
 }
@@ -787,6 +808,34 @@ setup Top(offset=G54, sits=0 0 0)
         let wait = Duration::from_secs(5);
         let first = got.recv_timeout(wait).unwrap();
         assert!(matches!(first.read, Ok(None)));
+        std::fs::write(&place, LIBRARY).unwrap();
+        let second = got.recv_timeout(wait).unwrap();
+        assert_eq!(second.library().unwrap().presets.len(), 2);
+        drop(watch);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_read_that_panics_is_a_library_not_read_and_the_file_is_read_again() {
+        use std::sync::atomic::AtomicUsize;
+
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        fn read(place: &Path) -> Kept {
+            if READS.fetch_add(1, Ordering::Relaxed) == 0 {
+                panic!("the library went wrong");
+            }
+            Kept::read(place)
+        }
+        let dir = scratch("panics");
+        let place = dir.join("library.txt");
+        let (send, got) = std::sync::mpsc::channel();
+        let watch = Watch::spawn_reading(place.clone(), read, move |kept| send.send(kept).is_ok());
+        let wait = Duration::from_secs(5);
+        let first = got.recv_timeout(wait).unwrap();
+        let Err(Unread::Panicked(why)) = &first.read else {
+            panic!("{:?}", first.read);
+        };
+        assert!(why.to_string().contains("the library went wrong"), "{why}");
         std::fs::write(&place, LIBRARY).unwrap();
         let second = got.recv_timeout(wait).unwrap();
         assert_eq!(second.library().unwrap().presets.len(), 2);

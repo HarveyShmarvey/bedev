@@ -182,8 +182,10 @@ impl Window {
         // While the ladder is being made the stock may stand behind the
         // tool, and the transport says so.
         let making = match self.ladder() {
-            Some(ladder) if ladder.failed.is_some() => Some("the stock could not be cut through"),
-            Some(ladder) if ladder.left > 0 => Some("cutting the stock\u{2026}"),
+            Some(Ladder {
+                failed: Some(why), ..
+            }) => Some(why.to_string()),
+            Some(ladder) if ladder.left > 0 => Some("cutting the stock\u{2026}".to_string()),
             _ => None,
         };
         let quiet = |said: String| {
@@ -199,7 +201,7 @@ impl Window {
             readout = readout.push(quiet(tip)).push(quiet(axis));
         }
         if let Some(making) = making {
-            readout = readout.push(quiet(making.to_string()));
+            readout = readout.push(quiet(making));
         }
         let strip = column![
             row![keys, bar, speed].spacing(8).align_y(Center),

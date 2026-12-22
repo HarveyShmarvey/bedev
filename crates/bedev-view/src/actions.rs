@@ -34,6 +34,12 @@ pub fn offered(
                 return None;
             }
             let kind = entry.placed.kind.as_ref()?.text.as_str();
+            let label = entry.label.clone().unwrap_or_default();
+            // A run in what no setup reaches could not be written, so
+            // none is offered, and why is said.
+            if entry.told.unreached() {
+                return Some((format!("{label}: {}", facts::NO_SETUP), Vec::new()));
+            }
             let runs = adding::runs_for(line, kind)
                 .into_iter()
                 .filter_map(|takes| {
@@ -41,7 +47,7 @@ pub fn offered(
                     Some((begin(takes.kind?), act))
                 })
                 .collect();
-            Some((entry.label.clone().unwrap_or_default(), runs))
+            Some((label, runs))
         }
         several => {
             let drill = properties::drill_these(several, entries)?;
@@ -80,12 +86,18 @@ impl Window {
                 (said, Vec::new())
             }
         };
+        // What no setup reaches is said to be so, with nothing to press.
+        let unreached = chosen.len() == 1
+            && self
+                .entries()
+                .get(chosen[0])
+                .is_some_and(|entry| entry.told.unreached());
         match scope {
             Some(scope) => runs.push((
                 proposing::PROPOSE.to_string(),
                 Message::Propose(proposing::Act::Ask(scope)),
             )),
-            None if runs.is_empty() => return None,
+            None if runs.is_empty() && !unreached => return None,
             None => {}
         }
         let palette = self.palette;
@@ -121,5 +133,78 @@ impl Window {
             .align_y(Bottom)
             .into(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facts::tests::{told_on_mill, UNDERSIDE};
+    use bedev_project::TAKES;
+
+    fn at(entries: &[Entry], name: &str) -> usize {
+        let named = |e: &Entry| e.placed.name.as_deref() == Some(name);
+        entries.iter().position(named).unwrap()
+    }
+
+    /// The part with the setup that is turned over taken out.
+    fn one_setup() -> String {
+        UNDERSIDE.replace(
+            "setup Under(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)\n",
+            "",
+        )
+    }
+
+    #[test]
+    fn a_surface_no_setup_reaches_is_offered_no_run_and_says_so() {
+        let entries = told_on_mill(&one_setup());
+        let (said, runs) = offered(&[at(&entries, "Belly")], &entries).unwrap();
+        assert_eq!(said, "Belly: no setup reaches it");
+        assert!(runs.is_empty());
+        let (said, runs) = offered(&[at(&entries, "Deck")], &entries).unwrap();
+        assert_eq!(said, "Deck");
+        assert!(runs.iter().any(|(said, _)| said == "+ Face"), "{runs:?}");
+        // With a setup that reaches it, it is offered what cuts it.
+        let entries = told_on_mill(UNDERSIDE);
+        let (said, runs) = offered(&[at(&entries, "Belly")], &entries).unwrap();
+        assert_eq!(said, "Belly");
+        assert!(!runs.is_empty());
+    }
+
+    #[test]
+    fn a_run_is_offered_only_the_setups_that_reach_what_it_is_pointed_at() {
+        let face = TAKES
+            .iter()
+            .find(|takes| takes.line == Line::Run && takes.kind == Some("Face"))
+            .unwrap();
+        let holds = face.holds("setup").unwrap();
+        let offered = |entries: &[Entry], on: Option<&str>| {
+            let offers = adding::offers_for(face, "setup", holds, entries, &[]);
+            let says = |field: &str| on.filter(|_| field == "on").map(str::to_string);
+            let (offers, none) = adding::reached_offers(face, holds, offers, entries, &says);
+            let names: Vec<String> = offers.into_iter().map(|offer| offer.text).collect();
+            (names, none)
+        };
+        let entries = told_on_mill(UNDERSIDE);
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let some = Some(false);
+        assert_eq!(offered(&entries, Some("Belly")), (names(&["Under"]), some));
+        assert_eq!(offered(&entries, Some("Deck")), (names(&["Top"]), some));
+        // Pointed at nothing yet, or at what is not there, every setup
+        // is offered.
+        assert_eq!(offered(&entries, None), (names(&["Top", "Under"]), None));
+        assert_eq!(
+            offered(&entries, Some("Nowhere")),
+            (names(&["Top", "Under"]), None)
+        );
+        // Where no setup reaches, none is offered, and that is said.
+        let entries = told_on_mill(&one_setup());
+        assert_eq!(offered(&entries, Some("Belly")), (Vec::new(), Some(true)));
+        // A field that names no setup is offered what it was.
+        let tool = face.holds("tool").unwrap();
+        let offers = adding::offers_for(face, "tool", tool, &entries, &[]);
+        let says = |_: &str| Some("Belly".to_string());
+        let (kept, none) = adding::reached_offers(face, tool, offers.clone(), &entries, &says);
+        assert_eq!((kept, none), (offers, None));
     }
 }

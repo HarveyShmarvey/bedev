@@ -225,10 +225,12 @@ fn a_value_refused_says_why_beside_it_and_writes_nothing() {
     assert!(bench.work());
     let spot = bedev_project::Spot::Field("stepover");
     let why = bedev_project::set(&two(), FIRST_RUN + 1, spot, "oops").unwrap_err();
-    assert_eq!(
-        bench.typed(),
-        Some(("oops", Some(why.to_string().as_str())))
-    );
+    // Under the value it is said of the run, and not of its line.
+    let why = why.to_string();
+    let (line, why) = why.split_once(": ").unwrap();
+    assert!(line.starts_with("line "), "{line}");
+    let said = format!("run stage 2: {why}");
+    assert_eq!(bench.typed(), Some(("oops", Some(said.as_str()))));
     assert_eq!(bench.disk(), two());
 
     // Typing on takes the refusal away and keeps what is typed.
@@ -755,10 +757,11 @@ fn a_field_refused_says_why_where_it_was_asked_for_and_writes_nothing() {
     bench.act(Act::Commit);
     assert!(bench.work());
     let why = bedev_project::insert_field(&two(), TOOL, "nonsense", "6").unwrap_err();
-    assert_eq!(
-        bench.typed(),
-        Some(("nonsense=6", Some(why.to_string().as_str())))
-    );
+    // It is said of the tool, and not of its line.
+    let why = why.to_string();
+    let (_, why) = why.split_once(": ").unwrap();
+    let said = format!("tool T1: {why}");
+    assert_eq!(bench.typed(), Some(("nonsense=6", Some(said.as_str()))));
     assert_eq!(bench.disk(), two());
     bench.act(Act::Abandon);
 

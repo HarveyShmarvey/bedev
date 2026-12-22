@@ -19,6 +19,7 @@ use bedev_project::{
 };
 use bedev_stock::{Stock, StockError};
 
+use crate::caught::{caught, joined, Panicked};
 use crate::edit::Done;
 use crate::facts;
 use crate::file::{FileError, Opened};
@@ -56,6 +57,8 @@ pub enum LoadError {
     Stock(StockError),
     /// A run of the project could not be planned.
     Plan(PlanError),
+    /// What reads and plans the project panicked.
+    Panicked(Panicked),
 }
 
 impl LoadError {
@@ -65,6 +68,7 @@ impl LoadError {
             LoadError::Project(e) => ViewError::Project(path, e),
             LoadError::Stock(e) => ViewError::Stock(path, e),
             LoadError::Plan(e) => ViewError::Plan(path, e),
+            LoadError::Panicked(e) => ViewError::Panicked(path, e),
         }
     }
 }
@@ -76,6 +80,7 @@ impl fmt::Display for LoadError {
             LoadError::Project(e) => write!(f, "{e}"),
             LoadError::Stock(e) => write!(f, "{e}"),
             LoadError::Plan(e) => write!(f, "{e}"),
+            LoadError::Panicked(e) => write!(f, "{e}"),
         }
     }
 }
@@ -256,22 +261,33 @@ fn stamp(path: &Path) -> Option<Stamp> {
 }
 
 /// One run planned, and the stock it left as a shape, which is being made.
-type Next = Result<(Planned, JoinHandle<Arc<Shape>>), PlanError>;
+type Next = Result<(Planned, JoinHandle<Arc<Shape>>), LoadError>;
 
 /// Plans the runs of a project that come after the ones in `kept`, on a
 /// thread of its own, and hands each over as it is planned. The stock each
 /// leaves is made a shape while the run after it is planned. Once what is
-/// returned is let go, no further run is planned.
+/// returned is let go, no further run is planned. A run that panics while
+/// it is planned is handed over as that, and none is planned after it.
 fn plan_each(project: Arc<Project>, mut kept: Vec<Planned>) -> mpsc::Receiver<Next> {
     let (hand, taken) = mpsc::channel();
     thread::spawn(move || {
         for run in kept.len()..project.runs.len() {
             let mut upto = Project::clone(&project);
             upto.runs.truncate(run + 1);
-            kept = match upto.plan_from(kept) {
-                Ok(planned) => planned,
-                Err(why) => {
-                    let _ = hand.send(Err(why));
+            let before = std::mem::take(&mut kept);
+            let planned = caught(move || {
+                #[cfg(test)]
+                tests::trip(&upto);
+                upto.plan_from(before)
+            });
+            kept = match planned {
+                Ok(Ok(planned)) => planned,
+                Ok(Err(why)) => {
+                    let _ = hand.send(Err(LoadError::Plan(why)));
+                    return;
+                }
+                Err(panicked) => {
+                    let _ = hand.send(Err(LoadError::Panicked(panicked)));
                     return;
                 }
             };
@@ -343,6 +359,9 @@ struct Finishing {
     made: Option<Arc<Shape>>,
     /// The thread making it, until it is made.
     making: Option<JoinHandle<Shape>>,
+    /// What the thread making it said if it panicked, until that is
+    /// handed over.
+    failed: Option<Panicked>,
 }
 
 /// The last valid project, its planned runs and the view's meshes, held off
@@ -422,6 +441,7 @@ impl Loaded {
                 of: Some(self.key.clone()),
                 made: None,
                 making,
+                failed: None,
             };
         }
         self.land()
@@ -437,8 +457,11 @@ impl Loaded {
             .as_ref()
             .is_some_and(JoinHandle::is_finished)
         {
-            let made = finishing.making.take().map(JoinHandle::join);
-            finishing.made = made.and_then(Result::ok).map(Arc::new);
+            match finishing.making.take().map(joined) {
+                Some(Ok(made)) => finishing.made = Some(Arc::new(made)),
+                Some(Err(panicked)) => finishing.failed = Some(panicked),
+                None => {}
+            }
         }
         if finishing.of.as_ref() != Some(&self.key) || self.part.finished.is_some() {
             return None;
@@ -608,16 +631,19 @@ impl Loaded {
                     planned.push(run);
                     shapes.push(shape);
                 }
-                Ok(Err(why)) => return Err(LoadError::Plan(why)),
+                Ok(Err(why)) => return Err(why),
                 Err(RecvTimeoutError::Timeout) => {}
-                // The thread that plans ends early only when it panics.
-                Err(RecvTimeoutError::Disconnected) => panic!("a run was not planned"),
+                // The thread that plans hands over every run or why not.
+                Err(RecvTimeoutError::Disconnected) => {
+                    let ended = Panicked("the runs were not all planned".to_string());
+                    return Err(LoadError::Panicked(ended));
+                }
             }
         }
+        let shapes = shapes.into_iter().map(joined);
         let shapes: Vec<Arc<Shape>> = shapes
-            .into_iter()
-            .map(|shape| shape.join().expect("the stock is made a shape"))
-            .collect();
+            .collect::<Result<_, _>>()
+            .map_err(LoadError::Panicked)?;
         // What was said of the runs that are what they were is kept, how
         // much of the tool was in the cut with the rest.
         let mut reports = self.sheet.checked().runs;
@@ -704,7 +730,7 @@ impl Source {
     }
 
     fn spawn_every(
-        mut self,
+        self,
         poll: Duration,
         mut send: impl FnMut(Update) -> bool + Send + 'static,
     ) -> Guard {
@@ -715,92 +741,33 @@ impl Source {
             let told = flag.clone();
             let measurer =
                 Measurer::spawn(move |update| !told.load(Ordering::Relaxed) && send(update));
-            let mut seen_stamp = self.stamp;
-            let mut seen_text = Some(self.text.clone());
-            // The text whose runs have yet to be planned.
-            let mut owed = Some(self.text);
-            let mut io_faulted = false;
-            // True while the part handed over is of the text the file holds.
-            let mut current = false;
-
+            let mut turns = Turns {
+                seen_stamp: self.stamp,
+                seen_text: Some(self.text.clone()),
+                owed: Some(self.text),
+                io_faulted: false,
+                current: false,
+                path: self.path,
+                loaded: self.loaded,
+                poll,
+            };
             while !flag.load(Ordering::Relaxed) {
-                if let Some(text) = owed.take() {
-                    let path = &self.path;
-                    let reloaded = self.loaded.reload_while(&text, &mut |told| {
-                        let wanted = told.is_none_or(|told| measurer.send(told));
-                        wanted && !flag.load(Ordering::Relaxed) && stamp(path) == seen_stamp
-                    });
-                    current = matches!(reloaded, Ok(Some(_)));
-                    let sent = match reloaded {
-                        // The file has changed again, and what it holds now
-                        // is read below: planned in the place of this, or
-                        // this again when it is the same.
-                        Ok(None) => {
-                            seen_text = None;
-                            true
-                        }
-                        // What is known of the runs that are what they were
-                        // comes with the part.
-                        Ok(Some((part, _))) => measurer.measure(part, self.loaded.sheet()),
-                        Err(err) => measurer.send(Update::Fault(self.loaded.faulted(err, &text))),
+                let went = caught(|| turns.turn(&measurer, &flag));
+                let on = went.unwrap_or_else(|panicked| {
+                    // What it was reading is given up, and whatever the
+                    // file is next saved as is read.
+                    turns.current = false;
+                    turns.seen_text = None;
+                    let fault = Faulted {
+                        why: Arc::new(LoadError::Panicked(panicked)),
+                        unread: None,
+                        read: None,
+                        bare: None,
                     };
-                    if !sent {
-                        break;
-                    }
-                } else {
-                    thread::park_timeout(poll);
-                }
-                if flag.load(Ordering::Relaxed) {
+                    measurer.send(Update::Fault(fault))
+                });
+                if !on {
                     break;
-                }
-                // The finished part is made after the part, and comes when
-                // it is.
-                if let Some(part) = self.loaded.finish() {
-                    if !measurer.send(Update::Finished(part)) {
-                        break;
-                    }
-                }
-                // The machine's file is no part of the project's text, and
-                // the program is written from it: when it changes, is made
-                // or goes, the program is written again.
-                if self.loaded.machine_changed() {
-                    if let Some(part) = self.loaded.reprogram().filter(|_| current) {
-                        if !measurer.measure(part, self.loaded.sheet()) {
-                            break;
-                        }
-                    }
-                }
-                if stamp(&self.path) == seen_stamp && !io_faulted {
-                    continue;
-                }
-                match read_settled(&self.path, &flag) {
-                    Ok((read_stamp, text)) => {
-                        seen_stamp = read_stamp;
-                        let recovered = io_faulted;
-                        io_faulted = false;
-                        if seen_text.as_deref() == Some(text.as_str()) && !recovered {
-                            continue;
-                        }
-                        seen_text = Some(text.clone());
-                        owed = Some(text);
-                    }
-                    Err((read_stamp, err)) => {
-                        seen_stamp = read_stamp;
-                        if !io_faulted {
-                            io_faulted = true;
-                            current = false;
-                            seen_text = None;
-                            let gone = Faulted {
-                                why: Arc::new(LoadError::File(err)),
-                                unread: None,
-                                read: None,
-                                bare: None,
-                            };
-                            if !measurer.send(Update::Fault(gone)) {
-                                break;
-                            }
-                        }
-                    }
                 }
             }
         });
@@ -808,6 +775,119 @@ impl Source {
             stop,
             thread: Some(thread),
         }
+    }
+}
+
+/// What the thread that watches a project's file keeps from one look at
+/// the file to the next.
+struct Turns {
+    path: PathBuf,
+    loaded: Loaded,
+    seen_stamp: Option<Stamp>,
+    seen_text: Option<String>,
+    /// The text whose runs have yet to be planned.
+    owed: Option<String>,
+    io_faulted: bool,
+    /// True while the part handed over is of the text the file holds.
+    current: bool,
+    poll: Duration,
+}
+
+impl Turns {
+    /// Plans the text that is owed, or waits a moment, and then looks at
+    /// the machine's file and the project's. False once nothing more is
+    /// wanted.
+    fn turn<S>(&mut self, measurer: &Measurer<S>, flag: &AtomicBool) -> bool
+    where
+        S: FnMut(Update) -> bool + Send + 'static,
+    {
+        if let Some(text) = self.owed.take() {
+            let (path, seen_stamp) = (&self.path, self.seen_stamp);
+            let reloaded = self.loaded.reload_while(&text, &mut |told| {
+                let wanted = told.is_none_or(|told| measurer.send(told));
+                wanted && !flag.load(Ordering::Relaxed) && stamp(path) == seen_stamp
+            });
+            self.current = matches!(reloaded, Ok(Some(_)));
+            let sent = match reloaded {
+                // The file has changed again, and what it holds now
+                // is read below: planned in the place of this, or
+                // this again when it is the same.
+                Ok(None) => {
+                    self.seen_text = None;
+                    true
+                }
+                // What is known of the runs that are what they were
+                // comes with the part.
+                Ok(Some((part, _))) => measurer.measure(part, self.loaded.sheet()),
+                Err(err) => measurer.send(Update::Fault(self.loaded.faulted(err, &text))),
+            };
+            if !sent {
+                return false;
+            }
+        } else {
+            thread::park_timeout(self.poll);
+        }
+        if flag.load(Ordering::Relaxed) {
+            return false;
+        }
+        // The finished part is made after the part, and comes when
+        // it is.
+        if let Some(part) = self.loaded.finish() {
+            if !measurer.send(Update::Finished(part)) {
+                return false;
+            }
+        }
+        // A finished part that was not made is said, and the part stands
+        // without it.
+        if let Some(panicked) = self.loaded.finishing.failed.take() {
+            let why = Arc::new(FileError::Panicked(panicked));
+            if !measurer.send(Update::Unopened(why)) {
+                return false;
+            }
+        }
+        // The machine's file is no part of the project's text, and
+        // the program is written from it: when it changes, is made
+        // or goes, the program is written again.
+        if self.loaded.machine_changed() {
+            if let Some(part) = self.loaded.reprogram().filter(|_| self.current) {
+                if !measurer.measure(part, self.loaded.sheet()) {
+                    return false;
+                }
+            }
+        }
+        if stamp(&self.path) == self.seen_stamp && !self.io_faulted {
+            return true;
+        }
+        match read_settled(&self.path, flag) {
+            Ok((read_stamp, text)) => {
+                self.seen_stamp = read_stamp;
+                let recovered = self.io_faulted;
+                self.io_faulted = false;
+                if self.seen_text.as_deref() == Some(text.as_str()) && !recovered {
+                    return true;
+                }
+                self.seen_text = Some(text.clone());
+                self.owed = Some(text);
+            }
+            Err((read_stamp, err)) => {
+                self.seen_stamp = read_stamp;
+                if !self.io_faulted {
+                    self.io_faulted = true;
+                    self.current = false;
+                    self.seen_text = None;
+                    let gone = Faulted {
+                        why: Arc::new(LoadError::File(err)),
+                        unread: None,
+                        read: None,
+                        bare: None,
+                    };
+                    if !measurer.send(Update::Fault(gone)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 }
 
@@ -962,6 +1042,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     use std::sync::mpsc;
+
+    /// The name of a tool whose project panics where its runs are planned.
+    const TRIPS: &str = "T99";
+
+    /// Panics for a project that has a tool named [`TRIPS`].
+    pub(super) fn trip(project: &Project) {
+        if project.tools.iter().any(|tool| tool.name == TRIPS) {
+            panic!("tripped while planning");
+        }
+    }
+
+    #[test]
+    fn a_panic_while_planning_is_a_fault_and_the_next_save_is_read() {
+        let dir = std::env::temp_dir().join(format!("bedev-panics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("case.part");
+        std::fs::write(&path, pocket("4.0").replace("T1", TRIPS)).unwrap();
+
+        let source = Source::open(&path).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let guard = source.spawn_every(Duration::from_millis(20), move |update| {
+            let aside = matches!(
+                update,
+                Update::Checked(_) | Update::Planning(_) | Update::Finished(_)
+            );
+            aside || tx.send(update).is_ok()
+        });
+        let first = rx.recv_timeout(WAIT).expect("a fault");
+        let Update::Fault(fault) = first else {
+            panic!("expected Fault, got {first:?}");
+        };
+        let LoadError::Panicked(why) = &*fault.why else {
+            panic!("{}", fault.why);
+        };
+        assert!(why.to_string().contains("tripped while planning"), "{why}");
+
+        // The watch goes on, and the file saved again is read and planned.
+        std::fs::write(&path, pocket("4.0")).unwrap();
+        let second = rx.recv_timeout(WAIT).expect("a part");
+        assert!(matches!(second, Update::Part(_)), "{second:?}");
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_panic_while_measuring_is_why_no_more_is_measured() {
+        use crate::measure::{tests::TRIPS, Unmeasured};
+
+        let text = pocket("4.0").replace("T1", TRIPS);
+        let mut loaded = Loaded::open("p.part".to_string(), &text).unwrap();
+        assert!(loaded.measure());
+        let checked = loaded.checked();
+        let Some(Unmeasured::Panicked(why)) = &checked.failed else {
+            panic!("{:?}", checked.failed);
+        };
+        assert!(why.to_string().contains("tripped while measuring"), "{why}");
+        assert!(!loaded.measure());
+    }
 
     /// A pocket whose stepover is `stepover`, of a tool 10 across.
     fn pocket(stepover: &str) -> String {
