@@ -212,7 +212,10 @@ neither reads what is remembered nor writes it.
   their place: for holes their diameters and the setups that reach every
   one, and `+ drill these`, which opens the add form for a `Drill` with
   their names in `holes` and the setup they all stand by in the outline,
-  if they do, in `setup`; for surfaces the setups that reach every one.
+  if they do, in `setup`, and beside it `+ spot these`, `+ tap these`,
+  `+ ream these` and `+ bore these`, each where `Project::tools_for`
+  says a tool of the project fits them all; for surfaces the setups that
+  reach every one.
   Each is listed by its name with `inspect`, which chooses it alone. Which
   are chosen is how the window is looked at, and none of it is
   remembered. The outline groups statements into collapsible
@@ -259,7 +262,8 @@ neither reads what is remembered nor writes it.
   pointed anew, a strip at the foot of the 3D view names it and offers
   what it may be cut by (`actions.rs`): for a surface or a hole `+` and
   the word of each kind of run whose target field may name it, as
-  `Takes::target` says, and for several holes `+ drill these`. Each opens
+  `Takes::target` says, and for several holes `+ drill these` and what
+  the properties offer beside it. Each opens
   the add form as `+ add run` and `+ drill these` do, of that kind of run.
   For any surfaces and holes chosen it offers `propose runs…` for them.
   Beside them `normal` looks down what is chosen's axis.
@@ -276,7 +280,10 @@ neither reads what is remembered nor writes it.
   shown in the place of the properties: the tools to add, the runs to add
   under their setups, each with its kind, its targets and its preset and
   a mark that keeps or drops it, and what was left out, each with why in
-  a sentence. A run pressed lights its targets in the 3D view and the
+  a sentence. Under a run stands what the core notes it leaves standing
+  (`propose_noted`, `Left`), in the core's sentence after `leaves`;
+  pressed, it marks the thickest place, and what the runs kept leave is
+  said again once they are put in. A run pressed lights its targets in the 3D view and the
   outline, as choosing them does, and shows its statement in full; what
   was left out, pressed, is chosen. Where the library's presets name
   materials, one is chosen there and it is proposed again. Nothing is
@@ -514,19 +521,27 @@ neither reads what is remembered nor writes it.
   part. The program's pane writes it to a file where the person says
   (`file.rs`), opening dialogs in the active project's folder, refusing
   while the program is stale, and asking for confirmation if checks are
-  still running or reported findings.
+  still running or reported findings. Beside it the `sheet` pane shows
+  the sheet of the setup whose program is shown, as `Project::sheets`
+  writes it once checking has said all a sheet says, and writes every
+  setup's to a file named as `emit --sheet` names it.
 - **What checking says comes after the picture.** A part is handed to the
   window as soon as it is planned. Threads of their own then ask for the
   report a piece at a time (`measure.rs`): what each run did that it
   should not have, what is left standing, where each run's tool above its
-  flutes went into material, and how much of the tool each run put in the
-  cut. They hand over what is known after each piece (`report.rs`), and
+  flutes went into material, how much of the tool each run put in the
+  cut, and last, for all the runs at once, how much of each run's
+  cutting meets no material. With that known the setups' sheets are made
+  there too. They hand over what is known after each piece (`report.rs`), and
   nothing of a part once another has taken its place, so a change to the
   file never waits for checking. What was said of the runs that a changed
   text leaves as they were is kept and comes with the new part. A run's
   row in the outline counts what was found on it, the properties of a run
   say all of it, and the report pane and a row at the outline's foot say
-  what is left standing. How finely the check looked (`Report::fineness`)
+  what is left standing. Under `in air` the report pane lists the runs
+  that cut air, and a run's properties say how much and its longest
+  stretch; either, pressed, puts the playhead on that stretch's first
+  step. How finely the check looked (`Report::fineness`)
   comes with the first piece: the report pane says it first, and the
   badge says it under the pointer once it says what was found. That row stands over `add`, `duplicate` and
   `propose runs…`, which stand last in the outline's pane, so that they
@@ -560,7 +575,7 @@ neither reads what is remembered nor writes it.
 - **The 3D view's eye, views and layers.** `views.rs` holds where the eye
   looks (`Aim`: orbit, zoom, and pan in the stage's held frame), the
   independent layer toggles (`stock`, `finished`, `path`, `tool`,
-  `drawing`), the
+  `drawing`, `fixtures`), the
   orbit nudge increment in degrees, and any named custom views. Left-drag
   turns the eye, right-drag, middle-drag or Shift+left-drag pans it, and
   the wheel brings it nearer. `views` in the 3D view's top bar opens an
@@ -572,6 +587,16 @@ neither reads what is remembered nor writes it.
   that cancels immediately on pointer input. Hovering a drawing item
   shows a tooltip naming it, and the transport bar shows the playhead's
   live tip coordinates and tool axis.
+- **What holds the part is drawn where the core says it stands.**
+  `fixtures.rs` makes each fixture's faces and edges of the solid
+  `Setup::solids` gives, in the part's frame, and `part.rs` gives each
+  stage those of its run's setup, the blank those of the setup the first
+  run is cut in. They are drawn seen through, with their edges over
+  them, while the `fixtures` layer is shown, which is not remembered: a
+  window opens with it on. A fixture that is chosen, and those of a
+  setup that is, are drawn whatever the layer and the stage, the chosen
+  one's edges lit. The outline lists each fixture under the setup it is
+  of, and a touch of one is said by its name (`Project::touch_said`).
 - **A program is seen as time.** `timeline.rs` draws the program of the
   setup shown along the window's bottom: each run a block as wide as
   `Program::times` says it takes, coloured by its tool, the tool changes
@@ -581,7 +606,10 @@ neither reads what is remembered nor writes it.
   change with no `tool_change_time` is a hollow mark of one fixed width.
   A run is played in the time the core gives it (`play.rs`), and where
   the core does not time its moves that do not cut, the transport says
-  the rate they are played at.
+  the rate they are played at. The longest stretch of a run's cutting
+  that meets no material (`Air::longest`) is washed out in its block
+  between the times its steps are played at, and the line over the bar
+  says how long the run cuts air.
 - **The part is seen as it is held.** A stage with a run is drawn as the
   run's setup holds the part, the machine's Z up, so choosing a run of
   another setup turns it.

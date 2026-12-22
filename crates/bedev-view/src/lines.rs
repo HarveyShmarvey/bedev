@@ -23,6 +23,8 @@ use crate::palette::Palette;
 pub enum Syntax {
     Part,
     Gcode,
+    /// A setup's sheet: plain words under headings in capitals.
+    Sheet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +141,24 @@ fn tokenize_part(line: &str) -> Vec<Span<'_>> {
             Token::Text
         };
         out.push((start_col, word, token));
+    }
+    out
+}
+
+/// Tokenizes one line of a setup's sheet: a heading, which begins with
+/// capitals, is coloured as far as its capitals go, and every other line
+/// is plain.
+fn tokenize_sheet(line: &str) -> Vec<Span<'_>> {
+    let capital = |c: char| c.is_ascii_uppercase() || c == ' ';
+    let head = line.find(|c: char| !capital(c)).unwrap_or(line.len());
+    let heading = line[..head].trim_end();
+    if heading.len() < 2 {
+        return vec![(0, line, Token::Text)];
+    }
+    let mut out = vec![(0, heading, Token::Keyword)];
+    let rest = &line[heading.len()..];
+    if !rest.is_empty() {
+        out.push((heading.chars().count(), rest, Token::Comment));
     }
     out
 }
@@ -499,6 +519,7 @@ where
             let spans = match self.syntax {
                 Syntax::Part => tokenize_part(line),
                 Syntax::Gcode => tokenize_gcode(line),
+                Syntax::Sheet => tokenize_sheet(line),
             };
             for (col, slice, token) in spans {
                 renderer.fill_text(

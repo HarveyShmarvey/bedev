@@ -13,13 +13,14 @@
 use std::sync::Arc;
 
 use bedev_math::P3;
-use bedev_project::{Fineness, Line, Project, RunReport};
-use bedev_verify::{BodyPart, Finding, Leftover, Standing, Touch, Worst};
+use bedev_project::{Fineness, Line, Project, RunReport, SheetError};
+use bedev_verify::{Air, AirStretch, BodyPart, Finding, Leftover, Standing, Touch, Worst};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, row, scrollable, space, text};
+use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Element, Fill};
 
 use crate::facts::{self, length};
+use crate::lines::Numbered;
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
 use crate::part::Part;
@@ -36,12 +37,33 @@ pub struct Checked {
     /// What the stock holds after the last run that the finished part
     /// does not keep. Nothing until it is measured.
     pub leftover: Option<Leftover>,
+    /// How much of each run's cutting meets no material, in the runs'
+    /// order. Nothing until it is measured.
+    pub air: Option<Vec<Air>>,
+    /// The setups' sheets, once all they say is known, or why the core
+    /// makes none.
+    pub sheets: Option<Arc<Sheets>>,
     /// Why no more could be measured, if so.
     pub failed: Option<crate::measure::Unmeasured>,
     /// How finely what is known so far was looked for. Nothing until
     /// some of it is measured.
     pub fineness: Option<Fineness>,
 }
+
+/// One setup's sheet, as the core writes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetupSheet {
+    /// Which of the project's setups.
+    pub setup: usize,
+    /// The setup's name.
+    pub name: String,
+    /// The sheet's text ([`bedev_project::Sheet::text`]).
+    pub text: Numbered,
+}
+
+/// The sheets of a project's programs, one for each setup that has runs,
+/// in the programs' order, or why the core makes none.
+pub type Sheets = Result<Vec<SetupSheet>, SheetError>;
 
 /// How far checking a part has come, and what it found once it has
 /// finished.
@@ -178,17 +200,90 @@ pub fn finding(finding: &Finding) -> String {
 }
 
 /// A touch in the core's words, with its step as the window says it.
-pub fn touch(touch: &Touch) -> String {
-    Touch {
+/// `of` is the project and which of its runs the touch is of: with them
+/// a fixture that is touched is said by its name.
+pub fn touch(touch: &Touch, of: Option<(&Project, usize)>) -> String {
+    let touch = Touch {
         step: step(touch.step),
         ..*touch
+    };
+    match of {
+        Some((project, run)) => project.touch_said(run, &touch),
+        None => touch.to_string(),
     }
-    .to_string()
 }
 
 /// The most of something a run put in the cut, and the step it was at.
 pub fn worst(worst: &Worst) -> String {
     format!("{:.3} mm at step {}", worst.amount, step(worst.step))
+}
+
+/// The word for cutting that meets no material, as a setup's sheet
+/// heads it.
+pub const IN_AIR: &str = "in air";
+
+/// What is said of a run none of whose cutting meets no material, as the
+/// core begins it.
+pub const NO_AIR: &str = "every cut meets material";
+
+/// How much of a run's cuts meets no material: how far the tip goes in
+/// them of how far it goes in all of them, and how long they take of how
+/// long all take, at their feeds.
+pub fn air_share(air: &Air) -> String {
+    format!(
+        "{:.3} of {:.3} mm, {} of {}",
+        air.air.length,
+        air.cuts.length,
+        crate::timeline::clock(air.air.minutes),
+        crate::timeline::clock(air.cuts.minutes)
+    )
+}
+
+/// The longest stretch of a run's cutting that meets no material: how
+/// far the tip goes in it, and its steps as the window says them.
+pub fn air_stretch(longest: &AirStretch) -> String {
+    format!(
+        "{:.3} mm, from step {} to step {}",
+        longest.travel.length,
+        step(longest.first),
+        step(longest.last)
+    )
+}
+
+/// What the report says of one run some of whose cutting meets no
+/// material.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AirRow {
+    /// The run's statement, as the outline lists it, and what it calls
+    /// the run.
+    pub statement: usize,
+    pub name: String,
+    /// How long its cuts that meet no material take, of how long all its
+    /// cuts take.
+    pub said: String,
+    /// The step the longest stretch of it begins at, from zero.
+    pub step: usize,
+}
+
+/// The runs some of whose cutting meets no material, in their order, of
+/// the statements `entries` lists. Nothing until that is measured.
+pub fn in_air(entries: &[Entry], checked: Option<&Checked>) -> Option<Vec<AirRow>> {
+    let air = checked?.air.as_ref()?;
+    let row = |(run, air): (usize, &Air)| {
+        let longest = air.longest?;
+        let statement = outline::nth(entries, Line::Run, run)?;
+        Some(AirRow {
+            statement,
+            name: entries[statement].label.clone().unwrap_or_default(),
+            said: format!(
+                "{} of {}",
+                crate::timeline::clock(air.air.minutes),
+                crate::timeline::clock(air.cuts.minutes)
+            ),
+            step: longest.first,
+        })
+    };
+    Some(air.iter().enumerate().filter_map(row).collect())
 }
 
 /// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
@@ -429,12 +524,15 @@ fn surface<'a>(row: Row, marked: Option<P3>, palette: Palette) -> Element<'a, Me
 }
 
 /// The report pane: what is left standing after the last run, a surface
-/// at a time, each pressed to look at it in the 3D view, and under that
+/// at a time, each pressed to look at it in the 3D view, under that the
+/// runs some of whose cutting meets no material, each pressed to look at
+/// the run from where the longest stretch of it begins, and under that
 /// what an import could not say of the model the project was made from.
 /// `measuring` is true while what is not known yet is still to come.
 pub fn view<'a>(
     checked: Option<&'a Checked>,
     grouped: Grouped,
+    air: Option<Vec<AirRow>>,
     unsaid: &'a [String],
     marked: Option<P3>,
     measuring: bool,
@@ -492,6 +590,46 @@ pub fn view<'a>(
                 .wrapping(Wrapping::WordOrGlyph),
         );
     }
+    // How much of the cutting is in air is said of a project with runs.
+    let runs = checked.is_some_and(|checked| !checked.runs.is_empty());
+    if runs && (air.is_some() || (measuring && failed.is_none())) {
+        rows = rows
+            .push(space::vertical().height(6))
+            .push(heading(IN_AIR, palette));
+        match air {
+            None => rows = rows.push(quiet(MEASURING, palette)),
+            Some(air) if air.is_empty() => rows = rows.push(quiet(NO_AIR, palette)),
+            Some(air) => {
+                for run in air {
+                    let line = row![
+                        text("run").color(palette.quiet).wrapping(Wrapping::None),
+                        container(text(run.name).font(crate::STRONG).wrapping(Wrapping::None))
+                            .width(Fill)
+                            .clip(true),
+                        text(run.said)
+                            .font(iced::Font::MONOSPACE)
+                            .size(crate::STATUS)
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Center);
+                    let mark = Mark {
+                        statement: Some(run.statement),
+                        step: Some(run.step),
+                        at: None,
+                    };
+                    rows = rows.push(
+                        button(line)
+                            .on_press(Message::Mark(mark))
+                            .padding([3, 6])
+                            .width(Fill)
+                            .clip(true)
+                            .style(move |_, status| palette.place(false, status)),
+                    );
+                }
+            }
+        }
+    }
     if !unsaid.is_empty() {
         // What the import could not say is counted quietly beside its
         // heading.
@@ -537,13 +675,16 @@ mod tests {
                 at,
                 depth: 0.5,
             }),
-            touch(&Touch {
-                step: 41,
-                part: BodyPart::Shank,
-                into: Touched::Stock,
-                at,
-                depth: 0.5,
-            }),
+            touch(
+                &Touch {
+                    step: 41,
+                    part: BodyPart::Shank,
+                    into: Touched::Stock,
+                    at,
+                    depth: 0.5,
+                },
+                None,
+            ),
             worst(&Worst {
                 step: 41,
                 amount: 2.0,
@@ -613,6 +754,8 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
                 places,
                 unprobed: 0,
             }),
+            air: None,
+            sheets: None,
             failed: None,
             fineness: Some(Fineness {
                 cell: 0.25,
@@ -707,6 +850,74 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         let grouped = grouped(&entries, &part.project, None);
         let names: Vec<&str> = grouped.rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["Shelf"]);
+    }
+
+    #[test]
+    fn the_runs_that_cut_air_are_listed_with_how_long_and_where_the_longest_stretch_begins() {
+        use bedev_verify::Travel;
+        let (part, mut checked) = found(Vec::new());
+        // Not measured yet, nothing is listed.
+        assert_eq!(in_air(&part.outline, Some(&checked)), None);
+        assert_eq!(in_air(&part.outline, None), None);
+        let travel = |length: f64, minutes: f64| Travel { length, minutes };
+        let mut air = Air {
+            cuts: travel(400.0, 2.0),
+            air: travel(100.0, 0.5),
+            longest: Some(AirStretch {
+                first: 41,
+                last: 45,
+                travel: travel(60.0, 0.3),
+            }),
+        };
+        checked.air = Some(vec![air]);
+        let rows = in_air(&part.outline, Some(&checked)).unwrap();
+        let run = outline::nth(&part.outline, Line::Run, 0).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].statement, rows[0].step), (run, 41));
+        assert_eq!(rows[0].said, "0:30.0 of 2:00.0");
+        assert_eq!(Some(&rows[0].name), part.outline[run].label.as_ref());
+        // What is said of it in full says its steps from one.
+        assert_eq!(air_share(&air), "100.000 of 400.000 mm, 0:30.0 of 2:00.0");
+        let longest = air.longest.unwrap();
+        assert_eq!(air_stretch(&longest), "60.000 mm, from step 42 to step 46");
+        // A run all of whose cuts meet material is not listed.
+        air.longest = None;
+        checked.air = Some(vec![air]);
+        assert_eq!(in_air(&part.outline, Some(&checked)), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_touch_of_a_fixture_names_it_and_says_its_step_from_one() {
+        let text = "units mm
+stock Box(w=100, l=60, h=20, x=0, y=0, z=-20)
+tool T1 Endmill(flute_len=20, dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+fixture Jaw Box(setup=Top, w=150, l=30, h=40, x=-25, y=-30, z=-48)
+frame Low(origin=0 0 -2, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Low
+    0 0
+    100 0
+    100 60
+    0 60
+)
+surface Floor Region(loop=Rim)
+run Face(setup=Top, tool=T1, on=Floor, stepover=6.0, stepdown=5,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+";
+        let project = Project::read(text).unwrap();
+        let into = Touch {
+            step: 41,
+            part: BodyPart::Holder,
+            into: bedev_verify::Touched::Fixture(0),
+            at: P3::new(1.0, 2.0, 3.0),
+            depth: 0.5,
+        };
+        assert_eq!(
+            touch(&into, Some((&project, 0))),
+            "step 42 takes the tool's holder 0.500 mm into fixture `Jaw` at (1.000, 2.000, 3.000)"
+        );
+        // Without the project it is said by its place in its setup.
+        assert!(touch(&into, None).contains("into fixture 1 of its setup"));
     }
 
     #[test]

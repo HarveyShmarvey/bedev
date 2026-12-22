@@ -4,12 +4,12 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use bedev_project::{Checks, Fineness, Planned, Project, RunReport};
-use bedev_verify::{BodyChecked, Engagement, Leftover, VerifyError};
+use bedev_project::{Checks, Fineness, Planned, Project, Report, RunReport};
+use bedev_verify::{Air, BodyChecked, Engagement, Leftover, VerifyError};
 
 use crate::caught::{caught, Panicked};
 use crate::part::Part;
-use crate::report::Checked;
+use crate::report::{Checked, SetupSheet, Sheets};
 use crate::watch::Update;
 
 /// How deep a gouge or a reposition through material must be to be found,
@@ -31,6 +31,9 @@ enum Piece {
     Body(usize),
     /// How much of this run's tool was in the cut.
     Engagement(usize),
+    /// How much of every run's cutting meets no material. The core says
+    /// it of all the runs it is given at once.
+    Air,
 }
 
 /// Why no more of what checking says could be measured.
@@ -57,6 +60,7 @@ impl std::error::Error for Unmeasured {}
 enum Said {
     Run(usize, RunReport),
     Leftover(Option<Leftover>),
+    Air(Option<Vec<Air>>),
 }
 
 /// What is known so far, and what has yet to be measured.
@@ -65,6 +69,11 @@ struct Known {
     of: Arc<Part>,
     runs: Vec<RunReport>,
     leftover: Option<Leftover>,
+    /// How much of each run's cutting meets no material.
+    air: Option<Vec<Air>>,
+    /// The setups' sheets, once all they say is known, of the programs
+    /// of the part this is said of.
+    sheets: Option<Arc<Sheets>>,
     /// How finely the pieces measured so far looked.
     fineness: Option<Fineness>,
     failed: Option<Unmeasured>,
@@ -91,7 +100,9 @@ impl Sheet {
     /// measured for every run in turn: what the run did that it should not
     /// have, then where its tool above the flutes went into material, then
     /// how much of the tool was in the cut. What is left standing costs
-    /// little, and is measured after the first.
+    /// little, and is measured after the first. How much of the runs'
+    /// cutting meets no material is measured last, and with it known
+    /// the setups' sheets are made.
     pub fn of(
         of: Arc<Part>,
         project: Arc<Project>,
@@ -106,6 +117,7 @@ impl Sheet {
             .chain([Piece::Leftover])
             .chain(lacks(|run| run.body.is_some(), Piece::Body))
             .chain(lacks(|run| run.engagement.is_some(), Piece::Engagement))
+            .chain((!runs.is_empty()).then_some(Piece::Air))
             .collect();
         left.reverse();
         Arc::new(Sheet {
@@ -115,6 +127,8 @@ impl Sheet {
                 of,
                 runs,
                 leftover: None,
+                air: None,
+                sheets: None,
                 fineness: None,
                 failed: None,
                 left,
@@ -129,14 +143,53 @@ impl Sheet {
             of: known.of.clone(),
             runs: known.runs.clone(),
             leftover: known.leftover.clone(),
+            air: known.air.clone(),
+            sheets: known.sheets.clone(),
             failed: known.failed.clone(),
             fineness: known.fineness,
         }
     }
 
     /// The same is said from now on of `part`, whose runs are the same.
+    /// Its programs may not be, so the setups' sheets are made again of
+    /// them.
     pub fn now_of(&self, part: Arc<Part>) {
-        held(&self.known).of = part;
+        let mut known = held(&self.known);
+        known.of = part;
+        known.sheets = self.sheets(&known);
+    }
+
+    /// The setups' sheets as the core writes them
+    /// ([`Project::sheets`]), of the programs of the part this is said
+    /// of, or why the core makes none. Nothing until all a sheet says is
+    /// known, as `cargo bedev emit --sheet` asks it: what each run did
+    /// that it should not have, what its tool above the flutes touched,
+    /// and how much of its cutting meets no material; and nothing for a
+    /// part with no program.
+    fn sheets(&self, known: &Known) -> Option<Arc<Sheets>> {
+        let program = known.of.program.as_ref().ok()?;
+        let machine = known.of.machine.as_deref()?;
+        let checked = |run: &RunReport| run.findings.is_some() && run.body.is_some();
+        if known.failed.is_some() || !known.runs.iter().all(checked) {
+            return None;
+        }
+        let report = Report {
+            fineness: known.fineness?,
+            runs: known.runs.clone(),
+            leftover: known.leftover.clone(),
+            air: Some(known.air.clone()?),
+        };
+        let sheets = self.project.sheets(machine, &program.written, &report);
+        // A sheet is given for each program, in the programs' order.
+        Some(Arc::new(sheets.map(|sheets| {
+            let named = program.written.iter().zip(sheets);
+            let named = named.map(|(written, sheet)| SetupSheet {
+                setup: written.setup,
+                name: sheet.setup.name.clone(),
+                text: crate::lines::Numbered::of(sheet.text()),
+            });
+            named.collect()
+        })))
     }
 
     /// Takes the next piece to measure. Nothing once none is left, or
@@ -173,6 +226,13 @@ impl Sheet {
             Piece::Engagement(run) => {
                 asked.engagement = true;
                 run
+            }
+            Piece::Air => {
+                asked.air = true;
+                let report =
+                    self.project
+                        .report_from(&self.planned, Vec::new(), asked, TOLERANCE)?;
+                return Ok((Said::Air(report.air), report.fineness));
             }
         };
         // A report goes as far as the paths it is given, and makes what it
@@ -223,12 +283,16 @@ impl Sheet {
         };
         match said {
             Said::Leftover(left) => known.leftover = left,
+            Said::Air(air) => known.air = air,
             Said::Run(run, said) => {
                 let run = &mut known.runs[run];
                 run.findings = said.findings.or(run.findings.take());
                 run.engagement = said.engagement.or(run.engagement.take());
                 run.body = said.body.or(run.body.take());
             }
+        }
+        if known.sheets.is_none() {
+            known.sheets = self.sheets(&known);
         }
         true
     }

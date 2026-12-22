@@ -14,6 +14,7 @@ mod edit;
 mod facing;
 mod facts;
 mod file;
+mod fixtures;
 mod glass;
 mod grid;
 mod hint;
@@ -447,6 +448,8 @@ enum Message {
     Hovering(bool),
     /// Write the program to a file (prompts if checks are running or found issues).
     SaveProgram,
+    /// Write each setup's sheet to a file.
+    SaveSheet,
     /// Write the program despite a check warning.
     ConfirmSaveProgram,
     /// Dismiss the program save warning.
@@ -687,6 +690,7 @@ impl Window {
             // What the part is coloured by is not remembered.
             layers: views::Layers {
                 seen: views::Seen::Plain,
+                fixtures: true,
                 ..self.layers
             },
             nudge: self.nudge,
@@ -878,6 +882,7 @@ impl Window {
             Message::Reloaded(part) => self.reloaded(part),
             Message::Finished(part) => self.finished(part),
             Message::SaveProgram => self.save_program(),
+            Message::SaveSheet => self.save_sheets(),
             Message::ConfirmSaveProgram => self.save_program_now(),
             Message::CancelSaveProgram => self.save_guard = None,
             Message::Chrome(act) => self.chrome_act = Some(act),
@@ -1151,6 +1156,7 @@ impl Window {
         let report = report::view(
             checked,
             grouped,
+            report::in_air(self.entries(), checked),
             &self.unsaid,
             self.marked,
             !stale,
@@ -1275,7 +1281,12 @@ impl Window {
             return self.proposal_view(proposing);
         }
         if self.part().is_some() && !self.also.is_empty() {
-            return properties::several(&self.every_chosen(), self.entries(), self.palette);
+            return properties::several(
+                &self.every_chosen(),
+                self.entries(),
+                self.project(),
+                self.palette,
+            );
         }
         match self.part() {
             Some(part) => properties::view(properties::Context {
@@ -1288,6 +1299,7 @@ impl Window {
                 editing: self.edits.editing.as_ref(),
                 refused: self.edits.kept.as_ref(),
                 checked: self.said_of(),
+                air: self.air_of(),
                 marked: self.marked,
                 shelf: self.shelf_section(),
                 palette: self.palette,

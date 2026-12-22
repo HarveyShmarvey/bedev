@@ -226,6 +226,26 @@ impl Window {
                 .style(move |_, status| palette.small(can, status));
             controls = controls.push(hinted(save, hint::SAVE, Side::Under, palette));
         }
+        if let (Kind::Sheet, Some(program)) = (tabs.shown(), self.part().map(|p| &p.program)) {
+            // Of several setups' sheets, it says whose it shows.
+            let several = program.as_ref().is_ok_and(|p| p.setups.len() > 1);
+            if let Some(shown) = self.shown_sheet().filter(|_| several) {
+                controls = controls.push(
+                    text(shown.name.clone())
+                        .size(STATUS)
+                        .color(palette.quiet)
+                        .wrapping(Wrapping::None),
+                );
+            }
+            // A sheet that is not of the text the file holds is not
+            // written.
+            let can = self.sheets_to_write().is_some() && self.filing.is_none();
+            let save = button(text("save\u{2026}").size(STATUS).wrapping(Wrapping::None))
+                .on_press_maybe(can.then_some(Message::SaveSheet))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(can, status));
+            controls = controls.push(hinted(save, hint::SAVE_SHEET, Side::Under, palette));
+        }
         if tabs.kinds.len() > 1 {
             let split = button(text("split out").size(STATUS).wrapping(Wrapping::None))
                 .on_press(Message::SplitOut(pane))
@@ -252,6 +272,7 @@ impl Window {
             Kind::Program => self.program(),
             Kind::Look => self.look(),
             Kind::Report => self.report(),
+            Kind::Sheet => self.sheet(),
             Kind::View => self.view_3d(),
         };
         // What is not what the file holds says so: over the 3D view, and
