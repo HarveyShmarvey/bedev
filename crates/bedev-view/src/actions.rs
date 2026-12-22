@@ -8,7 +8,8 @@ use iced::widget::{button, container, opaque, row, text};
 use iced::{Bottom, Center, Element, Fill, Left};
 
 use crate::outline::Entry;
-use crate::{adding, facts, properties, proposing, views, Message, Window, STATUS};
+use crate::short::{gives_way, short};
+use crate::{adding, facts, hint, properties, proposing, views, Message, Window, STATUS};
 
 /// What is pressed to begin a run of a kind: `+` and the kind's word.
 pub fn begin(kind: &str) -> String {
@@ -108,13 +109,16 @@ impl Window {
             ([one], Some(todo)) if why.is_some() => todo.place(*one).map(|at| (*one, at)),
             _ => None,
         };
-        let (said, pressed) = match (why, place) {
+        // What is said why is said whole under the pointer, for in the
+        // strip it gives way to what is pressed.
+        let (said, why, mark) = match (why, place) {
             (Some(why), Some((statement, at))) => (
                 format!("{said}:"),
-                Some((why.to_string(), Message::Surface(statement, Some(at)))),
+                Some(why.to_string()),
+                Some(Message::Surface(statement, Some(at))),
             ),
-            (Some(why), None) => (format!("{said}: {why}"), None),
-            (None, _) => (said, None),
+            (Some(why), None) => (format!("{said}:"), Some(why.to_string()), None),
+            (None, _) => (said, None, None),
         };
         // What no setup reaches is said to be so, with nothing to press.
         let unreached = chosen.len() == 1
@@ -132,19 +136,24 @@ impl Window {
         }
         let palette = self.palette;
         let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
-        let mut strip = row![small(said).color(palette.quiet)]
+        let mut says = row![small(said).color(palette.quiet)]
             .spacing(6)
             .align_y(Center);
-        if let Some((why, mark)) = pressed {
-            strip = strip.push(
-                button(small(why))
+        if let Some(why) = why {
+            // Said of a place it is pressed, and else it is only said.
+            let shown: Element<'_, Message> = match mark {
+                Some(mark) => button(short(why.clone(), None))
                     .on_press(mark)
                     .padding([1, 7])
-                    .style(move |_, status| palette.place(false, status)),
-            );
+                    .style(move |_, status| palette.place(false, status))
+                    .into(),
+                None => short(why.clone(), Some(palette.quiet)).into(),
+            };
+            says = says.push(hint::saying(shown, why, hint::Side::Over, palette));
         }
+        let mut pressed = row![].spacing(6).align_y(Center);
         for (said, act) in runs {
-            strip = strip.push(
+            pressed = pressed.push(
                 button(small(said))
                     .on_press(act)
                     .padding([1, 7])
@@ -152,12 +161,15 @@ impl Window {
             );
         }
         let normal = self.normal_direction().is_some();
-        strip = strip.push(
+        pressed = pressed.push(
             button(small("normal".to_string()))
                 .on_press_maybe(normal.then_some(Message::View(views::Act::Normal)))
                 .padding([1, 7])
                 .style(move |_, status| palette.small(normal, status)),
         );
+        // What is said gives way to what is pressed, which is whole
+        // however narrow the 3D view is.
+        let strip = gives_way(says, pressed, 6.0);
         Some(
             container(opaque(
                 container(strip)

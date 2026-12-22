@@ -44,6 +44,7 @@ mod remembered;
 mod report;
 mod revolved;
 mod scene;
+mod short;
 mod solid;
 mod theme;
 mod timeline;
