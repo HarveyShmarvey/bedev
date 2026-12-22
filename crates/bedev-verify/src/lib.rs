@@ -17,8 +17,9 @@
 //! about a point, to the tolerance and not to the cell, but a gouge
 //! narrower than a cell can pass between two probes.
 //!
-//! Three more things are reported, each by its own function and none of
+//! Four more things are reported, each by its own function and none of
 //! them a finding of the three above:
+//! - [`air`]: how much of a path's cutting meets no material;
 //! - [`leftover`]: what a stock holds that the finished part does not
 //!   keep;
 //! - [`engagement`]: how much of the tool each cut of a path puts in
@@ -26,6 +27,7 @@
 //! - [`check_body`]: where the tool above its flutes, its neck, shank or
 //!   holder, goes into material.
 
+mod air;
 mod body;
 mod engagement;
 mod leftover;
@@ -33,6 +35,7 @@ mod reached;
 #[cfg(test)]
 mod testing;
 
+pub use air::{air, Air, AirStretch, Travel};
 pub use body::{check_body, BodyChecked, BodyPart, Touch, Touched};
 pub use engagement::{engagement, Engagement, Worst};
 pub use leftover::{leftover, Leftover, Standing};

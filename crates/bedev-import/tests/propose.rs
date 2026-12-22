@@ -92,6 +92,7 @@ fn holds(name: &str, text: &str) {
         engagement: false,
         body: true,
         leftover: false,
+        air: false,
     };
     let report = project.report(&planned, checks, TOLERANCE).unwrap();
     for (run, said) in proposal.runs.iter().zip(&report.runs) {

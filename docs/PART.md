@@ -1174,7 +1174,19 @@ cargo bedev emit path/to/main.part --report
 
 says as well, for each run, the most of the tool that was in the cut:
 how deep along its axis and how wide across its travel, each with the
-step of the path it happened on.
+step of the path it happened on. On a line of its own it says how much
+of the run's cutting meets no material in the stock the runs before
+left: how far the tip goes in it and how long that takes at the run's
+feeds, each beside that of all the run's cuts, and the longest stretch
+of it, by the steps of the path it begins and ends on.
+
+A cut meets no material where it takes no more than the tolerance from
+what any cell of the stock holds, after the run's own earlier moves: a
+pass gone round again, a spring pass among them, meets none. A cut is
+judged in pieces of at most eight cells of travel, each whole, so what
+is said to meet none is never more than does; and stock that stands
+thinner than a cell may go unseen. The report says the cell and the
+tolerance once, after the runs.
 
 ## A setup's sheet
 
@@ -1215,7 +1227,9 @@ and holds, in this order:
   lines begin has it, its kind, what it cuts, its tool, the spindle's
   speed, where it takes each joint that turns, the program's line its
   lines begin at, whether a restart there is whole, and its time: the
-  tool change before it, its cutting, its rapid, and their sum;
+  tool change before it, its cutting, its rapid, and their sum; and
+  after its cutting how much of it is `in air`, meeting no material as
+  `--report` says it, at the run's feeds;
 - the program's whole time, as `emit` says it, with what is not known
   and how many moves are not timed;
 - what a restart rests on, below;

@@ -347,3 +347,60 @@ fn a_sheet_is_not_made_of_runs_that_were_not_checked() {
         })
     );
 }
+
+#[test]
+fn a_sheet_says_how_much_of_each_run_is_in_air_where_the_report_does() {
+    let text = three_runs("");
+    let project = Project::read(&text).expect("read").from_file("plate.part");
+    let planned = project.plan().expect("planned");
+    let machine = sheet_mill();
+    let programs = project.programs(&machine, &planned).expect("written");
+    let sheets = |air: bool| {
+        let checks = Checks {
+            engagement: false,
+            air,
+            ..Checks::ALL
+        };
+        let report = project
+            .report(&planned, checks, TOLERANCE)
+            .expect("checked");
+        let sheets = project
+            .sheets(&machine, &programs, &report)
+            .expect("sheets");
+        (report, sheets)
+    };
+    let (report, with) = sheets(true);
+    let air = report.air.expect("measured");
+    for (program, sheet) in programs.iter().zip(&with) {
+        // Each run's is the report's own, and no more than its cutting.
+        for (run, i) in sheet.runs.iter().zip(program.runs.clone()) {
+            assert_eq!(run.air, Some(air[i].air));
+            assert!(air[i].air.minutes <= air[i].cuts.minutes);
+        }
+        let text = sheet.text();
+        let head = text
+            .lines()
+            .find(|line| line.starts_with("run "))
+            .expect("the runs' head");
+        assert!(head.contains("  cutting  in air  "), "{head}");
+        assert!(text.contains("\nin air: the part of a run's cutting"));
+    }
+    // The second pocket of the first setup goes where the first went.
+    let again = with[0].runs[1].air.expect("measured");
+    assert_eq!(again, air[1].air);
+    assert!(again.length > 0.9 * air[1].cuts.length, "{:?}", air[1]);
+    // Where the report does not say it, neither does the sheet.
+    let (_, without) = sheets(false);
+    for (with, without) in with.iter().zip(&without) {
+        assert!(without.runs.iter().all(|run| run.air.is_none()));
+        let text = without.text();
+        assert!(!text.contains("in air"), "{text}");
+        // Every line that is not of the runs or the note is the same.
+        let with = with.text();
+        for line in text.lines().filter(|line| !line.contains("cutting")) {
+            let kept = with.lines().any(|other| other == line);
+            let of_a_run = line.starts_with(|c: char| c == ' ' || c.is_ascii_digit());
+            assert!(kept || of_a_run, "{line}");
+        }
+    }
+}

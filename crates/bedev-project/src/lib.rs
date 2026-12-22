@@ -73,8 +73,8 @@ pub use library::{
 pub use machine::machine;
 use nearby::Nearby;
 pub use propose::{
-    propose, Asked, Proposal, ProposeError, ProposedRun, Refusal, Scope, Skip, Skipped, Touches,
-    Tried,
+    propose, propose_noted, Asked, Left, Noted, Proposal, ProposeError, ProposedRun, Refusal,
+    Scope, Skip, Skipped, Touches, Tried,
 };
 pub use report::{Checks, Report, RunReport};
 pub use sheet::{Sheet, SheetError, SheetRun, SheetSetup, SheetTool, Turn};
