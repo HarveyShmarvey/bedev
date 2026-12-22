@@ -1,0 +1,52 @@
+# side_slot_fixtures: the block of `side_slot_setups`, cut as it is
+# there, with what holds it said. From the top it is gripped by a vice
+# across y, the jaws' tops 2 below the step's floor, against a stop that
+# stands beyond its far end. Stood on its side it is gripped the same
+# way, the jaws' tops well below the slot, a stop behind it. Each
+# fixture is written in its setup's frame: the part's origin and the
+# machine's directions.
+#
+# No tool goes into any of them, so nothing is found, and the programs
+# are those of `side_slot_setups`: a fixture changes no path.
+units mm
+machine "mill.machine"
+
+stock Box(w=61, l=42, h=30, x=0, y=-1, z=0)
+tool T6 Endmill(dia=6.0)
+tool T3 Endmill(dia=3.0)
+
+setup Top(offset=G54, sits=0 0 0)
+setup Side(offset=G55, sits=0 0 0, x=0 0 -1, z=1 0 0)
+
+fixture Fixed Box(setup=Top, w=81, l=20, h=25, x=-10, y=-21, z=-12)
+fixture Moving Box(setup=Top, w=81, l=20, h=25, x=-10, y=41, z=-12)
+fixture Stop Cylinder(setup=Top, dia=10, h=20, base=66 20 -30, axis=0 0 1)
+
+fixture SideFixed Box(setup=Side, w=50, l=20, h=30, x=-40, y=-21, z=-20)
+fixture SideMoving Box(setup=Side, w=50, l=20, h=30, x=-40, y=41, z=-20)
+fixture SideStop Box(setup=Side, w=10, l=10, h=20, x=-40, y=15, z=-25)
+
+frame Deep(origin=0 0 -10, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep
+    0 -1
+    20 -1
+    20 41
+    0 41
+)
+surface Step Region(loop=Rim)
+
+frame Face(origin=3 0 -30, normal=-1 0 0, u=0 0 1)
+curve Mouth Loop(frame=Face
+    8 18
+    20 18
+    20 22
+    8 22
+)
+surface Slot Region(loop=Mouth)
+
+run Pocket(setup=Top, tool=T6, floor=Step, stepover=3.0, stepdown=5.0,
+           direction=climb, entry=plunge, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on)
+run Pocket(setup=Side, tool=T3, floor=Slot, stepover=1.0, stepdown=1.5,
+           direction=climb, entry=plunge, feed=400, plunge=150, lift=5,
+           spindle=6000, coolant=on)

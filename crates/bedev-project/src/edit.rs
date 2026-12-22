@@ -2,7 +2,8 @@
 //! a statement put in or taken out, several fields of one statement
 //! written at once, or one statement's lines moved.
 //! Everything else stays byte for byte, and a change whose result does
-//! not read is refused.
+//! not read is refused, by the line of the text before the change: the
+//! text that is still in the file.
 //!
 //! A text that holds old words is first written with the words that took
 //! their place, so what a change gives holds none: each change begins by
@@ -17,7 +18,7 @@ use std::ops::Range;
 
 use crate::read::{modern, placed};
 use crate::text::{statements, Body, Statement};
-use crate::{Placed, Project, ProjectError};
+use crate::{Line, Placed, Project, ProjectError};
 
 /// Which value of a statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +49,11 @@ pub enum EditError {
     /// The new text would not stand as one statement on lines of its
     /// own.
     NotOneStatement,
-    /// The text does not read, before the change or after it.
+    /// The text does not read, before the change or after it. Either
+    /// way the line is one of the text before the change: what stood
+    /// below lines the change took out or put in is named by where it
+    /// stood, and what the change itself wrote by the line it was put
+    /// at.
     Read(ProjectError),
 }
 
@@ -90,42 +95,139 @@ fn cut(text: &str) -> Result<Vec<Placed>, EditError> {
     }
 }
 
+/// For each line of a text after a change, the line of the text before
+/// it that it stands for, both from one.
+struct Lines {
+    /// The line before, for each line after in order.
+    before: Vec<usize>,
+    /// How many lines the text before has.
+    count: usize,
+}
+
+impl Lines {
+    /// The lines of `after`, which is `before` with these pieces of it
+    /// replaced, as [`changed`] replaces them. A line stands for the
+    /// line its first byte stood on, and a line that begins in what a
+    /// change put in for the line that change was put at.
+    fn of(before: &str, changes: &[(Range<usize>, String)], after: &str) -> Lines {
+        let mut changes: Vec<&(Range<usize>, String)> = changes.iter().collect();
+        changes.sort_by_key(|(at, _)| at.start);
+        let count = before.split_inclusive('\n').count();
+        let line_at = |byte: usize| {
+            let above = before.as_bytes()[..byte].iter().filter(|&&b| b == b'\n');
+            (above.count() + 1).min(count.max(1))
+        };
+        let mut lines = Vec::new();
+        let mut begins = 0;
+        for line in after.split_inclusive('\n') {
+            // Where this line's first byte stood, the changes above it
+            // undone.
+            let mut within = None;
+            // How much longer the changes above it made the text.
+            let mut grown = 0isize;
+            for (at, new) in &changes {
+                let put = at.start.saturating_add_signed(grown);
+                if begins < put {
+                    break;
+                }
+                if begins < put + new.len() {
+                    within = Some(at.start);
+                    break;
+                }
+                grown += new.len() as isize - at.len() as isize;
+            }
+            let stood = within.unwrap_or(begins.saturating_add_signed(-grown));
+            lines.push(line_at(stood));
+            begins += line.len();
+        }
+        Lines {
+            before: lines,
+            count,
+        }
+    }
+
+    /// The lines of a text after two changes, one made to what the
+    /// other gave.
+    fn then(&self, next: &Lines) -> Lines {
+        Lines {
+            before: next.before.iter().map(|&line| self.line(line)).collect(),
+            count: self.count,
+        }
+    }
+
+    /// The line before that a line after stands for. A line past the
+    /// text's last is as far past the last line before.
+    fn line(&self, after: usize) -> usize {
+        match after.checked_sub(1) {
+            None => 0,
+            Some(at) => match self.before.get(at) {
+                Some(&line) => line,
+                None => self.count + (after - self.before.len()),
+            },
+        }
+    }
+
+    /// Why the text after a change does not read, by the lines of the
+    /// text before it.
+    fn named(&self, mut e: ProjectError) -> EditError {
+        e.line = self.line(e.line);
+        if let crate::Fault::Open { by: Some(by) } = &mut e.fault {
+            *by = self.line(*by);
+        }
+        EditError::Read(e)
+    }
+
+    /// The statements of the text after a change as it is cut, whether
+    /// or not they read.
+    fn cut(&self, after: &str) -> Result<Vec<Placed>, EditError> {
+        match placed(after) {
+            Ok(found) => Ok(found.into_iter().map(|(_, at)| at).collect()),
+            Err(e) => Err(self.named(e)),
+        }
+    }
+
+    /// The text after a change, if it reads.
+    fn reads(&self, after: String) -> Result<String, EditError> {
+        Project::read(&after).map_err(|e| self.named(e))?;
+        Ok(after)
+    }
+}
+
 /// A project's text with one value of one statement written anew.
 /// `statement` is its place in [`Project::statements`]. The text that
 /// comes back differs from the text given only on the bytes the value
 /// stood on, and it reads.
 pub fn set(text: &str, statement: usize, spot: Spot<'_>, value: &str) -> Result<String, EditError> {
     let text = &modern(text);
-    reads(written(text, statement, spot, value)?)
-}
-
-/// The text, if it reads.
-fn reads(text: String) -> Result<String, EditError> {
-    Project::read(&text).map_err(EditError::Read)?;
-    Ok(text)
+    let (out, lines) = written(text, statement, spot, value)?;
+    lines.reads(out)
 }
 
 /// A project's text with one value of one statement written anew, as
 /// [`set`] writes it, whether or not the result reads.
-fn written(text: &str, statement: usize, spot: Spot<'_>, value: &str) -> Result<String, EditError> {
+fn written(
+    text: &str,
+    statement: usize,
+    spot: Spot<'_>,
+    value: &str,
+) -> Result<(String, Lines), EditError> {
     let before = cut(text)?;
     let placed = before
         .get(statement)
         .ok_or(EditError::NoStatement(statement))?;
     let at = spot_at(placed, spot).ok_or(EditError::NoSpot)?;
-    let mut out = String::with_capacity(text.len() - at.len() + value.len());
-    out.push_str(&text[..at.start]);
-    out.push_str(value);
-    out.push_str(&text[at.end..]);
+    let changes = [(at.clone(), value.to_string())];
+    let out = changed(text, changes.to_vec());
+    let lines = Lines::of(text, &changes, &out);
     // The new text is one value only if cutting the result finds it
     // whole in the same place, among as many statements.
-    let after = cut(&out)?;
+    let after = lines.cut(&out)?;
     let stands = after.len() == before.len()
         && spot_at(&after[statement], spot) == Some(at.start..at.start + value.len());
     if !stands {
         return Err(EditError::NotOneValue);
     }
-    Ok(out)
+    Ok((out, lines))
 }
 
 /// Whether this, written as the value of a field, stands as that one
@@ -218,11 +320,15 @@ fn moved(
         .get(statement)
         .ok_or(EditError::NoStatement(statement))?;
     let mut lines: Vec<(&str, &str)> = text.split_inclusive('\n').map(ended).collect();
+    // The line each stood on, moved with it.
+    let mut stood: Vec<usize> = (1..=lines.len()).collect();
     let (from, to) = (moved.first - 1, moved.last);
     if target < from {
         lines[target..to].rotate_right(to - from);
+        stood[target..to].rotate_right(to - from);
     } else if target > to {
         lines[from..target].rotate_left(to - from);
+        stood[from..target].rotate_left(to - from);
     }
     // A last line with no line end that is no longer last takes the line
     // end of the line that now is.
@@ -231,8 +337,12 @@ fn moved(
         lines[open].1 = std::mem::take(&mut lines[last].1);
     }
     let out: String = lines.iter().flat_map(|(line, end)| [*line, *end]).collect();
-    Project::read(&out).map_err(EditError::Read)?;
-    Ok(out)
+    let count = stood.len();
+    Lines {
+        before: stood,
+        count,
+    }
+    .reads(out)
 }
 
 /// A project's statements as its text is cut, each with what its bracket
@@ -289,22 +399,26 @@ fn said(placed: &Placed) -> (Vec<(&str, &str)>, Vec<&str>) {
     (fields, rows)
 }
 
-/// The changed text, if its statement now says what it was meant to.
-/// `wanted` is given what the statement said before the change and makes
-/// of it what it should say after.
+/// A text with these changes made to it, and its lines, if its
+/// statement now says what it was meant to. `wanted` is given what the
+/// statement said before the change and makes of it what it should say
+/// after.
 fn stands<'a>(
-    out: String,
+    text: &str,
+    changes: Vec<(Range<usize>, String)>,
     before: &'a [(Statement, Placed)],
     statement: usize,
     wanted: impl FnOnce(&mut Vec<(&'a str, &'a str)>, &mut Vec<&'a str>),
-) -> Result<String, EditError> {
-    let after = cut(&out)?;
+) -> Result<(String, Lines), EditError> {
+    let out = changed(text, changes.clone());
+    let lines = Lines::of(text, &changes, &out);
+    let after = lines.cut(&out)?;
     let (mut fields, mut rows) = said(&before[statement].1);
     wanted(&mut fields, &mut rows);
     if after.len() != before.len() || said(&after[statement]) != (fields, rows) {
         return Err(EditError::NotOneValue);
     }
-    Ok(out)
+    Ok((out, lines))
 }
 
 /// What separates two items that stand on one line, as the bracket
@@ -386,12 +500,18 @@ pub fn insert_field(
     value: &str,
 ) -> Result<String, EditError> {
     let text = &modern(text);
-    reads(put(text, statement, name, value)?)
+    let (out, lines) = put(text, statement, name, value)?;
+    lines.reads(out)
 }
 
 /// A project's text with a field put into a statement's bracket, as
 /// [`insert_field`] puts it, whether or not the result reads.
-fn put(text: &str, statement: usize, name: &str, value: &str) -> Result<String, EditError> {
+fn put(
+    text: &str,
+    statement: usize,
+    name: &str,
+    value: &str,
+) -> Result<(String, Lines), EditError> {
     let before = cut_whole(text)?;
     let body = bracket(&before, statement)?;
     let items = body.items();
@@ -411,8 +531,7 @@ fn put(text: &str, statement: usize, name: &str, value: &str) -> Result<String, 
             (body.open..body.open, format!("{field}{after}"))
         }
     };
-    let out = changed(text, vec![change]);
-    stands(out, &before, statement, |fields, _| {
+    stands(text, vec![change], &before, statement, |fields, _| {
         fields.push((name, value))
     })
 }
@@ -426,12 +545,13 @@ fn put(text: &str, statement: usize, name: &str, value: &str) -> Result<String, 
 /// result does not read: a field the statement must have stays.
 pub fn remove_field(text: &str, statement: usize, name: &str) -> Result<String, EditError> {
     let text = &modern(text);
-    reads(taken(text, statement, name)?)
+    let (out, lines) = taken(text, statement, name)?;
+    lines.reads(out)
 }
 
 /// A project's text with one field taken out of a statement's bracket,
 /// as [`remove_field`] takes it out, whether or not the result reads.
-fn taken(text: &str, statement: usize, name: &str) -> Result<String, EditError> {
+fn taken(text: &str, statement: usize, name: &str) -> Result<(String, Lines), EditError> {
     let before = cut_whole(text)?;
     let body = bracket(&before, statement)?;
     let field = body.field_at(name).ok_or(EditError::NoSpot)?;
@@ -440,10 +560,13 @@ fn taken(text: &str, statement: usize, name: &str) -> Result<String, EditError> 
         .iter()
         .position(|(item, _)| *item == field)
         .ok_or(EditError::NoSpot)?;
-    let out = changed(text, without(text, body, at));
-    stands(out, &before, statement, |fields, _| {
-        fields.retain(|(has, _)| *has != name)
-    })
+    stands(
+        text,
+        without(text, body, at),
+        &before,
+        statement,
+        |fields, _| fields.retain(|(has, _)| *has != name),
+    )
 }
 
 /// A project's text with a row put into a statement's bracket, to be the
@@ -542,10 +665,10 @@ pub fn insert_row(
     } else {
         (body.open..body.open, row.to_string())
     };
-    let out = changed(text, vec![change]);
-    reads(stands(out, &before, statement, |_, rows| {
+    let (out, lines) = stands(text, vec![change], &before, statement, |_, rows| {
         rows.insert(index, row)
-    })?)
+    })?;
+    lines.reads(out)
 }
 
 /// A project's text with the row at `index` among a statement's rows,
@@ -574,10 +697,16 @@ pub fn remove_row(text: &str, statement: usize, index: usize) -> Result<String, 
         .filter(|&i| items[i].1)
         .nth(index)
         .ok_or(EditError::NoSpot)?;
-    let out = changed(text, without(text, body, at));
-    reads(stands(out, &before, statement, |_, rows| {
-        rows.remove(index);
-    })?)
+    let (out, lines) = stands(
+        text,
+        without(text, body, at),
+        &before,
+        statement,
+        |_, rows| {
+            rows.remove(index);
+        },
+    )?;
+    lines.reads(out)
 }
 
 /// A project's text with several fields of one statement written in one
@@ -601,16 +730,26 @@ pub fn set_fields(
     let text = &modern(text);
     bracket(&cut_whole(text)?, statement)?;
     let mut out = text.to_string();
+    let mut lines = Lines::of(text, &[], text);
     for (name, value) in fields {
-        let found = cut_whole(&out)?;
-        let has = bracket(&found, statement)?.field_at(name).is_some();
-        out = match (has, value) {
-            (true, Some(value)) => written(&out, statement, Spot::Field(name), value)?,
-            (false, Some(value)) => put(&out, statement, name, value)?,
-            (_, None) => taken(&out, statement, name)?,
+        // What one of them is refused for is said by the lines of the
+        // text the fields before it left, and so by the first text's.
+        let so_far = |e: EditError| match e {
+            EditError::Read(e) => lines.named(e),
+            other => other,
         };
+        let found = cut_whole(&out).map_err(so_far)?;
+        let has = bracket(&found, statement)?.field_at(name).is_some();
+        let (next, step) = match (has, value) {
+            (true, Some(value)) => written(&out, statement, Spot::Field(name), value),
+            (false, Some(value)) => put(&out, statement, name, value),
+            (_, None) => taken(&out, statement, name),
+        }
+        .map_err(so_far)?;
+        lines = lines.then(&step);
+        out = next;
     }
-    reads(out)
+    lines.reads(out)
 }
 
 /// The line end a text's lines are written with: that of the line a
@@ -650,10 +789,12 @@ fn inserted(text: &str, beside: usize, below: bool, new: &str) -> Result<String,
         // The text's last line has no line end, and still has none.
         (after..after, end.to_string() + &lines.join(end))
     };
-    let out = changed(text, vec![change]);
+    let changes = vec![change];
+    let out = changed(text, changes.clone());
+    let named = Lines::of(text, &changes, &out);
     // The new text is one statement only if cutting the result finds one
     // more, standing on the new lines and nowhere else.
-    let after = cut(&out)?;
+    let after = named.cut(&out)?;
     let made = if below { beside + 1 } else { beside };
     let (first, last) = if below {
         (line + 1, line + lines.len())
@@ -667,8 +808,7 @@ fn inserted(text: &str, beside: usize, below: bool, new: &str) -> Result<String,
     if !stands {
         return Err(EditError::NotOneStatement);
     }
-    Project::read(&out).map_err(EditError::Read)?;
-    Ok(out)
+    named.reads(out)
 }
 
 /// A project's text with a new statement written on lines of its own
@@ -700,24 +840,72 @@ pub fn insert_after(text: &str, statement: usize, new: &str) -> Result<String, E
 /// did. A statement put in by [`insert_before`] or [`insert_after`] and
 /// taken out again gives the text back. Refused when the result does not
 /// read: a statement that another still names stays, and the fault says
-/// which name is no longer declared.
+/// which name is no longer declared, by the line of the statement that
+/// names it.
 pub fn remove_statement(text: &str, statement: usize) -> Result<String, EditError> {
     let text = &modern(text);
     let before = cut(text)?;
-    let placed = before
+    if statement >= before.len() {
+        return Err(EditError::NoStatement(statement));
+    }
+    removed(text, &before, &[statement])
+}
+
+/// A project's text with a setup's lines taken out and with them the
+/// lines of every fixture that names it, as one change, each as
+/// [`remove_statement`] takes a statement out. `statement` is the
+/// setup's place in [`Project::statements`].
+///
+/// A setup a run is cut in stays, and its fixtures with it: the result
+/// does not read, and the fault says the setup is no longer declared, by
+/// the run's line. A statement that is no setup is taken out as
+/// [`remove_statement`] takes it out.
+pub fn remove_setup(text: &str, statement: usize) -> Result<String, EditError> {
+    let text = &modern(text);
+    let before = cut(text)?;
+    let setup = before
         .get(statement)
         .ok_or(EditError::NoStatement(statement))?;
+    let mut gone = vec![statement];
+    if let (Line::Setup, Some(name)) = (setup.line, &setup.name) {
+        let names = |placed: &Placed| {
+            let field = placed.fields.iter().find(|field| field.name == "setup");
+            placed.line == Line::Fixture && field.is_some_and(|field| field.value.text == *name)
+        };
+        gone.extend((0..before.len()).filter(|&at| names(&before[at])));
+    }
+    removed(text, &before, &gone)
+}
+
+/// A text with the lines of these of its statements taken out, each
+/// with its line end, if what is left reads.
+fn removed(text: &str, before: &[Placed], gone: &[usize]) -> Result<String, EditError> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let bytes = |count: usize| lines[..count].iter().map(|l| l.len()).sum::<usize>();
-    let (mut from, to) = (bytes(placed.first - 1), bytes(placed.last));
-    if to == text.len() && !text.ends_with('\n') && from > 0 {
-        // The line above becomes the last, and has no line end either.
-        from = line_of(text, from - 1).1;
+    let mut changes = Vec::with_capacity(gone.len());
+    for placed in gone.iter().map(|&at| &before[at]) {
+        changes.push((bytes(placed.first - 1)..bytes(placed.last), String::new()));
     }
-    let out = changed(text, vec![(from..to, String::new())]);
-    if cut(&out)?.len() + 1 != before.len() {
+    changes.sort_by_key(|(at, _)| at.start);
+    // Where the text's last line goes and it had no line end, the line
+    // that becomes the last has none either.
+    let mut tail = text.len();
+    for (at, _) in changes.iter().rev() {
+        if at.end != tail {
+            break;
+        }
+        tail = at.start;
+    }
+    let mut open = None;
+    if tail < text.len() && !text.ends_with('\n') && tail > 0 {
+        let written = line_of(text, tail - 1).1;
+        open = Some(written..tail);
+    }
+    changes.extend(open.map(|at| (at, String::new())));
+    let out = changed(text, changes.clone());
+    let named = Lines::of(text, &changes, &out);
+    if named.cut(&out)?.len() + gone.len() != before.len() {
         return Err(EditError::NotOneStatement);
     }
-    Project::read(&out).map_err(EditError::Read)?;
-    Ok(out)
+    named.reads(out)
 }

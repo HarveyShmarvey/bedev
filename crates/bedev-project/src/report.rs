@@ -8,8 +8,8 @@ use bedev_math::P3;
 use bedev_stock::side_by_side;
 use bedev_tool::Silhouette;
 use bedev_verify::{
-    air, check_body, check_cut, check_fixtures, engagement, leftover, Air, BodyChecked, Engagement,
-    Finding, Leftover, VerifyError,
+    air, air_stretches, check_body, check_cut, check_fixtures, engagement, leftover, Air,
+    AirStretches, BodyChecked, Engagement, Finding, Leftover, VerifyError,
 };
 
 use crate::nearby::Nearby;
@@ -226,6 +226,61 @@ impl Project {
             air: checks.air.then_some(in_air),
         })
     }
+
+    /// How much of one run's cutting meets no material, as a report's
+    /// `air` says it, with every stretch of it. `run` is the run's place
+    /// among the project's, and the stock is the one the paths before
+    /// its own left. Nothing where the run has no path.
+    pub fn air_of(
+        &self,
+        planned: &[Planned],
+        run: usize,
+        tolerance: f64,
+    ) -> Result<Option<AirStretches>, VerifyError> {
+        if !(tolerance.is_finite() && tolerance > 0.0) {
+            return Err(VerifyError::Tolerance);
+        }
+        if run >= self.runs.len().min(planned.len()) {
+            return Ok(None);
+        }
+        let blank;
+        let before = match run.checked_sub(1) {
+            Some(last) => &planned[last].after,
+            None => {
+                blank = self.stock().map_err(VerifyError::Stock)?;
+                &blank
+            }
+        };
+        let tool = Silhouette::of(&self.tools[self.runs[run].tool].tool);
+        air_stretches(before, &tool, &planned[run].path, tolerance).map(Some)
+    }
+
+    /// How much of each run's cutting meets no material, with every
+    /// stretch of it: one for each run that has a path, in the runs'
+    /// order, each what [`Project::air_of`] gives. `kept` is what this
+    /// gave, at the same tolerance, for the first runs of a project
+    /// whose stock and first runs are still what they were: as many as
+    /// [`crate::kept_runs`] counts, or fewer. Those are kept as they
+    /// are, and only the rest are made.
+    pub fn air_from(
+        &self,
+        planned: &[Planned],
+        mut kept: Vec<AirStretches>,
+        tolerance: f64,
+    ) -> Result<Vec<AirStretches>, VerifyError> {
+        if !(tolerance.is_finite() && tolerance > 0.0) {
+            return Err(VerifyError::Tolerance);
+        }
+        let count = self.runs.len().min(planned.len());
+        kept.truncate(count);
+        let from = kept.len();
+        let made = side_by_side(count - from, |n| self.air_of(planned, from + n, tolerance));
+        for made in made {
+            // Each of these runs has a path.
+            kept.extend(made?);
+        }
+        Ok(kept)
+    }
 }
 
 #[cfg(test)]
@@ -390,6 +445,39 @@ run Face(setup=Top, tool=T2, on=Deck, stepover=8.0, stepdown=1,
         for found in [pocket, face] {
             assert!(found.air.minutes <= found.cuts.minutes);
         }
+        // Every stretch of each is given, the report's longest among
+        // them, one run at a time or all together.
+        let all = project.air_from(&planned, Vec::new(), 0.01).expect("air");
+        assert_eq!(all.len(), 2);
+        for (i, (found, said)) in all.iter().zip(&air).enumerate() {
+            assert_eq!(found.air, *said);
+            assert_eq!(project.air_of(&planned, i, 0.01), Ok(Some(found.clone())));
+            let longest = said.longest.expect("some air");
+            assert!(found.stretches.contains(&longest));
+            let length: f64 = found.stretches.iter().map(|s| s.travel.length).sum();
+            assert!((length - said.air.length).abs() < 1e-9);
+            for pair in found.stretches.windows(2) {
+                assert!(pair[0].last <= pair[1].first, "{pair:?}");
+            }
+        }
+        assert!(all[1].stretches.len() > 1, "{:?}", all[1]);
+        assert_eq!(project.air_of(&planned, 2, 0.01), Ok(None));
+        assert_eq!(project.air_of(&planned[..1], 1, 0.01), Ok(None));
+        assert_eq!(
+            project.air_of(&planned, 0, 0.0),
+            Err(VerifyError::Tolerance)
+        );
+        // What is kept is kept as it is given, and the rest made.
+        let mut marked = all[..1].to_vec();
+        marked[0].stretches.clear();
+        let from = project
+            .air_from(&planned, marked.clone(), 0.01)
+            .expect("air");
+        assert_eq!(from, [marked[0].clone(), all[1].clone()]);
+        let fewer = project
+            .air_from(&planned[..1], all.clone(), 0.01)
+            .expect("air");
+        assert_eq!(fewer, all[..1]);
         // The same paths through the stock they left cut nothing but air.
         let after = &planned[1].after;
         let tool = Silhouette::of(&project.tools[project.runs[1].tool].tool);

@@ -3,7 +3,7 @@
 
 use bedev_math::{P3, V3};
 use bedev_stock::{Blank, Inside};
-use bedev_verify::{Solid, Touch, Touched};
+use bedev_verify::{Solid, Touch, TouchStretch, Touched};
 
 use crate::nearby::Nearby;
 use crate::sound::SAME;
@@ -148,6 +148,27 @@ impl Project {
                 touch.at.z
             ),
             None => touch.to_string(),
+        }
+    }
+
+    /// What a stretch of a run's touches says, as [`TouchStretch`] says
+    /// it, with a fixture by its name: one step as
+    /// [`Project::touch_said`] says its touch. `run` is the run's place
+    /// among the project's.
+    pub fn touches_said(&self, run: usize, stretch: &TouchStretch) -> String {
+        if stretch.first == stretch.last {
+            return self.touch_said(run, &stretch.deepest);
+        }
+        let fixture = match stretch.deepest.into {
+            Touched::Fixture(at) => self
+                .runs
+                .get(run)
+                .and_then(|run| self.setups[run.setup].fixtures.get(at)),
+            _ => None,
+        };
+        match fixture {
+            Some(fixture) => stretch.said_into(&format!("fixture `{}`", fixture.name)),
+            None => stretch.to_string(),
         }
     }
 }

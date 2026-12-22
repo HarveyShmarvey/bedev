@@ -679,3 +679,159 @@ fn what_stands_as_one_value_or_one_row_is_what_an_edit_takes_as_one() {
         assert!(!is_row(row), "{row}");
     }
 }
+
+/// The pocket with a setup no run is cut in, and under the run a
+/// fixture of each setup.
+fn two_setups() -> String {
+    let setup = "setup Top(offset=G54, sits=1 2 3)\n";
+    let two = POCKET.replacen(
+        setup,
+        &format!("{setup}setup Spare(offset=G55, sits=0 0 0)\n"),
+        1,
+    );
+    two + "fixture Jaw Box(setup=Top, w=30, l=100, h=40, x=100, y=0, z=5)\n\
+           fixture Stop Box(setup=Spare, w=30, l=100, h=40, x=100, y=0, z=5)\n\
+           fixture Pin Cylinder(setup=Spare, dia=8, h=12,\n    base=-10 50 0, axis=0 0 3)\n"
+}
+
+/// The line, from one, that begins with this.
+fn line_that(text: &str, begins: &str) -> usize {
+    let at = text.lines().position(|line| line.starts_with(begins));
+    at.unwrap_or_else(|| panic!("{begins}")) + 1
+}
+
+#[test]
+fn a_refusal_names_the_line_of_the_text_before_the_change() {
+    let text = two_setups();
+    let project = Project::read(&text).expect("read");
+    let no_such = |line: usize, what: &'static str, name: &str| {
+        Err(EditError::Read(ProjectError {
+            line,
+            fault: Fault::NoSuch {
+                what,
+                name: name.to_string(),
+            },
+        }))
+    };
+    // A setup taken out from over the fixtures that name it.
+    let setup = project.statement(Line::Setup, 1).expect("a setup");
+    let stop = line_that(&text, "fixture Stop");
+    assert_eq!(stop, 23);
+    assert_eq!(
+        remove_statement(&text, setup),
+        no_such(stop, "setup", "Spare")
+    );
+    assert_eq!(
+        remove_statement(&text, setup).unwrap_err().to_string(),
+        "line 23: no setup named `Spare` is declared"
+    );
+    // A tool taken out from over the run that names it.
+    let tool = project.statement(Line::Tool, 0).expect("a tool");
+    let run = line_that(&text, "run Pocket");
+    assert_eq!(remove_statement(&text, tool), no_such(run, "tool", "T5"));
+    // A statement put in over one of its name: the one that was there
+    // is the second of the name.
+    let frame = project.statement(Line::Frame, 0).expect("a frame");
+    let again = "frame Deep(origin=0 0 0,\n normal=0 0 1,\n u=1 0 0)";
+    let deep = line_that(&text, "frame Deep");
+    for put in [
+        insert_before(&text, frame, again),
+        insert_after(&text, tool, again),
+    ] {
+        assert_eq!(
+            put,
+            Err(EditError::Read(ProjectError {
+                line: deep,
+                fault: Fault::Named("Deep".to_string()),
+            }))
+        );
+    }
+    // What the change itself wrote is named by the line it was put at:
+    // under the last line, that line.
+    let last = project.statements.len() - 1;
+    let lines = text.lines().count();
+    assert_eq!(
+        insert_after(
+            &text,
+            last,
+            "fixture Far Box(setup=Away, w=1, l=1, h=1, x=0, y=0, z=0)"
+        ),
+        no_such(lines, "setup", "Away")
+    );
+    // Rows taken out, each with its line, until the loop bounds
+    // nothing: said by the line the surface stood on.
+    let rim = project.statement(Line::Curve, 0).expect("a curve");
+    let mut less = text.clone();
+    let refused = loop {
+        match remove_row(&less, rim, 0) {
+            Ok(out) => less = out,
+            Err(refused) => break refused,
+        }
+    };
+    let EditError::Read(e) = refused else {
+        panic!("{refused:?}")
+    };
+    assert!(less.len() < text.len());
+    assert_eq!(e.line, line_that(&less, "surface Floor"), "{e:?}");
+    // Fields written together, one of which takes a line out.
+    let pin = project.statement(Line::Fixture, 2).expect("a fixture");
+    assert_eq!(
+        set_fields(&text, pin, &[("axis", None), ("setup", Some("Away"))]),
+        no_such(line_that(&text, "fixture Pin"), "setup", "Away")
+    );
+}
+
+#[test]
+fn a_setup_is_taken_out_with_the_fixtures_that_name_it() {
+    for text in [two_setups(), two_setups().replace('\n', "\r\n")] {
+        let project = Project::read(&text).expect("read");
+        let setup = project.statement(Line::Setup, 1).expect("a setup");
+        let out = remove_setup(&text, setup).expect("taken out");
+        let kept: String = text
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("Spare") && !line.contains("base=-10"))
+            .collect();
+        assert_eq!(out, kept);
+        let read = Project::read(&out).expect("read");
+        assert_eq!(read.setups.len(), 1);
+        assert_eq!(read.setups[0].fixtures.len(), 1);
+        assert_eq!(read.statements.len(), project.statements.len() - 3);
+        // A setup a run is cut in stays, with its fixtures, and why is
+        // said by the run's line.
+        let top = project.statement(Line::Setup, 0).expect("a setup");
+        let run = line_that(&text, "run Pocket");
+        let refused = |line: usize| {
+            Err(EditError::Read(ProjectError {
+                line,
+                fault: Fault::NoSuch {
+                    what: "setup",
+                    name: "Top".to_string(),
+                },
+            }))
+        };
+        assert_eq!(remove_setup(&text, top), refused(run));
+        // Alone, it stays for the fixture that names it.
+        assert_eq!(
+            remove_statement(&out, top),
+            refused(line_that(&out, "fixture Jaw"))
+        );
+        // A statement that is no setup is taken out as any is.
+        for at in 0..project.statements.len() {
+            if project.statements[at].line != Line::Setup {
+                assert_eq!(remove_setup(&text, at), remove_statement(&text, at));
+            }
+        }
+        assert_eq!(remove_setup(&text, 99), Err(EditError::NoStatement(99)));
+    }
+    // The text's last line with no line end: the line that becomes the
+    // last has none either.
+    let text = two_setups();
+    let open = text.trim_end();
+    let project = Project::read(open).expect("read");
+    let setup = project.statement(Line::Setup, 1).expect("a setup");
+    let out = remove_setup(open, setup).expect("taken out");
+    assert_eq!(
+        out,
+        remove_setup(&text, setup).expect("taken out").trim_end()
+    );
+}

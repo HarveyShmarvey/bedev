@@ -1108,7 +1108,12 @@ the holder. One that goes deeper than 0.01 mm into a fixture of the
 run's setup is a finding, said with the run's line, the step, the part
 of the tool, how deep and the fixture's name, and it stops `emit` as any
 finding does. The depth is how far inside the fixture the deepest point
-of the tool is. A part of a tool that the tool does not state is not
+of the tool is. Each step is a finding. Where one part of the tool is in
+one fixture on steps that follow one another, `emit` and `check` say
+them in one line: the first and last of the steps, how many findings
+that is, and the deepest of them with its step and its place. The
+number of findings said at the end counts each step, and `check --json`
+lists each. A part of a tool that the tool does not state is not
 judged against a fixture either, and is warned of as it is for
 material. A fixture of another setup is not looked at.
 

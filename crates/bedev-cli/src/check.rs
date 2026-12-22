@@ -6,7 +6,9 @@ use std::fmt::Display;
 
 use bedev_math::{snap, P3};
 use bedev_project::{Fineness, Line, Program, Project, Report, Time, Warning};
-use bedev_verify::{Air, BodyPart, Engagement, Finding, Leftover, Standing, Touch, Touched};
+use bedev_verify::{
+    Air, BodyPart, Engagement, Finding, Leftover, Standing, Touch, TouchStretch, Touched,
+};
 
 use crate::listed;
 
@@ -34,6 +36,11 @@ pub struct Found {
     pub fixture: Option<String>,
     /// The sentence that says it.
     pub said: String,
+    /// What the lines say in its place: a sentence for it and for the
+    /// findings after it that are said with it, how many those are
+    /// among them, or nothing where an earlier finding's sentence says
+    /// it too. `None` where the lines say it as it is.
+    pub together: Option<Option<String>>,
 }
 
 /// Something warned of, which stops no program.
@@ -104,19 +111,35 @@ impl Checked {
                     what: What::Path(*finding),
                     fixture: None,
                     said: finding.to_string(),
+                    together: None,
                 });
             }
             if let Some(body) = &checked.body {
+                // A fixture touched on steps that follow one another is
+                // said once, where the first of them stands.
+                let stretches = body.stretches();
                 for touch in &body.touches {
                     let fixture = match touch.into {
                         Touched::Fixture(at) => project.setups[run.setup].fixtures.get(at),
                         Touched::Stock | Touched::FinishedPart => None,
                     };
+                    let of = |stretch: &&TouchStretch| {
+                        let deepest = &stretch.deepest;
+                        (deepest.part, deepest.into) == (touch.part, touch.into)
+                            && (stretch.first..=stretch.last).contains(&touch.step)
+                    };
+                    let stretch = stretches.iter().find(of).filter(|stretch| {
+                        matches!(touch.into, Touched::Fixture(_)) && stretch.count() > 1
+                    });
+                    let together = stretch.map(|stretch| {
+                        (stretch.first == touch.step).then(|| project.touches_said(i, stretch))
+                    });
                     found.push(Found {
                         line: run.line,
                         what: What::Body(*touch),
                         fixture: fixture.map(|fixture| fixture.name.clone()),
                         said: project.touch_said(i, touch),
+                        together,
                     });
                 }
                 if !body.unjudged.is_empty() {
@@ -218,10 +241,19 @@ impl Checked {
         format!("{at}: {}", self.fineness)
     }
 
-    /// Each finding, said of the project's file and the run's line.
+    /// The findings, said of the project's file and the run's line:
+    /// each in a line, but that a fixture touched by one part of the
+    /// tool on steps that follow one another is one line, which says
+    /// how many findings it is.
     pub fn finding_lines(&self, at: &dyn Display) -> Vec<String> {
-        let line = |found: &Found| format!("{at}: line {}: {}", found.line, found.said);
-        self.found.iter().map(line).collect()
+        let line = |found: &Found| {
+            let said = match &found.together {
+                None => &found.said,
+                Some(together) => together.as_ref()?,
+            };
+            Some(format!("{at}: line {}: {said}", found.line))
+        };
+        self.found.iter().filter_map(line).collect()
     }
 
     /// Each warning, said of the project's file, or of the machine's

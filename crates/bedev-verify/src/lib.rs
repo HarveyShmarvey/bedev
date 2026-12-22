@@ -38,8 +38,8 @@ mod reached;
 #[cfg(test)]
 mod testing;
 
-pub use air::{air, Air, AirStretch, Travel};
-pub use body::{check_body, BodyChecked, BodyPart, Touch, Touched};
+pub use air::{air, air_stretches, Air, AirStretch, AirStretches, Travel};
+pub use body::{check_body, touch_stretches, BodyChecked, BodyPart, Touch, TouchStretch, Touched};
 pub use engagement::{engagement, Engagement, Worst};
 pub use fixture::{check_fixtures, Solid};
 pub use leftover::{leftover, Leftover, Standing};
