@@ -914,11 +914,24 @@ fn surface_runs_section<'a>(
     // A run in what no setup reaches could not be written.
     let reached = !entry.told.unreached();
     if !reached {
-        section = section.push(
-            text(facts::NO_SETUP)
-                .color(palette.quiet)
-                .wrapping(Wrapping::WordOrGlyph),
-        );
+        // What no setup reaches is offered one that holds it up.
+        let facing = Message::Add(crate::adding::Act::SetupFacing(statement));
+        section = section
+            .push(
+                text(facts::NO_SETUP)
+                    .color(palette.quiet)
+                    .wrapping(Wrapping::WordOrGlyph),
+            )
+            .push(
+                button(
+                    text(crate::facing::FACING_THIS)
+                        .size(STATUS)
+                        .wrapping(Wrapping::None),
+                )
+                .on_press(facing)
+                .padding([2, 8])
+                .style(move |_, status| palette.small(true, status)),
+            );
     }
     section = section.push(
         row![

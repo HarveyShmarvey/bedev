@@ -11,6 +11,7 @@ mod chrome;
 mod clouds;
 mod drawing;
 mod edit;
+mod facing;
 mod facts;
 mod file;
 mod glass;
@@ -19,6 +20,7 @@ mod hint;
 mod host;
 mod import;
 mod ladder;
+mod leftover;
 mod library;
 mod lines;
 mod listing;
@@ -156,6 +158,8 @@ struct Window {
     collapsed: outline::Collapsed,
     /// Active surface retarget mode for a run, if one is in progress.
     retarget: Option<properties::Retarget>,
+    /// True while the face that a new setup should hold up is asked for.
+    facing: bool,
     /// Brief fading notice flashed over the 3D viewport (e.g. "nothing to undo").
     toast: Option<Toast>,
     /// The kinds of pane the chosen statement has yet to be brought into
@@ -244,6 +248,11 @@ struct Window {
     /// ladder that are handed to the graphics card. Nothing while the
     /// part's shapes are all there is to draw from.
     shapes: Option<Arc<Shapes>>,
+    /// The stock of a stage being coloured by how far it stands off the
+    /// finished part, or coloured, while the leftover is shown.
+    leftover: Option<leftover::Colouring>,
+    /// The stock coloured that stands among `shapes`, when one does.
+    tinted: Option<Arc<leftover::Coloured>>,
     /// A ladder that has yet to be asked for.
     asked: Option<ladder::Job>,
     /// The pane that was last pressed, if one has been.
@@ -337,6 +346,8 @@ enum Message {
     ClearChoice,
     /// Begin or cancel retargeting a run to another surface.
     Retarget(Option<properties::Retarget>),
+    /// Ask for the face a new setup should hold up, or no longer.
+    Facing(bool),
     /// Choose the statement standing on this line of the text, from one.
     Line(usize),
     /// Choose the run that wrote this line of the program, from one.
@@ -405,6 +416,9 @@ enum Message {
     Checked(Arc<Checked>),
     /// Show where something was found.
     Mark(Mark),
+    /// Look at a surface or a hole the report says something of: choose
+    /// this statement, turn the eye to it, and mark this place on it.
+    Surface(usize, Option<bedev_math::P3>),
     /// Bring a kind of pane to the front of the pane it is a tab of.
     Front(Kind),
     /// Window caption action (minimize, maximize/restore, close).
@@ -476,6 +490,8 @@ impl Window {
             speed: play::FIRST_SPEED,
             ladders: Vec::new(),
             shapes: None,
+            leftover: None,
+            tinted: None,
             asked: None,
             pressed: None,
             checked: None,
@@ -510,6 +526,7 @@ impl Window {
             shift: false,
             collapsed: outline::Collapsed::default(),
             retarget: None,
+            facing: false,
             toast: None,
             unrevealed: Kind::LIT.to_vec(),
             places: lines::Places::default(),
@@ -632,7 +649,11 @@ impl Window {
     fn remembered(&self) -> Remembered {
         Remembered {
             look: self.look.clone(),
-            layers: self.layers,
+            // Whether the stock is coloured is not remembered.
+            layers: views::Layers {
+                leftover: false,
+                ..self.layers
+            },
             nudge: self.nudge,
             saved_views: self.saved_views.clone(),
             hidden: self.hidden,
@@ -765,9 +786,11 @@ impl Window {
             Message::Retarget(retarget) => {
                 self.retarget = retarget;
                 if retarget.is_some() {
+                    self.facing = false;
                     self.collapsed.expand(outline::Group::Surfaces);
                 }
             }
+            Message::Facing(asked) => self.ask_face(asked),
             Message::Line(line) => {
                 // The lines of a text that does not read are no statement's.
                 let listed = self.faulty.is_none();
@@ -909,6 +932,7 @@ impl Window {
             Message::Pressed(pane) => self.pressed = Some(pane),
             Message::Checked(checked) => away(self.checked.replace(checked)),
             Message::Mark(mark) => self.mark(mark),
+            Message::Surface(statement, at) => self.look_at(statement, at),
             Message::Front(kind) => {
                 if self.bring_front(kind) {
                     self.changed = true;
@@ -923,6 +947,7 @@ impl Window {
                 self.last = now;
                 let seconds = f64::from(waited) / 1000.0;
                 self.played(seconds);
+                self.colour();
                 self.glided(seconds.min(LONGEST) as f32);
                 self.followed(seconds.min(LONGEST) as f32);
                 self.counting.frames += 1;
@@ -1080,7 +1105,19 @@ impl Window {
         // was said of the part shown stays.
         let stale = self.stale(Kind::Report).is_some();
         let checked = if stale { self.found() } else { self.checked() };
-        let report = report::view(checked, &self.unsaid, self.marked, !stale, self.palette);
+        // What is said of each surface is said of the statements listed.
+        let grouped = match self.project() {
+            Some(project) => report::grouped(self.entries(), project, checked),
+            None => report::Grouped::default(),
+        };
+        let report = report::view(
+            checked,
+            grouped,
+            &self.unsaid,
+            self.marked,
+            !stale,
+            self.palette,
+        );
         // A project with a run its setup does not reach is refused before
         // anything of it is planned or measured: the core's refusal
         // stands over what was said of the part before.

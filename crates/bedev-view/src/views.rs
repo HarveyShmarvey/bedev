@@ -427,15 +427,18 @@ pub enum Layer {
     Path,
     Tool,
     Drawing,
+    /// The stock coloured by how far it stands off the finished part.
+    Leftover,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 5] = [
+    pub const ALL: [Layer; 6] = [
         Layer::Stock,
         Layer::Finished,
         Layer::Path,
         Layer::Tool,
         Layer::Drawing,
+        Layer::Leftover,
     ];
 
     pub fn word(self) -> &'static str {
@@ -445,6 +448,7 @@ impl Layer {
             Layer::Path => "path",
             Layer::Tool => "tool",
             Layer::Drawing => "drawing",
+            Layer::Leftover => crate::leftover::WORD,
         }
     }
 }
@@ -459,6 +463,9 @@ pub struct Layers {
     pub path: bool,
     pub tool: bool,
     pub drawing: bool,
+    /// Whether the stock is coloured by how far it stands off the
+    /// finished part. It is not remembered: a window opens with it off.
+    pub leftover: bool,
 }
 
 impl Default for Layers {
@@ -469,6 +476,7 @@ impl Default for Layers {
             path: true,
             tool: true,
             drawing: true,
+            leftover: false,
         }
     }
 }
@@ -492,6 +500,7 @@ impl Layers {
             Layer::Path => self.path,
             Layer::Tool => self.tool,
             Layer::Drawing => self.drawing,
+            Layer::Leftover => self.leftover,
         }
     }
 
@@ -502,6 +511,7 @@ impl Layers {
             Layer::Path => self.path = on,
             Layer::Tool => self.tool = on,
             Layer::Drawing => self.drawing = on,
+            Layer::Leftover => self.leftover = on,
         }
     }
 

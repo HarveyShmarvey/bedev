@@ -3,17 +3,24 @@
 //! the tool it put in the cut, and what is left standing after the last.
 //! It is measured after the part is shown, and shown as it becomes known.
 //! A place it names is pressed to be marked in the 3D view.
+//!
+//! What is left standing is said a surface at a time, in words: how much
+//! stands on it and why, where the core says why, that it is not cut,
+//! and what of the tools of its runs could not be judged. Which surface a
+//! place is on is asked of the project's surfaces, each how far the
+//! place is from it. A surface's row is pressed to look at it.
 
 use std::sync::Arc;
 
 use bedev_math::P3;
-use bedev_project::{Fineness, RunReport};
-use bedev_verify::{BodyPart, Finding, Leftover, Touch, Worst};
+use bedev_project::{Fineness, Line, Project, RunReport};
+use bedev_verify::{BodyPart, Finding, Leftover, Standing, Touch, Worst};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, scrollable, space, text};
 use iced::{Element, Fill};
 
-use crate::outline;
+use crate::facts::{self, length};
+use crate::outline::{self, Entry};
 use crate::palette::Palette;
 use crate::part::Part;
 use crate::Message;
@@ -202,6 +209,170 @@ pub fn unjudged(parts: &[BodyPart]) -> String {
     )
 }
 
+/// What is said of a tool that does not state parts of itself, by its
+/// name, as the core says what it does not judge of a setup.
+pub fn unjudged_of(tool: &str, parts: &[BodyPart]) -> String {
+    let parts: Vec<String> = parts.iter().map(BodyPart::to_string).collect();
+    format!(
+        "`{tool}` does not state its {}, so whether that touches anything is not judged",
+        listed(&parts)
+    )
+}
+
+/// What is said of a surface or a hole that is not cut because no run
+/// is pointed at it.
+pub const NO_RUN: &str = "no run is pointed at it";
+
+/// What is said where material is left standing and no place of it is
+/// known.
+pub const NO_PLACE: &str = "where it stands is not known";
+
+/// What the report says of one surface or hole.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    /// Its statement, as the outline lists it.
+    pub statement: usize,
+    /// The kind of statement it is, and its name.
+    pub word: &'static str,
+    pub name: String,
+    /// What is said of it, a line each.
+    pub said: Vec<String>,
+    /// The thickest place found on it, where one was.
+    pub at: Option<P3>,
+}
+
+/// What is left standing, a surface at a time.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Grouped {
+    /// The surfaces and holes something is said of: those material was
+    /// found standing on, the thickest first, and then the rest as the
+    /// outline lists them.
+    pub rows: Vec<Row>,
+    /// The places found that lie on none of the project's surfaces.
+    pub elsewhere: Vec<Standing>,
+}
+
+/// Why a surface or a hole is not cut, or what stands on it was left,
+/// where what is told of it says: no setup reaches it, or no run is
+/// pointed at it.
+fn why(entry: &Entry) -> Option<&'static str> {
+    if entry.told.unreached() {
+        Some(facts::NO_SETUP)
+    } else if entry.told.runs == Some(0) {
+        Some(NO_RUN)
+    } else {
+        None
+    }
+}
+
+/// The surface a place of the finished part lies on: the one whose
+/// tool's side the place is nearest the edge of, by its place among the
+/// project's surfaces. Nothing when the nearest is farther than `within`,
+/// as a place on a face of the blank that no surface cuts is.
+fn surface_at(project: &Project, at: P3, within: f64) -> Option<usize> {
+    let off = |surface: &bedev_project::Surface| surface.distance_tool_side(at).abs();
+    let nearest = project
+        .surfaces
+        .iter()
+        .map(off)
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    (nearest.1 <= within).then_some(nearest.0)
+}
+
+/// What checking says is left standing, a surface at a time. `entries`
+/// are the project's statements as the outline lists them, with what is
+/// told of each. A place is on a surface when it is within the size of a
+/// cell of it, for the places are found a cell at a time.
+pub fn grouped(entries: &[Entry], project: &Project, checked: Option<&Checked>) -> Grouped {
+    let left = checked.and_then(|checked| checked.leftover.as_ref());
+    let within = checked
+        .and_then(|checked| checked.fineness)
+        .map_or(0.0, |fineness| fineness.cell.max(fineness.tolerance));
+    let statement_of = |surface: usize| {
+        entries
+            .iter()
+            .position(|e| e.placed.line == Line::Surface && e.placed.index == surface)
+    };
+    // The places on each statement, the thickest first as they come.
+    let mut on: Vec<(usize, Vec<Standing>)> = Vec::new();
+    let mut elsewhere = Vec::new();
+    for place in left.map_or(&[][..], |left| &left.places) {
+        let statement = surface_at(project, place.at, within).and_then(statement_of);
+        match statement {
+            Some(statement) => match on.iter_mut().find(|(at, _)| *at == statement) {
+                Some((_, places)) => places.push(*place),
+                None => on.push((statement, vec![*place])),
+            },
+            None => elsewhere.push(*place),
+        }
+    }
+    let reports = checked.map_or(&[][..], |checked| &checked.runs);
+    // What of the tools of the runs pointed at a statement was not judged.
+    let unjudged = |entry: &Entry| -> Vec<String> {
+        let mut said = Vec::new();
+        let index = entry.placed.index;
+        for (run, report) in project.runs.iter().zip(reports) {
+            let pointed = match entry.placed.line {
+                Line::Surface => run.cut.surface() == Some(index),
+                Line::Curve => run.cut.holes().contains(&index),
+                _ => false,
+            };
+            let parts = report.body.as_ref().map(|body| &body.unjudged);
+            let Some(parts) = parts.filter(|parts| pointed && !parts.is_empty()) else {
+                continue;
+            };
+            if let Some(tool) = project.tools.get(run.tool) {
+                let line = unjudged_of(&tool.name, parts);
+                if !said.contains(&line) {
+                    said.push(line);
+                }
+            }
+        }
+        said
+    };
+    let row = |statement: usize, places: &[Standing]| -> Option<Row> {
+        let entry = entries.get(statement)?;
+        // Only what a run may be pointed at is said anything of.
+        entry.told.runs?;
+        let why = why(entry);
+        // The places on it are said as one: the thickest, and how many.
+        let left = places.first().map(|thickest| {
+            let left = format!("{} mm left", length(thickest.thickness));
+            match places.len() {
+                1 => left,
+                found => format!("{left} at the thickest of {found} places"),
+            }
+        });
+        let mut said = Vec::new();
+        said.extend(match (left, why) {
+            (Some(left), Some(why)) => Some(format!("{left}: {why}")),
+            (Some(left), None) => Some(left),
+            (None, Some(why)) => Some(format!("not cut: {why}")),
+            (None, None) => None,
+        });
+        said.extend(unjudged(entry));
+        (!said.is_empty()).then(|| Row {
+            statement,
+            word: if entry.told.is_hole() {
+                "hole"
+            } else {
+                outline::word(entry.placed.line)
+            },
+            name: entry.placed.name.clone().unwrap_or_default(),
+            said,
+            at: places.first().map(|place| place.at),
+        })
+    };
+    let mut rows: Vec<Row> = on
+        .iter()
+        .filter_map(|(statement, places)| row(*statement, places))
+        .collect();
+    let rest = (0..entries.len()).filter(|at| on.iter().all(|(on, _)| on != at));
+    rows.extend(rest.filter_map(|statement| row(statement, &[])));
+    Grouped { rows, elsewhere }
+}
+
 /// How much is said to be left standing.
 pub fn volume(left: &Leftover) -> String {
     format!("{:.1} cubic mm", left.volume)
@@ -235,12 +406,35 @@ fn quiet<'a>(said: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a,
         .into()
 }
 
-/// The report pane: what is left standing after the last run, each place
-/// pressed to mark it in the 3D view, and under that what an import
-/// could not say of the model the project was made from. `measuring` is
-/// true while what is not known yet is still to come.
+/// What is said of one surface or hole, pressed to look at it: its name,
+/// and under it each thing said of it.
+fn surface<'a>(row: Row, marked: Option<P3>, palette: Palette) -> Element<'a, Message> {
+    let is_marked = row.at.is_some() && marked == row.at;
+    let name = iced::widget::row![
+        text(row.word).color(palette.quiet).wrapping(Wrapping::None),
+        text(row.name).font(crate::STRONG).wrapping(Wrapping::None),
+    ]
+    .spacing(6);
+    let mut lines = column![name].spacing(2);
+    for said in row.said {
+        lines = lines.push(text(said).wrapping(Wrapping::WordOrGlyph));
+    }
+    button(lines)
+        .on_press(Message::Surface(row.statement, row.at))
+        .padding([3, 6])
+        .width(Fill)
+        .clip(true)
+        .style(move |_, status| palette.place(is_marked, status))
+        .into()
+}
+
+/// The report pane: what is left standing after the last run, a surface
+/// at a time, each pressed to look at it in the 3D view, and under that
+/// what an import could not say of the model the project was made from.
+/// `measuring` is true while what is not known yet is still to come.
 pub fn view<'a>(
     checked: Option<&'a Checked>,
+    grouped: Grouped,
     unsaid: &'a [String],
     marked: Option<P3>,
     measuring: bool,
@@ -262,24 +456,33 @@ pub fn view<'a>(
         None if failed.is_some() || !measuring => {}
         None => rows = rows.push(quiet(MEASURING, palette)),
         Some(left) if left.cells == 0 => rows = rows.push(quiet(NOTHING_LEFT, palette)),
-        Some(left) => {
-            rows = rows.push(text(volume(left)).wrapping(Wrapping::WordOrGlyph));
-            for place in &left.places {
-                let is_marked = marked == Some(place.at);
-                rows = rows.push(
-                    button(text(place.to_string()).wrapping(Wrapping::WordOrGlyph))
-                        .on_press(Message::Mark(Mark::place(place.at)))
-                        .padding([2, 6])
-                        .width(Fill)
-                        .style(move |_, status| palette.place(is_marked, status)),
-                );
-            }
-            if left.unprobed > 0 {
-                rows = rows.push(quiet(
-                    "it may be thicker where it was not measured",
-                    palette,
-                ));
-            }
+        Some(left) => rows = rows.push(text(volume(left)).wrapping(Wrapping::WordOrGlyph)),
+    }
+    // What is said of each surface stands whether or not anything is left
+    // standing: one that is not cut, and what was not judged.
+    for row in grouped.rows {
+        rows = rows.push(surface(row, marked, palette));
+    }
+    if let Some(left) = checked.and_then(|checked| checked.leftover.as_ref()) {
+        // A place on no surface is said by where it is.
+        for place in grouped.elsewhere {
+            let is_marked = marked == Some(place.at);
+            rows = rows.push(
+                button(text(place.to_string()).wrapping(Wrapping::WordOrGlyph))
+                    .on_press(Message::Mark(Mark::place(place.at)))
+                    .padding([2, 6])
+                    .width(Fill)
+                    .style(move |_, status| palette.place(is_marked, status)),
+            );
+        }
+        if left.cells > 0 && left.places.is_empty() {
+            rows = rows.push(quiet(NO_PLACE, palette));
+        }
+        if left.unprobed > 0 {
+            rows = rows.push(quiet(
+                "it may be thicker where it was not measured",
+                palette,
+            ));
         }
     }
     if let Some(why) = failed {
@@ -317,6 +520,7 @@ pub fn view<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::part::Part;
 
     #[test]
     fn a_step_is_said_from_one_wherever_it_is_said() {
@@ -355,6 +559,154 @@ mod tests {
         // What has no step is said as the core says it.
         let grew = Finding::Grew { at };
         assert_eq!(finding(&grew), grew.to_string());
+    }
+
+    const TEXT: &str = "units mm
+stock Box(w=40, l=30, h=10, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0)
+setup Top(offset=G54, sits=0 0 0)
+frame Low(origin=0 0 -2, normal=0 0 1, u=1 0 0)
+frame Lower(origin=0 0 -4, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Low
+    0 0
+    20 0
+    20 30
+    0 30
+)
+curve Step Loop(frame=Lower
+    20 0
+    40 0
+    40 30
+    20 30
+)
+surface Top Region(loop=Rim)
+surface Shelf Region(loop=Step)
+run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+";
+
+    /// What checking says of [`TEXT`]'s part, with these places left
+    /// standing and the one run's tool stating no holder.
+    fn found(places: Vec<Standing>) -> (Arc<Part>, Checked) {
+        let project = Project::read(TEXT).unwrap();
+        let blank = project.stock().unwrap();
+        let part = Arc::new(Part::bare(
+            "a.part".to_string(),
+            TEXT,
+            &project,
+            Some(&blank),
+        ));
+        let body = bedev_verify::BodyChecked {
+            touches: Vec::new(),
+            unjudged: vec![BodyPart::Holder],
+        };
+        let checked = Checked {
+            of: part.clone(),
+            runs: vec![RunReport {
+                body: Some(body),
+                ..RunReport::default()
+            }],
+            leftover: Some(Leftover {
+                cells: places.len(),
+                volume: places.len() as f64,
+                deepest: places.first().copied(),
+                places,
+                unprobed: 0,
+            }),
+            failed: None,
+            fineness: Some(Fineness {
+                cell: 0.25,
+                tolerance: 0.01,
+            }),
+        };
+        (part, checked)
+    }
+
+    fn standing(x: f64, y: f64, z: f64, thickness: f64) -> Standing {
+        Standing {
+            at: P3::new(x, y, z),
+            thickness,
+        }
+    }
+
+    #[test]
+    fn what_is_left_is_said_of_the_surface_it_stands_on_with_why() {
+        // Two places on the shelf no run is pointed at, one on the
+        // surface that is cut, and one on the blank's underside.
+        let under = standing(10.0, 10.0, -10.0, 0.5);
+        let (part, checked) = found(vec![
+            standing(30.0, 10.0, -4.0, 2.0),
+            standing(35.0, 20.0, -4.0, 1.25),
+            standing(5.0, 5.0, -2.0, 0.3),
+            under,
+        ]);
+        let grouped = grouped(&part.outline, &part.project, Some(&checked));
+        let rows: Vec<(&str, &str, Vec<&str>)> = grouped
+            .rows
+            .iter()
+            .map(|row| {
+                let said = row.said.iter().map(String::as_str).collect();
+                (row.word, row.name.as_str(), said)
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "surface",
+                    "Shelf",
+                    vec!["2 mm left at the thickest of 2 places: no run is pointed at it"]
+                ),
+                (
+                    "surface",
+                    "Top",
+                    vec![
+                        "0.3 mm left",
+                        "`T1` does not state its holder, so whether that touches anything is not judged"
+                    ]
+                ),
+            ]
+        );
+        // A row is pressed to look at its statement, with the thickest
+        // place on it marked.
+        let shelf = &grouped.rows[0];
+        assert_eq!(
+            part.outline[shelf.statement].placed.name.as_deref(),
+            Some("Shelf")
+        );
+        assert_eq!(shelf.at, Some(P3::new(30.0, 10.0, -4.0)));
+        // What stands on no surface is said by where it is.
+        assert_eq!(grouped.elsewhere, [under]);
+    }
+
+    #[test]
+    fn a_surface_that_is_not_cut_is_listed_with_why_though_no_place_is_known() {
+        let (part, checked) = found(Vec::new());
+        let mut entries = part.outline.clone();
+        let said = |entries: &[Entry]| -> Vec<String> {
+            let grouped = grouped(entries, &part.project, Some(&checked));
+            assert!(grouped.elsewhere.is_empty());
+            let shelf = grouped.rows.iter().find(|row| row.name == "Shelf");
+            let shelf = shelf.expect("the shelf is listed");
+            assert_eq!(shelf.at, None);
+            shelf.said.clone()
+        };
+        assert_eq!(said(&entries), ["not cut: no run is pointed at it"]);
+        // With a machine read, and no setup that reaches it, that is why.
+        let shelf = entries
+            .iter_mut()
+            .find(|entry| entry.placed.name.as_deref() == Some("Shelf"))
+            .unwrap();
+        let Some(facts::Facts::Surface(facts)) = &mut shelf.told.facts else {
+            panic!("a surface has facts");
+        };
+        facts.setups = Some(Vec::new());
+        assert_eq!(said(&entries), ["not cut: no setup reaches it"]);
+        // Before anything is measured only that is said, and of a
+        // surface that is cut nothing.
+        let grouped = grouped(&entries, &part.project, None);
+        let names: Vec<&str> = grouped.rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["Shelf"]);
     }
 
     #[test]

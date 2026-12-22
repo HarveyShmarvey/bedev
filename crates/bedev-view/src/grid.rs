@@ -150,18 +150,29 @@ impl Window {
                         .wrapping(Wrapping::None),
                 );
             }
-            let shown = self.layers.drawing;
-            let word = row![
-                dot(palette.accent, shown, palette),
-                text("drawing").size(STATUS).wrapping(Wrapping::None)
-            ]
-            .spacing(6)
-            .align_y(Center);
-            let drawing = button(word)
-                .on_press(Message::View(views::Act::Layer(views::Layer::Drawing)))
-                .padding([2, 8])
-                .style(move |_, status| palette.switch(shown, status));
-            controls = controls.push(hinted(drawing, hint::DRAWING, Side::Under, palette));
+            let switch = |layer: views::Layer, shown: bool, says: &'static str| {
+                let word = row![
+                    dot(palette.accent, shown, palette),
+                    text(layer.word()).size(STATUS).wrapping(Wrapping::None)
+                ]
+                .spacing(6)
+                .align_y(Center);
+                let switch = button(word)
+                    .on_press(Message::View(views::Act::Layer(layer)))
+                    .padding([2, 8])
+                    .style(move |_, status| palette.switch(shown, status));
+                hinted(switch, says, Side::Under, palette)
+            };
+            let layers = self.layers;
+            controls = controls.push(switch(views::Layer::Drawing, layers.drawing, hint::DRAWING));
+            // The stock is coloured only where runs are planned.
+            if !part.bare {
+                controls = controls.push(switch(
+                    views::Layer::Leftover,
+                    layers.leftover,
+                    hint::LEFTOVER,
+                ));
+            }
             let fit = button(text(views::FIT).size(STATUS).wrapping(Wrapping::None))
                 .on_press(Message::View(views::Act::Fit))
                 .padding([2, 8])

@@ -124,6 +124,19 @@ impl Window {
         }
     }
 
+    /// Looks at a surface or a hole the report says something of: it is
+    /// chosen, which lights it, the eye turns to look down on it, and the
+    /// place found on it is marked, or nothing where none was.
+    pub(crate) fn look_at(&mut self, statement: usize, at: Option<bedev_math::P3>) {
+        // It is looked at, and no run is pointed at it by this.
+        self.retarget = None;
+        self.choose(statement);
+        self.marked = at;
+        if let Some(aim) = self.normal_direction().and_then(crate::views::Aim::along) {
+            self.glide_to(aim, crate::views::VIEW_GLIDE);
+        }
+    }
+
     /// Chooses a statement of the outline, and shows its stage if it has
     /// one. While a run retarget is active, choosing a compatible surface
     /// writes that surface onto the run instead of changing selection.
@@ -171,6 +184,8 @@ impl Window {
             self.bring_front(Kind::Properties);
         }
         self.unrevealed = Kind::LIT.to_vec();
+        // A face chosen while one is asked for is looked down on.
+        self.faced();
     }
 
     /// Puts a statement among those chosen alongside the chosen one, or

@@ -1068,3 +1068,83 @@ tool T5 Endmill(dia=10.0)
     act(&mut bench, Act::Kept);
     assert!(unfit(&bench).iter().all(Option::is_none));
 }
+
+/// The part with a face on its underside, with one setup, which does
+/// not reach it, and no run pointed at it.
+fn underside() -> String {
+    let text = crate::facts::tests::UNDERSIDE;
+    let text = text.replace(
+        "setup Under(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)\n",
+        "",
+    );
+    let (kept, _) = text
+        .split_once("run Face(setup=Top, tool=T1, on=Belly")
+        .unwrap();
+    kept.to_string()
+}
+
+#[test]
+fn a_setup_is_made_from_the_face_that_should_face_up() {
+    let mut bench = Bench::on_mill("facing", &underside());
+    let named = |bench: &Bench, name: &str| {
+        let entries = bench.window.entries();
+        let named = |e: &Entry| e.placed.name.as_deref() == Some(name);
+        entries.iter().position(named).unwrap()
+    };
+    let (belly, deck) = (named(&bench, "Belly"), named(&bench, "Deck"));
+    assert!(bench.window.entries()[belly].told.unreached());
+    // Asked for, a face is pressed: nothing is put in yet, and the
+    // strip that offers runs stands aside.
+    bench.window.update(Message::Facing(true));
+    assert!(bench.window.facing && bench.window.adding.is_none());
+    assert!(bench.window.facing_banner().is_some());
+    bench.window.update(Message::Choose(deck));
+    assert_eq!(bench.window.face(), Some(deck));
+    // Each face pressed is looked down on, as the spindle will.
+    let down = |axis: [f32; 3]| crate::views::Aim::along(axis).unwrap();
+    assert_eq!(bench.window.target_aim(), down([0.0, 0.0, 1.0]));
+    bench.window.update(Message::Choose(belly));
+    assert_eq!(bench.window.face(), Some(belly));
+    assert_eq!(bench.window.target_aim(), down([0.0, 0.0, -1.0]));
+    assert!(bench.window.actions().is_none());
+    // What is no face is none, and Escape asks no longer.
+    bench.window.update(Message::Choose(named(&bench, "Top")));
+    assert_eq!(bench.window.face(), None);
+    let escape = iced::keyboard::Key::Named(Named::Escape);
+    let key = bench.window.key(&escape, Modifiers::empty(), false);
+    assert!(matches!(key, Some(Message::Facing(false))));
+
+    // Taken, the form that puts a setup in opens with the directions
+    // that hold the face up, and nothing is written.
+    bench.window.update(Message::Choose(belly));
+    act(&mut bench, Act::SetupFacing(belly));
+    assert!(!bench.window.facing);
+    let filled = form(&bench);
+    assert_eq!(filled.takes.line, Line::Setup);
+    assert_eq!(filled.typed(Part::Field("x")), Some("1 0 0"));
+    assert_eq!(filled.typed(Part::Field("z")), Some("0 0 -1"));
+    assert_eq!(filled.typed(Part::Field("offset")), Some(""));
+    assert_eq!(bench.disk(), underside());
+    // The rest is filled in there, and the form writes it as it writes
+    // any statement: the setup then reaches the face.
+    field(&mut bench, "offset", "G55");
+    field(&mut bench, "sits", "0 0 0");
+    assert!(put(&mut bench));
+    let disk = bench.disk();
+    assert!(
+        disk.contains("(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)"),
+        "{disk}"
+    );
+    let entries = crate::facts::tests::told_on_mill(&disk);
+    let belly = entries
+        .iter()
+        .find(|e| e.placed.name.as_deref() == Some("Belly"))
+        .unwrap();
+    assert_eq!(belly.told.setup(), Some(Some(1)));
+
+    // What is no face begins nothing.
+    bench.reload();
+    let top = named(&bench, "Top");
+    act(&mut bench, Act::SetupFacing(top));
+    assert!(bench.window.adding.is_none());
+}

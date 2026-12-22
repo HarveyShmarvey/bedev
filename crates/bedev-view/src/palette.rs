@@ -5,6 +5,7 @@
 use iced::widget::{button, container, pane_grid, scrollable, slider, text_input};
 use iced::{Border, Color, Shadow};
 
+use crate::leftover::{Band, Thick};
 use crate::theme::{mix, readable, Theme};
 
 /// What a colour of the window is for. Each goes by a word, which is how a
@@ -821,6 +822,21 @@ impl Palette {
             text_color: self.text,
             border: iced::border::rounded(4).color(line).width(1),
             ..button::Style::default()
+        }
+    }
+
+    /// The colour of the stock where it stands off the finished part:
+    /// what is at size the stock's own, what is left standing warmer the
+    /// more of it there is, from the colour of a cut to that of a place
+    /// marked, and what is gouged the colour of a move that does not cut,
+    /// which is none of those.
+    pub fn off(&self, band: Band) -> Color {
+        match band {
+            Band::AtSize => self.stock,
+            Band::Left(Thick::Thin) => mix(self.stock, self.cuts, 0.65),
+            Band::Left(Thick::Thicker) => mix(self.cuts, self.marked, 0.45),
+            Band::Left(Thick::Thickest) => self.marked,
+            Band::Gouged => self.repositions,
         }
     }
 

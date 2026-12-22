@@ -675,6 +675,7 @@ mod tests {
                 path: false,
                 tool: true,
                 drawing: false,
+                leftover: false,
             },
             nudge: 5.5,
             saved_views: vec![Saved {

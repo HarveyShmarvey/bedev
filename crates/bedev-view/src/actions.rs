@@ -36,9 +36,14 @@ pub fn offered(
             let kind = entry.placed.kind.as_ref()?.text.as_str();
             let label = entry.label.clone().unwrap_or_default();
             // A run in what no setup reaches could not be written, so
-            // none is offered, and why is said.
+            // none is offered, and why is said, with a setup that holds
+            // it up to put in.
             if entry.told.unreached() {
-                return Some((format!("{label}: {}", facts::NO_SETUP), Vec::new()));
+                let facing = (
+                    crate::facing::FACING_THIS.to_string(),
+                    adding::Act::SetupFacing(*one),
+                );
+                return Some((format!("{label}: {}", facts::NO_SETUP), vec![facing]));
             }
             let runs = adding::runs_for(line, kind)
                 .into_iter()
@@ -62,7 +67,10 @@ impl Window {
     /// something a run may cut in and nothing is being put in, pointed
     /// anew or proposed.
     pub(crate) fn actions(&self) -> Option<Element<'_, Message>> {
-        let busy = self.adding.is_some() || self.retarget.is_some() || self.proposing.is_some();
+        let busy = self.adding.is_some()
+            || self.retarget.is_some()
+            || self.proposing.is_some()
+            || self.facing;
         if busy || self.part().is_none() {
             return None;
         }
@@ -158,9 +166,17 @@ mod tests {
     #[test]
     fn a_surface_no_setup_reaches_is_offered_no_run_and_says_so() {
         let entries = told_on_mill(&one_setup());
-        let (said, runs) = offered(&[at(&entries, "Belly")], &entries).unwrap();
+        let belly = at(&entries, "Belly");
+        let (said, runs) = offered(&[belly], &entries).unwrap();
         assert_eq!(said, "Belly: no setup reaches it");
-        assert!(runs.is_empty());
+        // What it is offered is a setup that holds it up.
+        let [(offer, adding::Act::SetupFacing(facing))] = &runs[..] else {
+            panic!("{runs:?}");
+        };
+        assert_eq!(
+            (offer.as_str(), *facing),
+            ("add a setup facing this", belly)
+        );
         let (said, runs) = offered(&[at(&entries, "Deck")], &entries).unwrap();
         assert_eq!(said, "Deck");
         assert!(runs.iter().any(|(said, _)| said == "+ Face"), "{runs:?}");

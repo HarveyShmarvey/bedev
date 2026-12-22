@@ -142,6 +142,13 @@ impl Window {
                 let view = shader(part::Showing {
                     part,
                     shapes: self.shapes.as_ref().unwrap_or(&part.shapes),
+                    leftover: self.tinted.as_deref().map(|tinted| {
+                        let shown = self.coloured().map(|coloured| &**coloured);
+                        (
+                            tinted,
+                            shown.is_some_and(|shown| std::ptr::eq(shown, tinted)),
+                        )
+                    }),
                     stage: self.stage,
                     head: self.head.as_ref(),
                     ladder: self.ladder(),
@@ -203,8 +210,10 @@ impl Window {
                 // picture and nothing that is pressed, and takes no room:
                 // nothing in the window moves when it comes or goes.
                 let landed = self.landed_view();
-                let notices = (banner.is_some() || landed.is_some()).then(|| {
-                    let notices = column![].push(banner).push(landed);
+                let facing = self.facing_banner();
+                let said = banner.is_some() || landed.is_some() || facing.is_some();
+                let notices = said.then(|| {
+                    let notices = column![].push(banner).push(facing).push(landed);
                     container(notices.spacing(6).align_x(Center))
                         .padding(10)
                         .width(Fill)
@@ -241,6 +250,9 @@ impl Window {
                 }
                 if let Some(tip) = tip {
                     scene = scene.push(tip);
+                }
+                if let Some(legend) = self.legend() {
+                    scene = scene.push(legend);
                 }
                 if let Some(card) = card {
                     scene = scene.push(card);
@@ -299,7 +311,8 @@ impl Window {
                 if layer == views::Layer::Drawing && !self.layers.drawing {
                     self.hovered = None;
                 }
-                self.changed = true;
+                // Whether the stock is coloured is not remembered.
+                self.changed |= layer != views::Layer::Leftover;
             }
             views::Act::Typed(typed) => self.view_draft = typed,
             views::Act::Save => {

@@ -44,8 +44,8 @@ pub struct Drawn {
     /// Triangles have no use for it.
     pub width: f32,
     /// Which of the shape's line segments are drawn, from the first of
-    /// these up to the second, or all of them. Triangles have no use for
-    /// it.
+    /// these up to the second, or all of them. Of triangles, which of
+    /// the indices that name their corners.
     pub some: Option<[u32; 2]>,
 }
 

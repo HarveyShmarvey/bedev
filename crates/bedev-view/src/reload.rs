@@ -80,6 +80,7 @@ impl Window {
         self.rebuild_panes();
         self.collapsed = outline::Collapsed::default();
         self.retarget = None;
+        self.facing = false;
         self.toast = None;
         self.head = Self::head_of(&part, self.stage);
         // A project newly opened is seen whole, wherever the eye was left
@@ -95,6 +96,8 @@ impl Window {
             .into_iter()
             .for_each(Ladder::let_go);
         away(self.shapes.take());
+        self.tinted = None;
+        away(self.leftover.take());
         self.asked = None;
         away(self.checked.take());
         self.marked = None;
@@ -133,6 +136,8 @@ impl Window {
                 .into_iter()
                 .for_each(Ladder::let_go);
             away(self.shapes.take());
+            self.tinted = None;
+            away(self.leftover.take());
             self.asked = None;
             away(self.checked.take());
             self.marked = None;

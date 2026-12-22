@@ -996,17 +996,15 @@ impl shader::Primitive for Frame {
                 });
                 pass.set_bind_group(0, &uniforms.group, &[kept.offset(index)]);
                 pass.set_vertex_buffer(0, shape.vertices.slice(..));
+                let [from, to] = drawn.some.unwrap_or([0, shape.count]);
+                let to = to.min(shape.count);
                 match &shape.indices {
                     Some(indices) => {
                         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..shape.count, 0, 0..1);
+                        pass.draw_indexed(from.min(to)..to, 0, 0..1);
                     }
                     // A segment is two triangles, drawn once for each.
-                    None => {
-                        let [from, to] = drawn.some.unwrap_or([0, shape.count]);
-                        let to = to.min(shape.count);
-                        pass.draw(0..6, from.min(to)..to);
-                    }
+                    None => pass.draw(0..6, from.min(to)..to),
                 }
             }
             if let Some(shown) = self.blocks.as_ref().filter(|b| b.after >= self.drawn.len()) {
