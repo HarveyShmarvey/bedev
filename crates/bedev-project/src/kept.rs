@@ -7,13 +7,20 @@ use crate::{Cut, Project, Run};
 /// Whether a run of one project and a run of another plan the same path
 /// through the same stock: the same setup, tool and choices, and a cut of
 /// the same kind into a surface, or holes, that are the same.
+///
+/// Two of a run's choices are in no path and no stock, and a run that
+/// differs only in them is the same here. Its coolant is one: planning
+/// never reads it. The spindle's speed is the other, for every run but a
+/// `Tap`, whose feed at each pose is its tap's pitch for each turn.
+/// Both are told to the machine with the path when a program is written,
+/// from the run as it now reads.
 fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
+    let fed_by_speed = matches!(a.cut, Cut::Tap { .. });
     if a.setup != b.setup
         || old.setups[a.setup] != new.setups[b.setup]
         || old.tools[a.tool] != new.tools[b.tool]
         || a.how != b.how
-        || a.spindle != b.spindle
-        || a.coolant != b.coolant
+        || (fed_by_speed && a.spindle != b.spindle)
     {
         return false;
     }
@@ -182,7 +189,9 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
 /// the stock they start from: the runs whose paths, as planned for `old`,
 /// [`Project::plan_from`] may keep for `new`. A run counts while the
 /// blank, its setup, its tool, its surface and every choice it is cut with
-/// are unchanged. The line it stands on may change.
+/// are unchanged. The line it stands on may change, and so may its
+/// coolant and, unless it is a `Tap`, its spindle's speed: a program
+/// says those of the run it is written for, not of the path kept.
 pub fn kept_runs(old: &Project, new: &Project) -> usize {
     if old.stock != new.stock {
         return 0;
