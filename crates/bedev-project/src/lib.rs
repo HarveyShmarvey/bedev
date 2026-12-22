@@ -74,7 +74,7 @@ pub use header::{fingerprint, Source, WrittenFrom};
 pub use kept::{kept_findings, kept_runs};
 pub use library::{
     library_place, settings_place, Library, LibraryError, LibraryFault, LibraryMachine,
-    LibraryTool, Preset, PresetTool, UnitsDiffer, EMPTY_LIBRARY, LIBRARY_PLACE,
+    LibraryTool, Preset, PresetTool, UnitsDiffer, LIBRARY_PLACE,
 };
 pub use machine::machine;
 use nearby::Nearby;
@@ -791,9 +791,9 @@ impl Line {
     }
 }
 
-/// The text of the smallest project there is: its units and a block of
-/// stock, which every project has. It reads, and has nothing to plan.
-pub const NEW: &str = "units mm\nstock Box(w=100, l=100, h=20, x=0, y=0, z=0)\n";
+/// The text of the smallest project there is: its version, its units and
+/// a block of stock, which every project has. It reads, and has nothing to plan.
+pub const NEW: &str = "version 1\nunits mm\nstock Box(w=100, l=100, h=20, x=0, y=0, z=0)\n";
 
 /// A piece of a project's text that is one value.
 #[derive(Debug, Clone, PartialEq)]
@@ -881,6 +881,9 @@ pub enum Fault {
     NotRead(String),
     /// A field, or a line a project has one of, is given twice.
     Twice(String),
+    /// A `version` line names a version later than the newest this
+    /// build reads. Holds the version as it is written, and that newest.
+    Newer { version: String, newest: u32 },
     /// A field the statement must have is absent.
     Missing(&'static str),
     /// A field's value is not what the field holds.
@@ -1140,6 +1143,10 @@ impl fmt::Display for Fault {
             Fault::Written(way) => write!(f, "this is written `{way}`"),
             Fault::NotRead(word) => write!(f, "`{word}` is not read yet"),
             Fault::Twice(name) => write!(f, "`{name}` is given twice"),
+            Fault::Newer { version, newest } => write!(
+                f,
+                "this is written as version {version}, and this build reads no later than version {newest}"
+            ),
             Fault::Missing(name) => write!(f, "`{name}` is not given"),
             Fault::Value(name) => write!(f, "the value of `{name}` is not what it holds"),
             Fault::Field(name) => write!(f, "there is no `{name}` here"),

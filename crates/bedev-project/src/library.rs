@@ -14,15 +14,43 @@ use bedev_tool::Tool;
 
 use crate::read::{quoted, Reading};
 use crate::takes::Holds;
-use crate::text::{number, statements, Statement};
+#[cfg(test)]
+use crate::text::Of;
+use crate::text::{number, statements_apart, swapped, Old, Statement, Swaps, VERSION_WORD};
 use crate::{Fault, Line, NamedTool, Project, ProjectError, Unit, TAKES};
 
 /// The variable of the environment that names the library's file, in
 /// the place of the one among the user's settings.
 pub const LIBRARY_PLACE: &str = "BEDEV_LIBRARY";
 
-/// The text of a library that holds nothing yet.
-pub const EMPTY_LIBRARY: &str = "units mm\n";
+/// The version of a library's text this build writes, and the newest it
+/// reads. A text that says none is of the first.
+const VERSION: u32 = 1;
+
+/// The old words of a library's text that are its own: none yet. A tool
+/// and a preset are read with the old words of a project's `tool` and
+/// `run` as well.
+#[cfg(not(test))]
+const OLD: &[Old] = &[];
+
+/// Old words made up for the tests, which no library was ever written
+/// with: a line word and a field.
+#[cfg(test)]
+const OLD: &[Old] = &[
+    Old {
+        was: "was_preset",
+        now: "preset",
+        of: Of::Line,
+    },
+    Old {
+        was: "was_material",
+        now: "material",
+        of: Of::Field {
+            line: "preset",
+            kind: None,
+        },
+    },
+];
 
 /// The library's file: the one the environment names, or `library.txt`
 /// in the user's settings, beside the window's `window.txt`. Nothing when
@@ -63,9 +91,16 @@ pub struct Library {
     pub machines: Vec<LibraryMachine>,
     pub tools: Vec<LibraryTool>,
     pub presets: Vec<Preset>,
-    /// The first word of each statement and the last line it stands on,
-    /// in the order they are written.
+    /// The statements that were not read, each with its line and why,
+    /// from the first. The library holds nothing of them, and its text
+    /// keeps them as they are written.
+    pub unread: Vec<LibraryError>,
+    /// The first word of each statement read and the last line it stands
+    /// on, in the order they are written.
     ends: Vec<(String, usize)>,
+    /// Where the text holds old words, each with the word that took its
+    /// place.
+    swaps: Swaps,
 }
 
 /// A machine a library keeps: a name for it and its file.
@@ -262,9 +297,28 @@ impl Preset {
 }
 
 impl Library {
-    /// Reads a library's text.
+    /// A library that holds nothing yet, written in a unit: the one a
+    /// file is made with where there is none.
+    pub fn empty(units: Unit) -> Library {
+        Library {
+            text: format!("{VERSION_WORD} {VERSION}\nunits {}\n", units.word()),
+            units,
+            machines: Vec::new(),
+            tools: Vec::new(),
+            presets: Vec::new(),
+            unread: Vec::new(),
+            ends: vec![("units".to_string(), 2)],
+            swaps: Swaps::new(),
+        }
+    }
+
+    /// Reads a library's text. A statement that does not read is left
+    /// out and said in [`Library::unread`], and the rest is read: so is
+    /// a preset for a tool that was left out. What is refused whole is a
+    /// text whose version this build does not read, or whose unit is not
+    /// said once and plainly, for then no length in it is known.
     pub fn read(text: &str) -> Result<Library, LibraryError> {
-        let mut found = statements(text).map_err(read_fail)?;
+        let (mut found, swaps, mut unread) = cut(text)?;
         // What a preset names is read before it, and every length after
         // the unit it is written in.
         let order = |s: &Statement| match s.word.as_str() {
@@ -274,12 +328,12 @@ impl Library {
             "preset" => 3,
             _ => 4,
         };
-        let ends = found.iter().map(|s| (s.word.clone(), s.last)).collect();
         found.sort_by_key(order);
+        let mut ends = Vec::new();
         let mut units = None;
         let (mut machines, mut tools, mut presets) = (Vec::new(), Vec::new(), Vec::new());
         for mut s in found {
-            match s.word.as_str() {
+            let read = match s.word.as_str() {
                 "units" => {
                     let Some(unit) = Unit::of(&s.rest).filter(|_| s.body.is_none()) else {
                         return fail(
@@ -293,26 +347,35 @@ impl Library {
                             LibraryFault::Read(Fault::Twice("units".to_string())),
                         );
                     }
+                    Ok(())
                 }
-                "machine" => machines.push(machine(&s, &machines)?),
+                "machine" => machine(&s, &machines).map(|read| machines.push(read)),
                 "tool" => {
                     let per = units.map_or(1.0, Unit::mm);
-                    tools.push(library_tool(&mut s, per, &tools)?);
+                    library_tool(&mut s, per, &tools).map(|read| tools.push(read))
                 }
-                "preset" => presets.push(preset(text, &s, &tools, &presets)?),
-                word => return fail(s.line, LibraryFault::Line(word.to_string())),
+                "preset" => preset(text, &s, &tools, &presets).map(|read| presets.push(read)),
+                word => fail(s.line, LibraryFault::Line(word.to_string())),
+            };
+            match read {
+                Ok(()) => ends.push((s.last, s.word)),
+                Err(e) => unread.push(e),
             }
         }
         let Some(units) = units else {
             return fail(text.lines().count().max(1), LibraryFault::Lacks);
         };
+        unread.sort_by_key(|e| e.line);
+        ends.sort();
         Ok(Library {
             text: text.to_string(),
             units,
             machines,
             tools,
             presets,
-            ends,
+            unread,
+            ends: ends.into_iter().map(|(last, word)| (word, last)).collect(),
+            swaps,
         })
     }
 
@@ -394,19 +457,29 @@ impl Library {
             .filter(|(w, _)| w == word)
             .map(|(_, last)| *last)
             .max();
-        let mut out = String::with_capacity(self.text.len() + statement.len() + 2);
+        // What is written is written with the new words: the old ones
+        // the text holds too, which changes no line's place.
+        let text = swapped(&self.text, self.swaps.clone());
+        let mut out = String::with_capacity(text.len() + statement.len() + 2);
         let at = match after {
-            Some(last) => line_start(&self.text, last),
-            None => self.text.len(),
+            Some(last) => line_start(&text, last),
+            None => text.len(),
         };
-        out.push_str(&self.text[..at]);
+        out.push_str(&text[..at]);
         if !out.is_empty() && !out.ends_with('\n') {
             out.push_str(end);
         }
         out.push_str(&statement);
         out.push_str(end);
-        out.push_str(&self.text[at..]);
-        Library::read(&out)?;
+        out.push_str(&text[at..]);
+        // What was put in must read: it is the one more statement left
+        // out, if one is.
+        let mut read = Library::read(&out)?;
+        if read.unread.len() > self.unread.len() {
+            let line = self.next_line(word);
+            let at = read.unread.iter().position(|e| e.line == line);
+            return Err(read.unread.swap_remove(at.unwrap_or(read.unread.len() - 1)));
+        }
         Ok(out)
     }
 
@@ -557,6 +630,46 @@ fn from_folder(folder: &Path, file: &Path) -> Option<String> {
         .iter()
         .map(|c| c.as_os_str().to_string_lossy().into_owned());
     Some(up.chain(down).collect::<Vec<_>>().join("/"))
+}
+
+/// Cuts a library's text into the statements that can be cut from it,
+/// without its `version` line, each old word read as the word that took
+/// its place. With them, where the old words stand and the statements
+/// left out. A version this build does not read refuses the text.
+fn cut(text: &str) -> Result<(Vec<Statement>, Swaps, Vec<LibraryError>), LibraryError> {
+    let (found, faults) = statements_apart(text);
+    let mut unread: Vec<LibraryError> = faults.into_iter().map(read_fail).collect();
+    let mut said = None;
+    let mut swaps = Swaps::new();
+    let mut cut = Vec::new();
+    for mut s in found {
+        if s.word == VERSION_WORD {
+            crate::text::version(&s, &mut said, VERSION).map_err(read_fail)?;
+            continue;
+        }
+        s.new_line(OLD, None, &mut swaps);
+        // A tool is a project's, down to the word its line begins with,
+        // and a preset holds a run's fields.
+        s.new_line(crate::read::OLD, Some("tool"), &mut swaps);
+        let line = s.word.clone();
+        let of_project = match line.as_str() {
+            "tool" => Some("tool"),
+            "preset" => Some("run"),
+            _ => None,
+        };
+        let mut own = Swaps::new();
+        let read = s.new_words(OLD, &line, &mut own).and_then(|()| {
+            of_project.map_or(Ok(()), |line| s.new_words(crate::read::OLD, line, &mut own))
+        });
+        match read {
+            Ok(()) => {
+                swaps.extend(own);
+                cut.push(s);
+            }
+            Err(e) => unread.push(read_fail(e)),
+        }
+    }
+    Ok((cut, swaps, unread))
 }
 
 /// Reads `machine Name "file"`.

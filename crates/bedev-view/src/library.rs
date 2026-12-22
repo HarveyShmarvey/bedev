@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use bedev_project::{
-    Library, LibraryError, LibraryTool, Line, Placed, Preset, Project, UnitsDiffer,
+    Library, LibraryError, LibraryTool, Line, Placed, Preset, Project, Unit, UnitsDiffer,
 };
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, text, text_input};
@@ -89,24 +89,15 @@ impl Kept {
 
     /// The library something is put into, and the text its file must hold
     /// for that: the one kept, or where there is no file yet, an empty one
-    /// and no text. Refused with why when it does not read.
-    fn base(&self) -> Result<(Option<String>, Library), String> {
+    /// written in `units`, the project's, and no text. Refused with why
+    /// when it does not read.
+    fn base(&self, units: Unit) -> Result<(Option<String>, Library), String> {
         match &self.read {
             Ok(Some(library)) => Ok((Some(library.text().to_string()), library.clone())),
-            Ok(None) => empty()
-                .map(|library| (None, library.clone()))
-                .ok_or_else(String::new),
+            Ok(None) => Ok((None, Library::empty(units))),
             Err(_) => Err(self.fault().unwrap_or_default()),
         }
     }
-}
-
-/// The library a file is made with where there is none yet.
-fn empty<'a>() -> Option<&'a Library> {
-    static EMPTY: std::sync::OnceLock<Option<Library>> = std::sync::OnceLock::new();
-    EMPTY
-        .get_or_init(|| Library::read(bedev_project::EMPTY_LIBRARY).ok())
-        .as_ref()
 }
 
 /// A file's modification time and length, to tell when it changes, or
@@ -506,8 +497,8 @@ impl Window {
         let Some(kept) = &self.kept else {
             return Err(NO_PLACE.to_string());
         };
-        let (base, library) = kept.base()?;
         let project = self.project().ok_or_else(String::new)?;
+        let (base, library) = kept.base(project.units)?;
         if library.units != project.units {
             let differ = UnitsDiffer {
                 library: library.units,
@@ -528,7 +519,7 @@ impl Window {
             return Err(fault);
         }
         let project = self.project().ok_or_else(String::new)?;
-        let library = kept.library().or_else(empty);
+        let library = kept.library();
         if let Some(library) = library.filter(|library| library.units != project.units) {
             let differ = UnitsDiffer {
                 library: library.units,
@@ -554,7 +545,8 @@ impl Window {
                 }
             }
             Act::Naming(true) => {
-                let library = self.library().or_else(empty);
+                let made = self.project().map(|project| Library::empty(project.units));
+                let library = self.library().or(made.as_ref());
                 let run = self.entry().and_then(|e| e.placed.kind.as_ref());
                 let run = run.map_or("", |kind| kind.text.as_str());
                 let name = library.map(|l| preset_name(l, run)).unwrap_or_default();
@@ -793,7 +785,7 @@ setup Top(offset=G54, sits=0 0 0)
         let kept = Kept::read(&place);
         assert_eq!(kept.library().unwrap().tools.len(), 2);
 
-        std::fs::write(&place, "units mm\nshelf Top\n").unwrap();
+        std::fs::write(&place, "units mm\nunits inch\n").unwrap();
         let kept = Kept::read(&place);
         assert!(kept.library().is_none());
         let fault = kept.fault().unwrap();
@@ -988,6 +980,37 @@ tool T6 Drill(dia=6, point=118, flute_len=40)
     }
 
     #[test]
+    fn a_library_made_for_a_project_in_inches_is_written_in_inches() {
+        let text = "units inch
+stock Box(w=4, l=4, h=1, x=0, y=0, z=0)
+tool T5 Endmill(dia=0.375)
+";
+        let mut bench = crate::edit::tests::Bench::open("shelf-inch", text);
+        let dir = scratch("inch");
+        let place = dir.join("bedev").join("library.txt");
+        let kept = Arc::new(Kept::read(&place));
+        bench.window.update(Message::Kept(kept));
+        let entries = bench.window.entries();
+        let tool = entries
+            .iter()
+            .position(|e| e.placed.line == Line::Tool)
+            .unwrap();
+        bench.window.update(Message::Choose(tool));
+        bench.window.update(Message::Shelf(Act::SaveTool));
+        let said = bench.window.shelf.said.clone().map(|(_, said)| said);
+        let job = bench
+            .window
+            .take_shelving()
+            .unwrap_or_else(|| panic!("it is asked to be written: {said:?}"));
+        assert_eq!(job.base, None);
+        assert_eq!(
+            job.text,
+            "version 1\nunits inch\ntool T5 Endmill(dia=0.375)\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_tool_and_a_runs_values_are_saved_from_the_properties_to_a_library_made_for_them() {
         let text = "units mm
 stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
@@ -1019,7 +1042,7 @@ run Pocket(setup=Top, tool=T5, floor=Deck, stepover=4.0, stepdown=5, direction=c
             .take_shelving()
             .expect("it is asked to be written");
         assert_eq!(job.base, None);
-        assert_eq!(job.text, "units mm\ntool T5 Endmill(dia=10.0)\n");
+        assert_eq!(job.text, "version 1\nunits mm\ntool T5 Endmill(dia=10.0)\n");
         // One thing is written at a time.
         bench.window.update(Message::Shelf(Act::SaveTool));
         assert!(bench.window.take_shelving().is_none());
@@ -1058,7 +1081,7 @@ run Pocket(setup=Top, tool=T5, floor=Deck, stepover=4.0, stepdown=5, direction=c
             .expect("it is asked to be written");
         assert_eq!(
             job.base.as_deref(),
-            Some("units mm\ntool T5 Endmill(dia=10.0)\n")
+            Some("version 1\nunits mm\ntool T5 Endmill(dia=10.0)\n")
         );
         let preset = job.text.lines().find(|l| l.starts_with("preset")).unwrap();
         assert!(

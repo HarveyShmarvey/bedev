@@ -14,7 +14,9 @@ use crate::given::{has_arc, may_point, within, APART, PECKED, SPOT_DEEP, TURNED}
 use crate::takes::{
     chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES, SKIPS, WEARS,
 };
-use crate::text::{number, numbers, statements, Body, Statement};
+#[cfg(test)]
+use crate::text::Of;
+use crate::text::{number, numbers, swapped, versioned, Body, Old, Statement, Swaps};
 use crate::{
     wrong_kind, Bounded, Curve, Cut, Fault, Field, Fixture, Frame, Islanded, Line, NamedTool,
     Placed, Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
@@ -1367,13 +1369,78 @@ fn place(kind: Line, index: usize, s: &Statement) -> Placed {
     }
 }
 
+/// The version of a project's text this build writes, and the newest it
+/// reads. A text that says none is of the first.
+pub(crate) const VERSION: u32 = 1;
+
+/// The old words of a project's text: none yet.
+#[cfg(not(test))]
+pub(crate) const OLD: &[Old] = &[];
+
+/// Old words made up for the tests, which no project was ever written
+/// with: a line word, a kind word, a field of every kind of its line and
+/// a field of one kind.
+#[cfg(test)]
+pub(crate) const OLD: &[Old] = &[
+    Old {
+        was: "was_tool",
+        now: "tool",
+        of: Of::Line,
+    },
+    Old {
+        was: "WasEndmill",
+        now: "Endmill",
+        of: Of::Kind { line: "tool" },
+    },
+    Old {
+        was: "was_dia",
+        now: "dia",
+        of: Of::Field {
+            line: "tool",
+            kind: None,
+        },
+    },
+    Old {
+        was: "was_feed",
+        now: "feed",
+        of: Of::Field {
+            line: "run",
+            kind: Some("Face"),
+        },
+    },
+];
+
+/// Cuts a project's text into its statements, without its `version`
+/// line, each old word read as the word that took its place, and says
+/// where the old words stand.
+fn cut(text: &str) -> Result<(Vec<Statement>, Swaps), ProjectError> {
+    let mut found = versioned(text, VERSION)?;
+    let mut swaps = Swaps::new();
+    for s in &mut found {
+        s.new_line(OLD, None, &mut swaps);
+        let line = s.word.clone();
+        s.new_words(OLD, &line, &mut swaps)?;
+    }
+    Ok((found, swaps))
+}
+
+/// A project's text with every old word written as the word that took
+/// its place, and every other byte as it was. A text that cannot be cut
+/// is given back as it is.
+pub(crate) fn modern(text: &str) -> std::borrow::Cow<'_, str> {
+    match cut(text) {
+        Ok((_, swaps)) if !swaps.is_empty() => swapped(text, swaps).into(),
+        _ => text.into(),
+    }
+}
+
 /// Cuts a project's text into its statements, each with its kind and
 /// where it stands, in the order they are written.
 pub(crate) fn placed(text: &str) -> Result<Vec<(Statement, Placed)>, ProjectError> {
     let mut found = Vec::new();
     // How many statements of each kind there are so far.
     let mut counts = [0usize; Line::Run as usize + 1];
-    for s in statements(text)? {
+    for s in cut(text)?.0 {
         let Some(kind) = Line::of(&s.word) else {
             return fail(s.line, Fault::Line(s.word));
         };

@@ -1,0 +1,12 @@
+version 1
+# A pocket with no run yet, for `propose` to cut from the library beside it.
+units mm
+machine "../../../bedev-oracle/cases/mill.machine"
+
+stock Box(w=80, l=60, h=20, x=0, y=0, z=0)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deep(origin=0 0 -5, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deep, 15 10, 65 10, 65 50, 15 50)
+surface Floor Region(loop=Rim)

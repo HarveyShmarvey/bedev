@@ -2699,7 +2699,7 @@ pub fn propose_from(model: &Model, allowance: &Allowance) -> Proposals {
 }
 
 impl Proposals {
-    /// The statements as `.part` text: `units`, the bounding box as
+    /// The statements as `.part` text: its `version`, `units`, the bounding box as
     /// `stock`, a `setup` for each way the part is held, and setup by
     /// setup each surface's frame, its curves and itself, each hole's
     /// frame and circle, and as comments the chamfers and rounded edges
@@ -2717,7 +2717,7 @@ impl Proposals {
         // Writing to a `String` cannot fail.
         let _ = writeln!(
             out,
-            "# The surfaces of {}, as `cargo bedev import` reads them.\nunits mm\n",
+            "version 1\n# The surfaces of {}, as `cargo bedev import` reads them.\nunits mm\n",
             self.source
         );
         let past: Vec<String> = self
@@ -3234,6 +3234,8 @@ mod tests {
             unsaid: Vec::new(),
         };
         let text = proposals.text();
+        // A text newly made says its version first.
+        assert!(text.starts_with("version 1\n# The surfaces of none.step"));
         let project = Project::read(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
         assert_eq!(project.setups.len(), 6);
         for (read, held) in project.setups.iter().zip(&setups) {

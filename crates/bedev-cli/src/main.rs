@@ -544,6 +544,13 @@ fn propose(asked: &ProposeAsked) -> Result<Proposed, String> {
             .ok_or("no library: the system names no place for the user's settings; give one with `--library PATH`")?,
     };
     let library = Library::read(&read(&place)?).map_err(|e| format!("{}: {e}", place.display()))?;
+    // What of the library does not read is left out of it, and said.
+    for unread in &library.unread {
+        eprintln!(
+            "{}: {unread}: this is left out of the library",
+            place.display()
+        );
+    }
     let was = read(&asked.file)?;
     let mut text = was.clone();
     let project = Project::read(&text).map_err(|e| format!("{at}: {e}"))?;

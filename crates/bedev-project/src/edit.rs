@@ -4,6 +4,10 @@
 //! Everything else stays byte for byte, and a change whose result does
 //! not read is refused.
 //!
+//! A text that holds old words is first written with the words that took
+//! their place, so what a change gives holds none: each change begins by
+//! asking [`modern`] for the text it is made to.
+//!
 //! What is in a bracket is its items: its fields and its rows, in the
 //! order they are written. Two items are on one line when no line end
 //! stands between them.
@@ -11,7 +15,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use crate::read::placed;
+use crate::read::{modern, placed};
 use crate::text::{statements, Body, Statement};
 use crate::{Placed, Project, ProjectError};
 
@@ -91,6 +95,7 @@ fn cut(text: &str) -> Result<Vec<Placed>, EditError> {
 /// comes back differs from the text given only on the bytes the value
 /// stood on, and it reads.
 pub fn set(text: &str, statement: usize, spot: Spot<'_>, value: &str) -> Result<String, EditError> {
+    let text = &modern(text);
     reads(written(text, statement, spot, value)?)
 }
 
@@ -178,6 +183,7 @@ pub fn move_before(
     statement: usize,
     before: Option<usize>,
 ) -> Result<String, EditError> {
+    let text = &modern(text);
     let placed = cut(text)?;
     let target = match before {
         None => text.split_inclusive('\n').count(),
@@ -193,6 +199,7 @@ pub fn move_before(
 /// stays over it. A statement moved after itself gives the text back. The
 /// text ends with a line end only if it did.
 pub fn move_after(text: &str, statement: usize, after: usize) -> Result<String, EditError> {
+    let text = &modern(text);
     let placed = cut(text)?;
     let target = placed.get(after).ok_or(EditError::NoStatement(after))?.last;
     moved(text, &placed, statement, target)
@@ -378,6 +385,7 @@ pub fn insert_field(
     name: &str,
     value: &str,
 ) -> Result<String, EditError> {
+    let text = &modern(text);
     reads(put(text, statement, name, value)?)
 }
 
@@ -417,6 +425,7 @@ fn put(text: &str, statement: usize, name: &str, value: &str) -> Result<String, 
 /// back. Refused when the statement has no such field, and when the
 /// result does not read: a field the statement must have stays.
 pub fn remove_field(text: &str, statement: usize, name: &str) -> Result<String, EditError> {
+    let text = &modern(text);
     reads(taken(text, statement, name)?)
 }
 
@@ -460,6 +469,7 @@ pub fn insert_row(
     index: usize,
     row: &str,
 ) -> Result<String, EditError> {
+    let text = &modern(text);
     let before = cut_whole(text)?;
     let body = bracket(&before, statement)?;
     let items = body.items();
@@ -556,6 +566,7 @@ pub fn insert_row(
 /// back. Refused when the statement has no such row, and when the result
 /// does not read.
 pub fn remove_row(text: &str, statement: usize, index: usize) -> Result<String, EditError> {
+    let text = &modern(text);
     let before = cut_whole(text)?;
     let body = bracket(&before, statement)?;
     let items = body.items();
@@ -587,6 +598,7 @@ pub fn set_fields(
     statement: usize,
     fields: &[(&str, Option<&str>)],
 ) -> Result<String, EditError> {
+    let text = &modern(text);
     bracket(&cut_whole(text)?, statement)?;
     let mut out = text.to_string();
     for (name, value) in fields {
@@ -667,6 +679,7 @@ fn inserted(text: &str, beside: usize, below: bool, new: &str) -> Result<String,
 /// Refused when `new` is not one statement and when the result does not
 /// read.
 pub fn insert_before(text: &str, statement: usize, new: &str) -> Result<String, EditError> {
+    let text = &modern(text);
     inserted(text, statement, false, new)
 }
 
@@ -677,6 +690,7 @@ pub fn insert_before(text: &str, statement: usize, new: &str) -> Result<String, 
 /// has, and the text ends with a line end only if it did. Refused when
 /// `new` is not one statement and when the result does not read.
 pub fn insert_after(text: &str, statement: usize, new: &str) -> Result<String, EditError> {
+    let text = &modern(text);
     inserted(text, statement, true, new)
 }
 
@@ -688,6 +702,7 @@ pub fn insert_after(text: &str, statement: usize, new: &str) -> Result<String, E
 /// read: a statement that another still names stays, and the fault says
 /// which name is no longer declared.
 pub fn remove_statement(text: &str, statement: usize) -> Result<String, EditError> {
+    let text = &modern(text);
     let before = cut(text)?;
     let placed = before
         .get(statement)

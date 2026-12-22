@@ -59,6 +59,7 @@ that, in one level.
 
 | Line | Says |
 |---|---|
+| `version 1` | The version of this format the file is written in. It may be left out, and a file without it is of the first version. Once. |
 | `units mm` or `units inch` | The unit every length in the file is written in. Once. |
 | `machine "file"` | The machine's data file, looked for beside the project's. `docs/MACHINE.md` says what one holds. A project with none still reads, and no program is written for it. |
 | `stock Box(w=, l=, h=, x=, y=, z=)` | The blank: a box `w` by `l` from the corner `x y`, hanging `h` down from its top at `z`. Once. |
@@ -1485,6 +1486,47 @@ most. Where two paired arcs turn through different
 angles, the loop between them is no arc, and it is measured as the arc
 through the two ends of its piece and its middle, as far off as that arc
 may be.
+
+## The version
+
+```
+version 1
+units mm
+```
+
+A file may say which version of this format it is written in: `version`
+and one whole number, from 1. A file that does not say is of version 1,
+so every file written before there was a `version` line reads as it did,
+and the fingerprint its programs say is the same.
+
+A file that names a version later than this build reads is refused,
+whatever else it holds:
+
+```
+line 1: this is written as version 2, and this build reads no later than version 1
+```
+
+The `version` line is no statement of the project. A change made to the
+file keeps the line where it has one and puts none in where it has none.
+A file newly made, by `cargo bedev import` or as the window's new
+project, begins with it.
+
+## Old words
+
+When a word of this format is given a new name, the old one is still
+read: a file written with it says what it said. `bedev-project` keeps
+the old words of a `.part` in one table (`OLD` in `read.rs`), each with
+the word that took its place and what it is: the word a line begins
+with, the kind word before a bracket of one kind of line, or a field of
+one kind of line, of every kind of it or of one. The table is empty: no
+word has been renamed yet.
+
+Whatever says something of the file says it in the new words, a fault
+too. A field said under its old name and its new one is given twice.
+Any change made to the file through `bedev-project`, from the window or
+by `cargo bedev propose --write`, writes every old word the file holds
+as the word that took its place, and no other byte but the change's.
+Until then the file keeps the old words as they are written.
 
 ## Not read yet
 

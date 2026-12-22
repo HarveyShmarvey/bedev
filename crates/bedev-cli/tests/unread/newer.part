@@ -1,0 +1,4 @@
+version 2
+# A project of a version this build does not read, in words it does not know.
+units mm
+stock Billet(w=80, l=60, h=20)

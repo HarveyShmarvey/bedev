@@ -51,6 +51,7 @@ end "%"
 
 | Line | Says |
 |---|---|
+| `version 1` | The version of this format the file is written in. It may be left out, and a file without it is of the first version. Once. |
 | `units mm` | The units of every length in the file. Once, and only `mm` is read. |
 | `spindle x y z` | The direction from the tool's tip toward the spindle, in the machine's frame. Any length. Once. |
 | `joint Word Linear(carries=, direction=, min=, max=)` | A slide: the word the control knows it by, whether it moves the `tool` or the `part`, the way it moves, of any length, and the least and greatest values it reaches, as the machine counts them. |
@@ -689,6 +690,25 @@ A run that turns the part is right only if `through` and its setup's
 `sits` are true, since they say where the part is from the line it turns
 about. A setup that says `sits=0 0 0`, as an import writes it, with a
 run that takes a joint that turns away from nothing, is warned of.
+
+## The version, and old words
+
+A file may say which version of this format it is written in: `version`
+and one whole number, from 1. A file that does not say is of version 1,
+so every file written before there was a `version` line reads as it did,
+and the fingerprint a program says of it is the same. A file that names
+a version later than this build reads is refused, whatever else it
+holds:
+
+```
+line 1: this is written as version 2, and this build reads no later than version 1
+```
+
+When a word of this format is given a new name, the old one is still
+read. `bedev-project` keeps the old words of a `.machine` in one table
+(`OLD` in `machine.rs`), as it does a `.part`'s (`docs/PART.md`). The
+table is empty: no word has been renamed yet. Nothing writes a machine's
+file, so a file keeps the words it was written with.
 
 ## What can be written for
 

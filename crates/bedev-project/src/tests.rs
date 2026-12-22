@@ -19,6 +19,7 @@ mod sound;
 mod timed;
 mod under;
 mod units;
+mod versions;
 mod warned;
 mod wear;
 
@@ -2153,8 +2154,10 @@ fn the_smallest_project_reads_and_plans_nothing() {
     assert_eq!(read.statements.len(), 2);
     assert!(read.stock().is_ok());
     assert!(read.plan().expect("nothing to plan").is_empty());
-    // Without either of its lines it is no project.
-    for line in NEW.lines() {
+    // Without either of its lines it is no project. Its version is no
+    // statement of it, and it reads without.
+    assert!(Project::read(&NEW.replace("version 1\n", "")).is_ok());
+    for line in NEW.lines().skip(1) {
         let less = NEW.replace(&format!("{line}\n"), "");
         assert!(matches!(
             Project::read(&less).map_err(|e| e.fault),

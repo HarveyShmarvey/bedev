@@ -3,6 +3,11 @@
 //! A statement is a line, or a line with a bracket that runs on until the
 //! bracket closes. What is in the bracket is cut at commas and at line
 //! ends into fields, `name=value`, and rows, which have no `=`.
+//!
+//! Two things every text has are read here, alike for each: its
+//! `version` line, and its old words, which a statement is given a table
+//! of and reads as the words that took their place, keeping the bytes of
+//! the text each stands on.
 
 use std::ops::Range;
 
@@ -17,10 +22,15 @@ pub(crate) struct Statement {
     pub last: usize,
     /// The word it begins with.
     pub word: String,
+    /// The bytes of the text that word stands on.
+    pub word_at: Range<usize>,
     /// What stands between that word and the bracket, or the line's end.
     pub rest: String,
     /// The bytes of the text `rest` stands on.
     pub rest_at: Range<usize>,
+    /// How many bytes of the text the last word of `rest` stands on,
+    /// where it is written there as an old word of other length.
+    kind_was: Option<usize>,
     /// What the bracket holds. `None` for a statement with no bracket.
     pub body: Option<Body>,
 }
@@ -70,6 +80,89 @@ fn fail<T>(line: usize, fault: Fault) -> Result<T, ProjectError> {
     Err(ProjectError { line, fault })
 }
 
+/// A word a text was once written with and the word that took its
+/// place. A text is read with either, and written with the new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Old {
+    pub was: &'static str,
+    pub now: &'static str,
+    /// What the word is.
+    pub of: Of,
+}
+
+/// What an old word is, and so where it is looked for. A build whose
+/// tables hold no old word yet makes none of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum Of {
+    /// The word a statement begins with.
+    Line,
+    /// The kind word, the last before the bracket, of the statements
+    /// that begin with `line`.
+    Kind { line: &'static str },
+    /// A field of the statements that begin with `line`: of those of one
+    /// kind where `kind` says it, and of every kind otherwise.
+    Field {
+        line: &'static str,
+        kind: Option<&'static str>,
+    },
+}
+
+/// The bytes of a text that hold old words, each with the word that
+/// took its place.
+pub(crate) type Swaps = Vec<(Range<usize>, &'static str)>;
+
+/// A text with its old words written as the words that took their place,
+/// and every other byte as it was.
+pub(crate) fn swapped(text: &str, mut swaps: Swaps) -> String {
+    swaps.sort_by_key(|(at, _)| at.start);
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, now) in swaps {
+        out.push_str(&text[from..at.start]);
+        out.push_str(now);
+        from = at.end;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// The word a text's version line begins with.
+pub(crate) const VERSION_WORD: &str = "version";
+
+/// Reads a `version` line: `version` and one whole number, from one, no
+/// later than `newest`, the last this build reads. `said` is the version
+/// a line above it gave, which this one may not give again.
+pub(crate) fn version(
+    s: &Statement,
+    said: &mut Option<u32>,
+    newest: u32,
+) -> Result<(), ProjectError> {
+    const WAY: &str = "version 1";
+    let digits = !s.rest.is_empty() && s.rest.chars().all(|c| c.is_ascii_digit());
+    if s.body.is_some() || !digits {
+        return fail(s.line, Fault::Written(WAY));
+    }
+    // A number too long to hold is later than any this build reads.
+    let version = s.rest.parse::<u32>().unwrap_or(u32::MAX);
+    if version == 0 {
+        return fail(s.line, Fault::Written(WAY));
+    }
+    if version > newest {
+        return fail(
+            s.line,
+            Fault::Newer {
+                version: s.rest.clone(),
+                newest,
+            },
+        );
+    }
+    if said.replace(version).is_some() {
+        return fail(s.line, Fault::Twice("version".to_string()));
+    }
+    Ok(())
+}
+
 /// A line without its comment: everything from a `#` that is not inside
 /// quotes.
 fn uncommented(line: &str) -> &str {
@@ -110,15 +203,33 @@ fn near(word: &str, meant: &str) -> bool {
 /// Cuts a project's text into its statements. A byte order mark before
 /// the first of them is passed over.
 pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
+    let (found, faults) = statements_apart(text);
+    match faults.into_iter().next() {
+        Some(fault) => Err(fault),
+        None => Ok(found),
+    }
+}
+
+/// Cuts a text into the statements that can be cut from it, and says
+/// each that cannot, in the order they stand. A statement with a fault
+/// is left out whole, and cutting goes on at the line after the fault,
+/// or at the line that opens another bracket inside one left open.
+pub(crate) fn statements_apart(text: &str) -> (Vec<Statement>, Vec<ProjectError>) {
     let mut out: Vec<Statement> = Vec::new();
-    // The statement whose bracket is still open.
-    let mut open: Option<Statement> = None;
-    for (n, raw) in text.lines().enumerate() {
+    let mut faults: Vec<ProjectError> = Vec::new();
+    let mut fault = |line: usize, fault: Fault| faults.push(ProjectError { line, fault });
+    // The statement whose bracket is still open, and whether a fault was
+    // found in it.
+    let mut open: Option<(Statement, bool)> = None;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut n = 0;
+    while n < lines.len() {
         let line = n + 1;
         let raw = match n {
-            0 => raw.strip_prefix('\u{feff}').unwrap_or(raw),
-            _ => raw,
+            0 => lines[n].strip_prefix('\u{feff}').unwrap_or(lines[n]),
+            _ => lines[n],
         };
+        n += 1;
         let mut rest = uncommented(raw).trim();
         if open.is_none() {
             if rest.is_empty() {
@@ -135,7 +246,8 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
                 None => (rest, None),
             };
             if head.contains(')') && !quoted {
-                return fail(line, Fault::Bracket);
+                fault(line, Fault::Bracket);
+                continue;
             }
             let (word, between) = head
                 .split_once(char::is_whitespace)
@@ -145,8 +257,10 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
                 line,
                 last: line,
                 word: word.to_string(),
+                word_at: at(text, word),
                 rest: between.to_string(),
                 rest_at: at(text, between),
+                kind_was: None,
                 body: after.map(|after| Body {
                     open: at(text, after).start,
                     ..Body::default()
@@ -158,26 +272,36 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
                     continue;
                 }
                 Some(after) => {
-                    open = Some(statement);
+                    open = Some((statement, false));
                     rest = after;
                 }
             }
         }
-        let Some(statement) = open.as_mut() else {
+        let Some((statement, faulty)) = open.as_mut() else {
             continue;
         };
         let (inside, closes) = match rest.find(')') {
-            Some(at) if !rest[at + 1..].trim().is_empty() => return fail(line, Fault::Bracket),
+            Some(at) if !rest[at + 1..].trim().is_empty() => {
+                fault(line, Fault::Bracket);
+                open = None;
+                continue;
+            }
             Some(at) => (&rest[..at], true),
             None => (rest, false),
         };
         if inside.contains('(') {
             // On a line below, it is the next statement's: the one it
-            // was read into was never closed.
-            return match statement.line == line {
-                true => fail(line, Fault::Bracket),
-                false => fail(statement.line, Fault::Open { by: Some(line) }),
-            };
+            // was read into was never closed, and the line is cut again
+            // as the statement it begins.
+            match statement.line == line {
+                true => fault(line, Fault::Bracket),
+                false => {
+                    fault(statement.line, Fault::Open { by: Some(line) });
+                    n -= 1;
+                }
+            }
+            open = None;
+            continue;
         }
         let body = statement.body.get_or_insert_with(Body::default);
         for item in inside.split(',').map(str::trim).filter(|i| !i.is_empty()) {
@@ -191,7 +315,11 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
                     let name = name.trim();
                     let value = value.trim();
                     if body.fields.iter().any(|f| f.name == name) {
-                        return fail(line, Fault::Twice(name.to_string()));
+                        if !*faulty {
+                            fault(line, Fault::Twice(name.to_string()));
+                        }
+                        *faulty = true;
+                        continue;
                     }
                     body.fields.push(Field {
                         line,
@@ -209,12 +337,36 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Statement>, ProjectError> {
         }
         statement.last = line;
         if closes {
-            out.extend(open.take());
+            out.extend(open.take().filter(|(_, faulty)| !faulty).map(|(s, _)| s));
         }
     }
-    match open {
-        Some(statement) => fail(statement.line, Fault::Open { by: None }),
-        None => Ok(out),
+    if let Some((statement, false)) = open {
+        fault(statement.line, Fault::Open { by: None });
+    }
+    (out, faults)
+}
+
+/// Cuts a text into its statements, without its `version` line, which
+/// is read and may name no version later than `newest`. A version this
+/// build does not read is refused before anything else of the text is:
+/// what follows it may be written in ways this build does not know.
+pub(crate) fn versioned(text: &str, newest: u32) -> Result<Vec<Statement>, ProjectError> {
+    let (found, faults) = statements_apart(text);
+    let mut said = None;
+    let mut unread = None;
+    for s in found.iter().filter(|s| s.word == VERSION_WORD) {
+        match version(s, &mut said, newest) {
+            Err(e) if matches!(e.fault, Fault::Newer { .. }) => return Err(e),
+            Err(e) => unread = unread.or(Some(e)),
+            Ok(()) => {}
+        }
+    }
+    match faults.into_iter().next().or(unread) {
+        Some(fault) => Err(fault),
+        None => Ok(found
+            .into_iter()
+            .filter(|s| s.word != VERSION_WORD)
+            .collect()),
     }
 }
 
@@ -243,8 +395,74 @@ impl Statement {
         self.rest.split_whitespace().map(|word| {
             let within = at(&self.rest, word);
             let from = self.rest_at.start;
-            (word, from + within.start..from + within.end)
+            // The last word, written as an old one, stands on the old
+            // word's bytes.
+            let end = match self.kind_was {
+                Some(long) if within.end == self.rest.len() => within.start + long,
+                _ => within.end,
+            };
+            (word, from + within.start..from + end)
         })
+    }
+
+    /// Reads the word the statement begins with as the word that took
+    /// its place, where a table holds it as an old one: any such word,
+    /// or with `only`, an old word for that one alone. `swaps` is given
+    /// where the old word stands.
+    pub fn new_line(&mut self, table: &[Old], only: Option<&str>, swaps: &mut Swaps) {
+        let old = table
+            .iter()
+            .filter(|old| only.is_none_or(|only| old.now == only))
+            .find(|old| old.of == Of::Line && old.was == self.word);
+        if let Some(old) = old {
+            self.word = old.now.to_string();
+            swaps.push((self.word_at.clone(), old.now));
+        }
+    }
+
+    /// Reads the statement's kind word and its fields' names as the
+    /// words that took their place, where a table holds them as old
+    /// words of the statements that begin with `line`. `swaps` is given
+    /// where each old word stands. Refused where a field stands under
+    /// its old name and its new one both.
+    pub fn new_words(
+        &mut self,
+        table: &[Old],
+        line: &str,
+        swaps: &mut Swaps,
+    ) -> Result<(), ProjectError> {
+        let Some(body) = self.body.as_mut() else {
+            return Ok(());
+        };
+        let kind = self.rest.split_whitespace().next_back().unwrap_or("");
+        let old = table
+            .iter()
+            .find(|old| matches!(old.of, Of::Kind { line: l } if l == line) && old.was == kind);
+        if let Some(old) = old {
+            let start = self.rest.len() - kind.len();
+            let from = self.rest_at.start + start;
+            swaps.push((from..from + kind.len(), old.now));
+            self.kind_was = Some(kind.len());
+            self.rest.truncate(start);
+            self.rest.push_str(old.now);
+        }
+        let kind = self.rest.split_whitespace().next_back().unwrap_or("");
+        for at in 0..body.fields.len() {
+            let old = table.iter().find(|old| {
+                old.was == body.fields[at].name
+                    && matches!(old.of, Of::Field { line: l, kind: k }
+                        if l == line && k.is_none_or(|k| k == kind))
+            });
+            let Some(old) = old else { continue };
+            if body.fields.iter().any(|f| f.name == old.now) {
+                return fail(body.fields[at].line, Fault::Twice(old.now.to_string()));
+            }
+            let field = &mut body.fields[at];
+            let from = field.whole.start;
+            swaps.push((from..from + field.name.len(), old.now));
+            field.name = old.now.to_string();
+        }
+        Ok(())
     }
 }
 
@@ -514,6 +732,117 @@ tool T1 Endmill(dia=10, holder=\"CAT40 ER16\")
             fault("run Face(tool=T1,\n tool=T2)"),
             Some((2, Fault::Twice("tool".to_string())))
         );
+    }
+
+    #[test]
+    fn what_cannot_be_cut_is_left_out_and_cutting_goes_on() {
+        let text = "\
+units mm
+tool T1 Endmill(dia=1) more
+tool T2 Endmill(dia=2,
+    dia=3, flute_len=4,
+    stickout=5)
+tool T3 Endmill(dia=3
+tool T4 Endmill(dia=4)
+tool T5 Endmill(dia=5)
+stray)
+tool T6 Endmill(dia=6,
+";
+        let (found, faults) = statements_apart(text);
+        let cut: Vec<(usize, &str)> = found.iter().map(|s| (s.line, s.rest.as_str())).collect();
+        assert_eq!(cut, [(1, "mm"), (7, "T4 Endmill"), (8, "T5 Endmill")]);
+        let said: Vec<(usize, Fault)> = faults.into_iter().map(|e| (e.line, e.fault)).collect();
+        assert_eq!(
+            said,
+            [
+                (2, Fault::Bracket),
+                // Said once, and its statement left out to its end.
+                (4, Fault::Twice("dia".to_string())),
+                // The line that opens another bracket is cut again.
+                (6, Fault::Open { by: Some(7) }),
+                (9, Fault::Bracket),
+                (10, Fault::Open { by: None }),
+            ]
+        );
+        // Cut whole, a text is refused for the first of them.
+        assert_eq!(
+            statements(text).err().map(|e| (e.line, e.fault)),
+            Some((2, Fault::Bracket))
+        );
+        // A text with no fault is cut alike either way.
+        let sound = "units mm\ncurve Rim Loop(frame=Deep\n 1 2\n)\n";
+        assert_eq!(
+            statements_apart(sound),
+            (statements(sound).expect("cut"), Vec::new())
+        );
+    }
+
+    #[test]
+    fn an_old_word_read_as_new_stands_on_the_bytes_the_text_holds() {
+        const TABLE: &[Old] = &[
+            Old {
+                was: "cutter",
+                now: "tool",
+                of: Of::Line,
+            },
+            Old {
+                was: "Mill",
+                now: "Endmill",
+                of: Of::Kind { line: "tool" },
+            },
+            Old {
+                was: "diameter",
+                now: "dia",
+                of: Of::Field {
+                    line: "tool",
+                    kind: Some("Endmill"),
+                },
+            },
+        ];
+        let text = "units mm\ncutter  Mill   Mill( diameter = 10 ,flute_len=22 )  # kept\n";
+        let mut found = statements(text).expect("cut");
+        let mut swaps = Swaps::new();
+        for s in &mut found {
+            s.new_line(TABLE, None, &mut swaps);
+            let line = s.word.clone();
+            s.new_words(TABLE, &line, &mut swaps).expect("renamed");
+        }
+        let tool = &found[1];
+        // Only the last word before the bracket is the kind: the name
+        // stays, though it is spelt as the old kind is.
+        assert_eq!(
+            (tool.word.as_str(), tool.rest.as_str()),
+            ("tool", "Mill   Endmill")
+        );
+        let words: Vec<(&str, &str)> = tool.words().map(|(w, at)| (w, &text[at])).collect();
+        assert_eq!(words, [("Mill", "Mill"), ("Endmill", "Mill")]);
+        let body = tool.body.as_ref().expect("a bracket");
+        let fields: Vec<(&str, &str)> = body.fields().map(|(n, _, at)| (n, &text[at])).collect();
+        assert_eq!(fields, [("dia", "10"), ("flute_len", "22")]);
+        assert_eq!(&text[body.field_at("dia").expect("there")], "diameter = 10");
+        // Written anew, each old word gives way and every other byte
+        // stays.
+        assert_eq!(
+            swapped(text, swaps),
+            "units mm\ntool  Mill   Endmill( dia = 10 ,flute_len=22 )  # kept\n"
+        );
+        // An old word of another line, or of another kind, is not old.
+        let other = "stock Mill(diameter=1)\ntool T1 Ballmill(diameter=1)\n";
+        let mut found = statements(other).expect("cut");
+        let mut swaps = Swaps::new();
+        for s in &mut found {
+            let line = s.word.clone();
+            s.new_words(TABLE, &line, &mut swaps)
+                .expect("nothing to rename");
+        }
+        assert!(swaps.is_empty());
+        assert_eq!(found, statements(other).expect("cut"));
+        // With `only`, an old line word is read only for the one word.
+        let mut cutter = statements("cutter T1 Mill(dia=1)").expect("cut");
+        cutter[0].new_line(TABLE, Some("run"), &mut swaps);
+        assert_eq!(cutter[0].word, "cutter");
+        cutter[0].new_line(TABLE, Some("tool"), &mut swaps);
+        assert_eq!(cutter[0].word, "tool");
     }
 
     #[test]
