@@ -385,3 +385,26 @@ surface H1Walls Extrude(loop=H1, low=-12, high=0, side=inside)
         "the tool has no flutes 15.2 mm long, as deep as the hole and its point go"
     );
 }
+
+#[test]
+fn a_spindle_speed_that_is_not_positive_is_refused_before_anything_is_planned_or_written() {
+    let edits = [
+        ("pocket_levels.part", "spindle=", "spindle=-"),
+        ("chamfer.part", "spindle=3000", "spindle=0"),
+        ("drilled_plate.part", "spindle=", "spindle=-"),
+    ];
+    for (name, from, to) in edits {
+        let text = case(name);
+        assert!(text.contains(from), "{name}: {from}");
+        let text = text.replacen(from, to, 1);
+        let Some(Unsound::Plan(early)) = early(&text) else {
+            panic!("{name}: a speed that is not positive is sound");
+        };
+        assert_eq!(early.why, Why::Plan(OpsError::Speed), "{name}");
+        assert_eq!(
+            early.to_string(),
+            format!("line {}: the spindle's speed must be positive", early.line)
+        );
+        assert_eq!(planned(&text), Err(early), "{name}");
+    }
+}

@@ -572,8 +572,14 @@ fn a_run_whose_speed_or_coolant_changes_is_kept_and_written_with_the_new_one() {
     // cut of theirs is another, so every run is kept, and the program
     // says the new speed and leaves the coolant off.
     let edits = [
-        ("lift=5,\n          spindle=3000, coolant=on", "lift=5,\n          spindle=3500, coolant=on"),
-        ("lift=5,\n          spindle=3000, coolant=on", "lift=5,\n          spindle=3000, coolant=off"),
+        (
+            "lift=5,\n          spindle=3000, coolant=on",
+            "lift=5,\n          spindle=3500, coolant=on",
+        ),
+        (
+            "lift=5,\n          spindle=3000, coolant=on",
+            "lift=5,\n          spindle=3000, coolant=off",
+        ),
     ];
     for (from, to) in edits {
         assert!(HOLES.contains(from), "{from}");
