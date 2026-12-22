@@ -177,6 +177,7 @@ fn a_check_as_json_is_one_document_that_says_what_the_lines_say() {
         "machine",
         "checked",
         "findings",
+        "touch_stretches",
         "warnings",
         "leftover",
         "air_held_to",
@@ -187,7 +188,9 @@ fn a_check_as_json_is_one_document_that_says_what_the_lines_say() {
         let at = written[from..].find(&field);
         from += at.unwrap_or_else(|| panic!("{name} in its place: {written}"));
     }
-    assert_eq!(doc.as_object().expect("fields").len(), 10);
+    assert_eq!(doc.as_object().expect("fields").len(), 11);
+    assert_eq!(doc["touch_stretches"].as_array().map(Vec::len), Some(0));
+    assert_eq!(doc["leftover"]["stands"].as_array().map(Vec::len), Some(0));
     assert_eq!(doc["version"], 1);
     // It names its files without their folders, so it is the same
     // wherever the project is.
@@ -237,6 +240,190 @@ fn a_check_as_json_is_one_document_that_says_what_the_lines_say() {
     // The same project gives the same bytes.
     assert!(bedev("check", &dir, &["--json"]).stdout == out.stdout);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The number a field holds.
+fn number(value: &serde_json::Value) -> f64 {
+    value
+        .as_f64()
+        .unwrap_or_else(|| panic!("a number: {value}"))
+}
+
+/// Minutes as the lines say them.
+fn clock(minutes: f64) -> String {
+    let tenths = (minutes.max(0.0) * 600.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+#[test]
+fn a_document_says_each_runs_time_and_every_stretch_of_air_as_the_lines_count_them() {
+    // A pocket and then its walls, which the pocket's tool already cut.
+    let case = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../bedev-oracle/cases/profile_pocket_rough.part"
+    );
+    let dir = folder("times", &std::fs::read_to_string(case).expect("the case"));
+    let out = bedev("check", &dir, &["--json"]);
+    assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+    let doc = json(&out);
+    assert_eq!(doc["version"], 1);
+    let lines = text(&bedev("check", &dir, &[]).stdout);
+    let runs = doc["runs"].as_array().expect("runs");
+    assert!(!runs.is_empty());
+    let mut in_air = 0;
+    for run in runs {
+        // The stretches are in the path's order, none over another, and
+        // together they are all that meets no material.
+        let air = &run["air"];
+        let stretches = air["stretches"].as_array().expect("stretches");
+        in_air += stretches.len();
+        let (mut length, mut minutes, mut longest) = (0.0, 0.0, 0.0_f64);
+        let mut from = 0;
+        for stretch in stretches {
+            let (first, last) = (stretch["first"].as_u64(), stretch["last"].as_u64());
+            let (first, last) = (first.expect("a step"), last.expect("a step"));
+            assert!(from <= first && first <= last, "{stretch}");
+            from = last;
+            length += number(&stretch["length"]);
+            minutes += number(&stretch["minutes"]);
+            longest = longest.max(number(&stretch["length"]));
+        }
+        assert!(
+            (length - number(&air["air"]["length"])).abs() < 1e-6,
+            "{air}"
+        );
+        assert!(
+            (minutes - number(&air["air"]["minutes"])).abs() < 1e-6,
+            "{air}"
+        );
+        match air["longest"].as_object() {
+            Some(_) => {
+                assert!(stretches.contains(&air["longest"]), "{air}");
+                assert_eq!(number(&air["longest"]["length"]), longest);
+                // The line says the same lengths.
+                let said = format!(
+                    "{:.3} of {:.3} mm of its cuts meet no material",
+                    length,
+                    number(&air["cuts"]["length"])
+                );
+                let line = format!("line {}: {said}", run["line"]);
+                assert!(lines.contains(&line), "{line}\n{lines}");
+            }
+            None => assert!(stretches.is_empty(), "{air}"),
+        }
+    }
+    assert!(in_air > 0, "{lines}");
+    // The runs of a setup's program take together what the program is
+    // said to take.
+    for setup in doc["setups"].as_array().expect("setups") {
+        let of = |run: &&serde_json::Value| run["setup"] == setup["setup"];
+        let times: Vec<&serde_json::Value> = runs.iter().filter(of).map(|r| &r["time"]).collect();
+        assert!(!times.is_empty());
+        let whole = &setup["time"];
+        let sum = |field: &str| times.iter().map(|time| number(&time[field])).sum::<f64>();
+        for field in ["known", "cutting"] {
+            assert!((sum(field) - number(&whole[field])).abs() < 1e-6, "{field}");
+        }
+        let untimed: u64 = times
+            .iter()
+            .map(|t| t["untimed"].as_u64().expect("it"))
+            .sum();
+        assert_eq!(Some(untimed), whole["untimed"].as_u64());
+        let changed = times.iter().filter(|time| time["tool_change"] == "changed");
+        assert_eq!(Some(changed.count() as u64), whole["tool_changes"].as_u64());
+        for time in &times {
+            let kept = time["tool_change"] == "kept";
+            assert!(kept || time["tool_change"] == "changed", "{time}");
+            // A tool that is kept takes no time to change.
+            assert!(!kept || time["tool_changing"] == 0, "{time}");
+            // Where no rate is stated nothing of a reposition is known.
+            let rapid = time["rapid"].is_null();
+            assert_eq!(rapid, whole["rapid"].is_null(), "{time}");
+            // The turns are part of the repositioning that counts them.
+            let turns = ["turn_before", "turn_after"].map(|turn| time[turn].as_f64());
+            if let (Some(rapid), [before, after]) = (time["rapid"].as_f64(), turns) {
+                assert!(before.unwrap_or(0.0) + after.unwrap_or(0.0) <= rapid + 1e-9);
+            }
+            assert_eq!(time.as_object().map(|fields| fields.len()), Some(8));
+        }
+        // The line says the cutting the runs add up to.
+        let said = format!(
+            "setup `{}`: {}",
+            setup["setup"].as_str().expect("a name"),
+            whole["said"].as_str().expect("said")
+        );
+        assert!(lines.contains(&said), "{said}\n{lines}");
+        assert!(
+            said.contains(&format!("cutting {}", clock(sum("cutting")))),
+            "{said}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_document_says_each_place_left_standing_with_its_surface_and_why_as_the_lines_do() {
+    for (case, kind) in [
+        ("pocket_post", "corner"),
+        ("profile_pocket_rough", "beyond"),
+    ] {
+        let file = format!(
+            "{}/../bedev-oracle/cases/{case}.part",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let dir = folder(case, &std::fs::read_to_string(file).expect("the case"));
+        let doc = json(&bedev("check", &dir, &["--json"]));
+        let lines = text(&bedev("check", &dir, &[]).stdout);
+        let left = &doc["leftover"];
+        let stands = left["stands"].as_array().expect("stands");
+        let places = left["places"].as_array().expect("places");
+        assert!(!stands.is_empty() && stands.len() == places.len(), "{left}");
+        for (stands, place) in stands.iter().zip(places) {
+            assert_eq!(stands["at"], place["at"]);
+            assert_eq!(stands["least"], place["thickness"]);
+            assert!(number(&stands["least"]) <= number(&stands["thickness"]) + 1e-9);
+            // The line says the same numbers, the same surface and the
+            // same run.
+            let said = stands["said"].as_str().expect("said");
+            assert!(
+                lines.contains(&format!(
+                    "warning: {}: {said}\n",
+                    dir.join("plate.part").display()
+                )),
+                "{said}\n{lines}"
+            );
+            let at: Vec<f64> = stands["at"]
+                .as_array()
+                .expect("a place")
+                .iter()
+                .map(number)
+                .collect();
+            let begins = format!(
+                "{:.3} mm stands on `{}` at ({:.3}, {:.3}, {:.3}): ",
+                number(&stands["thickness"]),
+                stands["surface"].as_str().expect("a surface"),
+                at[0],
+                at[1],
+                at[2]
+            );
+            assert!(said.starts_with(&begins), "{said}\n{begins}");
+            let why = &stands["why"];
+            assert_eq!(why["kind"], kind, "{said}");
+            assert_eq!(why.as_object().map(|fields| fields.len()), Some(5));
+            let run = format!("the run at line {} ", why["line"]);
+            assert!(said.contains(&run), "{said}");
+            let (field, words) = match kind {
+                "corner" => ("dia", "is {} mm across"),
+                _ => ("reach", "farther than {} mm from them"),
+            };
+            let amount = format!("{:.3}", number(&why[field]));
+            assert!(said.contains(&words.replace("{}", &amount)), "{said}");
+            for other in ["leave", "dia", "reach"] {
+                assert_eq!(why[other].is_null(), other != field, "{why}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
