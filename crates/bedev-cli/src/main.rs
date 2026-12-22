@@ -27,7 +27,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "compare",
-        "two programs of one setup and their machine -> how the new one differs from the old, run by run: which runs are the same, changed and how, added, removed or moved, and what differs outside the runs. `--machine FILE` names the machine both were written for",
+        "two programs of one setup and their machine -> how the new one differs from the old, run by run: which runs are the same, changed and how, added, removed or moved, and what differs outside the runs. `--machine FILE` names the machine both were written for, and `--json` gives it as one JSON document",
     ),
     (
         "propose",
@@ -433,13 +433,30 @@ fn check(asked: &CheckAsked) -> Result<CheckSaid, String> {
         machine_file,
     } = opened(path)?;
     let planned = project.plan().map_err(|e| format!("{at}: {e}"))?;
-    let report = project
-        .report(&planned, Checks::ALL, bedev_project::TOLERANCE)
+    // The document holds every stretch of cutting that meets no material,
+    // and what gathers them says how much there is too: it is not made
+    // twice.
+    let checks = Checks {
+        air: !asked.json,
+        ..Checks::ALL
+    };
+    let mut report = project
+        .report(&planned, checks, bedev_project::TOLERANCE)
         .map_err(|e| format!("{at}: {e}"))?;
+    let air = match asked.json {
+        true => {
+            let air = project
+                .air_from(&planned, Vec::new(), bedev_project::TOLERANCE)
+                .map_err(|e| format!("{at}: {e}"))?;
+            report.air = Some(air.iter().map(|found| found.air).collect());
+            air
+        }
+        false => Vec::new(),
+    };
     let written = project
         .programs(&machine, &planned)
         .map_err(|e| format!("{at}: {e}"))?;
-    let checked = Checked::of(&project, &report, &written);
+    let checked = Checked::of(&project, &report, &written).with_air(&air);
     let name = |file: &Path| {
         file.file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())

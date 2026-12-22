@@ -75,6 +75,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The command line is also built without the window.
+      - run: cargo build -p bedev-cli --no-default-features
+      - run: cargo clippy -p bedev-cli --no-default-features --all-targets -- -D warnings
       - run: cargo xtask layers
       - if: github.event_name == 'pull_request'
         run: cargo xtask test --base "origin/${{ github.base_ref }}"

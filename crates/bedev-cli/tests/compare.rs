@@ -99,6 +99,102 @@ fn a_compare_says_which_run_changed_and_ends_well_whether_or_not_any_did() {
             && lines[4].contains(", 150.000 then 125.000; "),
         "{said}"
     );
+
+    // As JSON it is one document that holds every line and the numbers
+    // the lines say.
+    let as_json = |old: &Path, new: &Path| {
+        let machine = dir.join("mill.machine");
+        let out = bedev(&[
+            "compare".as_ref(),
+            old.as_ref(),
+            new.as_ref(),
+            "--machine".as_ref(),
+            machine.as_ref(),
+            "--json".as_ref(),
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        out.stdout
+    };
+    let written = text(&as_json(&old, &new));
+    assert!(as_json(&old, &new) == written.as_bytes());
+    assert!(!written.contains(dir.to_str().expect("a path")));
+    let mut from = 0;
+    for name in [
+        "version",
+        "old",
+        "new",
+        "machine",
+        "identical",
+        "same",
+        "comments",
+        "said",
+        "header",
+        "other_text",
+        "own",
+        "runs",
+    ] {
+        let field = format!("\n  \"{name}\": ");
+        let at = written[from..].find(&field);
+        from += at.unwrap_or_else(|| panic!("{name} in its place: {written}"));
+    }
+    let doc: serde_json::Value = serde_json::from_str(&written).expect("JSON");
+    assert_eq!(doc.as_object().expect("fields").len(), 12);
+    assert_eq!(doc["version"], 1);
+    assert_eq!(doc["old"], "plate.Top.nc");
+    assert_eq!(doc["machine"], "mill.machine");
+    assert_eq!(doc["identical"], false);
+    assert_eq!(doc["same"], false);
+    assert_eq!(doc["comments"], true);
+    assert!(doc["own"].is_null());
+    assert_eq!(doc["other_text"].as_array().map(Vec::len), Some(0));
+    assert!(lines[0].ends_with(&format!(": {}", doc["said"].as_str().expect("said"))));
+    let header = doc["header"].as_array().expect("header");
+    assert_eq!(header.len(), 2);
+    assert_eq!(header[0]["program"], "old");
+    assert_eq!(header[1]["program"], "new");
+    for (header, line) in header.iter().zip(&lines[1..3]) {
+        assert_eq!(header["said"], *line);
+        let says = header["line"].as_str().expect("a line");
+        assert!(line.ends_with(&format!("says `{says}`")), "{line}");
+    }
+    let runs = doc["runs"].as_array().expect("runs");
+    assert_eq!(runs.len(), 2);
+    for (run, line) in runs.iter().zip(&lines[3..]) {
+        assert_eq!(run["said"], *line);
+        assert_eq!(run["moved"], false);
+        let said = format!(
+            "run {} {}: ",
+            run["new"]["number"],
+            run["run"].as_str().expect("it")
+        );
+        assert!(line.starts_with(&said), "{line}");
+    }
+    assert_eq!(runs[0]["how"], "same");
+    assert!(runs[0]["changed"].is_null());
+    assert_eq!(runs[1]["how"], "changed");
+    let changed = &runs[1]["changed"];
+    for same in ["tool", "offset", "speed", "coolant", "moves"] {
+        assert!(changed[same].is_null(), "{changed}");
+    }
+    let feeds = &changed["feeds"];
+    assert_eq!(feeds["old"], 150.0);
+    assert_eq!(feeds["new"], 125.0);
+    let said = format!(
+        "{} move with another feed, the first at line {} of the old program and line {} of the new program, 150.000 then 125.000; {} then {} lines",
+        feeds["moves"], feeds["old_line"], feeds["new_line"], runs[1]["old"]["lines"], runs[1]["new"]["lines"]
+    );
+    assert!(lines[4].contains(&said), "{said}\n{}", lines[4]);
+    // A slower feed cuts for longer.
+    let cutting = |which: &str| runs[1][which]["cutting"].as_f64().expect("minutes");
+    assert!(cutting("new") > cutting("old"));
+
+    // The same program twice is the same, and says so the same way.
+    let doc: serde_json::Value = serde_json::from_slice(&as_json(&old, &old)).expect("JSON");
+    assert_eq!(doc["identical"], true);
+    assert_eq!(doc["same"], true);
+    assert_eq!(doc["said"], "the programs are the same, byte for byte");
+    assert_eq!(doc["header"].as_array().map(Vec::len), Some(0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

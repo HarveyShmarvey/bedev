@@ -487,6 +487,39 @@ fn a_jaw_in_the_tools_way_is_found_and_no_program_is_written_unless_asked_for() 
         assert_eq!(found["fixture"], "Fixed");
         assert!(found["said"].as_str().expect("said").starts_with("step "));
     }
+    // Beside them it holds what each line says: the steps that follow
+    // one another as one, with how many findings that is.
+    let stretches = doc["touch_stretches"].as_array().expect("stretches");
+    assert_eq!(stretches.len(), findings.len());
+    let mut stood_for = 0;
+    for (stretch, line) in stretches.iter().zip(&findings) {
+        let said = stretch["said"].as_str().expect("said");
+        assert!(
+            line.ends_with(&format!("plate.part: line 47: {said}")),
+            "{line}"
+        );
+        assert_eq!(stretch["line"], 47);
+        assert_eq!(stretch["fixture"], "Fixed");
+        let step = |name: &str| stretch[name].as_u64().expect("a step");
+        let count = stretch["count"].as_u64().expect("a count");
+        assert_eq!(count, step("last") - step("first") + 1);
+        stood_for += count as usize;
+        // The deepest of them is one of the findings, said with its
+        // depth.
+        let deepest = &stretch["deepest"];
+        let at = deepest["step"].as_u64().expect("a step");
+        assert!(step("first") <= at && at <= step("last"), "{stretch}");
+        let same = |found: &&serde_json::Value| {
+            found["step"] == deepest["step"]
+                && found["part"] == stretch["part"]
+                && found["depth"] == deepest["depth"]
+                && found["at"] == deepest["at"]
+        };
+        assert!(found.iter().any(|found| same(&found)), "{stretch}");
+        let depth = format!("{:.3} mm", deepest["depth"].as_f64().expect("a depth"));
+        assert!(said.contains(&depth), "{said}");
+    }
+    assert_eq!(stood_for, counted);
     // Asked for, the program is written, the one that is written with
     // the jaw clear, and the findings are still said.
     let with = emit(&dir, &["--setup", "Top", "--with-findings"]);
