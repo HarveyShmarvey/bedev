@@ -54,7 +54,7 @@ mod under;
 
 use std::fmt;
 
-use bedev_math::{P3, V3};
+use bedev_math::{Said, P3, V3};
 use bedev_path::{Contact, Motion, Pose, Step};
 use bedev_stock::Stock;
 use bedev_surface::{Extrude, Region, Ruled};
@@ -481,12 +481,12 @@ impl fmt::Display for OpsError {
             OpsError::Touches { depth, at } => write!(
                 f,
                 "set on the edge, the tool goes {depth:.3} mm into the finished part at ({:.3}, {:.3}, {:.3})",
-                at.x, at.y, at.z
+                Said(at.x), Said(at.y), Said(at.z)
             ),
             OpsError::Gap { at, gap, needs, .. } => write!(
                 f,
                 "the gap between the walls and a loop that bounds their space is {gap:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool needs {needs:.3} mm",
-                at.x, at.y, at.z
+                Said(at.x), Said(at.y), Said(at.z)
             ),
             OpsError::Foot { corner, foot } => write!(
                 f,
@@ -507,7 +507,7 @@ impl fmt::Display for OpsError {
             OpsError::Overhang { depth, clears, at } => write!(
                 f,
                 "the part stands {depth:.3} mm out over the walls at ({:.3}, {:.3}, {:.3}), and the tool's neck goes {clears:.3} mm from them",
-                at.x, at.y, at.z
+                Said(at.x), Said(at.y), Said(at.z)
             ),
             OpsError::NoWayDown { lead: Some(lead) } => write!(
                 f,
@@ -520,7 +520,7 @@ impl fmt::Display for OpsError {
             OpsError::InsideCorner { radius, needs, at } => write!(
                 f,
                 "an inside corner of the walls is rounded to {radius:.3} mm at ({:.3}, {:.3}, {:.3}), and the tool's radius and the stock to leave come to {needs:.3} mm",
-                at.x, at.y, at.z
+                Said(at.x), Said(at.y), Said(at.z)
             ),
         }
     }

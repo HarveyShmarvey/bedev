@@ -1436,6 +1436,65 @@ bytes, on any system.
 | `runs` | Each run, in the project's order: `line`, `kind`, `cuts`, the names of what it is pointed at, `setup`, `tool`, `engagement` and `air`. `engagement` holds `axial` and `radial`, each an `amount` and the `step` it happened on, `flute_len` and `said`. `air` holds `cuts`, every cut of the run, and `air`, those that meet no material, each a `length` and its `minutes` at the run's feeds; `longest`, the longest stretch of them, by the steps it is `first` and `last` on with its `length` and `minutes`; and `said`. |
 | `setups` | Each setup that has a program, in the programs' order: `setup`, its name, and `time`: `known`, what of it is known, `cutting`, `rapid`, `tool_changes`, how many, `tool_changing`, `untimed`, how many moves are not timed, and `said`. |
 
+## Comparing two programs
+
+```
+cargo bedev compare old/main.Top.nc new/main.Top.nc --machine path/to/mill.machine
+```
+
+`compare` reads two programs of one setup that `emit` wrote for one
+machine, the old one first, and says how the new one differs, run by
+run. Both are read back with the machine's words, and a run of one is
+paired with the run of the other that says the same of itself in its
+comment: its kind and what it cuts, the first such run with the first.
+A pair is compared by what its lines mean, the joint values of its
+moves and their feeds, and not by its bytes, so a run that is numbered
+anew or said in other words is the same run.
+
+The first line says whether the programs differ: they are the same byte
+for byte, the same to the machine with only comments that differ, the
+same to the machine with lines written another way that mean the same,
+or they differ, with how many runs are changed, added, removed and
+moved. Then comes what differs outside the runs: each line of the
+header that only one of them says, a program whose header names another
+text of the machine than the one it is read with here, and the first of
+the machine's own lines outside the runs that is not the same in each.
+Then a line for each run of the new program, in its order, and one for
+each run only the old one has:
+
+```
+compared: old/plate.Top.nc and new/plate.Top.nc: the programs differ: 1 run changed
+header: only the old program says `PROJECT PLATE.PART 2B2EA04E14AAF61A`
+header: only the new program says `PROJECT PLATE.PART ADE4692A178ACA3A`
+run 1 DRILL H1 H2 H3 H4 T3: the same
+run 2 DRILL MIDDLE T4: changed: feeds only: 1 move with another feed, the first at line 90 of the old program and line 90 of the new program, 150.000 then 125.000; 12 then 12 lines; cutting 0:05.9 then 0:07.1
+```
+
+A run is `the same`, `written another way, means the same`, `added`,
+`removed` or `changed`. A changed run says each thing that changed, the
+old before the new: its `tool`, by its number, its `work offset`, by its
+place among the machine's, its `speed`, its `coolant`, and its moves.
+Where the moves themselves differ, where they go, how, or how many
+there are, it names the line of the first that differs in each program
+and how many moves each has. Where they are the same and only feeds
+differ, it says how many moves have another feed, the lines of the
+first and its two feeds. `feeds only` and `speed only` say that nothing
+else changed. Then it says how many lines the run has in each, comments
+not counted, and how long its moves that cut take in each, from the
+lines as they are written; a run that cuts along an arc does not say
+how long. A run whose number changed says `was run` and its old number.
+A run that stands elsewhere among the runs both programs have says
+`moved from place` and `to place`, its places among each program's
+runs; of two that changed places, one is said to have moved.
+
+`compare` ends with status 0 when it compared, whether or not the
+programs differ, and with status 1, saying why and nothing else, when a
+file is not read, a program is not read with the machine's words, as
+one of another machine is not, a program does not say first that bedev
+wrote it or does not say what its runs are, as one written with its
+setup's header off does not, the two are of two setups, or the machine
+states no way to write a comment.
+
 ## A setup's sheet
 
 ```

@@ -1832,6 +1832,29 @@ fn read_move(
 /// written in is read in the unit whose word its first lines hold, and
 /// what is read is given in millimetres.
 pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
+    read_lines(machine, text).map(|(sections, _)| sections)
+}
+
+/// Where a section read from a program stands in it, by its lines,
+/// counted from one with the comments among them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionLines {
+    /// The first of its lines: the first that readies its tool, or the
+    /// first of those that stop the program for the part to be moved.
+    pub first: usize,
+    /// The last of its lines, which stops its tool.
+    pub last: usize,
+    /// The line each of its moves was read from, in the moves' order. A
+    /// line of a cycle is the line of every move it stands for.
+    pub moves: Vec<usize>,
+}
+
+/// Reads a program as [`read`] does, and says besides where each section
+/// stands in it.
+pub fn read_lines(
+    machine: &Machine,
+    text: &str,
+) -> Result<(Vec<Section>, Vec<SectionLines>), ReadError> {
     machine.check().map_err(|e| ReadError {
         line: 1,
         fault: Fault::Machine(e),
@@ -1842,12 +1865,14 @@ pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
         let mut lines = text.split('\n');
         start.iter().all(|due| lines.next() == Some(due.as_str()))
     };
+    let mut stand = Vec::new();
     let Some(writes) = words.writes.iter().find(begins).or(words.writes.first()) else {
-        return read_plain(machine, text, &|_| Once::ALL);
+        let sections = read_plain_lines(machine, text, &|_| Once::ALL, &mut stand)?;
+        return Ok((sections, stand));
     };
     let per = writes.unit.mm();
     let measured = machine.in_unit(writes);
-    let mut sections = read_plain(&measured, text, &|_| Once::ALL)?;
+    let mut sections = read_plain_lines(&measured, text, &|_| Once::ALL, &mut stand)?;
     for m in sections.iter_mut().flat_map(|s| &mut s.moves) {
         for (value, joint) in m.values.iter_mut().zip(&machine.joints) {
             if !joint.turns() {
@@ -1861,7 +1886,7 @@ pub fn read(machine: &Machine, text: &str) -> Result<Vec<Section>, ReadError> {
             arc.centre = arc.centre.map(|c| c * per);
         }
     }
-    Ok(sections)
+    Ok((sections, stand))
 }
 
 /// Reads a program of a machine that states no units. `once` says, for
@@ -1871,6 +1896,17 @@ pub(crate) fn read_plain(
     machine: &Machine,
     text: &str,
     once: &dyn Fn(usize) -> Once,
+) -> Result<Vec<Section>, ReadError> {
+    read_plain_lines(machine, text, once, &mut Vec::new())
+}
+
+/// Reads a program as [`read_plain`] does, and puts where each section
+/// stands in it in `stand`.
+fn read_plain_lines(
+    machine: &Machine,
+    text: &str,
+    once: &dyn Fn(usize) -> Once,
+    stand: &mut Vec<SectionLines>,
 ) -> Result<Vec<Section>, ReadError> {
     machine.check().map_err(|e| ReadError {
         line: 1,
@@ -1943,7 +1979,12 @@ pub(crate) fn read_plain(
     };
     let change: Vec<&str> = words.setup_change.iter().map(String::as_str).collect();
     let shared = words.shared();
+    // The line of the program that the line at this place among those
+    // that are no comment is.
+    let line_at = |n: usize| places.get(n).map_or(count, |at| at + 1);
     while !ends(n) {
+        let first = line_at(n);
+        let mut read_from: Vec<usize> = Vec::new();
         let moved = !change.is_empty() && lines[n.min(lines.len())..].starts_with(&change);
         if moved {
             n += change.len();
@@ -2028,6 +2069,7 @@ pub(crate) fn read_plain(
                         if let Some(last) = made.last() {
                             at = last.values.iter().copied().map(Some).collect();
                         }
+                        read_from.extend(made.iter().map(|_| line_at(n)));
                         moves.extend(made.into_iter().map(|m| Move {
                             held: held.clone(),
                             ..m
@@ -2091,6 +2133,7 @@ pub(crate) fn read_plain(
                     if shift.is_some() && read.as_ref().is_none_or(|m| m.feed.is_none()) {
                         return Err(fail(n, Fault::Wear));
                     }
+                    read_from.extend(read.iter().map(|_| line_at(n)));
                     moves.extend(read.map(|m| Move {
                         held: held.clone(),
                         shift,
@@ -2114,6 +2157,11 @@ pub(crate) fn read_plain(
         let (Some(tool), Some(speed), Some(offset)) = (said.tool, said.speed, said.offset) else {
             return Err(fail(n, Fault::Filled("tool")));
         };
+        stand.push(SectionLines {
+            first,
+            last: line_at(n.saturating_sub(1)),
+            moves: read_from,
+        });
         sections.push(Section {
             tool: ToolId(tool),
             offset,

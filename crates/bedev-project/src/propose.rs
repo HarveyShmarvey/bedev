@@ -18,7 +18,7 @@
 use std::fmt;
 
 use bedev_machine::Machine;
-use bedev_math::{Portable as _, P3};
+use bedev_math::{Portable as _, Said, P3};
 use bedev_ops::SpotTo;
 use bedev_path::Path;
 use bedev_stock::{side_by_side, Blank, Stock};
@@ -159,7 +159,10 @@ impl fmt::Display for Left {
             write!(
                 f,
                 ", the thickest {:.3} mm at ({:.3}, {:.3}, {:.3})",
-                deepest.thickness, deepest.at.x, deepest.at.y, deepest.at.z
+                deepest.thickness,
+                Said(deepest.at.x),
+                Said(deepest.at.y),
+                Said(deepest.at.z)
             )?;
         }
         if self.standing.unprobed > 0 {

@@ -1,6 +1,7 @@
 mod air;
 mod arcs;
 mod bounded;
+mod compare;
 mod drilled;
 mod edges;
 mod edits;

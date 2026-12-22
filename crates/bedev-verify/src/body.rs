@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use bedev_math::P3;
+use bedev_math::{Said, P3};
 use bedev_path::Path;
 use bedev_stock::{Inside, Stock, Sweep};
 use bedev_tool::Silhouette;
@@ -89,7 +89,12 @@ impl fmt::Display for Touch {
         write!(
             f,
             "step {} takes the tool's {} {:.3} mm into {into} at ({:.3}, {:.3}, {:.3})",
-            self.step, self.part, self.depth, self.at.x, self.at.y, self.at.z
+            self.step,
+            self.part,
+            self.depth,
+            Said(self.at.x),
+            Said(self.at.y),
+            Said(self.at.z)
         )
     }
 }
@@ -168,9 +173,9 @@ impl TouchStretch {
             self.first,
             self.last,
             self.count(),
-            at.x,
-            at.y,
-            at.z
+            Said(at.x),
+            Said(at.y),
+            Said(at.z)
         )
     }
 }
