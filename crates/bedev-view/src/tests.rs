@@ -177,6 +177,22 @@ fn the_drawing_is_shown_until_it_is_hidden_and_hiding_it_chooses_nothing() {
     assert!(window.layers.drawing);
 }
 
+/// Fails unless two aims are the same to within what one angle worked
+/// out two ways may differ by.
+#[track_caller]
+fn assert_aims_agree(left: views::Aim, right: views::Aim) {
+    let pairs = [
+        (left.around, right.around),
+        (left.above, right.above),
+        (left.back, right.back),
+        (left.pan[0], right.pan[0]),
+        (left.pan[1], right.pan[1]),
+        (left.pan[2], right.pan[2]),
+    ];
+    let agree = pairs.iter().all(|(a, b)| (a - b).abs() < 1e-5);
+    assert!(agree, "{left:?} is not {right:?}");
+}
+
 #[test]
 fn views_presets_normal_layers_and_saved_views_update_the_window() {
     let mut part = unshared(fake_part("a.part", 1));
@@ -192,14 +208,14 @@ fn views_presets_normal_layers_and_saved_views_update_the_window() {
     assert_ne!(window.aim, views::Preset::Top.aim());
     window.glided(1.0);
     assert!(window.glide.is_none());
-    assert_eq!(window.aim, views::Preset::Top.aim());
+    assert_aims_agree(window.aim, views::Preset::Top.aim());
 
     // Normal glides straight down the chosen statement's normal.
     window.update(Message::View(views::Act::Normal));
     let expected = views::Aim::along([0.0, -0.5, 0.8660254]).unwrap();
-    assert_eq!(window.target_aim(), expected);
+    assert_aims_agree(window.target_aim(), expected);
     window.glided(1.0);
-    assert_eq!(window.aim, expected);
+    assert_aims_agree(window.aim, expected);
 
     // Chained nudges step from the glide target, and mouse movement cancels glide.
     window.update(Message::View(views::Act::NudgeTyped("10".to_string())));
@@ -207,10 +223,10 @@ fn views_presets_normal_layers_and_saved_views_update_the_window() {
     window.update(Message::View(views::Act::Nudge(views::Nudge::Left)));
     window.update(Message::View(views::Act::Nudge(views::Nudge::Left)));
     let nudged_target = expected.nudged(views::Nudge::Left, 20.0);
-    assert!((window.target_aim().around - nudged_target.around).abs() < 1e-5);
+    assert_aims_agree(window.target_aim(), nudged_target);
     window.update(Message::View(views::Act::Moved(expected)));
     assert!(window.glide.is_none());
-    assert_eq!(window.aim, expected);
+    assert_aims_agree(window.aim, expected);
 
     // Saving, modifying, re-applying, and removing a custom view.
     window.update(Message::View(views::Act::Typed("Bevel".to_string())));
@@ -221,10 +237,10 @@ fn views_presets_normal_layers_and_saved_views_update_the_window() {
 
     window.update(Message::View(views::Act::Preset(views::Preset::Front)));
     window.glided(1.0);
-    assert_eq!(window.aim, views::Preset::Front.aim());
+    assert_aims_agree(window.aim, views::Preset::Front.aim());
     window.update(Message::View(views::Act::Apply(0)));
     window.glided(1.0);
-    assert_eq!(window.aim, expected);
+    assert_aims_agree(window.aim, expected);
 
     window.update(Message::View(views::Act::Remove(0)));
     assert!(window.saved_views.is_empty());

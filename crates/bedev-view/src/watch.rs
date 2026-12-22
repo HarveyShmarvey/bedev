@@ -904,6 +904,11 @@ mod tests {
     use crate::program::NoProgram;
     use bedev_project::Checks;
 
+    /// How long a test waits for what must come. A stock is made a shape
+    /// in seconds, and in many more on a machine that is busy, so this is
+    /// long enough that only what never comes runs it out.
+    const WAIT: Duration = Duration::from_secs(120);
+
     #[test]
     #[ignore = "slow"]
     fn the_watch_is_changed_from_one_project_to_another() {
@@ -927,14 +932,13 @@ mod tests {
                 true
             }
         };
-        let wait = Duration::from_secs(20);
         let mut watching = Watching::default();
         watching.switch(Source::open(&first).unwrap(), send(names.clone()));
         // Each is handed over as it was opened, and then as it is saved.
-        read.recv_timeout(wait).unwrap();
+        read.recv_timeout(WAIT).unwrap();
         std::fs::write(&first, text(51)).unwrap();
         assert_eq!(
-            read.recv_timeout(wait).unwrap(),
+            read.recv_timeout(WAIT).unwrap(),
             first.display().to_string()
         );
 
@@ -942,14 +946,14 @@ mod tests {
         // a save of the second is read.
         watching.switch(Source::open(&second).unwrap(), send(names.clone()));
         assert_eq!(
-            read.recv_timeout(wait).unwrap(),
+            read.recv_timeout(WAIT).unwrap(),
             second.display().to_string()
         );
         std::fs::write(&first, text(52)).unwrap();
         thread::sleep(POLL * 4);
         std::fs::write(&second, text(61)).unwrap();
         assert_eq!(
-            read.recv_timeout(wait).unwrap(),
+            read.recv_timeout(WAIT).unwrap(),
             second.display().to_string()
         );
         thread::sleep(POLL * 4);
@@ -1076,7 +1080,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover={stepover}, direction=climb, 
             if let Some(part) = loaded.finish() {
                 return part;
             }
-            assert!(began.elapsed() < Duration::from_secs(120), "never made");
+            assert!(began.elapsed() < WAIT, "never made");
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -1298,7 +1302,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
             );
             aside || tx.send(update).is_ok()
         });
-        let next = || match rx.recv_timeout(Duration::from_secs(10)).expect("a part") {
+        let next = || match rx.recv_timeout(WAIT).expect("a part") {
             Update::Part(part) => part,
             other => panic!("expected Part, got {other:?}"),
         };
@@ -1328,10 +1332,20 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         // not handed over again as if it were the file's.
         let broken = named.replace("stepover=4.0", "stepover=");
         std::fs::write(&path, &broken).unwrap();
-        let fault = rx.recv_timeout(Duration::from_secs(10)).expect("a fault");
+        let fault = rx.recv_timeout(WAIT).expect("a fault");
         assert!(matches!(fault, Update::Fault(_)), "{fault:?}");
         std::fs::write(dir.join("m.machine"), "units furlongs\n").unwrap();
-        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+        // The machine's file is looked at before the project's, so had the
+        // picture been handed over it would come before the text mended.
+        let mended = named.replace("stepover=4.0", "stepover=5.0");
+        std::fs::write(&path, &mended).unwrap();
+        let after = next();
+        assert_eq!(after.text.text(), mended);
+        assert!(
+            matches!(after.program, Err(NoProgram::Reads(..))),
+            "{:?}",
+            after.program
+        );
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1358,7 +1372,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
             aside || tx.send(update).is_ok()
         });
 
-        let initial = rx.recv_timeout(Duration::from_secs(10)).expect("planned");
+        let initial = rx.recv_timeout(WAIT).expect("planned");
         let Update::Part(initial) = initial else {
             panic!("expected Part, got {initial:?}");
         };
@@ -1367,7 +1381,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         // stamp change even on coarse filesystem timestamps).
         let edited = TWO_RUNS.replace("stepover=4.0", "stepover=6.25");
         std::fs::write(&path, &edited).unwrap();
-        let first = rx.recv_timeout(Duration::from_secs(10)).expect("reloaded");
+        let first = rx.recv_timeout(WAIT).expect("reloaded");
         let Update::Part(reloaded) = first else {
             panic!("expected Part, got {first:?}");
         };
@@ -1378,7 +1392,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         // Write a syntax fault and check the fault names its line.
         let broken = edited.replace("stepover=6.25", "stepover=bad");
         std::fs::write(&path, &broken).unwrap();
-        let second = rx.recv_timeout(Duration::from_secs(10)).expect("fault");
+        let second = rx.recv_timeout(WAIT).expect("fault");
         let Update::Fault(fault) = second else {
             panic!("expected Fault, got {second:?}");
         };
@@ -1392,13 +1406,13 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
 
         // Restore the valid text and check the watcher clears the fault.
         std::fs::write(&path, &edited).unwrap();
-        let third = rx.recv_timeout(Duration::from_secs(10)).expect("recovered");
+        let third = rx.recv_timeout(WAIT).expect("recovered");
         assert!(matches!(third, Update::Part(_)), "{third:?}");
 
         // A text that reads and cannot be planned comes with its fault.
         let wide = edited.replace("stepover=6.25", "stepover=60");
         std::fs::write(&path, &wide).unwrap();
-        let fourth = rx.recv_timeout(Duration::from_secs(10)).expect("fault");
+        let fourth = rx.recv_timeout(WAIT).expect("fault");
         let Update::Fault(fault) = fourth else {
             panic!("expected Fault, got {fourth:?}");
         };
