@@ -378,6 +378,11 @@ pub(crate) struct Loaded {
     /// The machine's file as it was just before the program of the part
     /// was written from it, so that no change to it since goes unseen.
     machine: Machine,
+    /// The project of the text last read, when it was refused because a
+    /// run of it is in a setup that does not reach what it is pointed at,
+    /// and the machine's file as it was just before it was asked: when
+    /// that changes the text is asked again.
+    unreached: Option<(Arc<Project>, Machine)>,
     planned: Arc<Vec<Planned>>,
     part: Arc<Part>,
     /// What checking says of the part, as far as it is known.
@@ -416,6 +421,7 @@ impl Loaded {
             blank,
             unplanned: true,
             machine,
+            unreached: None,
             planned,
             part,
             key,
@@ -518,7 +524,25 @@ impl Loaded {
     /// True when the machine's file is no longer what it was when the
     /// program was written from it: it changed, was made or went.
     pub(crate) fn machine_changed(&self) -> bool {
-        machine_stamp(&self.name, &self.project) != self.machine
+        match &self.unreached {
+            Some((project, machine)) => machine_stamp(&self.name, project) != *machine,
+            None => machine_stamp(&self.name, &self.project) != self.machine,
+        }
+    }
+
+    /// Whether the machine's file, as it now is, changes whether the text
+    /// last read is refused for a run its setup does not reach: a text
+    /// that was refused for one is to be asked again, and so is one that
+    /// was planned and has such a run now.
+    fn reach_changed(&mut self) -> bool {
+        if self.unreached.take().is_some() {
+            return true;
+        }
+        if self.unplanned {
+            return false;
+        }
+        let machine = crate::program::load_machine(Path::new(&self.name), &self.project);
+        machine.is_ok_and(|machine| self.project.reached(&machine).is_err())
     }
 
     /// Writes the program again from the machine's file as it now is,
@@ -582,6 +606,18 @@ impl Loaded {
         on: &mut dyn FnMut(Option<Update>) -> bool,
     ) -> Result<Option<(Arc<Part>, usize)>, LoadError> {
         let project = Arc::new(Project::read(text).map_err(LoadError::Project)?);
+        // A run in a setup that does not reach what it is pointed at
+        // cannot be written, and planning, which knows no machine, would
+        // take what it cuts from the stock: the core refuses the project
+        // before anything of it is planned.
+        self.unreached = None;
+        let stamped = machine_stamp(&self.name, &project);
+        if let Ok(machine) = crate::program::load_machine(Path::new(&self.name), &project) {
+            if let Err(why) = project.reached(&machine) {
+                self.unreached = Some((project, stamped));
+                return Err(LoadError::Plan(why));
+            }
+        }
         let same_stock = self.blank.is_some() && self.project.stock == project.stock;
         let blank = match &self.blank {
             Some(blank) if same_stock => blank.clone(),
@@ -848,8 +884,12 @@ impl Turns {
         // The machine's file is no part of the project's text, and
         // the program is written from it: when it changes, is made
         // or goes, the program is written again.
+        // Which setups reach what is the machine's to say too: a text
+        // it refuses or refuses no longer is read again.
         if self.loaded.machine_changed() {
-            if let Some(part) = self.loaded.reprogram().filter(|_| self.current) {
+            if self.loaded.reach_changed() {
+                self.owed = self.seen_text.clone();
+            } else if let Some(part) = self.loaded.reprogram().filter(|_| self.current) {
                 if !measurer.measure(part, self.loaded.sheet()) {
                     return false;
                 }
@@ -1571,6 +1611,93 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         // The picture of the text that planned stays.
         assert!(fault.unread.is_none() && fault.bare.is_none());
 
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_run_its_setup_does_not_reach_is_refused_and_nothing_is_planned() {
+        use crate::facts::tests::{MILL, UNDERSIDE};
+        use bedev_project::Why;
+
+        let dir = std::env::temp_dir().join(format!("bedev-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mill.machine"), MILL).unwrap();
+        let name = dir.join("p.part").display().to_string();
+        let mut loaded = Loaded::read(name, UNDERSIDE).unwrap();
+        let Err(LoadError::Plan(why)) = loaded.reload(UNDERSIDE) else {
+            panic!("it is refused");
+        };
+        assert!(matches!(why.why, Why::NotReached { .. }), "{why}");
+        assert_eq!(why.to_string(), "line 25: setup `Top` does not reach `Belly`: the machine cannot hold the tool along its axis there");
+        // Nothing was planned, so nothing says what would be left.
+        assert!(loaded.sheet().is_none());
+        assert!(loaded.part().bare);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn a_text_refused_for_a_run_not_reached_is_asked_again_when_the_machine_changes() {
+        use crate::facts::tests::{MILL, UNDERSIDE};
+        use bedev_project::Why;
+
+        let dir = std::env::temp_dir().join(format!("bedev-unreached-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.part");
+        std::fs::write(&path, UNDERSIDE).unwrap();
+        std::fs::write(dir.join("mill.machine"), MILL).unwrap();
+
+        let source = Source::open(&path).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let guard = source.spawn_every(Duration::from_millis(20), move |update| {
+            let aside = matches!(
+                update,
+                Update::Checked(_) | Update::Planning(_) | Update::Finished(_)
+            );
+            aside || tx.send(update).is_ok()
+        });
+        let refused = |update: Update| {
+            let Update::Fault(fault) = update else {
+                panic!("expected Fault, got {update:?}");
+            };
+            let LoadError::Plan(why) = &*fault.why else {
+                panic!("{}", fault.why);
+            };
+            assert_eq!(
+                why.why,
+                Why::NotReached {
+                    setup: "Top".to_string(),
+                    target: "Belly".to_string()
+                }
+            );
+            // Its statements are shown, the run marked, and nothing of
+            // it is planned.
+            let read = fault.read.as_ref().expect("the text reads");
+            let runs = read.outline.iter().filter(|e| e.placed.line == Line::Run);
+            let reached: Vec<_> = runs.map(|e| e.told.reached).collect();
+            assert_eq!(reached, [Some(true), Some(false)]);
+            assert!(fault.bare.as_ref().is_none_or(|part| part.bare));
+        };
+        refused(rx.recv_timeout(WAIT).expect("a fault"));
+
+        // With no machine to say which setups reach, planning has it.
+        std::fs::remove_file(dir.join("mill.machine")).unwrap();
+        let planned = rx.recv_timeout(WAIT).expect("a part");
+        assert!(matches!(planned, Update::Part(_)), "{planned:?}");
+        // The machine back, the same text is refused again.
+        std::fs::write(dir.join("mill.machine"), MILL).unwrap();
+        refused(rx.recv_timeout(WAIT).expect("a fault"));
+
+        // The run put in the setup that reaches, it is planned.
+        let mended = UNDERSIDE.replace(
+            "setup=Top, tool=T1, on=Belly",
+            "setup=Under, tool=T1, on=Belly",
+        );
+        std::fs::write(&path, mended).unwrap();
+        let planned = rx.recv_timeout(WAIT).expect("a part");
+        assert!(matches!(planned, Update::Part(_)), "{planned:?}");
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
     }

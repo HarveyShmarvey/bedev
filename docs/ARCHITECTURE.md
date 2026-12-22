@@ -194,11 +194,16 @@ neither reads what is remembered nor writes it.
   last. Each row says how many runs it has or that it is `uncut`, and
   the section's head how many of them are cut. A run in a setup that
   does not reach what it is pointed at cannot be written: its row says
-  `not reached`, it is not counted among the runs that cut, and what is
-  left standing, which is measured as if it were cut, says so. A run is
+  `not reached`, and it is not counted among the runs that cut. A project
+  with such a run is refused where it is read, by `Project::reached`,
+  before anything of it is planned, as a run that cannot be planned
+  refuses it, and again whenever the machine's file changes: nothing of
+  it is cut from the stock, no stage is drawn for it and nothing is
+  measured, so nothing is said to be left standing, and the report says
+  the core's refusal over what was said of the part before. A run is
   not put in such a setup from the window: one typed at a run's `setup`,
-  or filled in for a run to add, is refused under the field and nothing
-  is written.
+  or filled in for a run to add, is refused under the field by the same
+  refusal and nothing is written.
 - **What is known of a statement is told beside it.** Where the outline
   is made, off the thread that draws, `facts.rs` tells each statement
   what `Project::surface_facts`, `Project::hole_facts` and
@@ -275,17 +280,30 @@ neither reads what is remembered nor writes it.
   is taken out or written again under itself, and a run, a setup or a tool
   is moved among those of its kind (`edit.rs`). What is typed is asked of the text, which refuses what
   does not read. Off the thread that draws, `write.rs` asks
-  `bedev-project` for the new text and puts it in the file's place whole,
-  only if the file still holds the text the change was made to. The window
-  shows the change when the watcher reads the file again, as it shows a
-  save from anywhere else. A change that is refused says why, where it
-  was asked for, and writes nothing. A value typed into a run, or a run
-  put in, that reads and stops that run being planned, where the text
-  before had no fault, is refused once the watcher says so: what was
-  typed stands to be typed over again with why under it, said of the run
-  by what the outline calls it, and the text before is put back
-  (`Change::PutBack`), which is no change to undo. The file holds the
-  value until then, for the text alone cannot say a run will not plan.
+  `bedev-project` for the new text, asks of that text what
+  `bedev_project::sound` asks, with the machine it names, and puts it in
+  the file's place whole, only if the file still holds the text the
+  change was made to. The window shows the change when the watcher reads
+  the file again, as it shows a save from anywhere else. A change that is
+  refused says why, where it was asked for, and writes nothing. So a
+  change that reads and would stop a run being planned before the stock
+  is looked at, or would have a run in a setup that does not reach what
+  it is pointed at, is never in the file: it is refused in the core's
+  words, said of the run by what the outline calls it, under what was
+  typed, whichever statement the run is. A run the text before was
+  refused for already does not stop a change, so such a text can be
+  mended a run at a time; each run is asked alone, and a change is
+  refused only for a reason no run of the text before was. A change to
+  which machine the project names is not asked which setups reach, for it
+  puts no run anywhere: what that machine does not reach is said once the
+  text is read. Undo and redo put back a text the file has held and are
+  not asked. What only planning
+  finds, which looks at the stock and goes round the surface, such as a
+  tool too wide for its pocket, is still written: when the watcher says
+  the run typed in or put in cannot be planned, where the text before
+  had no fault, what was typed stands to be typed over again with why
+  under it and the text before is put back (`Change::PutBack`), which is
+  no change to undo. The file holds such a value until then.
 - **Fields that go together are typed together.** Fields a statement has
   all of or none of, as `Takes::together` says, such as a setup's `x` and
   `z`, are put in from `+`, typed over and taken out together, as one
@@ -323,7 +341,11 @@ neither reads what is remembered nor writes it.
   never over another of its name. A run's setup is offered only the
   setups that reach what the run is pointed at, where the machine was
   read, and where none does that is said; and what no setup reaches is
-  offered no run, in the strip or the properties. One goes into its field only when it is
+  offered no run, in the strip or the properties. A run's tool is offered
+  only the tools `Project::tools_for` says a run of its kind may take for
+  what it is pointed at, once that is said, and where it may take none
+  of the project's, why it may not take the first, as
+  `Project::tool_fits` says. One goes into its field only when it is
   taken, and a field left empty is asked for, so no run goes in with a
   value that was not seen. Only the name of a new statement stands filled
   in, as one that is free.
@@ -351,7 +373,9 @@ neither reads what is remembered nor writes it.
   `Library::tool_text` gives it beside the project's tools and those
   chosen before it, its kind and diameter, and its note; those pressed
   are put in as one change under the project's last tool, without their
-  notes. The add form for a run offers the presets of its kind, and once
+  notes. Opened while a run is chosen, or is being filled in with what it
+  is pointed at said, each tool that run may not take says why under it,
+  as `Project::tool_fits` says, and may be put in all the same. The add form for a run offers the presets of its kind, and once
   the project declares the tool it names, those `Library::presets_for`
   gives with it; one pressed fills in the fields `Library::preset_fields`
   gives, over what was typed there, to be seen and changed before `add`.

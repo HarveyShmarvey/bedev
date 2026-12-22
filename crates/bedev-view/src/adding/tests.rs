@@ -87,7 +87,7 @@ fn pocket(bench: &mut Bench) {
 }
 
 fn offered(bench: &Bench, part: Part) -> Vec<String> {
-    let offers = form(bench).offers(part, bench.window.entries());
+    let offers = form(bench).offers(part, bench.window.entries(), bench.window.project());
     offers.into_iter().map(|offer| offer.text).collect()
 }
 
@@ -537,7 +537,7 @@ fn a_field_that_names_things_offers_those_the_project_says_it_may() {
             let Some(Holds::Names(names)) = takes.holds(field) else {
                 continue;
             };
-            let offers = form.offers(Part::Field(field), entries);
+            let offers = form.offers(Part::Field(field), entries, None);
             let may: Vec<&str> = entries
                 .iter()
                 .filter(|e| e.placed.line == names.line)
@@ -586,7 +586,7 @@ fn a_field_of_words_offers_its_words_and_not_what_was_used() {
             };
             seen += 1;
             form.bring(field);
-            let offers = form.offers(Part::Field(field), entries);
+            let offers = form.offers(Part::Field(field), entries, None);
             let offered: Vec<&str> = offers.iter().map(|offer| offer.text.as_str()).collect();
             assert_eq!(offered, words, "{takes:?} {field}");
         }
@@ -941,40 +941,118 @@ fn a_run_is_not_put_in_a_setup_that_does_not_reach_what_it_is_pointed_at() {
         field(&mut bench, name, typed);
     }
     act(&mut bench, Act::Put);
-    assert!(bench.window.take_job().is_none());
+    // The core refuses the text before it is written, in its own words.
+    assert!(bench.work());
+    assert_eq!(bench.disk(), UNDERSIDE);
     assert_eq!(
         refused(&bench),
         (
             Some(Part::Field("setup")),
-            "setup `Top` does not reach what the run is pointed at".to_string()
+            "run Face Belly: setup `Top` does not reach `Belly`: the machine cannot hold the tool along its axis there".to_string()
         )
     );
-    // In the setup that reaches it is asked for.
+    // In the setup that reaches it is written.
     field(&mut bench, "setup", "Under");
     act(&mut bench, Act::Put);
-    assert!(bench.window.take_job().is_some());
+    assert!(bench.work());
+    assert!(bench.disk().contains("setup=Under, tool=T1, on=Belly"));
+}
 
-    // Where no setup reaches, that is why.
-    let one = UNDERSIDE.replace(
-        "setup Under(offset=G55, sits=0 0 0, x=1 0 0, z=0 0 -1)\n",
-        "",
-    );
-    let face = takes(Line::Run, "Face");
-    let entries = crate::facts::tests::told_on_mill(&one);
-    let says = |field: &str| (field == "on").then(|| "Belly".to_string());
-    let why = |name: &str, typed: &str| {
-        unreaching(face, face.holds(name).unwrap(), typed, &entries, &says)
+/// A plate with four holes 3.4 mm across and one 6 mm, and a drill of
+/// each diameter.
+pub(crate) const DRILLED: &str = include_str!("../../../bedev-oracle/cases/drilled_plate.part");
+
+#[test]
+fn a_run_is_offered_only_the_tools_it_may_take_for_what_it_is_pointed_at() {
+    let project = Project::read(DRILLED).unwrap();
+    let entries = crate::outline::unplanned(&project);
+    let drill = takes(Line::Run, "Drill");
+    let holds = drill.holds("tool").unwrap();
+    let offered = |holes: Option<&str>| {
+        let offers = offers_for(drill, "tool", holds, &entries, &[]);
+        let says = |field: &str| holes.filter(|_| field == "holes").map(str::to_string);
+        let (offers, fit) = fitting_offers(drill, holds, offers, Some(&project), &says);
+        let names: Vec<String> = offers.into_iter().map(|offer| offer.text).collect();
+        (names, fit)
     };
-    assert_eq!(
-        why("setup", "Top").as_deref(),
-        Some(crate::facts::NO_SETUP_FOR_RUN)
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+    // The 6 mm drill is not offered for the 3.4 mm holes, nor the other
+    // for the 6 mm one.
+    assert_eq!(offered(Some("H1 H2")), (names(&["T3"]), Some(None)));
+    assert_eq!(offered(Some("Middle")), (names(&["T4"]), Some(None)));
+    // Pointed at nothing yet, or at what is not there, every drill is.
+    assert_eq!(offered(None), (names(&["T3", "T4"]), None));
+    assert_eq!(offered(Some("Nowhere")), (names(&["T3", "T4"]), None));
+    // Holes no one drill makes are offered none, and why the first may
+    // not be taken is the core's to say.
+    let (none, why) = offered(Some("H1 Middle"));
+    assert!(none.is_empty());
+    let why = why.flatten().expect("why");
+    let core = project.tool_fits("Drill", &[0, 4], &project.tools[0]);
+    assert_eq!(why, core.unwrap_err().to_string());
+    assert!(
+        why.starts_with("`Middle` is 6 mm across and `T3` is 3.4 mm"),
+        "{why}"
     );
-    // A field that names no setup is never refused for it.
-    assert_eq!(why("tool", "Top"), None);
-    // A name that is no setup's is left to the text to refuse.
-    let entries = crate::facts::tests::told_on_mill(UNDERSIDE);
-    let holds = face.holds("setup").unwrap();
-    assert_eq!(unreaching(face, holds, "Nowhere", &entries, &says), None);
-    assert_eq!(unreaching(face, holds, " Under ", &entries, &says), None);
-    assert!(unreaching(face, holds, "Top", &entries, &says).is_some());
+    // A field that names no tool is offered what it was.
+    let setup = drill.holds("setup").unwrap();
+    let offers = offers_for(drill, "setup", setup, &entries, &[]);
+    let says = |_: &str| Some("H1".to_string());
+    let kept = fitting_offers(drill, setup, offers.clone(), Some(&project), &says);
+    assert_eq!(kept, (offers, None));
+}
+
+#[test]
+fn the_form_offers_a_run_the_tools_it_may_take() {
+    let mut bench = Bench::open("add-fitting", DRILLED);
+    begin(&mut bench, Line::Run, "Drill");
+    field(&mut bench, "holes", "H1 H2");
+    assert_eq!(offered(&bench, Part::Field("tool")), ["T3"]);
+    field(&mut bench, "holes", "Middle");
+    assert_eq!(offered(&bench, Part::Field("tool")), ["T4"]);
+}
+
+#[test]
+fn the_librarys_tools_say_why_the_run_they_are_asked_for_may_not_take_them() {
+    let library = "units mm
+tool T1 Drill(dia=3.4, point=118, flute_len=39)
+tool T2 Drill(dia=6.0, point=118, flute_len=28)
+tool T5 Endmill(dia=10.0)
+";
+    let mut bench = Bench::open("add-kept-unfit", DRILLED);
+    let _shelf = Shelf::of("unfit", library, &mut bench);
+    let unfit = |bench: &Bench| match &bench.window.adding.as_ref().unwrap().stage {
+        Stage::Kept(taking) => taking.unfit.clone(),
+        _ => panic!("the library's tools are chosen from"),
+    };
+    // Asked for with the run that drills the 3.4 mm holes chosen, the
+    // drill of that diameter fits and the others say why not, each under
+    // the name the project would give it.
+    let run = crate::outline::nth(bench.window.entries(), Line::Run, 0).unwrap();
+    bench.window.update(Message::Choose(run));
+    act(&mut bench, Act::Kept);
+    let said = unfit(&bench);
+    assert_eq!(said.len(), 3);
+    assert_eq!(said[0], None);
+    let wide = said[1].as_deref().expect("why");
+    assert!(wide.contains("`T2` is 6 mm: a drill makes"), "{wide}");
+    assert!(wide.starts_with("run stage 1: `H1` is "), "{wide}");
+    let project = bench.window.project().unwrap();
+    let mut mill = bench.window.library().unwrap().tools[2].tool.clone();
+    mill.name = "T5".to_string();
+    let core = project
+        .tool_fits("Drill", &[0, 1, 2, 3], &mill)
+        .unwrap_err();
+    assert_eq!(said[2], Some(format!("run stage 1: {core}")));
+    // One that does not fit may be put in all the same.
+    act(&mut bench, Act::Pick(1));
+    assert!(put(&mut bench));
+    assert!(bench.disk().contains("tool T2 Drill(dia=6.0"));
+
+    // With no run chosen, nothing is said of any.
+    let mut bench = Bench::open("add-kept-any", DRILLED);
+    let _shelf = Shelf::of("any", library, &mut bench);
+    bench.window.update(Message::ClearChoice);
+    act(&mut bench, Act::Kept);
+    assert!(unfit(&bench).iter().all(Option::is_none));
 }

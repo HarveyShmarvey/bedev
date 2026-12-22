@@ -77,16 +77,6 @@ pub const NO_SETUP: &str = "no setup reaches it";
 /// is pointed at.
 pub const NO_SETUP_FOR_RUN: &str = "no setup reaches what the run is pointed at";
 
-/// What is said under a run's setup when the setup typed there does not
-/// reach what the run is pointed at, and others do.
-pub fn setup_does_not_reach(setup: &str) -> String {
-    format!("setup `{setup}` does not reach what the run is pointed at")
-}
-
-/// What is said with what is left standing while a run is in a setup that
-/// does not reach what it is pointed at.
-pub const LEFT_COUNTS: &str = "what a run that is not reached would cut is counted as cut here";
-
 /// Tells each of `entries`, the project's statements as the outline lists
 /// them, what can be told of it. `machine` is the one the project names,
 /// where it was read: without it, which setups reach what is not told.
@@ -457,10 +447,14 @@ run Drill(setup=Top, tool=T2, holes=One, depth=8, feed=100, lift=5, spindle=2000
         }
     }
 
+    /// A machine of three slides, as its file says it.
+    pub(crate) const MILL: &str = include_str!("../../bedev-oracle/cases/mill.machine");
+
     /// A part with a face on its underside, which of its two setups only
-    /// the one turned over reaches on a machine of three slides, and a
-    /// run in the other setup pointed at it.
+    /// the one turned over reaches on a machine of three slides, the one
+    /// it names, and a run in the other setup pointed at it.
     pub(crate) const UNDERSIDE: &str = "units mm
+machine \"mill.machine\"
 stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
 tool T1 Endmill(dia=10.0)
 setup Top(offset=G54, sits=0 0 0)
@@ -490,8 +484,7 @@ run Face(setup=Top, tool=T1, on=Belly, stepover=6.0, stepdown=5,
     /// The statements of `text` told what is known of them on a machine
     /// of three slides.
     pub(crate) fn told_on_mill(text: &str) -> Vec<Entry> {
-        let machine = include_str!("../../bedev-oracle/cases/mill.machine");
-        let machine = bedev_project::machine(machine).unwrap();
+        let machine = bedev_project::machine(MILL).unwrap();
         let project = Project::read(text).unwrap_or_else(|e| panic!("{e}"));
         let mut entries = outline::unplanned(&project);
         tell(&mut entries, &project, Some(&machine));

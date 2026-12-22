@@ -1,6 +1,7 @@
 //! Writing the project's file off the thread that draws: a change is made
-//! to the text, and the file is replaced whole if it still holds what the
-//! change was made to.
+//! to the text, what it makes is asked whether planning would refuse it,
+//! and the file is replaced whole if it still holds what the change was
+//! made to.
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -8,8 +9,12 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use bedev_machine::Machine;
+use bedev_project::{PlanError, Project, Why};
+
 use crate::caught::caught;
-use crate::edit::{Done, Job, Refused};
+use crate::edit::{self, Done, Job, Refused};
+use crate::outline;
 
 /// Attempts to put the new file in the old one's place while something
 /// else has the old one open.
@@ -58,8 +63,68 @@ pub fn replace(path: &Path, held: &str, text: &str) -> Result<(), Refused> {
     })
 }
 
-/// Tries a job on the project's file: makes its change and writes what
-/// comes of it. A change that leaves the text as it is writes nothing.
+/// Every run of `project` that [`Project::sound`] refuses, each asked
+/// alone, in the runs' order: with `machine`, those in a setup that does
+/// not reach what they are pointed at among them.
+fn refused_runs(project: &Project, machine: Option<&Machine>) -> Vec<PlanError> {
+    if project.sound(machine).is_ok() {
+        return Vec::new();
+    }
+    let mut one = project.clone();
+    let alone = |run: &bedev_project::Run| {
+        one.runs = vec![run.clone()];
+        one.sound(machine).err()
+    };
+    project.runs.iter().filter_map(alone).collect()
+}
+
+/// What a text that reads is refused for before it is written to the
+/// project's file `path`, in the place of `base`: the first of its runs
+/// that [`Project::sound`] refuses, with the machine the text names where
+/// its file reads, for a reason it refuses no run of `base` for. So a
+/// change is refused when it stops a run being planned, or puts one in a
+/// setup that does not reach it, and a text that had such a run already
+/// may still be changed, and mended a run at a time. A change to which
+/// machine the project names is not asked which setups reach: no run was
+/// put anywhere by it, and what the machine does not reach is said once
+/// the text is read. Nothing for a text that does not read, which is
+/// refused where it is made.
+fn unsound(path: &Path, base: &str, text: &str) -> Option<Refused> {
+    let project = Project::read(text).ok()?;
+    let before = Project::read(base).ok();
+    let same = before
+        .as_ref()
+        .is_some_and(|before| before.machine == project.machine);
+    let machine = same
+        .then(|| crate::program::load_machine(path, &project).ok())
+        .flatten();
+    let after = refused_runs(&project, machine.as_ref());
+    if after.is_empty() {
+        return None;
+    }
+    let before = before.map(|base| refused_runs(&base, machine.as_ref()));
+    let mut had: Vec<Why> = before.into_iter().flatten().map(|e| e.why).collect();
+    let fault = after.into_iter().find(|fault| {
+        // Each reason the text before had is one run's.
+        let was = had.iter().position(|why| *why == fault.why);
+        was.map(|at| had.swap_remove(at)).is_none()
+    })?;
+    let entries = outline::unplanned(&project);
+    let run = entries.iter().find(|entry| {
+        let placed = &entry.placed;
+        (placed.first..=placed.last).contains(&fault.line)
+    });
+    let said = match run {
+        Some(run) => edit::named(&fault, run),
+        None => fault.to_string(),
+    };
+    Some(Refused::Unsound { fault, said })
+}
+
+/// Tries a job on the project's file: makes its change, asks whether what
+/// comes of it would be refused before it is planned, as [`unsound`]
+/// says, and writes it if not. A change that leaves the text as it is
+/// writes nothing.
 pub fn run(path: &Path, job: Job) -> Done {
     run_with(path, job, Job::text)
 }
@@ -70,6 +135,9 @@ fn run_with(path: &Path, job: Job, text: fn(&Job) -> Result<String, Refused>) ->
     let wrote = caught(|| {
         let text = text(&job)?;
         if text != job.base {
+            if let Some(refused) = unsound(path, &job.base, &text).filter(|_| job.change.asked()) {
+                return Err(refused);
+            }
             replace(path, &job.base, &text)?;
         }
         Ok(text)
