@@ -120,6 +120,7 @@ dependencies = [
  "bedev-tool",
  "bedev-verify",
  "bedev-view",
+ "serde_json",
 ]
 
 [[package]]

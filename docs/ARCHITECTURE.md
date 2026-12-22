@@ -31,7 +31,10 @@ Dependencies point one way: math, then geom / tool / path, then surface and
 stock, then ops and verify, then machine, import and project, then view,
 then cli. Nothing below the view depends on the view. `bedev-oracle` stands
 to one side: it may depend on any core crate and nothing depends on it.
-`cargo xtask layers` enforces the top of this.
+`cargo xtask layers` enforces the top of this. The window is the `window`
+feature of `bedev-cli`, which it has unless it is built with
+`--no-default-features`: without it every command but `ui` is built, and
+none of the window's graphics.
 
 ## Fixed decisions
 
