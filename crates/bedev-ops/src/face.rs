@@ -5,6 +5,7 @@ use bedev_stock::Stock;
 use bedev_surface::Region;
 use bedev_tool::Tool;
 
+use crate::air::less_air;
 use crate::curved::spans_in_band;
 use crate::outline::{grid, off_edge, reach_in_band};
 use crate::{flat_radius, levels, stands, top, Cutting, End, OpsError, Steps, EPS};
@@ -94,6 +95,41 @@ pub fn face(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
+    let (path, _) = face_in_passes(flat, tool, stock, how, setup, id)?;
+    Ok(path)
+}
+
+/// The path [`face`] gives, without its passes that meet no material in
+/// the stock, to within `tolerance`, in millimetres. A pass is what the
+/// tool cuts at one level between coming down and lifting: all the
+/// level's rows where each is one stretch, and where rows are cut in
+/// stretches that stay apart, each of those, with the rows that follow
+/// it at the feed. With a pass left out the tool goes at its travel
+/// height from where it lifted to where it next comes down, and where
+/// that would meet material the pass is kept. A face none of whose
+/// passes meets material is given whole.
+pub fn face_less_air(
+    flat: &Region,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Cutting,
+    setup: SetupId,
+    id: ToolId,
+    tolerance: f64,
+) -> Result<Path, OpsError> {
+    let (path, passes) = face_in_passes(flat, tool, stock, how, setup, id)?;
+    Ok(less_air(stock, tool, path, &passes, tolerance))
+}
+
+/// The path [`face`] gives, and the step each of its passes begins at.
+fn face_in_passes(
+    flat: &Region,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Cutting,
+    setup: SetupId,
+    id: ToolId,
+) -> Result<(Path, Vec<usize>), OpsError> {
     let (end, leave) = sound(flat, tool, how)?;
     let r = end.r;
     let outline = flat.true_outline();
@@ -193,6 +229,7 @@ pub fn face(
         on: flat,
         steps: Vec::new(),
     };
+    let mut passes = Vec::new();
     for above in levels {
         let height = leave + above;
         for (k, stroke) in strokes.iter().enumerate() {
@@ -200,6 +237,7 @@ pub fn face(
                 if k > 0 {
                     path.go(strokes[k - 1].to, travel);
                 }
+                passes.push(path.steps.len());
                 path.go(stroke.from, travel);
                 path.cut(stroke.from, height, Contact::Face, how.plunge);
             } else {
@@ -211,11 +249,12 @@ pub fn face(
             path.go(last.to, travel);
         }
     }
-    Ok(Path {
+    let path = Path {
         setup,
         tool: id,
         steps: path.steps,
-    })
+    };
+    Ok((path, passes))
 }
 
 /// What [`face`] refuses before it looks at the stock: a tool that is
@@ -786,5 +825,29 @@ mod tests {
         assert_eq!(with(7.5).err(), Some(OpsError::NothingStands));
         // None and nothing are the same path.
         assert_eq!(with(0.0), plan(&flat, &tool, &stock, &HOW));
+    }
+
+    #[test]
+    fn a_pass_of_a_face_begins_and_ends_with_the_tool_lifted_and_none_in_material_is_left_out() {
+        let (flat, stock) = deep_case();
+        let tool = endmill(6.0);
+        let how = Cutting {
+            stepdown: 2.5,
+            ..HOW
+        };
+        let (setup, id) = ids();
+        let (path, passes) = face_in_passes(&flat, &tool, &stock, &how, setup, id).expect("path");
+        assert_eq!(Ok(&path), plan(&flat, &tool, &stock, &how).as_ref());
+        // The rows of a rectangle are one stretch each: a pass a level.
+        assert_eq!(passes.len(), 3);
+        assert_eq!(passes[0], 0);
+        for &at in &passes {
+            assert_eq!(path.steps[at].motion, Motion::Reposition);
+            assert!(at == 0 || path.steps[at - 1].motion == Motion::Reposition);
+            assert!(matches!(path.steps[at + 1].motion, Motion::Cut { .. }));
+        }
+        // Every level meets material, so nothing is left out.
+        let less = face_less_air(&flat, &tool, &stock, &how, setup, id, 0.01);
+        assert_eq!(less, Ok(path));
     }
 }

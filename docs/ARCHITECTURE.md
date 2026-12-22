@@ -98,6 +98,14 @@ to one side: it may depend on any core crate and nothing depends on it.
   stock, though no program can be written for it. `Project::reached`,
   with the machine, refuses the project by the run's line, its setup and
   what it is pointed at, and `bedev_project::sound` asks it too.
+- **A pass in air is left out only where a setup says so.** A path
+  generator knows its passes: where the tool comes over a start at the
+  height it travels at, comes down, cuts and lifts. `Stock::met_by`
+  says which steps of a path meet material, to a tolerance, and with
+  `skip=air` on its setup a `Face`, `Pocket` or `Side` run is given
+  without the passes none of whose steps do (`air.rs` of `bedev-ops`).
+  Nothing is trimmed inside a pass and no pose is put in. A setup that
+  does not say it has every pass, so its program is what it was.
 - **OpenCascade stays in the sidecar.** A Python process that exchanges
   files. No kernel type crosses into Rust.
 - **The window holds no state.** It reads and writes the same project files

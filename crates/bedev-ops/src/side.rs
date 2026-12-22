@@ -7,6 +7,7 @@ use bedev_stock::Stock;
 use bedev_surface::{Extrude, Outline, Piece, ToolSide};
 use bedev_tool::{Kind, Tool};
 
+use crate::air::less_air;
 use crate::curved::{clear_between, offset};
 use crate::entry::{in_air, Descent, Entry};
 use crate::outline::{deepest, from_nearest, grid, off_edge};
@@ -520,6 +521,55 @@ pub fn side_passes(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
+    let (path, _) = side_in_levels(
+        walls, tool, stock, how, more, chord, lead, direction, setup, id,
+    )?;
+    Ok(path)
+}
+
+/// The path [`side_passes`] gives, without its levels that meet no
+/// material in the stock, to within `tolerance`, in millimetres. The
+/// tool stays down through all it goes round at a level, every time
+/// round and every spring pass, so a level is left out whole or not at
+/// all. With one left out the tool goes at its travel height from where
+/// it lifted to where it next comes down, and where that would meet
+/// material the level is kept. A path none of whose levels meets
+/// material is given whole.
+#[allow(clippy::too_many_arguments)]
+pub fn side_less_air(
+    walls: &Extrude,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Pass,
+    more: &Siding,
+    chord: Option<f64>,
+    lead: Option<f64>,
+    direction: Direction,
+    setup: SetupId,
+    id: ToolId,
+    tolerance: f64,
+) -> Result<Path, OpsError> {
+    let (path, levels) = side_in_levels(
+        walls, tool, stock, how, more, chord, lead, direction, setup, id,
+    )?;
+    Ok(less_air(stock, tool, path, &levels, tolerance))
+}
+
+/// The path [`side_passes`] gives, and the step each of its levels
+/// begins at.
+#[allow(clippy::too_many_arguments)]
+fn side_in_levels(
+    walls: &Extrude,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Pass,
+    more: &Siding,
+    chord: Option<f64>,
+    lead: Option<f64>,
+    direction: Direction,
+    setup: SetupId,
+    id: ToolId,
+) -> Result<(Path, Vec<usize>), OpsError> {
     let (end, leave) = sound(walls, tool, how, more, chord, lead)?;
     let r = end.r;
     // How far from the walls the tool's centre goes.
@@ -663,8 +713,10 @@ pub fn side_passes(
     };
     // The height each level cuts down from.
     let mut top = low + stands;
+    let mut begun = Vec::new();
     for above in levels {
         let height = low + above;
+        begun.push(path.steps.len());
         // Where the tool lifts.
         let up = led.map_or(pass[0], |(_, out)| out);
         match led {
@@ -699,11 +751,12 @@ pub fn side_passes(
         path.go(up, travel);
         top = height;
     }
-    Ok(Path {
+    let path = Path {
         setup,
         tool: id,
         steps: path.steps,
-    })
+    };
+    Ok((path, begun))
 }
 
 /// What [`side_passes`] refuses before it goes round the walls or looks

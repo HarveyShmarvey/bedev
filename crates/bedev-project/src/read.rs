@@ -11,7 +11,7 @@ use bedev_surface::{
 use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
 use crate::given::{has_arc, may_point, within, APART, PECKED, SPOT_DEEP, TURNED};
-use crate::takes::{chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES};
+use crate::takes::{chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES, SKIPS};
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::{
     wrong_kind, Bounded, Curve, Cut, Fault, Field, Frame, Islanded, Line, NamedTool, Placed,
@@ -407,12 +407,21 @@ impl Reading {
             },
             None => true,
         };
+        // What the setup's runs leave out.
+        let skips_air = match body.take("skip") {
+            Some((at, said)) => match chosen(&SKIPS, said) {
+                Some(()) => true,
+                None => return fail(at, Fault::Value("skip")),
+            },
+            None => false,
+        };
         body.done(false)?;
         self.setups.push(Setup {
             name,
             offset,
             sits: P3::new(x, y, z),
             turned,
+            skips_air,
             once,
             header,
         });

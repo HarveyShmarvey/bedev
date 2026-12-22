@@ -564,3 +564,51 @@ fn choices_of_more_that_make_no_sense_are_refused_before_the_stock_is_looked_at(
     };
     assert_eq!(with(entry(helix)), Some(OpsError::Chord));
 }
+
+#[test]
+fn a_level_of_a_side_begins_and_ends_with_the_tool_lifted_and_none_in_material_is_left_out() {
+    for (walls, stock) in cases() {
+        let how = Pass {
+            stepdown: 1.5,
+            ..PASS
+        };
+        let (setup, id) = ids();
+        let tool = endmill(6.0);
+        let climb = Direction::Climb;
+        let (path, levels) = side_in_levels(
+            &walls,
+            &tool,
+            &stock,
+            &how,
+            &Siding::ONCE,
+            Some(CHORD),
+            None,
+            climb,
+            setup,
+            id,
+        )
+        .expect("path");
+        let whole = passes(&walls, &stock, &how, &Siding::ONCE, Some(CHORD), None);
+        assert_eq!(Ok(&path), whole.as_ref());
+        assert!(levels.len() > 1 && levels[0] == 0);
+        for &at in &levels {
+            assert_eq!(path.steps[at].motion, Motion::Reposition);
+            assert!(at == 0 || path.steps[at - 1].motion == Motion::Reposition);
+        }
+        // Every level meets material, so nothing is left out.
+        let less = side_less_air(
+            &walls,
+            &tool,
+            &stock,
+            &how,
+            &Siding::ONCE,
+            Some(CHORD),
+            None,
+            climb,
+            setup,
+            id,
+            0.01,
+        );
+        assert_eq!(less, Ok(path));
+    }
+}

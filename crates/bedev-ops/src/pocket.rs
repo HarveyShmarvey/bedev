@@ -5,6 +5,7 @@ use bedev_stock::Stock;
 use bedev_surface::{Outline, Region};
 use bedev_tool::Tool;
 
+use crate::air::less_air;
 use crate::curved::{depth_within, offset_within};
 use crate::entry::{Descent, Entry};
 use crate::open::opened;
@@ -276,6 +277,51 @@ pub fn pocket_entered(
     setup: SetupId,
     id: ToolId,
 ) -> Result<Path, OpsError> {
+    let (path, _) = pocket_in_passes(flat, tool, stock, how, direction, chord, entry, setup, id)?;
+    Ok(path)
+}
+
+/// The path [`pocket_entered`] gives, without its passes that meet no
+/// material in the stock, to within `tolerance`, in millimetres. Where
+/// every loop is come down onto and lifted from on its own, a plunge
+/// into a floor walled all round, each loop at each level is a pass.
+/// Otherwise the loops of a level are reached from one another, and a
+/// level is one pass. With a pass left out the tool goes at its travel
+/// height from where it lifted to where it next comes down, and where
+/// that would meet material the pass is kept. A pocket none of whose
+/// passes meets material is given whole.
+#[allow(clippy::too_many_arguments)]
+pub fn pocket_less_air(
+    flat: &Region,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Cutting,
+    direction: Direction,
+    chord: Option<f64>,
+    entry: Entry,
+    setup: SetupId,
+    id: ToolId,
+    tolerance: f64,
+) -> Result<Path, OpsError> {
+    let (path, passes) =
+        pocket_in_passes(flat, tool, stock, how, direction, chord, entry, setup, id)?;
+    Ok(less_air(stock, tool, path, &passes, tolerance))
+}
+
+/// The path [`pocket_entered`] gives, and the step each of its passes
+/// begins at.
+#[allow(clippy::too_many_arguments)]
+fn pocket_in_passes(
+    flat: &Region,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Cutting,
+    direction: Direction,
+    chord: Option<f64>,
+    entry: Entry,
+    setup: SetupId,
+    id: ToolId,
+) -> Result<(Path, Vec<usize>), OpsError> {
     let (end, leave) = sound(tool, how, chord, entry)?;
     let r = end.r;
     // How far off the walls the tool's side stays: the stock to leave,
@@ -412,8 +458,12 @@ pub fn pocket_entered(
     };
     // The height each level cuts down from.
     let mut top = leave + stands;
+    let mut passes = Vec::new();
     for above in levels {
         let height = leave + above;
+        if !descent.each_alone() {
+            passes.push(path.steps.len());
+        }
         // The starts of the loops cut at this height, and the loops that
         // wait for a later one to be cut before the tool can reach them.
         let mut before: Vec<[f64; 2]> = Vec::new();
@@ -423,6 +473,9 @@ pub fn pocket_entered(
             let mut next = vec![k];
             while let Some(i) = next.pop() {
                 let (ring, contact) = &cuts[i];
+                if descent.each_alone() {
+                    passes.push(path.steps.len());
+                }
                 if !descent.arrive(&mut path, &before, ring, top, height)? {
                     waiting.push(i);
                     continue;
@@ -446,11 +499,12 @@ pub fn pocket_entered(
         }
         top = height;
     }
-    Ok(Path {
+    let path = Path {
         setup,
         tool: id,
         steps: path.steps,
-    })
+    };
+    Ok((path, passes))
 }
 
 /// What [`pocket_entered`] refuses before it looks at the floor or the
@@ -1453,5 +1507,97 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_loops_of_a_plunged_pocket_that_meet_no_material_are_left_out() {
+        let (flat, stock) = leaning_case();
+        let tool = endmill(6.0);
+        let (setup, id) = ids();
+        let how = Cutting {
+            stepdown: 2.0,
+            ..HOW
+        };
+        let planned = |flat: &Region, stock: &Stock| {
+            let plunge = Entry::Plunge;
+            pocket_in_passes(
+                flat,
+                &tool,
+                stock,
+                &how,
+                Direction::Climb,
+                None,
+                plunge,
+                setup,
+                id,
+            )
+            .expect("path")
+        };
+        let (path, passes) = planned(&flat, &stock);
+        // Each loop at each level is a pass: over its start, down, round
+        // and up.
+        let downs = path.steps.windows(2).filter(|pair| {
+            pair[0].motion == Motion::Reposition && pair[1].motion != Motion::Reposition
+        });
+        assert_eq!(passes.len(), downs.count());
+        assert!(passes.len() > 2 && passes[0] == 0);
+        for &at in &passes {
+            assert_eq!(path.steps[at].motion, Motion::Reposition);
+            assert!(at == 0 || path.steps[at - 1].motion == Motion::Reposition);
+        }
+        // Through the whole blank every loop meets material.
+        let less = |flat: &Region, stock: &Stock| {
+            let plunge = Entry::Plunge;
+            pocket_less_air(
+                flat,
+                &tool,
+                stock,
+                &how,
+                Direction::Climb,
+                None,
+                plunge,
+                setup,
+                id,
+                0.01,
+            )
+            .expect("path")
+        };
+        assert_eq!(less(&flat, &stock), path);
+
+        // With a floor 2 narrower on every side cut first, only the
+        // loops along the walls meet any.
+        let (origin, u, v) = leaning();
+        let inner = vec![[-10.0, -6.0], [10.0, -6.0], [10.0, 6.0], [-10.0, 6.0]];
+        let pit = Region::new(origin, u, v, inner).expect("flat");
+        let (first, _) = planned(&pit, &stock);
+        let cutter = Silhouette::of(&tool);
+        let pitted = stock.cut(&cutter, &first).expect("cut");
+        let (whole, _) = planned(&flat, &pitted);
+        let short = less(&flat, &pitted);
+        assert!(short.steps.len() < whole.steps.len());
+        let mut rest = whole.steps.iter();
+        assert!(short
+            .steps
+            .iter()
+            .all(|step| rest.any(|other| other == step)));
+        // It cuts nothing it should not, goes through nothing, and
+        // leaves what the whole path leaves.
+        let blank = stock.blank().clone();
+        let floor = flat.clone();
+        let part = move |p: P3| blank.distance(p).max(-floor.distance_above(p));
+        assert_eq!(findings(&part, &tool, &pitted, &short), vec![]);
+        let (with, without) = (
+            pitted.cut(&cutter, &whole).expect("cut"),
+            pitted.cut(&cutter, &short).expect("cut"),
+        );
+        let mut seen = 0;
+        with.rebuilt_since(&stock, &mut |centre, _, held| {
+            let other = without.value(centre);
+            if held < 0.0 || other < 0.0 {
+                seen += 1;
+                assert!(f64::from((held - other).abs()) <= 0.01, "{centre:?}");
+            }
+        });
+        assert!(seen > 0);
     }
 }
