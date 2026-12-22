@@ -19,7 +19,7 @@ use bedev_project::{
     Scope, Skip, Skipped,
 };
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, scrollable, space, text};
+use iced::widget::{button, column, container, opaque, row, scrollable, space, text};
 use iced::{Center, Element, Fill, Font};
 
 use crate::edit::Change;
@@ -318,6 +318,9 @@ pub struct Landing {
 
 /// How many of what was left out are said by name with why.
 const LEFT_SAID: usize = 3;
+
+/// The most width what is said of what was put in is given.
+const LANDED: f32 = 560.0;
 
 /// What stops saying what was put in.
 const DISMISS: &str = "dismiss";
@@ -654,8 +657,8 @@ impl Window {
         self.landed = Some((landing.text.clone(), said));
     }
 
-    /// What is said of what `apply` put in, over the strip along the
-    /// window's bottom, with what stops saying it.
+    /// What is said of what `apply` put in, over the top of the 3D view,
+    /// with what stops saying it.
     pub(crate) fn landed_view(&self) -> Option<Element<'_, Message>> {
         let palette = self.palette;
         let (_, landed) = self.landed.as_ref()?;
@@ -673,13 +676,12 @@ impl Window {
         ]
         .spacing(10)
         .align_y(Center);
-        Some(
+        Some(opaque(
             container(line)
-                .padding([5, 12])
-                .width(Fill)
-                .style(move |_| palette.status())
-                .into(),
-        )
+                .padding([5, 10])
+                .max_width(LANDED)
+                .style(move |_| palette.card()),
+        ))
     }
 
     fn review_mut(&mut self) -> Option<&mut Review> {

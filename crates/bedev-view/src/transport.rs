@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
+use crate::hint::{self, hinted, Side};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, slider, text};
+use iced::widget::{button, column, container, row, slider, stack, text};
 use iced::{Center, Element, Fill, Font};
 
 use crate::ladder::{self, Ladder};
@@ -113,13 +114,29 @@ impl Window {
         }
     }
 
+    /// The line of the program shown that the step the playhead is at or
+    /// has last passed wrote, as the program has it, with its number: the
+    /// joints' values are what that line says. It has the room of the
+    /// program's longest line. Nothing where the program shown is not the
+    /// run's.
+    pub(crate) fn line_said(&self) -> Option<Said> {
+        let number = self.active_program_line()?;
+        let text = &self.shown_program()?.text;
+        let line = text.line(number)?.trim();
+        let numbers = text.len().to_string().len();
+        Some(Said {
+            said: format!("line {number}: {line}"),
+            room: "line : ".len() + numbers + text.widest(),
+        })
+    }
+
     /// What plays the stage's run, under the 3D view: nothing for a stage
     /// that is no run's.
     pub(crate) fn transport(&self) -> Option<Element<'_, Message>> {
         let head = self.head.as_ref()?;
         let palette = self.palette;
-        let small = |word: &'static str, act: play::Act| {
-            button(
+        let small = |word: &'static str, act: play::Act, says: &'static str| {
+            let key = button(
                 text(word)
                     .size(STATUS)
                     .font(Font::MONOSPACE)
@@ -127,7 +144,8 @@ impl Window {
             )
             .on_press(Message::Play(act))
             .padding([2, 7])
-            .style(move |_, status| palette.small(true, status))
+            .style(move |_, status| palette.small(true, status));
+            hinted(key, says, Side::Over, palette)
         };
         let toggle = if head.playing { "pause" } else { "play" };
         let toggle = button(
@@ -140,6 +158,7 @@ impl Window {
         .on_press(Message::Play(play::Act::Toggle))
         .padding([2, 7])
         .style(move |_, status| palette.switch(head.playing, status));
+        let toggle = hinted(toggle, hint::PLAY, Side::Over, palette);
         let whole = head.of.whole();
         let bar = slider(0.0..=whole, head.of.seconds(head.at), |seconds| {
             Message::Play(play::Act::Seek(seconds))
@@ -157,56 +176,42 @@ impl Window {
         .on_press(Message::Faster)
         .padding([2, 7])
         .style(move |_, status| palette.small(true, status));
+        let speed = hinted(speed, hint::SPEED, Side::Over, palette);
         let keys = row![
-            small("|<", play::Act::Jump { end: false }),
-            small("<", play::Act::Step { on: false }),
+            small("|<", play::Act::Jump { end: false }, hint::FIRST),
+            small("<", play::Act::Step { on: false }, hint::BACK),
             toggle,
-            small(">", play::Act::Step { on: true }),
-            small(">|", play::Act::Jump { end: true }),
+            small(">", play::Act::Step { on: true }, hint::ON),
+            small(">|", play::Act::Jump { end: true }, hint::LAST),
         ]
         .spacing(3);
 
-        // The step the tool is at or has last passed, counted from one,
-        // the time gone of the run's whole time, and the live tool pose.
-        let steps = head.of.path.steps.len();
-        let step_said = format!(
-            "step {}/{}",
-            report::step(head.at.floor() as usize).min(steps),
-            steps,
-        );
-        let clock_said = format!(
-            "{}/{}",
-            play::clock(head.of.seconds(head.at)),
-            play::clock(whole),
-        );
         // While the ladder is being made the stock may stand behind the
         // tool, and the transport says so.
         let making = match self.ladder() {
             Some(Ladder {
                 failed: Some(why), ..
             }) => Some(why.to_string()),
-            Some(ladder) if ladder.left > 0 => Some("cutting the stock\u{2026}".to_string()),
+            Some(ladder) if ladder.left > 0 => Some(MAKING.to_string()),
             _ => None,
         };
-        let quiet = |said: String| {
-            text(said)
+        // Each thing said stands in as much room as the longest it says
+        // anywhere along the run, so that the line breaks where it does
+        // wherever the playhead is, and the keys over it stay where they
+        // are while the run plays.
+        let mut readout = row![].spacing(10);
+        for Said { said, room } in readout_of(head, self.line_said(), making) {
+            let unseen = text("0".repeat(room))
+                .size(STATUS)
+                .font(Font::MONOSPACE)
+                .color(iced::Color::TRANSPARENT)
+                .wrapping(Wrapping::None);
+            let said = text(said)
                 .size(STATUS)
                 .font(Font::MONOSPACE)
                 .color(palette.quiet)
-                .wrapping(Wrapping::None)
-        };
-        let mut readout = row![quiet(step_said), quiet(clock_said)].spacing(10);
-        if let Some(pose) = head.of.pose(head.at) {
-            let (tip, axis) = play::pose_readout(pose);
-            readout = readout.push(quiet(tip)).push(quiet(axis));
-        }
-        if let Some(making) = making {
-            readout = readout.push(quiet(making));
-        }
-        // Where nothing says how long the run's moves that do not cut
-        // take, what they are played at is said.
-        if head.of.assumes() {
-            readout = readout.push(quiet(assumed()));
+                .wrapping(Wrapping::None);
+            readout = readout.push(stack![unseen, said]);
         }
         let strip = column![
             row![keys, bar, speed].spacing(8).align_y(Center),
@@ -222,6 +227,69 @@ impl Window {
                 .into(),
         )
     }
+}
+
+/// One thing the transport says under its keys, and how many letters of
+/// room it stands in: as many as the longest it says anywhere along the
+/// run.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Said {
+    pub said: String,
+    pub room: usize,
+}
+
+/// What the transport says while a run's ladder is being made.
+pub(crate) const MAKING: &str = "cutting the stock\u{2026}";
+
+/// What the transport says under its keys with the playhead at `head`:
+/// the step the tool is at or has last passed, counted from one, the time
+/// gone of the run's whole time, where the tool is, the program's `line`
+/// for the step where there is one, what is said while
+/// the run's ladder is being made, `making`, which has its room whether
+/// or not anything is said, and what the run's moves that do not cut are
+/// played at where nothing says how long they take.
+pub(crate) fn readout_of(head: &Playhead, line: Option<Said>, making: Option<String>) -> Vec<Said> {
+    let whole = head.of.whole();
+    let steps = head.of.path.steps.len();
+    let step = report::step(head.at.floor() as usize).min(steps);
+    let count = steps.to_string();
+    let (now, all) = (play::clock(head.of.seconds(head.at)), play::clock(whole));
+    let mut said = vec![
+        Said {
+            room: "step /".len() + 2 * count.len(),
+            said: format!("step {step}/{count}"),
+        },
+        Said {
+            room: 1 + 2 * all.len(),
+            said: format!("{now}/{all}"),
+        },
+    ];
+    if let Some(pose) = head.of.pose(head.at) {
+        let (tip, axis) = play::pose_readout(pose);
+        let [tip_room, axis_room] = head.of.room();
+        said.push(Said {
+            said: tip,
+            room: tip_room,
+        });
+        said.push(Said {
+            said: axis,
+            room: axis_room,
+        });
+    }
+    said.extend(line);
+    let making = making.unwrap_or_default();
+    said.push(Said {
+        room: making.chars().count().max(MAKING.chars().count()),
+        said: making,
+    });
+    if head.of.assumes() {
+        let assumed = assumed();
+        said.push(Said {
+            room: assumed.chars().count(),
+            said: assumed,
+        });
+    }
+    said
 }
 
 /// What the transport says of a run whose moves that do not cut are
@@ -243,3 +311,34 @@ pub(crate) const HANDED: usize = 2 << 20;
 /// The longest a frame is taken to have waited, in seconds, when what is
 /// playing is moved on by it.
 pub(crate) const LONGEST: f64 = 0.1;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::play::tests::run;
+
+    #[test]
+    fn what_the_transport_says_keeps_its_room_as_a_run_plays_and_its_ladder_is_made() {
+        let run = run();
+        let rooms = |said: &[Said]| said.iter().map(|said| said.room).collect::<Vec<_>>();
+        let mut head = Playhead::at_end(run.clone());
+        let ended = rooms(&readout_of(&head, None, None));
+        for hundredth in 0..=(run.end() * 100.0) as usize {
+            head.at = hundredth as f64 / 100.0;
+            for making in [None, Some(MAKING.to_string())] {
+                let said = readout_of(&head, None, making);
+                assert_eq!(rooms(&said), ended, "{}", head.at);
+                for one in &said {
+                    assert!(one.said.chars().count() <= one.room, "{}", one.said);
+                }
+            }
+        }
+        // What is said while the ladder is made has its place when
+        // nothing is said there.
+        let quiet = readout_of(&head, None, None);
+        let making = readout_of(&head, None, Some(MAKING.to_string()));
+        assert_eq!(quiet.len(), making.len());
+        let at = making.iter().position(|said| said.said == MAKING).unwrap();
+        assert_eq!(quiet[at].said, "");
+    }
+}

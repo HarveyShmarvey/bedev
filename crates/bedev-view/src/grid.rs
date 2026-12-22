@@ -1,6 +1,7 @@
 //! The pane grid: which panes are shown and hidden, which is in front,
 //! and what stands at the top of each.
 
+use crate::hint::{self, hinted, Side};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, pane_grid, row, scrollable, space, stack, text};
 use iced::{Center, Element, Fill};
@@ -156,28 +157,30 @@ impl Window {
             ]
             .spacing(6)
             .align_y(Center);
-            controls = controls.push(
-                button(word)
-                    .on_press(Message::View(views::Act::Layer(views::Layer::Drawing)))
-                    .padding([2, 8])
-                    .style(move |_, status| palette.switch(shown, status)),
-            );
+            let drawing = button(word)
+                .on_press(Message::View(views::Act::Layer(views::Layer::Drawing)))
+                .padding([2, 8])
+                .style(move |_, status| palette.switch(shown, status));
+            controls = controls.push(hinted(drawing, hint::DRAWING, Side::Under, palette));
+            let fit = button(text(views::FIT).size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::View(views::Act::Fit))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(true, status));
+            controls = controls.push(hinted(fit, hint::FIT, Side::Under, palette));
             let open = self.views_open;
-            controls = controls.push(
-                button(text("views").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::View(views::Act::Panel(!open)))
-                    .padding([2, 8])
-                    .style(move |_, status| palette.switch(open, status)),
-            );
+            let views = button(text("views").size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::View(views::Act::Panel(!open)))
+                .padding([2, 8])
+                .style(move |_, status| palette.switch(open, status));
+            controls = controls.push(hinted(views, hint::VIEWS, Side::Under, palette));
         }
         if tabs.shown() == Kind::Properties && self.part().is_some() {
             let auto = self.auto_properties;
-            controls = controls.push(
-                button(text("auto").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::ToggleAutoProperties)
-                    .padding([2, 8])
-                    .style(move |_, status| palette.switch(auto, status)),
-            );
+            let switch = button(text("auto").size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::ToggleAutoProperties)
+                .padding([2, 8])
+                .style(move |_, status| palette.switch(auto, status));
+            controls = controls.push(hinted(switch, hint::AUTO, Side::Under, palette));
         }
         if let (Kind::Program, Some(program)) = (tabs.shown(), self.part().map(|p| &p.program)) {
             // Of several setups' programs, it says whose it shows.
@@ -194,20 +197,18 @@ impl Window {
             // not written.
             let can = program.is_ok() && self.stale(Kind::Program).is_none();
             let can = can && self.filing.is_none();
-            controls = controls.push(
-                button(text("save\u{2026}").size(STATUS).wrapping(Wrapping::None))
-                    .on_press_maybe(can.then_some(Message::SaveProgram))
-                    .padding([2, 8])
-                    .style(move |_, status| palette.small(can, status)),
-            );
+            let save = button(text("save\u{2026}").size(STATUS).wrapping(Wrapping::None))
+                .on_press_maybe(can.then_some(Message::SaveProgram))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(can, status));
+            controls = controls.push(hinted(save, hint::SAVE, Side::Under, palette));
         }
         if tabs.kinds.len() > 1 {
-            controls = controls.push(
-                button(text("split out").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::SplitOut(pane))
-                    .padding([2, 8])
-                    .style(move |_, status| palette.small(true, status)),
-            );
+            let split = button(text("split out").size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::SplitOut(pane))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(true, status));
+            controls = controls.push(hinted(split, hint::SPLIT, Side::Under, palette));
         }
         controls.into()
     }

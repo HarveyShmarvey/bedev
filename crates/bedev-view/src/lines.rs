@@ -245,6 +245,11 @@ impl Numbered {
         &self.text
     }
 
+    /// How many characters the longest line has.
+    pub fn widest(&self) -> usize {
+        self.widest
+    }
+
     /// How many lines the text has.
     pub fn len(&self) -> usize {
         self.starts.len()

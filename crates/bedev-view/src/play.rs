@@ -43,6 +43,9 @@ pub struct Played {
     /// How long the core says the run takes, which it is played by.
     /// Nothing for a run of a project with no program.
     time: Option<PathTime>,
+    /// How many letters the longest thing said of the tool's tip anywhere
+    /// along the run has, and of its axis.
+    room: [usize; 2],
 }
 
 /// The seconds up to a place along a path, of those up to each step.
@@ -141,6 +144,7 @@ impl Played {
             cuts.push(cut);
         }
         Played {
+            room: room(path),
             path: path.clone(),
             tool: tool.clone(),
             before: before.clone(),
@@ -149,6 +153,12 @@ impl Played {
             cuts,
             time: time.copied(),
         }
+    }
+
+    /// How many letters the longest thing [`pose_readout`] says of the
+    /// tool's tip anywhere along the run has, and of its axis.
+    pub fn room(&self) -> [usize; 2] {
+        self.room
     }
 
     /// The same run, played by another time.
@@ -421,6 +431,36 @@ pub fn axis_label(axis: bedev_math::V3) -> String {
         clean(axis.y),
         clean(axis.z)
     )
+}
+
+/// How many letters the longest thing [`pose_readout`] says of the tool's
+/// tip anywhere along a path has, and of its axis. Between two steps the
+/// tip is between theirs, so no number said of it is longer than the
+/// longer of the least and the most a step has; and an axis that turns is
+/// said as a vector wherever it is not along one of the frame's.
+fn room(path: &Path) -> [usize; 2] {
+    let Some(first) = path.steps.first() else {
+        return [0, 0];
+    };
+    let tip = |pose: &Pose| [pose.tip.x, pose.tip.y, pose.tip.z];
+    let (mut least, mut most) = (tip(&first.pose), tip(&first.pose));
+    let mut turns = false;
+    for step in &path.steps {
+        let at = tip(&step.pose);
+        for k in 0..3 {
+            least[k] = least[k].min(at[k]);
+            most[k] = most[k].max(at[k]);
+        }
+        turns |= (step.pose.axis - first.pose.axis).length() > 1e-9;
+    }
+    let long = |v: f64| format!("{:.2}", clean(v)).len();
+    let numbers: usize = (0..3).map(|k| long(least[k]).max(long(most[k]))).sum();
+    let axis = if turns {
+        "axis (-0.00, -0.00, -0.00)".len()
+    } else {
+        pose_readout(first.pose).1.len()
+    };
+    ["tip (, , )".len() + numbers, axis]
 }
 
 /// Formats a tool pose for the transport bar as `(tip, axis)` in the part's
@@ -758,6 +798,40 @@ pub(crate) mod tests {
         assert_eq!(clock(9.96), "0:09.9");
         assert_eq!(clock(75.25), "1:15.2");
         assert_eq!(clock(3600.0), "60:00.0");
+    }
+
+    #[test]
+    fn nothing_said_of_the_tool_along_a_run_is_longer_than_the_room_it_is_given() {
+        let lean = V3::new(0.0, -0.6, 0.8);
+        let turning = played(vec![
+            step([0.0, 0.0, 10.0], V3::Z, None),
+            step([-120.5, 4.0, -0.004], lean, Some(300.0)),
+            step([9.999, -4.0, 0.0], V3::X, Some(300.0)),
+        ]);
+        for run in [run(), turning] {
+            let [tip, axis] = run.room();
+            let mut longest = [0, 0];
+            for hundredth in 0..=(run.end() * 100.0) as usize {
+                let pose = run.pose(hundredth as f64 / 100.0).expect("a pose");
+                let (said_tip, said_axis) = pose_readout(pose);
+                assert!(said_tip.len() <= tip, "{said_tip}");
+                assert!(said_axis.len() <= axis, "{said_axis}");
+                longest = [
+                    longest[0].max(said_tip.len()),
+                    longest[1].max(said_axis.len()),
+                ];
+            }
+            // An axis that turns is given a vector's room whatever it
+            // passes, and one that does not, its own.
+            assert!(longest[1] == axis || axis == 26);
+        }
+        // No more room than the longest takes, where one place has the
+        // longest of each number.
+        assert_eq!(run().room()[0], "tip (60.00, 60.00, 50.00)".len());
+        // A run whose tool stands one way all along says its axis in as
+        // many letters everywhere.
+        assert_eq!(run().room()[1], "axis +Z".len());
+        assert_eq!(played(Vec::new()).room(), [0, 0]);
     }
 
     #[test]

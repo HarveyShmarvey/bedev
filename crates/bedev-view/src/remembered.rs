@@ -37,6 +37,10 @@ pub struct Remembered {
     /// True when the timeline along the window's bottom is closed. It is
     /// written among the hidden panes, by its own word.
     pub timeline_closed: bool,
+    /// True when the strip along the window's bottom does not say how the
+    /// frames come. It is written among the hidden panes, by its own
+    /// word.
+    pub frames_hidden: bool,
     /// When true, Properties auto-collapses on empty-viewport click / Esc and
     /// re-opens when a statement is chosen.
     pub auto_properties: bool,
@@ -111,6 +115,7 @@ impl Default for Remembered {
             saved_views: Vec::new(),
             hidden: Hidden::default(),
             timeline_closed: false,
+            frames_hidden: false,
             auto_properties: true,
             arrangement: None,
             recent: Vec::new(),
@@ -288,6 +293,9 @@ pub fn write(remembered: &Remembered) -> String {
     if remembered.timeline_closed {
         hidden.push(crate::timeline::WORD);
     }
+    if remembered.frames_hidden {
+        hidden.push(FRAMES);
+    }
     if !hidden.is_empty() {
         out.push_str("hidden ");
         out.push_str(&hidden.join(" "));
@@ -436,14 +444,16 @@ fn line(remembered: &mut Remembered, written: &str, words: &[&str]) -> Result<bo
         ["auto-properties", word] => remembered.auto_properties = on(word)?,
         ["hidden", kinds @ ..] => {
             // The timeline is hidden as a pane is, and is none of the
-            // grid's.
+            // grid's; and so is how the frames come.
             let timeline = |word: &&&str| **word == crate::timeline::WORD;
-            let panes = kinds.iter().filter(|word| !timeline(word));
+            let frames = |word: &&&str| **word == FRAMES;
+            let panes = kinds.iter().filter(|word| !timeline(word) && !frames(word));
             let panes: Option<Vec<Kind>> = panes.map(|word| Kind::of(word)).collect();
             for kind in panes.ok_or(Fault::Kind)? {
                 remembered.hidden.set(kind, true);
             }
             remembered.timeline_closed |= kinds.iter().any(|word| timeline(&word));
+            remembered.frames_hidden |= kinds.iter().any(|word| frames(&word));
         }
         ["colour", role, colour] => {
             let role = Role::named(role).ok_or(Fault::Role)?;
@@ -526,6 +536,10 @@ pub fn read(text: &str) -> (Remembered, Vec<Unread>) {
 /// The variable of the environment that names the file to remember in, in
 /// the place of the one among the user's settings.
 pub const PLACE: &str = "BEDEV_WINDOW";
+
+/// The word how the frames come goes by: what shows and hides it, and
+/// what it is written as among the hidden panes.
+pub const FRAMES: &str = "frames";
 
 /// The file the window remembers in: the one the environment names, or
 /// `window.txt` in the user's settings (`bedev_project::settings_place`),
@@ -653,6 +667,7 @@ mod tests {
         hidden.set(Kind::Report, true);
         Remembered {
             timeline_closed: true,
+            frames_hidden: true,
             look,
             layers: Layers {
                 stock: true,
@@ -723,7 +738,7 @@ drawing off
 nudge 5.5
 auto-properties off
 finished off
-hidden text report timeline
+hidden text report timeline frames
 colour behind #10203040
 colour fault #ff8000
 colour drawing-chosen #abcdef
@@ -867,6 +882,19 @@ tabs text program* report
     }
 
     #[test]
+    fn how_the_frames_come_is_remembered_hidden_among_the_hidden_panes() {
+        let (hidden, faults) = read("hidden frames timeline text\n");
+        assert!(faults.is_empty() && hidden.frames_hidden && hidden.timeline_closed);
+        assert!(hidden.hidden.is(Kind::Text));
+        let (again, faults) = read(&write(&hidden));
+        assert!(faults.is_empty() && again.frames_hidden);
+        // Shown, as it first is, it is not written.
+        assert!(!Remembered::default().frames_hidden);
+        assert!(!write(&Remembered::default()).contains(FRAMES));
+        assert!(!read("hidden text\n").0.frames_hidden);
+    }
+
+    #[test]
     fn the_timeline_is_remembered_closed_among_the_hidden_panes() {
         let (alone, faults) = read("hidden timeline\n");
         assert!(faults.is_empty() && alone.timeline_closed);
@@ -898,6 +926,7 @@ tabs text program* report
             nudge: DEFAULT_NUDGE,
             hidden: Hidden::default(),
             timeline_closed: false,
+            frames_hidden: false,
             ..whole
         };
         assert_eq!(read, expected);

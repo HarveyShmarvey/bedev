@@ -910,6 +910,11 @@ impl Window {
                 }
             }
             Key::Character("+") if !modifiers.command() => Some(Message::Add(adding::Act::Open)),
+            // The key that fits the view is the 3D view's, as the keys
+            // that play a run are.
+            Key::Character(c) if alone && c.eq_ignore_ascii_case("f") && self.view_pressed() => {
+                self.part().map(|_| Message::View(crate::views::Act::Fit))
+            }
             Key::Character(c) if modifiers.command() && c.eq_ignore_ascii_case("z") => {
                 act(if modifiers.shift() {
                     Act::Redo

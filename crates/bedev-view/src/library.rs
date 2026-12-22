@@ -298,6 +298,37 @@ pub(crate) fn tool_said(tool: &LibraryTool) -> String {
     }
 }
 
+/// What one of a library's tools is, said so that it is told from the
+/// others: its kind and diameter, then its corner radius where it states
+/// one, then every other field it does not share with each of the
+/// library's tools of its kind and diameter, as they are written.
+pub(crate) fn tool_told(library: &Library, at: usize) -> String {
+    let Some(tool) = library.tools.get(at) else {
+        return String::new();
+    };
+    let field = |tool: &'_ LibraryTool, name: &str| {
+        let found = tool.fields.iter().find(|(field, _)| field == name);
+        found.map(|(_, value)| value.clone())
+    };
+    let alike: Vec<&LibraryTool> = library
+        .tools
+        .iter()
+        .filter(|other| other.kind == tool.kind && field(other, "dia") == field(tool, "dia"))
+        .collect();
+    let mut said = tool_said(tool);
+    for (name, value) in &tool.fields {
+        let apart = alike
+            .iter()
+            .any(|other| field(other, name).as_ref() != Some(value));
+        if name != "dia" && (name == "corner_radius" || apart) {
+            said += &format!(" {name}={value}");
+        }
+    }
+    // What another states and this one does not tells them apart too,
+    // and is said by the others.
+    said
+}
+
 /// The library's tool that is the same tool, of the same kind with the
 /// same numbers, if it keeps one.
 pub(crate) fn keeps<'a>(library: &'a Library, tool: &bedev_tool::Tool) -> Option<&'a LibraryTool> {
@@ -880,6 +911,33 @@ setup Top(offset=G54, sits=0 0 0)
             "T5"
         );
         assert_eq!(tool_said(&library.tools[0]), "Endmill 10");
+
+        // Tools of one kind and diameter are told apart by what they do
+        // not share, and a corner radius is said wherever one is stated.
+        let alike = Library::read(
+            "units mm
+tool T1 Endmill(dia=6, flute_len=20)
+tool T2 Endmill(dia=6, flute_len=20, corner_radius=0.5)
+tool T3 Endmill(dia=6, flute_len=30, corner_radius=0.5)
+tool T4 Endmill(dia=6, flute_len=30, corner_radius=1)
+tool T5 Endmill(dia=8, flute_len=30, corner_radius=1)
+tool T6 Drill(dia=6, point=118, flute_len=40)
+",
+        )
+        .unwrap();
+        let told: Vec<String> = (0..6).map(|at| tool_told(&alike, at)).collect();
+        assert_eq!(
+            told,
+            [
+                "Endmill 6 flute_len=20",
+                "Endmill 6 flute_len=20 corner_radius=0.5",
+                "Endmill 6 flute_len=30 corner_radius=0.5",
+                "Endmill 6 flute_len=30 corner_radius=1",
+                "Endmill 8 corner_radius=1",
+                "Drill 6",
+            ]
+        );
+        assert_eq!(tool_told(&alike, 9), "");
         assert_eq!(preset_name(&library, "Pocket"), "Pocket1");
     }
 

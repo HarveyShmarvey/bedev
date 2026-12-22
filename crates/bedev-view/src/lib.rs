@@ -3,6 +3,7 @@
 mod actions;
 mod adding;
 mod away;
+mod beneath;
 mod camera;
 mod caught;
 mod choosing;
@@ -14,6 +15,7 @@ mod facts;
 mod file;
 mod glass;
 mod grid;
+mod hint;
 mod host;
 mod import;
 mod ladder;
@@ -170,6 +172,9 @@ struct Window {
     aim_epoch: u64,
     /// Active smooth transition of the 3D camera, if one is running.
     glide: Option<views::Glide>,
+    /// The seconds left before an eye a hand has moved follows a tool
+    /// again.
+    eye_held: f32,
     /// Camera orbit nudge increment, in degrees.
     nudge: f32,
     /// Half-typed nudge increment while being edited in the views overlay.
@@ -297,6 +302,9 @@ struct Window {
     landed: Option<(String, String)>,
     /// True while the timeline along the window's bottom is closed.
     timeline_closed: bool,
+    /// True while the strip along the window's bottom does not say how
+    /// the frames come.
+    frames_hidden: bool,
     /// The run whose block of the timeline the cursor is over.
     timeline_over: Option<usize>,
 }
@@ -322,6 +330,9 @@ enum Message {
     TogglePane(Kind),
     /// Toggle auto-collapsing Properties on empty selection.
     ToggleAutoProperties,
+    /// Show or hide how the frames come, in the strip along the window's
+    /// bottom.
+    ToggleFrames,
     /// Clear the active choice (from empty-viewport click or Escape).
     ClearChoice,
     /// Begin or cancel retargeting a run to another surface.
@@ -491,6 +502,7 @@ impl Window {
             landing: None,
             landed: None,
             timeline_closed: remembered.timeline_closed,
+            frames_hidden: remembered.frames_hidden,
             timeline_over: None,
             stage,
             chosen,
@@ -505,6 +517,7 @@ impl Window {
             aim: views::Aim::default(),
             aim_epoch: 0,
             glide: None,
+            eye_held: 0.0,
             nudge: remembered.nudge,
             nudge_draft: None,
             layers: remembered.layers,
@@ -624,6 +637,7 @@ impl Window {
             saved_views: self.saved_views.clone(),
             hidden: self.hidden,
             timeline_closed: self.timeline_closed,
+            frames_hidden: self.frames_hidden,
             auto_properties: self.auto_properties,
             arrangement: match &self.show {
                 Show::Part(_) => Some(self.layout.clone()),
@@ -741,6 +755,10 @@ impl Window {
                 if !self.auto_properties && self.properties_auto_hidden {
                     self.bring_front(Kind::Properties);
                 }
+                self.changed = true;
+            }
+            Message::ToggleFrames => {
+                self.frames_hidden = !self.frames_hidden;
                 self.changed = true;
             }
             Message::ClearChoice => self.clear_choice(),
@@ -906,6 +924,7 @@ impl Window {
                 let seconds = f64::from(waited) / 1000.0;
                 self.played(seconds);
                 self.glided(seconds.min(LONGEST) as f32);
+                self.followed(seconds.min(LONGEST) as f32);
                 self.counting.frames += 1;
                 self.counting.longest = self.counting.longest.max(waited);
                 if now.duration_since(self.began) >= Duration::from_secs(1) {
@@ -984,28 +1003,35 @@ impl Window {
     fn adding(&self) -> Option<Element<'_, Message>> {
         let palette = self.palette;
         self.part()?;
-        let small = |word: &'static str, act: Option<Message>| {
+        let small = |word: &'static str, act: Option<Message>, says: &'static str| {
             let can = act.is_some();
-            button(text(word).size(STATUS).wrapping(Wrapping::None))
+            let does = button(text(word).size(STATUS).wrapping(Wrapping::None))
                 .on_press_maybe(act)
                 .padding([2, 8])
-                .style(move |_, status| palette.small(can, status))
+                .style(move |_, status| palette.small(can, status));
+            hint::hinted(does, says, hint::Side::Over, palette)
         };
         let run = self.entry().is_some_and(|e| e.placed.line == Line::Run);
         // One is put in at a time.
         let free = self.adding.is_none();
         Some(
             row![
-                small("add", free.then_some(Message::Add(adding::Act::Open))),
+                small(
+                    "add",
+                    free.then_some(Message::Add(adding::Act::Open)),
+                    hint::ADD
+                ),
                 small(
                     "duplicate",
-                    run.then_some(Message::Edit(edit::Act::Duplicate))
+                    run.then_some(Message::Edit(edit::Act::Duplicate)),
+                    hint::DUPLICATE
                 ),
                 small(
                     proposing::PROPOSE,
                     Some(Message::Propose(proposing::Act::Ask(
                         bedev_project::Scope::Project
-                    )))
+                    ))),
+                    hint::PROPOSE
                 ),
             ]
             .spacing(4)
@@ -1088,25 +1114,17 @@ impl Window {
     }
 
     /// The slim telemetry strip along the window's bottom: active file work,
-    /// saved confirmation, transient notices, frame rate and glass status.
-    fn status(&self) -> Element<'_, Message> {
+    /// saved confirmation, transient notices, and, unless they are hidden,
+    /// frame rate and glass status. Nothing while those are hidden and
+    /// there is nothing else to say.
+    fn strip(&self) -> Option<Element<'_, Message>> {
         let palette = self.palette;
-        let frames = match self.counted {
-            Some(second) => format!(
-                "{} frames a second, the longest wait {:.1} ms",
-                second.frames, second.longest
-            ),
-            None => "counting frames".to_string(),
-        };
-        let glass = match &self.glass {
-            Some(Glass::NotHere) => None,
-            Some(glass) => Some(glass.to_string()),
-            None => Some("asking for the glass".to_string()),
-        };
         let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
         let mut strip = row![].spacing(14).align_y(Center);
+        let mut says = false;
         if let Some(doing) = self.filing.as_ref().filter(|doing| !doing.is_empty()) {
             strip = strip.push(small(doing.clone()));
+            says = true;
         }
         if !self.wrote.is_empty() {
             let name = |file: &PathBuf| {
@@ -1115,28 +1133,53 @@ impl Window {
             };
             let names: Vec<String> = self.wrote.iter().map(name).collect();
             strip = strip.push(small(format!("wrote {}", report::listed(&names))));
+            says = true;
         }
         if let Some(toast) = &self.toast {
             strip = strip.push(small(toast.text.clone()).color(palette.quiet));
         }
-        strip = strip.push(space::horizontal()).push(small(frames));
-        if let Some(glass) = glass {
-            strip = strip.push(small(glass));
+        strip = strip.push(space::horizontal());
+        if !self.frames_hidden {
+            let frames = match self.counted {
+                Some(second) => format!(
+                    "{} frames a second, the longest wait {:.1} ms",
+                    second.frames, second.longest
+                ),
+                None => "counting frames".to_string(),
+            };
+            strip = strip.push(small(frames));
+            let glass = match &self.glass {
+                Some(Glass::NotHere) => None,
+                Some(glass) => Some(glass.to_string()),
+                None => Some("asking for the glass".to_string()),
+            };
+            strip = strip.push(glass.map(small));
         }
-        let strip = container(strip)
-            .padding([4, 12])
-            .width(Fill)
-            .clip(true)
-            .style(move |_| palette.status());
+        (says || !self.frames_hidden).then(|| {
+            container(strip)
+                .padding([4, 12])
+                .width(Fill)
+                .clip(true)
+                .style(move |_| palette.status())
+                .into()
+        })
+    }
+
+    /// What stands under the timeline: why a file was not opened, how a
+    /// STEP file is to be imported, and the strip, while it says how the
+    /// frames come. A strip that does not, and has something else to say,
+    /// is laid over the window's foot by [`Window::view`], so that nothing
+    /// moves when it comes and goes.
+    fn status(&self) -> Element<'_, Message> {
+        let palette = self.palette;
         // Why a file was not opened is said in full, over the strip.
         let said = self.unopened.as_ref().map(|why| self.said(why.to_string()));
         let free = self.filing.is_none();
         let importing = self.importing.as_ref();
         column![]
             .push(said)
-            .push(self.landed_view())
             .push(importing.map(|importing| import::view(importing, free, palette)))
-            .push(strip)
+            .push(self.strip().filter(|_| !self.frames_hidden))
             .spacing(GAP)
             .into()
     }
@@ -1220,6 +1263,19 @@ impl Window {
                 .push(self.timeline())
                 .push(self.status());
             container(all.spacing(GAP)).padding(GAP).into()
+        };
+        // With how the frames come hidden, what else the strip says lies
+        // over the window's foot and takes no room.
+        let laid = self.strip().filter(|_| self.frames_hidden).map(|strip| {
+            container(strip)
+                .padding(GAP)
+                .width(Fill)
+                .height(Fill)
+                .align_y(iced::Bottom)
+        });
+        let over: Element<'_, Message> = match laid {
+            Some(laid) => stack![over, laid].into(),
+            None => over,
         };
         match self.clouds() {
             Some(clouds) => stack![clouds, over].into(),

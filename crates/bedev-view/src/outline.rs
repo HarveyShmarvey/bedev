@@ -479,14 +479,19 @@ pub fn mark(report: &RunReport) -> Option<String> {
 const TAKE: &str = "\u{d7}";
 
 /// A small button beside the chosen statement that does one thing to it,
-/// or nothing when it cannot.
-fn doing<'a>(word: &'a str, act: Option<Act>, palette: Palette) -> Element<'a, Message> {
+/// or nothing when it cannot, and says what under the pointer.
+fn doing<'a>(
+    word: &'a str,
+    act: Option<Act>,
+    says: &'a str,
+    palette: Palette,
+) -> Element<'a, Message> {
     let can = act.is_some();
-    button(text(word).wrapping(Wrapping::None))
+    let does = button(text(word).wrapping(Wrapping::None))
         .on_press_maybe(act.map(Message::Edit))
         .padding([3, 6])
-        .style(move |_, status| palette.small(can, status))
-        .into()
+        .style(move |_, status| palette.small(can, status));
+    crate::hint::hinted(does, says, crate::hint::Side::Under, palette)
 }
 
 /// Disclosure marks for expanded and collapsed sections.
@@ -727,8 +732,8 @@ pub fn view<'a>(
                 let alike = count(entry.placed.line);
                 let down = (nth + 1 < alike).then_some(Act::Move { down: true });
                 line = line
-                    .push(doing(UP, up, palette))
-                    .push(doing(DOWN, down, palette));
+                    .push(doing(UP, up, crate::hint::UP, palette))
+                    .push(doing(DOWN, down, crate::hint::DOWN, palette));
             }
             let setup = entry
                 .placed
@@ -738,7 +743,7 @@ pub fn view<'a>(
             if let Some(setup) = setup {
                 line = line.push(propose_for(setup, palette));
             }
-            rows = rows.push(line.push(doing(TAKE, Some(Act::Remove), palette)));
+            rows = rows.push(line.push(doing(TAKE, Some(Act::Remove), crate::hint::TAKE, palette)));
         } else {
             rows = rows.push(chooses);
         }

@@ -23,6 +23,14 @@ const DRAG: f32 = 0.008;
 /// Farthest the eye may pan from the part's centre, in multiples of reach.
 const MAX_PAN: f32 = 12.0;
 
+/// How far from where the eye looks a tool's tip may be before the eye
+/// follows it, as a share of how far is surely in view.
+pub const KEPT: f32 = 0.9;
+
+/// The seconds in which an eye following a tool goes most of the way to
+/// it.
+pub const FOLLOW: f32 = 0.35;
+
 /// Farthest the eye may zoom out from the part's centre, in multiples of reach.
 const MAX_BACK: f32 = 16.0;
 
@@ -35,8 +43,15 @@ pub const DEFAULT_NUDGE: f32 = 15.0;
 /// Largest allowed camera nudge increment, in degrees.
 pub const MAX_NUDGE: f32 = 180.0;
 
+/// What stands the eye back to where the whole part is in view.
+pub const FIT: &str = "fit";
+
 /// Duration of an animated jump to a preset, normal, or saved view, in seconds.
 pub const VIEW_GLIDE: f32 = 0.22;
+
+/// The seconds an eye a hand has moved is left where it was put before it
+/// follows a tool again.
+pub const HELD: f32 = 0.6;
 
 /// Duration of an animated camera nudge, in seconds.
 pub const NUDGE_GLIDE: f32 = 0.12;
@@ -143,6 +158,36 @@ impl Aim {
             near: (away - hold).max(away / 50.0),
             far: away + hold,
         }
+    }
+
+    /// The eye looking the same way from where the whole part is in view:
+    /// at its centre, as far back as shows all of it.
+    pub fn fitted(self) -> Self {
+        Self {
+            back: 1.0,
+            pan: [0.0; 3],
+            ..self
+        }
+    }
+
+    /// The eye `waited` seconds on, following a tool whose tip is at
+    /// `tip`: where it is from the part's centre in the held frame, as a
+    /// share of the part's reach. While the tip is within [`KEPT`] of what
+    /// is surely in view, a ball about where the eye looks, the eye stays;
+    /// past that, where it looks goes after the tip, most of the way in
+    /// [`FOLLOW`] seconds, without turning or coming nearer.
+    pub fn following(mut self, tip: [f32; 3], waited: f32) -> Self {
+        let off: [f32; 3] = std::array::from_fn(|a| tip[a] - self.pan[a]);
+        let far = off.iter().map(|c| c * c).sum::<f32>().sqrt();
+        let kept = KEPT * self.back;
+        if !far.is_finite() || far <= kept {
+            return self;
+        }
+        let share = (1.0 - (-waited.max(0.0) / FOLLOW).exp()) * (far - kept) / far;
+        for (pan, off) in self.pan.iter_mut().zip(off) {
+            *pan += off * share;
+        }
+        self.clamped()
     }
 
     /// Turns the eye about the look-at point for a mouse drag of `(dx, dy)` pixels.
@@ -494,6 +539,9 @@ pub enum Act {
     Preset(Preset),
     /// Look straight down the chosen statement's tool/surface axis.
     Normal,
+    /// Stand back, looking the same way, to where the whole part is in
+    /// view.
+    Fit,
     /// Orbit the camera by one nudge increment.
     Nudge(Nudge),
     /// Nudge increment typed in degrees.

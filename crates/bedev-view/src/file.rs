@@ -144,6 +144,11 @@ pub trait Ask {
         folder: Option<&Path>,
         offered: &str,
     ) -> Option<PathBuf>;
+
+    /// A folder to write files in, asked for under `title`, which says
+    /// what will be written there, and first offered `folder`. Nothing
+    /// when the person picks none.
+    fn folder(&mut self, title: &str, folder: Option<&Path>) -> Option<PathBuf>;
 }
 
 /// The answers the environment gives in the dialogs' place, when it gives
@@ -256,6 +261,17 @@ impl Ask for Dialogs {
         }
         dialog.save_file()
     }
+
+    fn folder(&mut self, title: &str, folder: Option<&Path>) -> Option<PathBuf> {
+        if let Some(answer) = answered() {
+            return answer;
+        }
+        let mut dialog = self.dialog().set_title(title);
+        if let Some(folder) = folder.or(self.folder.as_deref()).filter(|f| f.is_dir()) {
+            dialog = dialog.set_directory(folder);
+        }
+        dialog.pick_folder()
+    }
 }
 
 /// The whole path of a file, from the folder the window was started in
@@ -306,31 +322,56 @@ fn machines(folder: &Path) -> Result<Vec<String>, FileError> {
     Ok(names)
 }
 
-/// The file a setup's program is written to beside `place`: the name of
-/// the place less its ending, then the setup's name, then the program's
-/// ending, as `cargo bedev emit --out` names them.
-fn program_file(place: &Path, setup: &str) -> Result<PathBuf, FileError> {
+/// The name of the file a setup's program is written to: the name of
+/// the project's file less its ending, then the setup's name, then the
+/// program's ending, as `cargo bedev emit --out` names them.
+fn program_name(project: &Path, setup: &str) -> Result<String, FileError> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if setup.is_empty() || !setup.chars().all(plain) {
         return Err(FileError::Unnamed(setup.to_string()));
     }
-    let stem = place
+    let stem = project
         .file_stem()
         .map_or_else(|| "program".into(), |s| s.to_string_lossy());
-    Ok(place.with_file_name(format!("{stem}.{setup}.{PROGRAM}")))
+    Ok(format!("{stem}.{setup}.{PROGRAM}"))
 }
 
-/// Writes each setup's program beside `place`, once every one has a file
-/// to be written to.
-fn write_programs(place: &Path, programs: &[(String, String)]) -> Result<Vec<PathBuf>, FileError> {
-    let files = programs
+/// What a folder is asked for under, to write several setups' programs
+/// in: it names every file that will be written there.
+pub(crate) fn programs_asked(names: &[String]) -> String {
+    format!("write {} in\u{2026}", crate::report::listed(names))
+}
+
+/// Asks where the setups' programs of a project are to be written, and
+/// writes them there. What is asked names what will be written. One
+/// setup's program is first offered under its own name beside the
+/// project, and is written to the file that is given, whatever it is
+/// called. Several are written under their own names in a folder that is
+/// asked for by those names, the project's being offered first. Nothing
+/// is asked or written unless every setup's name names a file.
+fn place_programs(
+    ask: &mut dyn Ask,
+    project: &Path,
+    programs: &[(String, String)],
+) -> Result<Option<Vec<PathBuf>>, FileError> {
+    let names = programs
         .iter()
-        .map(|(setup, _)| program_file(place, setup))
+        .map(|(setup, _)| program_name(project, setup))
         .collect::<Result<Vec<_>, _>>()?;
+    let files = match &names[..] {
+        [one] => match ask.place("program", PROGRAM, project.parent(), one) {
+            Some(place) => vec![place],
+            None => return Ok(None),
+        },
+        names => match ask.folder(&programs_asked(names), project.parent()) {
+            Some(folder) => names.iter().map(|name| folder.join(name)).collect(),
+            None => return Ok(None),
+        },
+    };
     for (file, (_, text)) in files.iter().zip(programs) {
         write(file, text)?;
     }
-    Ok(files)
+    Ok(Some(files))
 }
 
 /// Copies a file into a folder under its own name. One that is there
@@ -387,12 +428,7 @@ pub fn carry_out(
             open(&path, Vec::new())
         }
         Want::Program { project, programs } => {
-            let offered = project.with_extension(PROGRAM);
-            let placed = ask.place("program", PROGRAM, project.parent(), &named(&offered));
-            let Some(place) = placed else {
-                return Ok(None);
-            };
-            Ok(Some(Came::Wrote(write_programs(&place, &programs)?)))
+            Ok(place_programs(ask, &project, &programs)?.map(Came::Wrote))
         }
         Want::Machines(folder) => Ok(Some(Came::Machines(machines(&folder)?))),
         Want::Machine(folder) => {
@@ -513,6 +549,15 @@ mod tests {
                 .push(format!("place {offered} in {}", folder.unwrap_or_default()));
             self.files.pop_front()
         }
+
+        fn folder(&mut self, title: &str, folder: Option<&Path>) -> Option<PathBuf> {
+            let folder = folder.map(|folder| folder.display().to_string());
+            self.asked.push(format!(
+                "folder {title} from {}",
+                folder.unwrap_or_default()
+            ));
+            self.files.pop_front()
+        }
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -536,34 +581,49 @@ mod tests {
     }
 
     #[test]
-    fn each_setups_program_is_written_beside_where_it_is_asked_for_first_offered_beside_its_project(
-    ) {
+    fn what_is_asked_names_the_files_the_programs_are_written_to() {
         let dir = scratch("program");
-        let place = dir.join("made.nc");
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
         let programs = vec![
             ("Top".to_string(), "G21\nM30\n".to_string()),
             ("Side".to_string(), "G20\nM30\n".to_string()),
         ];
+        // Several setups' programs go in a folder, which is asked for by
+        // the names of the files, and those are the files written.
         let want = Want::Program {
             project: dir.join("plate.part"),
             programs: programs.clone(),
         };
-        let mut told = Told::of(&[&place]);
+        let mut told = Told::of(&[&out]);
         let came = carry_out(want.clone(), &mut told, &dir, &mut |_| {}).unwrap();
-        let files = [dir.join("made.Top.nc"), dir.join("made.Side.nc")];
+        let files = [out.join("plate.Top.nc"), out.join("plate.Side.nc")];
         assert!(matches!(came, Some(Came::Wrote(at)) if at == files));
         for (file, (_, text)) in files.iter().zip(&programs) {
             assert_eq!(&std::fs::read_to_string(file).unwrap(), text);
         }
-        // Nothing is written at the place itself.
-        assert!(!place.exists());
-        let beside = format!("place plate.nc in {}", dir.display());
-        assert_eq!(told.asked, [beside]);
+        let asked = "folder write plate.Top.nc and plate.Side.nc in\u{2026} from ";
+        assert_eq!(told.asked, [format!("{asked}{}", dir.display())]);
         let came = carry_out(want, &mut Told::of(&[]), &dir, &mut |_| {}).unwrap();
         assert!(came.is_none());
 
-        // A setup whose name names no file has nothing written, nor has
-        // any other.
+        // One setup's program is offered under the name it is written
+        // under, and is written to the file that is given and no other.
+        let one = Want::Program {
+            project: dir.join("plate.part"),
+            programs: programs[..1].to_vec(),
+        };
+        let place = dir.join("made.nc");
+        let mut told = Told::of(&[&place]);
+        let came = carry_out(one, &mut told, &dir, &mut |_| {}).unwrap();
+        assert!(matches!(came, Some(Came::Wrote(at)) if at == [place.clone()]));
+        assert_eq!(std::fs::read_to_string(&place).unwrap(), programs[0].1);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let beside = format!("place plate.Top.nc in {}", dir.display());
+        assert_eq!(told.asked, [beside]);
+
+        // A setup whose name names no file has nothing asked or written,
+        // nor has any other.
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let want = Want::Program {
@@ -573,8 +633,10 @@ mod tests {
                 ("..".to_string(), "M30\n".to_string()),
             ],
         };
-        let why = carry_out(want, &mut Told::of(&[&place]), &dir, &mut |_| {});
+        let mut told = Told::of(&[&dir]);
+        let why = carry_out(want, &mut told, &dir, &mut |_| {});
         assert!(matches!(&why, Err(FileError::Unnamed(setup)) if setup == ".."));
+        assert!(told.asked.is_empty());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

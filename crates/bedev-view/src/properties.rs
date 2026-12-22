@@ -16,6 +16,7 @@ use iced::widget::{
 use iced::{Center, Element, Fill, Font, Length};
 
 use crate::adding;
+use crate::beneath::beneath;
 use crate::edit::{self, Act, Editing, Spot};
 use crate::facts;
 use crate::outline::{self, Entry};
@@ -378,7 +379,7 @@ fn typing<'a>(editing: &'a Editing, hint: &'a str, palette: Palette) -> Element<
     if let Some(refused) = &editing.refused {
         lines = lines.push(kept(refused, palette));
     }
-    lines.push(offered(editing, 0, palette)).into()
+    beneath(lines, offered(editing, 0, palette), palette)
 }
 
 /// New-field input with a dismiss mark and clickable optional-field chips.
@@ -401,7 +402,7 @@ fn new_field<'a>(
         lines = lines.push(kept(refused, palette));
     }
     let may = optional_fields(placed, project);
-    if !may.is_empty() {
+    let chips = (!may.is_empty()).then(|| {
         let mut chips = row![].spacing(4);
         for name in may {
             chips = chips.push(
@@ -411,9 +412,9 @@ fn new_field<'a>(
                     .style(move |_, status| palette.small(true, status)),
             );
         }
-        lines = lines.push(chips.wrap().vertical_spacing(4));
-    }
-    lines.into()
+        chips.wrap().vertical_spacing(4).into()
+    });
+    beneath(lines, chips, palette)
 }
 
 /// One of fields typed together: its name, and what is typed there, with
@@ -435,8 +436,8 @@ fn together<'a>(editing: &'a Editing, at: usize, palette: Palette) -> Element<'a
     let why = editing.refused.as_deref().filter(|_| said);
     let typed = column![typed]
         .push(why.map(|why| kept(why, palette)))
-        .push(offered(editing, at, palette))
         .spacing(4);
+    let typed = beneath(typed, offered(editing, at, palette), palette);
     row![
         text(name)
             .color(palette.quiet)
