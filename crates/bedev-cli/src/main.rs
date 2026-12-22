@@ -52,7 +52,10 @@ struct Emitted {
     times: Vec<String>,
     files: Option<Vec<PathBuf>>,
     checked: String,
+    /// The lines that say the findings, and how many findings there
+    /// are: a line may say several.
     findings: Vec<String>,
+    found: usize,
     warnings: Vec<String>,
     engagement: Vec<String>,
 }
@@ -373,6 +376,7 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
         files,
         checked: checked.checked_line(&at),
         findings: checked.finding_lines(&at),
+        found: checked.found.len(),
         warnings: checked.warning_lines(&at, &machine_file.display()),
         engagement,
     })
@@ -724,8 +728,8 @@ fn main() -> ExitCode {
                 eprintln!("report: {line}");
             }
             let at = asked.file.display();
-            if !emitted.findings.is_empty() && !asked.with_findings {
-                let found = findings_said(emitted.findings.len());
+            if emitted.found > 0 && !asked.with_findings {
+                let found = findings_said(emitted.found);
                 eprintln!(
                     "bedev emit: {at}: {found}, so no program is written; `--with-findings` writes it all the same"
                 );

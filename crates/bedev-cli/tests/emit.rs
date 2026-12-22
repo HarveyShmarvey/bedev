@@ -399,3 +399,105 @@ fn a_sheet_is_given_where_its_program_is_and_refused_where_it_is_not() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A block held by a vice and a stop in each of two setups, which no
+/// tool goes into.
+const HELD: &str = include_str!("../../bedev-oracle/cases/side_slot_fixtures.part");
+
+/// The fixed jaw of the first setup, its top 2 below the step's floor.
+const JAW: &str = "fixture Fixed Box(setup=Top, w=81, l=20, h=25, x=-10, y=-21, z=-12)";
+
+#[test]
+fn a_jaw_in_the_tools_way_is_found_and_no_program_is_written_unless_asked_for() {
+    // Held clear, the programs are written and nothing is found.
+    let dir = folder("held", HELD);
+    let clear = emit(&dir, &["--setup", "Top"]);
+    assert_eq!(clear.status.code(), Some(0), "{}", said(&clear));
+    assert!(!said(&clear).contains("finding: "), "{}", said(&clear));
+    // The jaw's top 3 above the step's floor, where the tool goes out
+    // over the block's edge.
+    assert!(HELD.contains(JAW));
+    let raised = JAW.replace("h=25", "h=30").replace("z=-12", "z=-7");
+    let dir = folder("jawed", &HELD.replace(JAW, &raised));
+    let out = emit(&dir, &["--setup", "Top"]);
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(out.stdout.is_empty());
+    let all = said(&out);
+    let findings: Vec<&str> = all.lines().filter(|l| l.starts_with("finding: ")).collect();
+    assert!(!findings.is_empty(), "{all}");
+    // Every finding is the first run's tool in that jaw, and steps that
+    // follow one another are said in one line, which says how many
+    // findings it is.
+    let mut counted = 0;
+    for line in &findings {
+        assert!(line.contains("plate.part: line 47: "), "{line}");
+        assert!(line.contains(" into fixture `Fixed`"), "{line}");
+        counted += match line.split_once(" findings, the deepest ") {
+            Some((before, _)) => {
+                assert!(line.contains(": steps "), "{line}");
+                let count = before.rsplit(' ').next().expect("a count");
+                count.parse::<usize>().expect("a count")
+            }
+            None => {
+                assert!(line.contains(": step "), "{line}");
+                1
+            }
+        };
+    }
+    assert!(counted > findings.len(), "{all}");
+    assert!(
+        all.contains(&format!(
+            "plate.part: {counted} findings, so no program is written"
+        )),
+        "{all}"
+    );
+    // The setup the jaw is not of is refused with it.
+    let side = emit(&dir, &["--setup", "Side"]);
+    assert_eq!(side.status.code(), Some(3), "{}", said(&side));
+    // `check` says the same lines and the same count, and its document
+    // holds every finding by itself.
+    let run = |words: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bedev"))
+            .arg("check")
+            .arg(dir.join("plate.part"))
+            .args(words)
+            .output()
+            .expect("bedev ran")
+    };
+    let checked = run(&[]);
+    assert_eq!(checked.status.code(), Some(3), "{}", said(&checked));
+    let printed = String::from_utf8_lossy(&checked.stdout).into_owned();
+    let lines: Vec<&str> = printed
+        .lines()
+        .filter(|l| l.starts_with("finding: "))
+        .collect();
+    assert_eq!(lines, findings);
+    assert!(
+        said(&checked).ends_with(&format!("plate.part: {counted} findings\n")),
+        "{}",
+        said(&checked)
+    );
+    let doc = run(&["--json"]);
+    assert_eq!(doc.status.code(), Some(3), "{}", said(&doc));
+    let doc: serde_json::Value = serde_json::from_slice(&doc.stdout).expect("JSON");
+    let found = doc["findings"].as_array().expect("findings");
+    assert_eq!(found.len(), counted);
+    for found in found {
+        assert_eq!(found["kind"], "touch");
+        assert_eq!(found["fixture"], "Fixed");
+        assert!(found["said"].as_str().expect("said").starts_with("step "));
+    }
+    // Asked for, the program is written, the one that is written with
+    // the jaw clear, and the findings are still said.
+    let with = emit(&dir, &["--setup", "Top", "--with-findings"]);
+    assert_eq!(with.status.code(), Some(0), "{}", said(&with));
+    let moves = |out: &Output| -> Vec<String> {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let lines = text.lines().filter(|line| !line.starts_with('('));
+        lines.map(str::to_string).collect()
+    };
+    assert!(with.stdout.starts_with(b"%\n"));
+    assert_eq!(moves(&with), moves(&clear));
+    assert!(said(&with).contains(" into fixture `Fixed`"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
