@@ -370,7 +370,9 @@ impl Job {
                 }
                 Ok(text)
             }
-            Change::Remove { statement } => bedev_project::remove_statement(base, *statement),
+            // A setup goes with the fixtures that name it, and any other
+            // statement alone.
+            Change::Remove { statement } => bedev_project::remove_setup(base, *statement),
             Change::Duplicate { statement } => {
                 let project = read()?;
                 let placed = project
