@@ -12,7 +12,7 @@ use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
 use crate::given::{has_arc, may_point, within, APART, PECKED, SPOT_DEEP, TURNED};
 use crate::takes::{
-    chosen, Said, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES, SKIPS, WEARS,
+    chosen, Said, Skips, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES, SKIPS, WEARS,
 };
 use crate::text::{number, numbers, statements, Body, Statement};
 use crate::{
@@ -450,12 +450,12 @@ impl Reading {
             None => true,
         };
         // What the setup's runs leave out.
-        let skips_air = match body.take("skip") {
+        let (skips_air, trims_air) = match body.take("skip") {
             Some((at, said)) => match chosen(&SKIPS, said) {
-                Some(()) => true,
+                Some(skips) => (true, skips == Skips::Stretches),
                 None => return fail(at, Fault::Value("skip")),
             },
-            None => false,
+            None => (false, false),
         };
         body.done(false)?;
         self.setups.push(Setup {
@@ -464,6 +464,7 @@ impl Reading {
             sits: P3::new(x, y, z),
             turned,
             skips_air,
+            trims_air,
             once,
             header,
             fixtures: Vec::new(),

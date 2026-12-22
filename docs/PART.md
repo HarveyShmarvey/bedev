@@ -66,7 +66,7 @@ that, in one level.
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `Tap`, `Reamer` and `BoringBar` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. An `Endmill` may have `corner_radius` as well, the radius of the round between its flat end and its side, which leaves some of the end flat. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. A `Tap` has `pitch` and `hole_dia` as well, how far it goes along its axis in one turn and the diameter of the hole it goes into, which is less than its `dia`. A `Reamer` and a `BoringBar` leave a hole of their `dia`; a boring bar's `flute_len` is how high its cutting edge is, and the bar above it is its neck. |
 | `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the cone, from where the cone stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the arc, from where the arc stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
-| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `once=`, which says what its program does not say again for each run, `header=off`, which leaves its program without a header, and `skip=air`, which leaves out of its runs the passes that meet no material. |
+| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `once=`, which says what its program does not say again for each run, `header=off`, which leaves its program without a header, and `skip=air`, which leaves out of its runs the passes that meet no material, or `skip=stretches`, which leaves out the stretches inside a pass that meet none as well. |
 | `fixture Name Box(setup=, w=, l=, h=, x=, y=, z=)` | A solid that holds the part in a setup, or stands by it there: a jaw, a clamp, a plate. It is written as a `Box` of stock is, in the setup's frame. A tool that touches it is found when the run is checked. |
 | `fixture Name Cylinder(setup=, dia=, h=, base=x y z, axis=x y z)` | A fixture, round, written as a `Cylinder` of stock is: a pin, a chuck, a bolt's head. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
@@ -391,7 +391,9 @@ and never the tool's radius.
   tool in, and are made with no shift.
 
 In a setup that says `skip=air` a level left out takes its shift with
-it, and each level that is cut comes on and goes off as it did.
+it, and each level that is cut comes on and goes off as it did. A
+setup that says `skip=stretches` leaves out no more of such a run than
+that: a pass cut with the shift is not trimmed inside.
 
 It has no place on ruled walls, where the tool's axis turns as it goes
 round, or with a `TSlotCutter`: either is refused with the field. A
@@ -1247,6 +1249,53 @@ out is mostly the loops of a plunged `Pocket`. A `Side` run of ruled
 walls or with a cutter on a neck, an `Edge` and the runs that make
 holes are cut whole whatever the setup says. The sheet of a setup that
 says it has `skips air` among the setup's lines.
+
+### Stretches of a pass that meet no material
+
+```
+setup Top(offset=G54, sits=0 0 0, skip=stretches)
+```
+
+A pass may meet material in one place and go on in air for the rest: a
+pass round a boss that stands at the end of its blank, with material
+beside one wall only. `skip=stretches` leaves out what `skip=air` does,
+and inside each pass that is kept the stretches that meet no material:
+steps one after another, none of which takes more than the tolerance
+from the stock the steps before left.
+
+Where a stretch is left out the tool lifts along its own axis from a
+pose of the pass to the height the run travels at, goes at that height
+to over a later pose of the pass, and comes down its axis onto it at
+the plunge feed. A stretch that begins a pass is left from over the
+pass's start, and one that ends it ends where the pass lifts.
+
+- **Every pose kept is one the whole pass has**, in its place and its
+  order. A pose that is put in is one of them moved up the tool's axis.
+  No step is cut in two, so a long straight move in air is cut whole
+  or left out whole.
+- **Beside each stretch that cuts, the way in air is kept** for as
+  long as the tool's radius, by whole steps: the tool leaves what it
+  cut, and comes to what it will cut, along the pass. So it comes down
+  only onto a pose it would have come to through air.
+- **A move that is put in meets no material**, in the stock as the
+  steps before it leave it. A stretch whose lift, way over or way down
+  would meet any is cut as it was.
+- **A stretch is left out only where that is quicker**: its steps at
+  their feeds, against the lift, the way over and the way down at the
+  plunge feed. A project knows no machine where it is planned, so a
+  move that does not cut is counted no faster than the fastest feed of
+  the run, which every machine is. So a straight stretch is never left
+  out, since the way over it is as long, and a stretch round a corner
+  or along rows is where it is longer than the way straight over by
+  more than the lift and the way down cost.
+- **A spring pass is gone round whole.** It is there for what the tool
+  left by bending, which the stock does not show.
+- **A `Side` run with `wear=on` is not trimmed inside a pass**, and
+  neither is a pass whose poses do not all have one tool axis.
+
+What stands after the run is what stood with every step cut, to the
+tolerance, and checking finds what it found. The sheet of such a setup
+has `skips air, and stretches of a pass` among the setup's lines.
 
 How a comment is written, with which letters and how long, is the
 machine's, and `docs/MACHINE.md` says how its file states it and what

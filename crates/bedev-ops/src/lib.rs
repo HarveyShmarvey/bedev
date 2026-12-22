@@ -63,11 +63,13 @@ use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 pub use drill::{drill, Drilling, Hole, Peck, DRILL_WITHIN};
 pub use edge::{edge, Feeds, ANGLE_WITHIN, ROUND_WITHIN};
 pub use entry::Entry;
-pub use face::{face, face_less_air};
+pub use face::{face, face_less_air, face_trimmed};
 pub use holes::{bore, spot, tap, tap_feed, Boring, SpotTo, Spotting, Tapping};
-pub use pocket::{pocket, pocket_entered, pocket_less_air, pocket_round};
+pub use pocket::{pocket, pocket_entered, pocket_less_air, pocket_round, pocket_trimmed};
 pub use ruled::side_ruled;
-pub use side::{side, side_led, side_less_air, side_passes, side_worn, side_worn_less_air};
+pub use side::{
+    side, side_led, side_less_air, side_passes, side_trimmed, side_worn, side_worn_less_air,
+};
 pub use sound::{
     bore_sound, drill_sound, edge_sound, face_sound, pocket_sound, side_ruled_sound, side_sound,
     side_under_sound, side_worn_sound, spot_sound, tap_sound,

@@ -2,6 +2,7 @@
 //! material are left out, and what stands is what stood.
 
 use super::*;
+use bedev_path::{Motion, Step};
 
 /// A pit cut 6 deep, and then a floor round it that is 2 wider on every
 /// side: of the floor's loops only those along the walls meet material.
@@ -161,6 +162,243 @@ fn a_sheet_says_that_its_setup_skips_air() {
             says,
             "{}",
             sheets[0].text()
+        );
+    }
+}
+
+/// A boss 40 by 60 and 6 high at one end of a blank as wide as it is:
+/// material stands beside one of its walls only, and a pass round it
+/// goes along the other three in air.
+const ENDED: &str = "\
+units mm
+stock Box(w=80, l=60, h=12, x=0, y=0, z=0)
+tool T1 Endmill(dia=8.0)
+setup Top(offset=G54, sits=0 0 0, skip=air)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck
+    40 0
+    40 60
+    0 60
+    0 0
+)
+surface Walls Extrude(loop=Rim, low=-6, high=0, side=outside)
+run Side(setup=Top, tool=T1, walls=Walls, direction=climb, stepdown=3,
+         chord=0.01, feed=800, plunge=300, lift=5, spindle=3000,
+         coolant=on)
+";
+
+fn trimming(text: &str) -> String {
+    let with = text.replace("skip=air", "skip=stretches");
+    assert_ne!(with, text);
+    with
+}
+
+#[test]
+fn a_setup_says_that_its_runs_skip_stretches_of_a_pass_in_another_word() {
+    let project = Project::read(ENDED).expect("read");
+    let setup = &project.setups[0];
+    assert!(setup.skips_air && !setup.trims_air);
+    let project = Project::read(&trimming(ENDED)).expect("read");
+    let setup = &project.setups[0];
+    assert!(setup.skips_air && setup.trims_air);
+    let neither = Project::read(&ENDED.replace(", skip=air", "")).expect("read");
+    assert!(!neither.setups[0].skips_air && !neither.setups[0].trims_air);
+    // The sheet says which.
+    let (project, planned) = planned(&trimming(ENDED));
+    let machine = mill();
+    let programs = project.programs(&machine, &planned).expect("written");
+    let report = project
+        .report(&planned, Checks::ALL, TOLERANCE)
+        .expect("report");
+    let sheets = project
+        .sheets(&machine, &programs, &report)
+        .expect("sheets");
+    assert!(sheets[0].setup.trims_air);
+    let text = sheets[0].text();
+    assert!(
+        text.contains("\nskips      air, and stretches of a pass\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn stretches_in_air_are_left_out_of_a_pass_and_what_stands_is_what_stood() {
+    for direction in ["climb", "conventional"] {
+        let text = ENDED.replace("direction=climb", &format!("direction={direction}"));
+        // Every level meets material, so with `skip=air` the run is
+        // whole.
+        let (_, bare) = planned(&text.replace(", skip=air", ""));
+        let (whole_project, whole) = planned(&text);
+        assert_eq!(whole[0].path, bare[0].path);
+        let (project, less) = planned(&trimming(&text));
+        let (short, long) = (&less[0].path, &whole[0].path);
+
+        // Every pose is one the whole path has, in its order, or one of
+        // them moved up the tool's axis to the height the run travels
+        // at: a move without cutting.
+        let axis = long.steps[0].pose.axis;
+        let high = |step: &Step| (step.pose.tip - long.steps[0].pose.tip).dot(axis);
+        let mut rest = long.steps.iter();
+        let mut put_in = 0;
+        for (i, step) in short.steps.iter().enumerate() {
+            let mut ahead = rest.clone();
+            if ahead.any(|other| other.pose == step.pose) {
+                rest = ahead;
+                continue;
+            }
+            put_in += 1;
+            assert_eq!(step.motion, Motion::Reposition, "{direction} step {i}");
+            assert!(high(step).abs() < 1e-9, "{direction} step {i}");
+            let straight_up = |other: &Step| {
+                let rise = step.pose.tip - other.pose.tip;
+                rise.cross(axis).length() < 1e-9
+                    && long.steps.iter().any(|had| had.pose == other.pose)
+            };
+            assert!(
+                straight_up(&short.steps[i - 1]) || straight_up(&short.steps[i + 1]),
+                "{direction} step {i}"
+            );
+        }
+        assert!(put_in > 0, "{direction}");
+        let cuts = |path: &Path| -> f64 {
+            let moves = path.steps.windows(2);
+            moves
+                .filter(|pair| matches!(pair[1].motion, Motion::Cut { .. }))
+                .map(|pair| (pair[1].pose.tip - pair[0].pose.tip).length())
+                .sum()
+        };
+        assert!(
+            cuts(short) < 0.8 * cuts(long),
+            "{direction}: {} of {}",
+            cuts(short),
+            cuts(long)
+        );
+
+        // What the run leaves is the same, to the tolerance, in every
+        // cell that holds material either way.
+        let blank = project.stock().expect("stock");
+        let mut seen = 0;
+        whole[0]
+            .after
+            .rebuilt_since(&blank, &mut |centre, _, held| {
+                let other = less[0].after.value(centre);
+                if held < 0.0 || other < 0.0 {
+                    seen += 1;
+                    assert!(
+                        f64::from((held - other).abs()) <= TOLERANCE,
+                        "{centre:?}: {held} and {other}"
+                    );
+                }
+            });
+        assert!(seen > 0);
+
+        // Checking finds no more, the tool is no deeper or wider in the
+        // cut, the same is left standing, and less of the run is in
+        // air.
+        let said = project
+            .report(&less, Checks::ALL, TOLERANCE)
+            .expect("report");
+        let was = whole_project
+            .report(&whole, Checks::ALL, TOLERANCE)
+            .expect("report");
+        let (now, then) = (&said.runs[0], &was.runs[0]);
+        assert_eq!(now.findings, then.findings);
+        assert_eq!(now.findings, Some(Vec::new()));
+        let touches = |run: &RunReport| run.body.as_ref().expect("followed").touches.len();
+        assert_eq!(touches(now), touches(then));
+        let most = |run: &RunReport| {
+            let engaged = run.engagement.expect("engaged");
+            let most = |worst: Option<bedev_verify::Worst>| worst.map_or(0.0, |w| w.amount);
+            (most(engaged.axial), most(engaged.radial))
+        };
+        let (bites, bit) = (most(now), most(then));
+        assert!(bites.0 <= bit.0 + TOLERANCE && bites.1 <= bit.1 + TOLERANCE);
+        let (left, stood) = (said.leftover.expect("left"), was.leftover.expect("left"));
+        assert_eq!((left.cells, left.volume), (stood.cells, stood.volume));
+        let (now, then) = (said.air.expect("air")[0], was.air.expect("air")[0]);
+        assert!(now.air.length < 0.75 * then.air.length, "{now:?} {then:?}");
+        let met = |air: &bedev_verify::Air| air.cuts.length - air.air.length;
+        assert!(
+            (met(&now) - met(&then)).abs() < 0.05 * met(&then),
+            "{now:?} {then:?}"
+        );
+
+        // The same text gives the same program, byte for byte.
+        let machine = mill();
+        let write = |project: &Project, planned: &[Planned]| {
+            project.programs(&machine, planned).expect("written")[0]
+                .text
+                .clone()
+        };
+        let (again_project, again) = planned(&trimming(&text));
+        assert_eq!(write(&project, &less), write(&again_project, &again));
+        assert_ne!(write(&project, &less), write(&whole_project, &whole));
+    }
+}
+
+#[test]
+fn a_run_cut_with_wear_compensation_is_not_trimmed_inside_a_pass() {
+    let worn = ENDED.replace("chord=0.01,", "chord=0.01, lead=6, wear=on,");
+    assert_ne!(worn, ENDED);
+    let (_, whole) = planned(&worn);
+    let (_, less) = planned(&trimming(&worn));
+    assert_eq!(whole[0].wear.len(), 2);
+    assert_eq!(
+        (&less[0].path, &less[0].wear),
+        (&whole[0].path, &whole[0].wear)
+    );
+    // Without the shift the same run is trimmed.
+    let (_, led) = planned(&trimming(&worn.replace(" wear=on,", "")));
+    assert_ne!(led[0].path, whole[0].path);
+}
+
+#[test]
+fn an_edge_a_hole_and_a_cutter_on_a_neck_are_cut_whole_whatever_the_setup_says() {
+    let case = |name: &str| {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../bedev-oracle/cases");
+        std::fs::read_to_string(format!("{dir}/{name}.part")).expect("the case")
+    };
+    // The run of each case that is one of those.
+    for (name, run) in [("edge_round", 1), ("drilled_plate", 0), ("side_groove", 1)] {
+        let text = case(name);
+        let with = text.replacen("sits=0 0 0)", "sits=0 0 0, skip=stretches)", 1);
+        let with = with.replacen("-220)", "-220, skip=stretches)", 1);
+        assert_ne!(with, text, "{name}");
+        let (_, whole) = planned(&text);
+        let (project, less) = planned(&with);
+        assert!(project.setups[0].trims_air);
+        assert_eq!(less[run].path, whole[run].path, "{name}");
+    }
+}
+
+#[test]
+fn a_spring_pass_is_gone_round_whole_though_it_meets_no_material() {
+    let sprung = ENDED.replace("chord=0.01,", "chord=0.01, spring=1,");
+    assert_ne!(sprung, ENDED);
+    let (_, whole) = planned(&sprung);
+    let (_, less) = planned(&trimming(&sprung));
+    let (short, long) = (&less[0].path.steps, &whole[0].path.steps);
+    assert!(short.len() < long.len());
+    // The tool comes down onto the pass's start and closes the pass
+    // there, and closes the spring pass there again, at each of two
+    // levels.
+    let closes = |level: usize| -> Vec<usize> {
+        let down: Vec<usize> = (1..long.len())
+            .filter(|&i| {
+                long[i - 1].motion == Motion::Reposition && long[i].motion != Motion::Reposition
+            })
+            .collect();
+        assert_eq!(down.len(), 2);
+        let start = long[down[level]].pose;
+        (0..long.len()).filter(|&i| long[i].pose == start).collect()
+    };
+    for level in 0..2 {
+        let closes = closes(level);
+        assert_eq!(closes.len(), 3, "level {level}");
+        let spring = &long[closes[1]..=closes[2]];
+        assert!(
+            short.windows(spring.len()).any(|steps| steps == spring),
+            "level {level}"
         );
     }
 }

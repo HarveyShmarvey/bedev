@@ -44,10 +44,10 @@ pub use bedev_machine::{LeftOut, Lines, Once, PathTime, Reached, Time, ToolChang
 use bedev_math::{Portable as _, P3, V3};
 use bedev_ops::{
     bore, bore_sound, drill, drill_sound, edge, edge_sound, face, face_less_air, face_sound,
-    pocket_entered, pocket_less_air, pocket_sound, side_less_air, side_passes, side_ruled,
-    side_ruled_sound, side_sound, side_under, side_under_sound, side_worn, side_worn_less_air,
-    side_worn_sound, Cutting, Direction, Drilling, Entry, Feeds, Hole, OpsError, Pass, Peck,
-    Siding, DRILL_WITHIN,
+    face_trimmed, pocket_entered, pocket_less_air, pocket_sound, pocket_trimmed, side_less_air,
+    side_passes, side_ruled, side_ruled_sound, side_sound, side_trimmed, side_under,
+    side_under_sound, side_worn, side_worn_less_air, side_worn_sound, Cutting, Direction, Drilling,
+    Entry, Feeds, Hole, OpsError, Pass, Peck, Siding, DRILL_WITHIN,
 };
 use bedev_ops::{spot, spot_sound, tap, tap_sound, Boring, SpotTo, Spotting, Tapping};
 pub use bedev_path::between;
@@ -123,6 +123,11 @@ pub struct Setup {
     /// left, to within [`TOLERANCE`]. Ruled walls, a cutter on a neck
     /// and every other kind of run are cut whole.
     pub skips_air: bool,
+    /// Whether those runs leave out the stretches inside a pass that
+    /// meet no material as well, the tool lifting over each. Only with
+    /// `skips_air`. A `Side` run cut with wear compensation is not
+    /// trimmed inside a pass.
+    pub trims_air: bool,
     /// What holds the part while the setup's runs are cut, in the order
     /// it is written.
     pub fixtures: Vec<Fixture>,
@@ -1651,6 +1656,7 @@ impl Project {
     ) -> Result<Option<Made>, Why> {
         let setup = SetupId(run.setup as u32);
         let skips = self.setups[run.setup].skips_air;
+        let trims = self.setups[run.setup].trims_air;
         let (tool, id) = (&named.tool, named.id);
         let several = |stepover| Cutting {
             stepover,
@@ -1736,6 +1742,9 @@ impl Project {
                 let flat = self.region(&run.cut).map_err(Why::WrongKind)?;
                 let how = several(stepover);
                 match through {
+                    Some((stock, _)) if trims => {
+                        face_trimmed(flat, tool, stock, &how, setup, id, TOLERANCE).map(Some)
+                    }
                     Some((stock, _)) if skips => {
                         face_less_air(flat, tool, stock, &how, setup, id, TOLERANCE).map(Some)
                     }
@@ -1753,6 +1762,10 @@ impl Project {
                 let flat = self.region(&run.cut).map_err(Why::WrongKind)?;
                 let how = several(stepover);
                 match through {
+                    Some((stock, _)) if trims => pocket_trimmed(
+                        flat, tool, stock, &how, direction, chord, entry, setup, id, TOLERANCE,
+                    )
+                    .map(Some),
                     Some((stock, _)) if skips => pocket_less_air(
                         flat, tool, stock, &how, direction, chord, entry, setup, id, TOLERANCE,
                     )
@@ -1870,6 +1883,11 @@ impl Project {
                         worn = said;
                         Some(path)
                     }),
+                    Some((stock, _)) if trims => side_trimmed(
+                        walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
+                        TOLERANCE,
+                    )
+                    .map(Some),
                     Some((stock, _)) if skips => side_less_air(
                         walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
                         TOLERANCE,

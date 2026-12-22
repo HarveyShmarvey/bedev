@@ -5,7 +5,7 @@ use bedev_stock::Stock;
 use bedev_surface::Region;
 use bedev_tool::Tool;
 
-use crate::air::less_air;
+use crate::air::{less_air, trimmed};
 use crate::curved::spans_in_band;
 use crate::outline::{grid, off_edge, reach_in_band};
 use crate::{flat_radius, levels, stands, top, Cutting, End, OpsError, Steps, EPS};
@@ -119,6 +119,35 @@ pub fn face_less_air(
 ) -> Result<Path, OpsError> {
     let (path, passes) = face_in_passes(flat, tool, stock, how, setup, id)?;
     Ok(less_air(stock, tool, path, &passes, tolerance))
+}
+
+/// The path [`face_less_air`] gives, without the stretches inside a pass
+/// that meet no material either: where the rows would go on in air for
+/// longer than lifting, going over and coming down again takes, the tool
+/// lifts along its axis from a pose of the pass, goes at its travel
+/// height and comes down its axis onto a later pose of it, at the plunge
+/// feed. Beside each stretch that cuts, the tool's radius of the way in
+/// air is kept. Every pose kept is one [`face`] gives, and a move put in
+/// that would meet material is not put in.
+pub fn face_trimmed(
+    flat: &Region,
+    tool: &Tool,
+    stock: &Stock,
+    how: &Cutting,
+    setup: SetupId,
+    id: ToolId,
+    tolerance: f64,
+) -> Result<Path, OpsError> {
+    let (path, passes) = face_in_passes(flat, tool, stock, how, setup, id)?;
+    Ok(trimmed(
+        stock,
+        tool,
+        path,
+        &passes,
+        &[],
+        tolerance,
+        how.plunge,
+    ))
 }
 
 /// The path [`face`] gives, and the step each of its passes begins at.

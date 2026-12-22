@@ -1,0 +1,28 @@
+# profile_boss_stretches: a boss 60 by 80 and 6 high at one end of a block
+# as wide as it is and 6 longer. Material stands beside one of its four
+# walls only, so a pass round it goes along the other three in air. The
+# setup says `skip=stretches`: at each level the tool comes down where
+# the pass starts, at the end of that wall, goes a little way round the
+# corner in air, lifts, goes over at its travel height to the far corner,
+# comes down there in air, and cuts back along the wall. It is no project
+# of the previous engine's.
+units mm
+machine "mill.machine"
+
+stock Box(w=66, l=80, h=20, x=10, y=10, z=0)
+tool T5 Endmill(dia=10.0)
+
+setup Top(offset=G54, sits=0 0 0, skip=stretches)
+
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Edge Loop(frame=Deck
+    70 10
+    70 90
+    10 90
+    10 10
+)
+surface Outline Extrude(loop=Edge, low=-6, high=0, side=outside)
+
+run Side(setup=Top, tool=T5, walls=Outline, direction=climb, stepdown=3,
+         chord=0.01, feed=800, plunge=300, lift=5, spindle=3000,
+         coolant=on)
