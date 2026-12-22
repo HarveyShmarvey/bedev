@@ -1341,8 +1341,10 @@ line: what that part might touch is not judged. One more warning says how
 much is left standing that the finished part does not keep, and one for
 each place found says how thick it stands there, which surface it stands
 on, and why it was left where the text says: no run is pointed at the
-surface, the last run pointed at it states that much stock to leave, or
-that run's tool does not fit the corner. How thick is measured along
+surface, the last run pointed at it states that much stock to leave,
+that run's tool does not fit the corner, or every run pointed at the
+walls is a `Side` run that goes round them and the place is farther from
+them than any of those cuts. How thick is measured along
 the surface's normal, as 5 mm standing on a face is 5 mm however near
 its edge the place is. In a corner, and wherever what stands along the
 normal is nearer another surface, it is the least distance from the

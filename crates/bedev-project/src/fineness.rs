@@ -41,7 +41,8 @@ impl fmt::Display for Fineness {
         write!(
             f,
             "cells of {:.3} mm, tolerance {} mm",
-            self.cell, self.tolerance
+            bedev_math::Said(self.cell),
+            self.tolerance
         )
     }
 }

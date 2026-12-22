@@ -96,12 +96,14 @@ impl fmt::Display for Finding {
             Finding::Gouge { step, at, depth } => write!(
                 f,
                 "step {step} cuts {depth:.3} mm into the finished part at {}",
-                place(at)
+                place(at),
+                depth = Said(*depth)
             ),
             Finding::RepositionInMaterial { step, at, depth } => write!(
                 f,
                 "step {step} is a reposition and goes {depth:.3} mm into material at {}",
-                place(at)
+                place(at),
+                depth = Said(*depth)
             ),
             Finding::Grew { at } => write!(f, "the stock gained material at {}", place(at)),
         }

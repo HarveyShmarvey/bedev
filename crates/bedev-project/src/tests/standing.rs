@@ -301,3 +301,85 @@ fn why_something_is_left_is_said_in_plain_words() {
     );
     assert_eq!(project.why_said(&WhyLeft::NoRun), "no run is pointed at it");
 }
+
+#[test]
+fn what_stands_between_walls_a_side_run_goes_round_is_said_as_beyond_its_reach() {
+    // A 10 mm tool goes once round the inside of a 60 by 60 window and
+    // leaves half a millimetre: it cuts no farther than 10.5 from the
+    // walls, and the middle of the window stands whole.
+    let text = include_str!("../../../bedev-oracle/cases/profile_pocket_rough.part");
+    let (project, report) = stands(text);
+    let on = report.stands.clone().expect("measured");
+    assert!(!on.is_empty());
+    let mut middle = 0;
+    for stands in &on {
+        assert_eq!(stands.surface, Some(0), "{stands:?}");
+        let from_walls = [stands.at.x - 20.0, 80.0 - stands.at.x]
+            .into_iter()
+            .chain([stands.at.y - 20.0, 80.0 - stands.at.y])
+            .fold(f64::INFINITY, f64::min);
+        match stands.why {
+            WhyLeft::Beyond { run: 0, reach } => {
+                assert_eq!(reach, 10.5);
+                assert!(from_walls > reach, "{stands:?}");
+                middle += 1;
+            }
+            // Nearer the walls it is what the run leaves, or a corner.
+            WhyLeft::Leave { .. } | WhyLeft::Corner { .. } => {
+                assert!(from_walls <= 10.5 + 0.1, "{stands:?}");
+            }
+            other => panic!("{other:?} of {stands:?}"),
+        }
+    }
+    assert!(middle > 0, "{on:?}");
+    let beyond = WhyLeft::Beyond {
+        run: 0,
+        reach: 10.5,
+    };
+    assert_eq!(
+        beyond.to_string(),
+        "the last run pointed at it goes round the walls and clears nothing farther than 10.500 mm from them"
+    );
+    assert_eq!(
+        project.why_said(&beyond),
+        "the run at line 23 goes round the walls and clears nothing farther than 10.500 mm from them"
+    );
+    // A run that comes down a helix stands where the text does not say,
+    // and so does one that reads the width to take from the stock: of
+    // those nothing is said for certain.
+    for more in ["entry=helix, ramp=3, helix=6, chord=0.01,", "stepover=4,"] {
+        let text = text.replace("direction=climb,", &format!("direction=climb, {more}"));
+        let (_, report) = stands(&text);
+        for stands in report.stands.expect("measured") {
+            assert!(
+                !matches!(stands.why, WhyLeft::Beyond { .. }),
+                "{more}: {stands:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_place_a_hair_under_nothing_is_never_said_as_negative_nothing() {
+    let project = Project::read(LEFT).expect("reads");
+    let stands = Stands {
+        at: P3::new(-0.0001, -4.0, -0.0),
+        surface: Some(0),
+        thickness: 0.25,
+        least: 0.25,
+        why: WhyLeft::NoRun,
+    };
+    assert_eq!(
+        project.stands_said(&stands),
+        "0.250 mm stands on `Window` at (0.000, -4.000, 0.000): no run is pointed at it"
+    );
+    let off = Stands {
+        surface: None,
+        why: WhyLeft::NotKnown,
+        ..stands
+    };
+    assert_eq!(
+        project.stands_said(&off),
+        "0.250 mm stands on the finished part at (0.000, -4.000, 0.000)"
+    );
+}

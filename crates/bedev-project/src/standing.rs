@@ -4,12 +4,15 @@
 
 use std::fmt;
 
-use bedev_math::{Portable as _, P3, V3};
+use bedev_math::{Portable as _, Said, P3, V3};
 use bedev_stock::Stock;
 use bedev_surface::{Outline, ToolSide};
 use bedev_verify::Standing;
 
-use crate::{Cut, Project, Report, Surface, SurfaceKind};
+use bedev_ops::Entry;
+use bedev_tool::Kind;
+
+use crate::{Cut, Project, Report, Run, Surface, SurfaceKind};
 
 /// How much thicker than a run's stock to leave what stands may be and
 /// still be what the run left, in tolerances: what its chords and the
@@ -38,6 +41,12 @@ pub enum WhyLeft {
     /// surface elsewhere: the place is in a corner narrower than the
     /// tool.
     Corner { run: usize, dia: f64 },
+    /// Every run pointed at the walls is a `Side` run that goes round
+    /// them and clears nothing between them, and the place is farther
+    /// from the walls than any of them cuts. `run` is the last of them
+    /// and `reach` the farthest from the walls that one may cut, in
+    /// millimetres.
+    Beyond { run: usize, reach: f64 },
     /// A run is pointed at the surface, and the text does not say why
     /// it left this.
     NotKnown,
@@ -50,11 +59,21 @@ impl fmt::Display for WhyLeft {
         match self {
             WhyLeft::NoRun => write!(f, "no run is pointed at it"),
             WhyLeft::Leave { leave, .. } => {
-                write!(f, "the last run pointed at it leaves {leave:.3} mm")
+                write!(
+                    f,
+                    "the last run pointed at it leaves {:.3} mm",
+                    Said(*leave)
+                )
             }
             WhyLeft::Corner { dia, .. } => write!(
                 f,
-                "the tool of the last run pointed at it is {dia:.3} mm across and does not fit the corner"
+                "the tool of the last run pointed at it is {:.3} mm across and does not fit the corner",
+                Said(*dia)
+            ),
+            WhyLeft::Beyond { reach, .. } => write!(
+                f,
+                "the last run pointed at it goes round the walls and clears nothing farther than {:.3} mm from them",
+                Said(*reach)
             ),
             WhyLeft::NotKnown => write!(f, "why is not known"),
         }
@@ -292,8 +311,62 @@ impl Project {
             .flatten();
         match fits {
             Some(false) => WhyLeft::Corner { run: at_run, dia },
-            _ => WhyLeft::NotKnown,
+            _ => self
+                .beyond(surface, at, tolerance)
+                .map_or(WhyLeft::NotKnown, |reach| WhyLeft::Beyond {
+                    run: at_run,
+                    reach,
+                }),
         }
+    }
+
+    /// The farthest from its walls a `Side` run may cut, in millimetres,
+    /// where the text says it: the stock it leaves on them, the tool's
+    /// width, the width of stock it is stated to take and how far off it
+    /// leads in. None for any other run, for ruled walls, for a cutter on
+    /// a neck, for a run that reads the width to take from the stock, and
+    /// for one that comes down a helix, which stands where the text does
+    /// not say.
+    fn side_reach(&self, run: &Run) -> Option<f64> {
+        let Cut::Side {
+            walls,
+            lead,
+            stepover,
+            width,
+            entry,
+            ..
+        } = &run.cut
+        else {
+            return None;
+        };
+        let tool = &self.tools.get(run.tool)?.tool;
+        let extrude = matches!(self.surfaces.get(*walls)?.kind, SurfaceKind::Extrude(_));
+        let read = stepover.is_some() && width.is_none();
+        let helix = matches!(entry, Some(Entry::Helix { .. }));
+        if !extrude || tool.kind == Kind::TSlotCutter || read || helix {
+            return None;
+        }
+        let leave = run.how.leave.map_or(0.0, |leave| leave.max(0.0));
+        Some(leave + tool.dia + width.unwrap_or(0.0) + lead.unwrap_or(0.0))
+    }
+
+    /// How far from its walls the runs pointed at a surface may cut, when
+    /// a place on it is farther from the walls than that and every run
+    /// pointed at it is a `Side` run whose reach the text says: the
+    /// greatest of their reaches. None otherwise.
+    fn beyond(&self, surface: usize, at: P3, tolerance: f64) -> Option<f64> {
+        let s = self.surfaces.get(surface)?;
+        let mut reach: Option<f64> = None;
+        for run in &self.runs {
+            let pointed = run.cut.surface() == Some(surface) || run.cut.holes().contains(&s.curve);
+            if pointed {
+                let one = self.side_reach(run)?;
+                reach = Some(reach.map_or(one, |most| most.max(one)));
+            }
+        }
+        let reach = reach?;
+        let off = s.inside(s.across(at)?)?;
+        (off > reach + LEAVE_SLACK * tolerance).then_some(reach)
     }
 
     /// What stands at a place of leftover, as [`bedev_verify::leftover`]
@@ -322,12 +395,20 @@ impl Project {
         let line = |run: usize| self.runs.get(run).map(|run| run.line);
         match *why {
             WhyLeft::Leave { run, leave } => match line(run) {
-                Some(line) => format!("the run at line {line} leaves {leave:.3} mm"),
+                Some(line) => format!("the run at line {line} leaves {:.3} mm", Said(leave)),
                 None => why.to_string(),
             },
             WhyLeft::Corner { run, dia } => match line(run) {
                 Some(line) => format!(
-                    "the tool of the run at line {line} is {dia:.3} mm across and does not fit the corner"
+                    "the tool of the run at line {line} is {:.3} mm across and does not fit the corner",
+                    Said(dia)
+                ),
+                None => why.to_string(),
+            },
+            WhyLeft::Beyond { run, reach } => match line(run) {
+                Some(line) => format!(
+                    "the run at line {line} goes round the walls and clears nothing farther than {:.3} mm from them",
+                    Said(reach)
                 ),
                 None => why.to_string(),
             },
@@ -344,11 +425,11 @@ impl Project {
         match stands.surface.and_then(|s| self.surfaces.get(s)) {
             Some(surface) => format!(
                 "{:.3} mm stands on `{}` at ({:.3}, {:.3}, {:.3}): {}",
-                stands.thickness,
+                Said(stands.thickness),
                 surface.name,
-                at.x,
-                at.y,
-                at.z,
+                Said(at.x),
+                Said(at.y),
+                Said(at.z),
                 self.why_said(&stands.why)
             ),
             None => Standing {

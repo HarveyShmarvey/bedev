@@ -76,18 +76,18 @@ impl fmt::Display for Air {
             return write!(
                 f,
                 "every cut meets material: {:.3} mm, {} at their feeds",
-                self.cuts.length,
+                bedev_math::Said(self.cuts.length),
                 clock(self.cuts.minutes)
             );
         };
         write!(
             f,
             "{:.3} of {:.3} mm of its cuts meet no material, {} of {} at their feeds; the longest stretch is {:.3} mm, from step {} to step {}",
-            self.air.length,
-            self.cuts.length,
+            bedev_math::Said(self.air.length),
+            bedev_math::Said(self.cuts.length),
             clock(self.air.minutes),
             clock(self.cuts.minutes),
-            longest.travel.length,
+            bedev_math::Said(longest.travel.length),
             longest.first,
             longest.last
         )

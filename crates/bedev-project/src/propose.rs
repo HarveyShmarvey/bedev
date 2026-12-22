@@ -153,13 +153,14 @@ impl fmt::Display for Left {
         write!(
             f,
             "{:.1} cubic mm is left standing over `{}`",
-            self.standing.volume, self.surface
+            Said(self.standing.volume),
+            self.surface
         )?;
         if let Some(deepest) = self.standing.deepest {
             write!(
                 f,
                 ", the thickest {:.3} mm at ({:.3}, {:.3}, {:.3})",
-                deepest.thickness,
+                Said(deepest.thickness),
                 Said(deepest.at.x),
                 Said(deepest.at.y),
                 Said(deepest.at.z)
@@ -332,7 +333,8 @@ impl fmt::Display for Touches {
         write!(
             f,
             "the tool's {} goes {:.3} mm into {into}",
-            self.part, self.depth
+            self.part,
+            Said(self.depth)
         )
     }
 }

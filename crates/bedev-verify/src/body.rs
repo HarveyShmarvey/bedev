@@ -91,7 +91,7 @@ impl fmt::Display for Touch {
             "step {} takes the tool's {} {:.3} mm into {into} at ({:.3}, {:.3}, {:.3})",
             self.step,
             self.part,
-            self.depth,
+            Said(self.depth),
             Said(self.at.x),
             Said(self.at.y),
             Said(self.at.z)
@@ -175,7 +175,7 @@ impl TouchStretch {
             self.count(),
             Said(at.x),
             Said(at.y),
-            Said(at.z)
+            Said(at.z), depth = Said(depth)
         )
     }
 }
