@@ -1,0 +1,203 @@
+//! What `bedev emit` refuses, and what it leaves on the disk when it does.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// A plate with two holes drilled through it and one that is not, each
+/// with walls that say it, in two setups.
+const DRILLED: &str = "\
+units mm
+machine \"mill.machine\"
+stock Box(w=60, l=40, h=12, x=0, y=0, z=0)
+tool T3 Drill(dia=4.0, point=118, flute_len=30)
+tool T4 Drill(dia=6.0, point=90, flute_len=28)
+setup Top(offset=G54, sits=100 170 -220)
+setup Again(offset=G55, sits=100 170 -220)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve H1 Circle(frame=Deck, centre=10 10, dia=4)
+curve H2 Circle(frame=Deck, centre=50 30, dia=4)
+curve Mid Circle(frame=Deck, centre=30 20, dia=6)
+surface One Extrude(loop=H1, low=-12, high=0, side=inside)
+surface Two Extrude(loop=H2, low=-12, high=0, side=inside)
+surface Blind Extrude(loop=Mid, low=-7, high=0, side=inside, point=90)
+run Drill(setup=Top, tool=T3, holes=H1 H2, depth=13, peck=4, back=0.5,
+          feed=120, lift=5, spindle=4000, coolant=on)
+run Drill(setup=Again, tool=T4, holes=Mid, depth=7, feed=150, lift=5,
+          spindle=2500, coolant=off)
+";
+
+/// The walls of the first hole. Without them the drill cuts what the
+/// part keeps.
+const WALLS: &str = "surface One Extrude(loop=H1, low=-12, high=0, side=inside)\n";
+
+/// The first drill. One this wide fits no hole, so no run is planned.
+const DRILL: &str = "tool T3 Drill(dia=4.0,";
+
+const MACHINE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../bedev-oracle/cases/mill.machine"
+);
+
+/// An empty folder of the test's own, with the machine in it and the
+/// project's text as `plate.part`.
+fn folder(name: &str, text: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bedev-emit-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    std::fs::copy(MACHINE, dir.join("mill.machine")).expect("the machine");
+    std::fs::write(dir.join("plate.part"), text).expect("the project");
+    dir
+}
+
+fn emit(dir: &Path, words: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_bedev"))
+        .arg("emit")
+        .arg(dir.join("plate.part"))
+        .args(words)
+        .output()
+        .expect("bedev ran")
+}
+
+fn said(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// The names of what a folder holds, in order.
+fn held(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .into_string()
+                    .expect("a name")
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    names.sort();
+    names
+}
+
+#[test]
+fn a_program_with_a_gouge_is_not_written_unless_asked_for() {
+    let dir = folder("gouge", &DRILLED.replace(WALLS, ""));
+    let out = emit(&dir, &["--setup", "Top"]);
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(out.stdout.is_empty());
+    assert!(
+        said(&out).contains("into the finished part"),
+        "{}",
+        said(&out)
+    );
+    assert!(
+        said(&out).contains("4 findings, so no program is written; `--with-findings`"),
+        "{}",
+        said(&out)
+    );
+    // The setup that has no finding is refused with it.
+    let out = emit(&dir, &["--setup", "Again"]);
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    // Nothing is written to a folder either.
+    let nc = dir.join("nc");
+    let out = emit(&dir, &["--out", nc.to_str().expect("a path")]);
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert_eq!(held(&nc), Vec::<String>::new());
+    // Asked for, the program is written and the finding still said.
+    let out = emit(&dir, &["--setup", "Top", "--with-findings"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(out.stdout.starts_with(b"%\n"));
+    assert!(
+        said(&out).contains("into the finished part"),
+        "{}",
+        said(&out)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_program_with_nothing_found_is_written() {
+    let dir = folder("clean", DRILLED);
+    let out = emit(&dir, &["--setup", "Top"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(out.stdout.starts_with(b"%\n"));
+    let with = emit(&dir, &["--setup", "Top", "--with-findings"]);
+    assert!(with.stdout == out.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_setup_with_no_runs_is_refused_before_any_run_is_planned() {
+    // No run of this project can be planned, and what is asked for is
+    // refused first.
+    let dir = folder("named", &DRILLED.replace(DRILL, "tool T3 Drill(dia=5.0,"));
+    let unplanned = emit(&dir, &["--setup", "Top"]);
+    assert_eq!(unplanned.status.code(), Some(1));
+    assert!(
+        !said(&unplanned).contains("no runs are in"),
+        "{}",
+        said(&unplanned)
+    );
+    let out = emit(&dir, &["--setup", "Back"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        said(&out).contains("no runs are in a setup `Back`; runs are in `Top` and `Again`"),
+        "{}",
+        said(&out)
+    );
+    let out = emit(&dir, &[]);
+    assert!(
+        said(&out).contains("name one with `--setup Top`"),
+        "{}",
+        said(&out)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_setup_whose_name_is_no_file_name_is_refused_before_any_run_is_planned() {
+    let text = DRILLED
+        .replace(DRILL, "tool T3 Drill(dia=5.0,")
+        .replace("Again", "A:gain");
+    let dir = folder("unnamed", &text);
+    let nc = dir.join("nc");
+    let out = emit(&dir, &["--out", nc.to_str().expect("a path")]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        said(&out).contains("setup `A:gain` is not written with letters"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(held(&nc), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn programs_are_written_to_a_folder_all_or_none() {
+    let dir = folder("whole", DRILLED);
+    let nc = dir.join("nc");
+    let to = nc.to_str().expect("a path");
+    let out = emit(&dir, &["--out", to]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(held(&nc), ["plate.Again.nc", "plate.Top.nc"]);
+    let top = std::fs::read(nc.join("plate.Top.nc")).expect("written");
+    assert!(top.starts_with(b"%\n"));
+
+    // The second program's place is taken by a folder, so it cannot be
+    // written: the first is not written either, and one that was there
+    // is what it was.
+    std::fs::remove_file(nc.join("plate.Again.nc")).expect("removed");
+    std::fs::create_dir(nc.join("plate.Again.nc")).expect("a folder in its place");
+    std::fs::write(nc.join("plate.Top.nc"), "as it was\n").expect("written");
+    let out = emit(&dir, &["--out", to]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("plate.Again.nc"), "{}", said(&out));
+    assert_eq!(held(&nc), ["plate.Again.nc", "plate.Top.nc"]);
+    let kept = std::fs::read_to_string(nc.join("plate.Top.nc")).expect("kept");
+    assert_eq!(kept, "as it was\n");
+    std::fs::remove_file(nc.join("plate.Top.nc")).expect("removed");
+    let out = emit(&dir, &["--out", to]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert_eq!(held(&nc), ["plate.Again.nc"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

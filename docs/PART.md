@@ -826,15 +826,18 @@ cargo bedev emit path/to/main.part
 
 reads the project and its machine, plans every run, checks every run and
 prints the program of a project with one setup. A gouge or a reposition through material deeper than
-0.01 mm is a warning, with the run's line, and the program is still
-printed. So is the tool above its flutes, its neck, shank or holder,
-going that deep into material. A tool that does not state its shank or
-its holder is warned of once, with the tool's line: what that part might
-touch is not judged. One more warning says how much is left standing that
-the finished part does not keep, and where it is thickest. If the project
+0.01 mm is a finding, said with the run's line. So is the tool above its
+flutes, its neck, shank or holder, going that deep into material. With a
+finding no program is printed or written, whichever run or setup it is
+in, and the command ends with status 3. `--with-findings` writes the
+programs all the same, and the findings are still said. A tool that does
+not state its shank or its holder is warned of once, with the tool's
+line: what that part might touch is not judged. One more warning says how
+much is left standing that the finished part does not keep, and where it
+is thickest. A warning stops no program. If the project
 or the machine cannot be read, a run cannot be planned or the program
-does not read back to its poses, nothing is printed and the line at fault
-is named.
+does not read back to its poses, nothing is printed, the line at fault
+is named and the command ends with status 1.
 
 ```
 cargo bedev emit path/to/main.part --setup Top
@@ -846,8 +849,13 @@ names the one to print. With `--out` each program, or the one `--setup`
 names, is written to a file of its own in that folder, named for the
 project's file and the setup, as `main.Top.nc`, and the files' names are
 printed in the order of the setups. A setup whose name is not letters,
-digits, `_` and `-` alone is not written to a file. With neither, a
+digits, `_` and `-` alone is not written to a file, and neither are two
+setups whose names differ only in their capitals: `--setup` prints the
+program of each. The files are all written or none is: when one cannot
+be, the folder holds what it held. With neither, a
 project with more than one setup prints nothing and names its setups.
+What is asked for that cannot be given, a setup with no runs or a name
+that is no file's, is refused before any run is planned.
 
 ```
 cargo bedev emit path/to/main.part --report

@@ -103,7 +103,9 @@ project cuts yet, from what the library keeps, and under them a comment
 for each surface or hole it leaves out, with why. With `--write` they are
 put into the file as well: the tools after the project's last tool, or
 after its stock, and each run after the last run of its setup, or at the
-end. Nothing else in the file changes. `bedev_project::propose` gives the
+end. Nothing else in the file changes. A file that was changed after
+`propose` read it is left as it is, and the command says so.
+`bedev_project::propose` gives the
 same to the window, and `Proposal::applied` puts it in as one change.
 
 The library is the one among the user's settings unless `--library`

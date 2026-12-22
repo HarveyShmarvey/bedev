@@ -18,7 +18,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("verify", "check gouges, leftover, collisions, engagement"),
     (
         "emit",
-        "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, and `--report` says how much of the tool each run puts in the cut",
+        "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, `--report` says how much of the tool each run puts in the cut, and `--with-findings` writes the programs though a run cuts into the finished part, repositions through material or touches it above the flutes",
     ),
     (
         "propose",
@@ -34,17 +34,25 @@ const COMMANDS: &[(&str, &str)] = &[
 /// warned of, in millimetres.
 const TOLERANCE: f64 = 0.01;
 
-/// What `emit` gives: the program of each setup with the setup's name,
-/// what the check warns of, and how much of the tool each run put in the
-/// cut.
+/// How `emit` ends when checking found what no program is written with,
+/// and it was not asked to write one all the same.
+const FOUND: u8 = 3;
+
+/// What `emit` gives: the program of each setup asked for with the
+/// setup's name, the files they are to be written to when a folder was
+/// named, what checking found that no program is written with unless it
+/// is asked for, what it warns of besides, and how much of the tool each
+/// run put in the cut.
 struct Emitted {
     programs: Vec<(String, String)>,
+    files: Option<Vec<PathBuf>>,
+    findings: Vec<String>,
     warnings: Vec<String>,
     engagement: Vec<String>,
 }
 
 const EMIT_USAGE: &str =
-    "usage: cargo bedev emit <file.part> [--setup NAME] [--out DIR] [--report]";
+    "usage: cargo bedev emit <file.part> [--setup NAME] [--out DIR] [--report] [--with-findings]";
 
 /// What follows `emit` on the command line.
 #[derive(Debug, Default, PartialEq)]
@@ -55,6 +63,8 @@ struct EmitAsked {
     /// The folder each program is written to, as a file of its own.
     out: Option<PathBuf>,
     report: bool,
+    /// Whether the programs are written whatever checking found.
+    with_findings: bool,
 }
 
 /// Reads what follows `emit` on the command line. `None` for what is not
@@ -66,6 +76,7 @@ fn emit_words(words: &[String]) -> Option<EmitAsked> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--report" => asked.report = true,
+            "--with-findings" => asked.with_findings = true,
             "--setup" if asked.setup.is_none() => asked.setup = Some(words.next()?.clone()),
             "--out" if asked.out.is_none() => asked.out = Some(PathBuf::from(words.next()?)),
             path if !path.starts_with('-') && file.is_none() => file = Some(PathBuf::from(path)),
@@ -76,30 +87,41 @@ fn emit_words(words: &[String]) -> Option<EmitAsked> {
     Some(asked)
 }
 
-/// The programs asked for, of those written, with the setup's name of
-/// each: all of them with a folder to write them to or when there is one,
-/// the one named, or else none and why.
-fn chosen<'a>(
-    programs: &'a [(String, String)],
-    asked: &EmitAsked,
-) -> Result<Vec<&'a (String, String)>, String> {
-    let names: Vec<String> = programs
-        .iter()
-        .map(|(name, _)| format!("`{name}`"))
-        .collect();
+/// The names of the setups that have runs, in the order their programs
+/// are written in.
+fn cut_in(project: &Project) -> Vec<String> {
+    let mut setups: Vec<usize> = Vec::new();
+    for run in &project.runs {
+        if !setups.contains(&run.setup) {
+            setups.push(run.setup);
+        }
+    }
+    setups
+        .into_iter()
+        .map(|setup| project.setups[setup].name.clone())
+        .collect()
+}
+
+/// The setups whose programs are asked for, of those that have runs: all
+/// of them with a folder to write them to or when there is one, the one
+/// named, or else none and why. Nothing is refused of a project with no
+/// runs, which has no program to ask for.
+fn chosen<'a>(setups: &'a [String], asked: &EmitAsked) -> Result<Vec<&'a String>, String> {
+    let names: Vec<String> = setups.iter().map(|name| format!("`{name}`")).collect();
     match &asked.setup {
-        Some(setup) => match programs.iter().find(|(name, _)| name == setup) {
-            Some(program) => Ok(vec![program]),
+        _ if setups.is_empty() => Ok(Vec::new()),
+        Some(setup) => match setups.iter().find(|name| *name == setup) {
+            Some(name) => Ok(vec![name]),
             None => Err(format!(
                 "no runs are in a setup `{setup}`; runs are in {}",
                 listed(&names)
             )),
         },
-        None if programs.len() == 1 || asked.out.is_some() => Ok(programs.iter().collect()),
+        None if setups.len() == 1 || asked.out.is_some() => Ok(setups.iter().collect()),
         None => Err(format!(
             "the project has a program for each of its setups, {}: name one with `--setup {}`, or write each to a file with `--out DIR`",
             listed(&names),
-            programs[0].0
+            setups[0]
         )),
     }
 }
@@ -110,13 +132,124 @@ fn program_file(dir: &Path, project: &Path, setup: &str) -> Result<PathBuf, Stri
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if setup.is_empty() || !setup.chars().all(plain) {
         return Err(format!(
-            "setup `{setup}` is not written with letters, digits, `_` and `-` alone, so it does not name a file"
+            "setup `{setup}` is not written with letters, digits, `_` and `-` alone, so it does not name a file; `--setup {setup}` without `--out` prints its program"
         ));
     }
     let stem = project
         .file_stem()
         .map_or_else(|| "program".into(), |s| s.to_string_lossy());
     Ok(dir.join(format!("{stem}.{setup}.nc")))
+}
+
+/// The files the programs of these setups are written to in a folder,
+/// one for each. Two setups whose names differ only in their capitals are
+/// refused: where a file's name is found whatever its capitals, they name
+/// one file.
+fn program_files(dir: &Path, project: &Path, setups: &[&String]) -> Result<Vec<PathBuf>, String> {
+    for (i, setup) in setups.iter().enumerate() {
+        if let Some(other) = setups[..i].iter().find(|o| o.eq_ignore_ascii_case(setup)) {
+            return Err(format!(
+                "setups `{other}` and `{setup}` differ only in their capitals, so their programs name one file; print each with `--setup`"
+            ));
+        }
+    }
+    setups
+        .iter()
+        .map(|setup| program_file(dir, project, setup))
+        .collect()
+}
+
+/// Why files were not written.
+#[derive(Debug)]
+enum NotWritten {
+    /// The file no longer holds the text the new one was made from.
+    Changed(PathBuf),
+    /// The file could not be read, written or put in its place.
+    Io(PathBuf, std::io::Error),
+}
+
+impl std::fmt::Display for NotWritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotWritten::Changed(file) => write!(
+                f,
+                "{}: the file was changed after it was read, so nothing is written to it",
+                file.display()
+            ),
+            NotWritten::Io(file, why) => write!(f, "{}: {why}", file.display()),
+        }
+    }
+}
+
+/// A file's name with an ending after it, in the file's folder.
+fn beside(file: &Path, ending: &str) -> PathBuf {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(ending);
+    file.with_file_name(name)
+}
+
+/// Writes every file or none. Each text is first written beside its
+/// file, and only when all are does each take its file's place, the file
+/// that was there kept beside it until the last has. When one cannot,
+/// those that did are taken away again and the files that were there put
+/// back, so the folder holds what it held.
+fn write_whole(files: &[(&Path, &str)]) -> Result<(), NotWritten> {
+    let new = |file: &Path| beside(file, ".new");
+    let old = |file: &Path| beside(file, ".old");
+    for (i, (file, text)) in files.iter().enumerate() {
+        if let Err(why) = std::fs::write(new(file), text) {
+            for (file, _) in &files[..=i] {
+                let _ = std::fs::remove_file(new(file));
+            }
+            return Err(NotWritten::Io(file.to_path_buf(), why));
+        }
+    }
+    // Which files stood in their places before, for each put in place.
+    let mut stood: Vec<bool> = Vec::new();
+    for (i, (file, _)) in files.iter().enumerate() {
+        // Only a file is moved aside: what else stands there refuses the
+        // new file itself.
+        let was = file.is_file();
+        let aside = if was {
+            std::fs::rename(file, old(file))
+        } else {
+            Ok(())
+        };
+        let put = aside.and_then(|()| std::fs::rename(new(file), file));
+        let Err(why) = put else {
+            stood.push(was);
+            continue;
+        };
+        if was && !file.exists() {
+            let _ = std::fs::rename(old(file), file);
+        }
+        for ((file, _), was) in files.iter().zip(&stood).rev() {
+            let _ = std::fs::remove_file(file);
+            if *was {
+                let _ = std::fs::rename(old(file), file);
+            }
+        }
+        for (file, _) in &files[i..] {
+            let _ = std::fs::remove_file(new(file));
+        }
+        return Err(NotWritten::Io(file.to_path_buf(), why));
+    }
+    for ((file, _), was) in files.iter().zip(&stood) {
+        if *was {
+            let _ = std::fs::remove_file(old(file));
+        }
+    }
+    Ok(())
+}
+
+/// Gives a file new text, whole, only while it holds the text the new
+/// one was made from.
+fn rewrite(file: &Path, was: &str, text: &str) -> Result<(), NotWritten> {
+    let now = std::fs::read_to_string(file).map_err(|e| NotWritten::Io(file.to_path_buf(), e))?;
+    if now != was {
+        return Err(NotWritten::Changed(file.to_path_buf()));
+    }
+    write_whole(&[(file, text)])
 }
 
 /// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
@@ -129,9 +262,12 @@ fn listed(words: &[String]) -> String {
 }
 
 /// Reads a project and the machine it names, plans and checks every run,
-/// and gives the program with what the check found. `engagement` says
-/// whether how much of the tool is in the cut is measured too.
-fn emit(path: &Path, engagement: bool) -> Result<Emitted, String> {
+/// and gives the programs asked for with what the check found. What is
+/// asked for that the project's text already refuses, a setup with no
+/// runs or one whose name is no file's, is refused before any run is
+/// planned.
+fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
+    let path = asked.file.as_path();
     let at = path.display();
     let read =
         |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
@@ -143,14 +279,21 @@ fn emit(path: &Path, engagement: bool) -> Result<Emitted, String> {
     let beside = path.with_file_name(name);
     let machine = bedev_project::machine(&read(&beside)?)
         .map_err(|e| format!("{}: {e}", beside.display()))?;
+    let setups = cut_in(&project);
+    let wanted = chosen(&setups, asked).map_err(|e| format!("{at}: {e}"))?;
+    let files = match &asked.out {
+        Some(dir) => Some(program_files(dir, path, &wanted).map_err(|e| format!("{at}: {e}"))?),
+        None => None,
+    };
     let planned = project.plan().map_err(|e| format!("{at}: {e}"))?;
     let checks = Checks {
-        engagement,
+        engagement: asked.report,
         ..Checks::ALL
     };
     let report = project
         .report(&planned, checks, TOLERANCE)
         .map_err(|e| format!("{at}: {e}"))?;
+    let mut findings = Vec::new();
     let mut warnings = Vec::new();
     let mut engagement = Vec::new();
     // The parts of each tool that no run could judge, by the tool's
@@ -158,11 +301,11 @@ fn emit(path: &Path, engagement: bool) -> Result<Emitted, String> {
     let mut unjudged: BTreeMap<usize, BTreeSet<BodyPart>> = BTreeMap::new();
     for (run, found) in project.runs.iter().zip(&report.runs) {
         for finding in found.findings.iter().flatten() {
-            warnings.push(format!("{at}: line {}: {finding}", run.line));
+            findings.push(format!("{at}: line {}: {finding}", run.line));
         }
         if let Some(body) = &found.body {
             for touch in &body.touches {
-                warnings.push(format!("{at}: line {}: {touch}", run.line));
+                findings.push(format!("{at}: line {}: {touch}", run.line));
             }
             if !body.unjudged.is_empty() {
                 unjudged
@@ -195,9 +338,12 @@ fn emit(path: &Path, engagement: bool) -> Result<Emitted, String> {
         .map_err(|e| format!("{at}: {e}"))?
         .into_iter()
         .map(|p| (project.setups[p.setup].name.clone(), p.text))
+        .filter(|(name, _)| wanted.contains(&name))
         .collect();
     Ok(Emitted {
         programs,
+        files,
+        findings,
         warnings,
         engagement,
     })
@@ -257,10 +403,19 @@ fn propose_words(words: &[String]) -> Option<ProposeAsked> {
     Some(asked)
 }
 
-/// Proposes runs for a project from a library, and gives the text the
-/// proposal puts in, with what it leaves out, and the project's text with
-/// it put in. A project that names no machine is given the library's.
-fn propose(asked: &ProposeAsked) -> Result<(String, String), String> {
+/// What `propose` gives.
+struct Proposed {
+    /// The text the proposal puts in, with what it leaves out.
+    shown: String,
+    /// The project's text as its file held it when it was read.
+    read: String,
+    /// The project's text with the proposal put in.
+    written: String,
+}
+
+/// Proposes runs for a project from a library. A project that names no
+/// machine is given the library's.
+fn propose(asked: &ProposeAsked) -> Result<Proposed, String> {
     let at = asked.file.display();
     let read =
         |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
@@ -270,7 +425,8 @@ fn propose(asked: &ProposeAsked) -> Result<(String, String), String> {
             .ok_or("no library: the system names no place for the user's settings; give one with `--library PATH`")?,
     };
     let library = Library::read(&read(&place)?).map_err(|e| format!("{}: {e}", place.display()))?;
-    let mut text = read(&asked.file)?;
+    let was = read(&asked.file)?;
+    let mut text = was.clone();
     let project = Project::read(&text).map_err(|e| format!("{at}: {e}"))?;
     let mut given = String::new();
     let machine_file = match &project.machine {
@@ -325,7 +481,11 @@ fn propose(asked: &ProposeAsked) -> Result<(String, String), String> {
     )
     .map_err(|e| format!("{at}: {e}"))?;
     let written = proposed.applied(&text).map_err(|e| format!("{at}: {e}"))?;
-    Ok((format!("{given}{}", proposed.text()), written))
+    Ok(Proposed {
+        shown: format!("{given}{}", proposed.text()),
+        read: was,
+        written,
+    })
 }
 
 /// Where the sidecar is: in the workspace this binary was built from.
@@ -415,13 +575,16 @@ fn main() -> ExitCode {
                 eprintln!("{EMIT_USAGE}");
                 return ExitCode::from(2);
             };
-            let emitted = match emit(&asked.file, asked.report) {
+            let emitted = match emit(&asked) {
                 Ok(emitted) => emitted,
                 Err(why) => {
                     eprintln!("bedev emit: {why}");
                     return ExitCode::FAILURE;
                 }
             };
+            for finding in &emitted.findings {
+                eprintln!("finding: {finding}");
+            }
             for warning in &emitted.warnings {
                 eprintln!("warning: {warning}");
             }
@@ -429,39 +592,43 @@ fn main() -> ExitCode {
                 eprintln!("report: {line}");
             }
             let at = asked.file.display();
-            let programs = match chosen(&emitted.programs, &asked) {
-                Ok(programs) => programs,
-                Err(why) => {
-                    eprintln!("bedev emit: {at}: {why}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let Some(dir) = &asked.out else {
-                for (_, text) in programs {
+            if !emitted.findings.is_empty() && !asked.with_findings {
+                let found = match emitted.findings.len() {
+                    1 => "1 finding".to_string(),
+                    many => format!("{many} findings"),
+                };
+                eprintln!(
+                    "bedev emit: {at}: {found}, so no program is written; `--with-findings` writes it all the same"
+                );
+                return ExitCode::from(FOUND);
+            }
+            let Some(files) = &emitted.files else {
+                for (_, text) in &emitted.programs {
                     print!("{text}");
                 }
                 return ExitCode::SUCCESS;
             };
-            let files: Result<Vec<PathBuf>, String> = programs
-                .iter()
-                .map(|(setup, _)| program_file(dir, &asked.file, setup))
-                .collect();
-            let written = files.and_then(|files| {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                for (file, (_, text)) in files.iter().zip(&programs) {
-                    std::fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+            let dir = files.first().and_then(|file| file.parent());
+            let made = match dir {
+                Some(dir) => {
+                    std::fs::create_dir_all(dir).map_err(|e| NotWritten::Io(dir.to_path_buf(), e))
                 }
-                Ok(files)
-            });
-            match written {
-                Ok(files) => {
+                None => Ok(()),
+            };
+            let texts: Vec<(&Path, &str)> = files
+                .iter()
+                .zip(&emitted.programs)
+                .map(|(file, (_, text))| (file.as_path(), text.as_str()))
+                .collect();
+            match made.and_then(|()| write_whole(&texts)) {
+                Ok(()) => {
                     for file in files {
                         println!("{}", file.display());
                     }
                     ExitCode::SUCCESS
                 }
                 Err(why) => {
-                    eprintln!("bedev emit: {at}: {why}");
+                    eprintln!("bedev emit: {why}");
                     ExitCode::FAILURE
                 }
             }
@@ -498,17 +665,17 @@ fn main() -> ExitCode {
                 eprintln!("{PROPOSE_USAGE}");
                 return ExitCode::from(2);
             };
-            let (shown, written) = match propose(&asked) {
+            let proposed = match propose(&asked) {
                 Ok(proposed) => proposed,
                 Err(why) => {
                     eprintln!("bedev propose: {why}");
                     return ExitCode::FAILURE;
                 }
             };
-            print!("{shown}");
+            print!("{}", proposed.shown);
             if asked.write {
-                if let Err(e) = std::fs::write(&asked.file, written) {
-                    eprintln!("bedev propose: {}: {e}", asked.file.display());
+                if let Err(why) = rewrite(&asked.file, &proposed.read, &proposed.written) {
+                    eprintln!("bedev propose: {why}");
                     return ExitCode::FAILURE;
                 }
             }
@@ -570,7 +737,8 @@ mod tests {
         let asked = read("--setup Top a.part --out nc --report").unwrap();
         assert_eq!(asked.setup.as_deref(), Some("Top"));
         assert_eq!(asked.out, Some(PathBuf::from("nc")));
-        assert!(asked.report);
+        assert!(asked.report && !asked.with_findings);
+        assert!(read("a.part --with-findings").unwrap().with_findings);
         for line in [
             "--setup Top",
             "a.part --setup",
@@ -617,11 +785,8 @@ mod tests {
 
     #[test]
     fn the_programs_asked_for_are_one_named_or_all_to_a_folder() {
-        let one = vec![("Top".to_string(), "%\n".to_string())];
-        let two = vec![
-            ("Top".to_string(), "%\nT1\n".to_string()),
-            ("Side".to_string(), "%\nT2\n".to_string()),
-        ];
+        let one = vec!["Top".to_string()];
+        let two = vec!["Top".to_string(), "Side".to_string()];
         let asked = |setup: Option<&str>, out: bool| EmitAsked {
             setup: setup.map(str::to_string),
             out: out.then(|| PathBuf::from("nc")),
@@ -635,11 +800,43 @@ mod tests {
         assert!(refused.contains("`Top` and `Side`") && refused.contains("--setup Top"));
         let refused = chosen(&two, &asked(Some("Back"), false)).unwrap_err();
         assert!(refused.contains("`Back`"), "{refused}");
+        assert_eq!(chosen(&[], &asked(Some("Back"), false)), Ok(Vec::new()));
         assert_eq!(
             program_file(Path::new("nc"), Path::new("parts/disc.part"), "Top"),
             Ok(Path::new("nc").join("disc.Top.nc"))
         );
         assert!(program_file(Path::new("nc"), Path::new("disc.part"), "../Top").is_err());
+        let files = |setups: &[&str]| {
+            let setups: Vec<String> = setups.iter().map(|s| s.to_string()).collect();
+            let setups: Vec<&String> = setups.iter().collect();
+            program_files(Path::new("nc"), Path::new("disc.part"), &setups)
+        };
+        assert_eq!(files(&["Top", "Side"]).map(|f| f.len()), Ok(2));
+        let refused = files(&["Top", "Side", "top"]).unwrap_err();
+        assert!(refused.contains("`Top` and `top`"), "{refused}");
+    }
+
+    #[test]
+    fn a_file_is_given_new_text_only_while_it_holds_what_was_read() {
+        let dir = std::env::temp_dir().join(format!("bedev-cli-rewrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.part");
+        std::fs::write(&file, "read\n").unwrap();
+        rewrite(&file, "read\n", "proposed\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "proposed\n");
+        // Changed since it was read, it keeps what it holds.
+        std::fs::write(&file, "typed since\n").unwrap();
+        let refused = rewrite(&file, "read\n", "proposed\n").unwrap_err();
+        assert!(matches!(&refused, NotWritten::Changed(f) if f == &file));
+        assert!(refused
+            .to_string()
+            .contains("was changed after it was read"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "typed since\n");
+        // Nothing else is left in its folder.
+        let held: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(held.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
