@@ -659,3 +659,68 @@ fn the_slowest_slide_is_one_no_straight_move_is_slower_than() {
     }
     assert_eq!(skew.slowest_slide(), None);
 }
+
+#[test]
+fn a_move_to_a_first_pose_is_timed_where_the_machine_says_where_it_starts() {
+    let rates = [20000.0, 20000.0, 11000.0, 9000.0];
+    for (plain, turns) in [(upright(), 0), (tilting(), 1)] {
+        let plain = rated(plain, &rates);
+        let mut stated = plain.clone();
+        stated.words.orbit_at = vec![("Z".to_string(), 0.0)];
+        let cut = slot(&plain, 7, [300.0, 700.0]);
+        let long = Run {
+            gauge: Some(100.0),
+            ..run(&cut)
+        };
+        let of = |machine: &Machine, run: Run| {
+            emit_reached_in(machine, &[run, run], Unit::Mm).expect("written")
+        };
+        let (was, is) = (of(&plain, long), of(&stated, long));
+        assert_eq!(was.text, is.text);
+        // The spindle's gauge line at the machine's nothing puts the tip
+        // of a tool 100 long 75 under the setup's origin, and the first
+        // pose is 5 above it: down is timed for both paths. Across, the
+        // second path starts 30 from where the first ended, and where
+        // the first starts nothing says.
+        let down = 80.0 / 11000.0;
+        let across = 30.0 / 20000.0;
+        for (path, (took, untimed)) in [(down, 1 + turns), (down + across, 0)].iter().enumerate() {
+            let (was, is) = (&was.times[path], &is.times[path]);
+            assert_eq!(is.untimed, *untimed);
+            assert_eq!(is.cutting, was.cutting);
+            let more = is.repositioning.expect("rated") - was.repositioning.expect("rated");
+            assert!(close(more, *took), "{more} {took}");
+        }
+        for (steps, time) in is.step_times.iter().zip(&is.times) {
+            assert_eq!(steps.repositioning(), time.repositioning);
+            assert_eq!(steps.cutting(), time.cutting);
+        }
+        assert!(close(
+            is.step_times[1].to_first.expect("timed"),
+            down + across
+        ));
+        assert_eq!(was.step_times[1].to_first, None);
+        // A tool of no stated length: how far down is not known.
+        let short = of(&stated, run(&cut));
+        assert_eq!(short.times[0].untimed, 2 + turns);
+        assert_eq!(short.times[1].untimed, 1);
+        assert!(close(short.step_times[1].to_first.expect("timed"), across));
+        // A slide that states how fast it gains speed starts and ends the
+        // move at rest.
+        let mut gains = stated.clone();
+        gains.words.rapid_accelerations = vec![("Z".to_string(), 5000.0)];
+        let gained = of(&gains, long).step_times[0].to_first.expect("timed");
+        assert!(
+            close(gained, down + 11000.0 / (5000.0 * 3600.0)),
+            "{gained}"
+        );
+        // No rates: nothing is timed, and all of it is counted.
+        let mut unrated = stated.clone();
+        unrated.words.rapid_rates = Vec::new();
+        let (unrated, was) = (of(&unrated, long), of(&plain, long));
+        for (unrated, was) in unrated.times.iter().zip(&was.times) {
+            assert_eq!(unrated.repositioning, None);
+            assert_eq!(unrated.untimed, was.untimed);
+        }
+    }
+}

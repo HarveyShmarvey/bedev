@@ -68,7 +68,7 @@ use bedev_path::Pose;
 
 pub use arcs::Arc;
 pub use cycles::Cycles;
-pub use orbit::Orbit;
+pub use orbit::{Orbit, Reposition, Repositions};
 pub use program::{
     clock, emit, emit_lines, emit_lines_in, emit_reached_in, emit_said_in, read, read_lines,
     Differs, EmitError, Emitted, Fault, JointValue, LeftOut, Lines, Move, Moved, Once, PathTime,

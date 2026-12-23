@@ -83,9 +83,12 @@ pub fn voice(warning: &Warning) -> Voice {
     match warning {
         Warning::Sits { .. } => Voice::Loud,
         Warning::Past { .. } => Voice::Plain,
-        Warning::Unjudged { .. } | Warning::Turns { .. } | Warning::FirstTurn { .. } => {
-            Voice::Quiet
-        }
+        Warning::Unjudged { .. }
+        | Warning::Turns { .. }
+        | Warning::Moves { .. }
+        | Warning::MoveOrder { .. }
+        | Warning::FirstTurn { .. }
+        | Warning::FirstMove { .. } => Voice::Quiet,
     }
 }
 
@@ -99,7 +102,12 @@ pub const UNSAID: &str =
 pub fn run_line(warning: &Warning) -> Option<usize> {
     match warning {
         Warning::Sits { line, .. } | Warning::Past { line, .. } => Some(*line),
-        Warning::Unjudged { .. } | Warning::Turns { .. } | Warning::FirstTurn { .. } => None,
+        Warning::Unjudged { .. }
+        | Warning::Turns { .. }
+        | Warning::Moves { .. }
+        | Warning::MoveOrder { .. }
+        | Warning::FirstTurn { .. }
+        | Warning::FirstMove { .. } => None,
     }
 }
 

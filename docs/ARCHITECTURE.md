@@ -86,8 +86,9 @@ none of the window's graphics.
   of its paths takes (`PathTime`, and `Time` for their sum, which are
   said by their `Display`), and with how long each step of each path
   takes (`StepTimes`): a path's time is the sums of its steps', to the
-  last bit, with the turn of the part before the path and the turn that
-  ends the program, which are no step of it, held apart. A move no rate
+  last bit, with the turn of the part before the path, the moves to its
+  first pose that can be timed and the turn that ends the program, which
+  are no step of it, held apart. A move no rate
   of the machine's times is not known, and is never nothing. It is given
   too with where each step takes each joint, as the program writes the
   number (`StepJoints`). `Project::programs` gives them for each setup's
@@ -804,14 +805,16 @@ neither reads what is remembered nor writes it.
 - **A turn between runs is the machine's to say.** A program gives the
   turn written before each of its runs and the one that ends it as an
   `Orbit`: the poses the tool has while the part turns, where the
-  machine states `orbit_at`, or why there are none. A report knows no
-  machine, so `Project::turn_touches` follows them against the setup's
-  fixtures for one program, and `Project::turn_touch_said` says each
+  machine states `orbit_at`, or why there are none. It gives the moves of
+  the tool to each run's first pose and from its last the same way, as
+  `Repositions`. A report knows no machine, so `Project::turn_touches`
+  follows them all against the setup's fixtures for one program, and `Project::turn_touch_said` says each
   touch. The window asks for them where it writes a part's programs,
   off the thread that draws, and counts each with the touches of the
-  run it is of. What could not be followed is a `Warning::Turns` of the
-  program, and the turn that begins it, made from where the joints are
-  not known to stand, a `Warning::FirstTurn`.
+  run it is of. What could not be followed is a `Warning` of the program:
+  `Turns`, `Moves` where only the tool's moves are not, and `MoveOrder`;
+  and for what begins it, made from where the joints are not known to
+  stand, `FirstTurn` or, where nothing turns, `FirstMove`.
 - **A report is asked for in parts.** `Project::report` gives, for each
   run, its findings, how much of the tool it put in the cut, where the
   tool above its flutes went into material and where any part of it

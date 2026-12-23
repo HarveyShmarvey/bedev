@@ -6,8 +6,8 @@ use std::fmt::Display;
 
 use bedev_math::{snap, P3};
 use bedev_project::{
-    Fineness, Line, PathTime, Program, Project, Report, Stands, Time, ToolChange, TurnTouch,
-    Warning, WhyLeft,
+    During, Fineness, Line, PathTime, Program, Project, Report, Stands, Time, ToolChange,
+    TurnTouch, Warning, WhyLeft,
 };
 use bedev_verify::{
     Air, AirStretch, AirStretches, BodyPart, Engagement, Finding, Leftover, Standing, Touch,
@@ -23,7 +23,8 @@ pub const JSON_VERSION: usize = 1;
 
 /// What was found: by a path's cutting and repositioning, by a part of
 /// its tool going where it must not, or by a part of a tool going into
-/// a fixture while the part turns between two runs.
+/// a fixture between two runs, while the part turns or the tool goes to
+/// or from where it stands for that.
 #[derive(Debug, Clone, PartialEq)]
 pub enum What {
     Path(Finding),
@@ -310,7 +311,11 @@ impl Checked {
                     Warning::Past { line, setup, .. } => ("past_limit", Some(*line), setup),
                     Warning::Unjudged { setup, .. } => ("slide_not_judged", None, setup),
                     Warning::Turns { setup, .. } => ("turns_not_judged", None, setup),
-                    Warning::FirstTurn { setup } => ("first_turn_not_judged", None, setup),
+                    Warning::Moves { setup, .. } | Warning::MoveOrder { setup, .. } => {
+                        ("moves_not_judged", None, setup)
+                    }
+                    Warning::FirstTurn { setup, .. } => ("first_turn_not_judged", None, setup),
+                    Warning::FirstMove { setup } => ("first_move_not_judged", None, setup),
                 };
                 let whole = warning.to_string();
                 // A warning of a run says the run's line first.
@@ -318,8 +323,11 @@ impl Checked {
                     .and_then(|line| whole.strip_prefix(&format!("line {line}: ")))
                     .map_or(whole.clone(), str::to_string);
                 // What the machine's file does not say is said of it.
-                let of_machine =
-                    matches!(warning, Warning::Turns { tools, .. } if tools.is_empty());
+                let of_machine = match warning {
+                    Warning::Turns { tools, .. } => tools.is_empty(),
+                    Warning::MoveOrder { .. } => true,
+                    _ => false,
+                };
                 warned.push(Warned {
                     kind,
                     line,
@@ -477,7 +485,13 @@ impl Checked {
                 }
                 What::Path(Finding::Grew { at }) => ("stock_grew", None, None, at),
                 What::Body(touch) => ("touch", Some(touch.step), Some(touch.depth), &touch.at),
-                What::Turn(touch) => ("turn_touch", None, Some(touch.depth), &touch.at),
+                What::Turn(touch) => {
+                    let kind = match touch.during {
+                        During::Turn => "turn_touch",
+                        During::Across | During::ToFirst | During::Clear => "move_touch",
+                    };
+                    (kind, None, Some(touch.depth), &touch.at)
+                }
             };
             let (part, into) = match &found.what {
                 What::Body(touch) => (
