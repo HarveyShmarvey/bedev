@@ -414,6 +414,12 @@ impl Surface {
         }
     }
 
+    /// Whether `distance_tool_side` changes by no more than the distance
+    /// moved, as it does for all but some ruled walls ([`Ruled::steady`]).
+    pub fn steady(&self) -> bool {
+        self.ruled().is_none_or(Ruled::steady)
+    }
+
     /// The signed distance from a point to the space on the tool's side
     /// of the surface, negative inside that space. The finished part
     /// keeps none of it.
@@ -2284,8 +2290,7 @@ impl Project {
         mut kept: Vec<Vec<Finding>>,
         tolerance: f64,
     ) -> Result<Vec<Vec<Finding>>, VerifyError> {
-        let nearby = Nearby::new(self);
-        let part = |p: P3| nearby.finished(p);
+        let part = Nearby::new(self);
         kept.truncate(self.runs.len().min(planned.len()));
         let blank = self.stock().map_err(VerifyError::Stock)?;
         let mut found = kept;

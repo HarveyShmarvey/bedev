@@ -550,6 +550,19 @@ impl Ruled {
         depth_in(pieces, uv)
     }
 
+    /// Whether `distance_tool_side` changes by no more than the distance
+    /// moved.
+    ///
+    /// Up the height the loop moves across by no more than the steepest
+    /// ruling leans, and the cosine the distance across is made shorter by
+    /// takes a step across and such a move together to the step's own
+    /// length. That holds of the loop itself. Where two paired arcs turn
+    /// through different angles the loop is measured as other arcs, which
+    /// may move faster.
+    pub fn steady(&self) -> bool {
+        self.pairs.iter().all(|pair| pair.even)
+    }
+
     /// The signed distance from `p` to the space the tool's side of the
     /// walls takes, between the two loops' planes: all that lies inside
     /// the loop at a point's height for a tool inside, and all that lies
@@ -864,6 +877,121 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The most any of many random pairs of points, near and far, differ
+    /// in what is said of them past how far apart they are.
+    fn past_the_way_gone(ruled: &Ruled, seed: u64) -> f64 {
+        let mut state = seed;
+        let mut rng = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut most = 0.0_f64;
+        for _ in 0..40_000 {
+            let uv = [(rng() - 0.5) * 24.0, (rng() - 0.5) * 24.0];
+            let mut p = ruled.at(uv, (rng() * 1.4 - 0.2) * ruled.height());
+            if rng() < 0.5 {
+                // Beside the walls, or on them.
+                let piece = (rng() * ruled.pieces() as f64) as usize;
+                p = ruled.point(piece, rng(), rng() * ruled.height());
+                p = p + V3::new(rng() - 0.5, rng() - 0.5, rng() - 0.5) * 0.02;
+            }
+            let way = V3::new(rng() - 0.5, rng() - 0.5, rng() - 0.5);
+            let Some(way) = way.unit() else { continue };
+            let far = 10f64.ppowf(rng() * 5.0 - 4.0);
+            let q = p + way * far;
+            let changed = ruled.distance_tool_side(q) - ruled.distance_tool_side(p);
+            most = most.max(changed.abs() - (q - p).length());
+        }
+        most
+    }
+
+    #[test]
+    fn walls_that_twist_and_lean_change_by_no_more_than_the_way_gone() {
+        let slice = |r: f64, half: f64, turn: f64| {
+            let at = |a: f64| [r * (a + turn).pcos(), r * (a + turn).psin()];
+            let centre = [0.0, 0.0];
+            Outline::new(
+                vec![at(half), at(-half)],
+                vec![Edge::Line, Edge::Arc { centre, ccw: true }],
+            )
+            .expect("a loop")
+        };
+        let square = |a: f64, turn: f64, by: f64| {
+            let corner = |k: f64| {
+                let t = turn + k * TAU / 4.0;
+                [a * t.pcos() + by, a * t.psin() - by]
+            };
+            Outline::polygon([0.0, 1.0, 2.0, 3.0].map(corner).to_vec())
+        };
+        let loops = [
+            (
+                "a square turned",
+                square(6.0, 0.0, 0.0),
+                square(6.0, 0.7, 0.0),
+            ),
+            (
+                "a square moved",
+                square(6.0, 0.2, 0.0),
+                square(3.0, 0.4, 2.0),
+            ),
+            ("even arcs", slice(5.0, 1.0, 0.0), slice(3.0, 1.0, 0.0)),
+            (
+                "even arcs turned",
+                slice(5.0, 1.0, 0.0),
+                slice(6.0, 1.0, 0.6),
+            ),
+            ("uneven arcs", slice(5.0, 1.0, 0.0), slice(4.0, 0.8, 0.0)),
+            (
+                "very uneven arcs",
+                slice(5.0, 1.4, 0.0),
+                slice(3.0, 0.5, 0.0),
+            ),
+            (
+                "uneven arcs turned",
+                slice(5.0, 1.2, 0.0),
+                slice(5.0, 0.6, 0.5),
+            ),
+        ];
+        let mut loops = loops.to_vec();
+        // Arcs that end as another share of a turn than they start as,
+        // from a sliver to nearly the whole of one.
+        for low in [0.05, 0.4, 1.0, 2.0, 3.0] {
+            for high in [0.05, 0.4, 1.0, 2.0, 3.0] {
+                let arcs = (slice(5.0, low, 0.0), slice(4.0, high, 0.3));
+                loops.push(("arcs of any two sweeps", arcs.0, arcs.1));
+            }
+        }
+        let mut said = Vec::new();
+        let (mut steady, mut not) = (0, 0);
+        for (name, low, high) in &loops {
+            for height in [2.0, 10.0] {
+                for side in [ToolSide::Inside, ToolSide::Outside] {
+                    let (one, other) = frames(height);
+                    let ruled = Ruled::of(
+                        drawing(one, low.clone()),
+                        drawing(other, turned(high)),
+                        side,
+                    )
+                    .expect("ruled");
+                    if !ruled.steady() {
+                        assert!(name.contains("uneven") || name.contains("any two"));
+                        not += 1;
+                        continue;
+                    }
+                    steady += 1;
+                    let past = past_the_way_gone(&ruled, 9);
+                    if past > 1e-9 {
+                        said.push(format!("{name} {height} {side:?}: {past:e}"));
+                    }
+                }
+            }
+        }
+        assert!(said.is_empty(), "{said:#?}");
+        assert!(steady >= 32 && not >= 80, "{steady} steady, {not} not");
     }
 
     #[test]

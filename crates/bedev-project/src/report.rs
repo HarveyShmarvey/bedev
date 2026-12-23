@@ -4,7 +4,6 @@
 //! cutting meets no material, and what the last stock holds that the
 //! finished part does not keep.
 
-use bedev_math::P3;
 use bedev_stock::side_by_side;
 use bedev_tool::Silhouette;
 use bedev_verify::{
@@ -146,8 +145,7 @@ impl Project {
         if !(tolerance.is_finite() && tolerance > 0.0) {
             return Err(VerifyError::Tolerance);
         }
-        let nearby = Nearby::new(self);
-        let part = |p: P3| nearby.finished(p);
+        let part = Nearby::new(self);
         let count = self.runs.len().min(planned.len());
         kept.truncate(count);
         kept.resize_with(count, RunReport::default);
@@ -294,6 +292,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bedev_math::P3;
     use bedev_verify::{BodyPart, Touched};
 
     /// A pocket 6 deep cut in two levels and then a face over the block,

@@ -69,9 +69,15 @@ const WALK_STOPS: usize = 10_000;
 pub trait Target {
     /// The signed distance from `p` to the part's surface, negative
     /// inside the part. It may say the surface is nearer than it is, and
-    /// never that it is farther. It changes by no more than the distance
-    /// moved.
+    /// never that it is farther.
     fn distance(&self, p: P3) -> f64;
+
+    /// Whether the distance is known to change by no more than the
+    /// distance moved. Then what it is at one point settles some points
+    /// near it, which are not asked about.
+    fn steady(&self) -> bool {
+        false
+    }
 }
 
 impl<F: Fn(P3) -> f64> Target for F {
@@ -226,13 +232,14 @@ fn gouges(
     let h = cell * 1e-3;
     let mut found = Deepest::new();
     let mut grew = None;
+    let steady = target.steady();
     // The last centre the part was asked about, and what it said.
     let mut asked: Option<(P3, f64)> = None;
     after.rebuilt_since(before, &mut |centre, old, new| {
         if new < old && grew.is_none() {
             grew = Some(centre);
         }
-        if let Some((there, said)) = asked {
+        if let Some((there, said)) = asked.filter(|_| steady) {
             let moved = (centre - there).length() + ASKED_SLACK;
             // No point of this cell is inside the part.
             if said - moved >= reach {

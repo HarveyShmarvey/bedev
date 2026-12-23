@@ -1271,6 +1271,75 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sweep_is_no_nearer_than_what_is_said_from_another_point_less_the_way_there() {
+        let still = pose([-3.0, 0.0, 2.0], tilted());
+        let ends = [
+            still,
+            // Up the axis, across it, both, and both with a turn.
+            pose(
+                [
+                    -3.0 + tilted().x * 4.0,
+                    tilted().y * 4.0,
+                    2.0 + tilted().z * 4.0,
+                ],
+                tilted(),
+            ),
+            pose([6.0, -4.0, 1.0], tilted()),
+            pose([-4.0, 1.0, -7.0], tilted()),
+            pose([4.0, 1.0, 1.0], V3::new(0.9, 0.2, 1.0)),
+            pose([-3.0, 0.0, 2.0], V3::new(0.0, 1.0, 0.8)),
+        ];
+        let tools = [
+            flat(3.0),
+            ball(3.0),
+            fluted(3.0, true, 2.0),
+            fluted(3.0, false, 5.0),
+            cone(),
+            mushroom(),
+            cornered(3.0, 1.0, None),
+            cornered(3.0, 2.5, Some(4.0)),
+        ];
+        let mut state = 21u64;
+        for tool in &tools {
+            for to in ends {
+                let s = stamp(tool, still, to);
+                for n in 0..4000 {
+                    let mut off = |by: f64| (lcg(&mut state) - 0.5) * by;
+                    let mut p = P3::new(off(24.0), off(24.0), off(24.0));
+                    if n % 2 == 0 {
+                        // Beside the sweep's surface, or on it.
+                        let by = |d: V3| s.distance(p + d * 1e-4) - s.distance(p + d * -1e-4);
+                        let out = V3::new(by(V3::X), by(V3::Y), by(V3::Z)).unit();
+                        p = p + out.unwrap_or(V3::Z) * (off(0.1) - s.distance(p));
+                    }
+                    let way = V3::new(off(1.0), off(1.0), off(1.0))
+                        .unit()
+                        .unwrap_or(V3::X);
+                    let q = p + way * 10f64.ppowf(off(5.0) - 1.5);
+                    let least = s.least_from(p) - (q - p).length();
+                    assert!(s.distance(q) >= least, "{p:?} {q:?} {to:?} {tool:?}");
+                    if let Motion::Turning {
+                        angle, intervals, ..
+                    } = s.motion
+                    {
+                        // No instance is farther from another than the rate
+                        // allows, give or take the slack.
+                        let at = s.instances(p, &still, &to, angle, intervals);
+                        let far = (p - still.tip).length().max((p - to.tip).length());
+                        let rate = (to.tip - still.tip).length() + angle * far;
+                        let [a, b] =
+                            [0, 1].map(|_| (lcg(&mut state) * (intervals + 1) as f64) as usize);
+                        for (a, b) in [(a, b), (a, (a + 1).min(intervals))] {
+                            let most = a.abs_diff(b) as f64 * rate / intervals as f64;
+                            assert!((at(a) - at(b)).abs() <= most + SEARCH_SLACK);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_sloped_step_of_a_round_corner_leaves_its_round() {
         // What the dense union has between the sharp corner and the round
         // one is outside the sweep, and what it has in the round is in it,
