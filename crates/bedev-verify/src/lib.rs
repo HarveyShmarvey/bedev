@@ -58,6 +58,10 @@ const AT_MATERIAL: f64 = 1e-9;
 /// How many times a probe is moved toward the depth it is wanted at.
 const PROBE_MOVES: usize = 8;
 
+/// More than what rounding puts into a distance from the part, in
+/// millimetres.
+const ASKED_SLACK: f64 = 1e-6;
+
 /// How many stops the walk down a gouge makes at most.
 const WALK_STOPS: usize = 10_000;
 
@@ -67,6 +71,13 @@ pub trait Target {
     /// inside the part. It may say the surface is nearer than it is, and
     /// never that it is farther.
     fn distance(&self, p: P3) -> f64;
+
+    /// Whether the distance is known to change by no more than the
+    /// distance moved. Then what it is at one point settles some points
+    /// near it, which are not asked about.
+    fn steady(&self) -> bool {
+        false
+    }
 }
 
 impl<F: Fn(P3) -> f64> Target for F {
@@ -221,11 +232,27 @@ fn gouges(
     let h = cell * 1e-3;
     let mut found = Deepest::new();
     let mut grew = None;
+    let steady = target.steady();
+    // The last centre the part was asked about, and what it said.
+    let mut asked: Option<(P3, f64)> = None;
     after.rebuilt_since(before, &mut |centre, old, new| {
         if new < old && grew.is_none() {
             grew = Some(centre);
         }
+        if let Some((there, said)) = asked.filter(|_| steady) {
+            let moved = (centre - there).length() + ASKED_SLACK;
+            // No point of this cell is inside the part.
+            if said - moved >= reach {
+                return;
+            }
+            // The centre is deeper than the tolerance, and was not
+            // material or is not air.
+            if said + moved <= -tolerance && (new <= 0.0 || old >= 0.0) {
+                return;
+            }
+        }
         let mut t = target.distance(centre);
+        asked = Some((centre, t));
         if t >= reach {
             // No point of this cell is inside the part.
             return;
@@ -324,6 +351,10 @@ fn repositions_in_material(
         // The run begins where the step before it ended.
         let first = start.saturating_sub(1);
         if !reposition {
+            // No reposition goes through what the last cuts leave.
+            if end == steps.len() {
+                break;
+            }
             now = cut(&now, &steps[first..end])?;
             start = end;
             continue;

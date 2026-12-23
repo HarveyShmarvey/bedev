@@ -1178,6 +1178,65 @@ mod tests {
     }
 
     #[test]
+    fn walls_with_all_they_may_state_change_by_no_more_than_the_way_gone() {
+        let mut state = 17u64;
+        let mut rng = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (walls, stands) = bounded_pair();
+        let crowded = sharp(pocket(), ToolSide::Inside)
+            .bounded(None, vec![boss(), post()])
+            .expect("a pocket round two");
+        let shared = sharp(boss(), ToolSide::Outside)
+            .bounded(Some(pocket()), vec![post()])
+            .expect("a boss beside a post");
+        let kinds = [
+            sharp(pocket(), ToolSide::Inside),
+            sharp(pocket(), ToolSide::Outside),
+            sharp(boss(), ToolSide::Inside),
+            sharp(boss(), ToolSide::Outside),
+            walls,
+            stands,
+            crowded,
+            shared,
+        ];
+        let breaks = [None, Some(Break::Chamfer(1.0)), Some(Break::Round(1.5))];
+        for kind in &kinds {
+            for how in breaks {
+                for (own, others) in [(0.0, 0.0), (1.2, 0.0), (0.0, 1.0), (1.5, 0.8)] {
+                    let mut is = kind.clone();
+                    is.broken = how;
+                    is.foot = own;
+                    is.within_foot = others;
+                    is.less_feet = is.less.iter().map(|_| others).collect();
+                    for n in 0..4000 {
+                        let uv = [rng() * 26.0 - 3.0, rng() * 18.0 - 3.0];
+                        let mut p = is.at(uv, rng() * 9.0 - 1.0);
+                        if n % 2 == 0 {
+                            // Beside the space's edge, or on it.
+                            let d = |p: P3| is.distance_tool_side(p);
+                            let by = |w: V3| d(p + w * 1e-4) - d(p + w * -1e-4);
+                            let out = V3::new(by(V3::X), by(V3::Y), by(V3::Z)).unit();
+                            p = p + out.unwrap_or(V3::Z) * (0.02 * (rng() - 0.5) - d(p));
+                        }
+                        let way = V3::new(rng() - 0.5, rng() - 0.5, rng() - 0.5);
+                        let way = way.unit().unwrap_or(V3::X);
+                        let q = p + way * 10f64.ppowf(rng() * 5.0 - 4.0);
+                        let changed = is.distance_tool_side(q) - is.distance_tool_side(p);
+                        assert!(
+                            changed.abs() <= (q - p).length() + 1e-9,
+                            "{p:?} {q:?} {changed} of {is:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn bounded_walls_measure_no_farther_than_points_lie_apart_broken_or_not() {
         let breaks = [None, Some(Break::Chamfer(1.0)), Some(Break::Round(1.5))];
         for how in breaks {

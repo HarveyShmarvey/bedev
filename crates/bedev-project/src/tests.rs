@@ -8,6 +8,7 @@ mod edits;
 mod facts;
 mod fixtures;
 mod foot;
+mod gouged;
 mod header;
 mod holes;
 mod islands;
