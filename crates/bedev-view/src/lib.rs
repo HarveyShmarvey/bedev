@@ -29,6 +29,7 @@ mod lines;
 mod listing;
 mod look;
 mod measure;
+mod misfit;
 mod outline;
 mod palette;
 mod panes;
@@ -46,6 +47,7 @@ mod report;
 mod revolved;
 mod scene;
 mod short;
+mod sight;
 mod solid;
 mod theme;
 mod timeline;
@@ -220,6 +222,12 @@ struct Window {
     /// directly (presets, normal, saved views, nudges).
     aim: views::Aim,
     aim_epoch: u64,
+    /// How large the 3D view is, in the window's own pixels, as it was
+    /// last drawn.
+    sight: iced::Size,
+    /// Where the eye was before it went to see the place marked, when it
+    /// did.
+    went: Option<sight::Went>,
     /// Active smooth transition of the 3D camera, if one is running.
     glide: Option<views::Glide>,
     /// The seconds left before an eye a hand has moved follows a tool
@@ -302,6 +310,11 @@ struct Window {
     /// The finished part in that order that stands among `shapes`, when
     /// one does.
     painted: Option<Arc<todo::Faced>>,
+    /// The row of what a proposal left out that is looked at, if one is.
+    looked: Option<misfit::Looked>,
+    /// The tool that does not fit that stands among `shapes`, when one
+    /// does.
+    stood: Option<misfit::Standing>,
     /// What is to be done off the thread that draws, and what of it is
     /// still wanted.
     jobs: jobs::Jobs,
@@ -541,6 +554,8 @@ impl Window {
             listed: None,
             painting: None,
             painted: None,
+            looked: None,
+            stood: None,
             jobs: jobs::Jobs::default(),
             pressed: None,
             checked: None,
@@ -582,6 +597,8 @@ impl Window {
             replaced: false,
             aim: views::Aim::default(),
             aim_epoch: 0,
+            sight: iced::Size::new(1000.0, 1000.0),
+            went: None,
             glide: None,
             eye_held: 0.0,
             nudge: remembered.nudge,
@@ -987,6 +1004,7 @@ impl Window {
                 self.played(seconds);
                 self.colour();
                 self.list();
+                self.stand();
                 self.glided(seconds.min(LONGEST) as f32);
                 self.followed(seconds.min(LONGEST) as f32);
                 self.frame.counting.frames += 1;

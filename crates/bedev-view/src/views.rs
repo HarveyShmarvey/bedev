@@ -128,6 +128,12 @@ impl Aim {
         (FOV / 2.0).min(((FOV / 2.0).tan() * wide).atan())
     }
 
+    /// How far the eye stands from what it looks at in a picture of
+    /// `size`, as a share of the part's reach.
+    pub fn away(&self, size: Size) -> f32 {
+        self.back / Self::half(size.width / size.height).sin()
+    }
+
     /// The eye looking at `centre + pan * reach` (in the held frame) with the
     /// frame's Z axis up the picture, which is `wide` times as wide as it is
     /// high. `held` turns the part to the machine's frame.
@@ -599,6 +605,8 @@ pub enum Act {
     Apply(usize),
     /// Delete a saved custom view by index.
     Remove(usize),
+    /// The 3D view is this large now.
+    Sized(Size),
     /// Cursor moved onto, across, or off a drawing item in 3D.
     Hover(Option<Hover>),
 }

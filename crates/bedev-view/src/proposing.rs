@@ -26,6 +26,7 @@ use crate::caught::Panicked;
 use crate::edit::Change;
 use crate::jobs::{Job, Order, To};
 use crate::library::{self, Kept};
+use crate::misfit::Misfit;
 use crate::outline::{self, Entry};
 use crate::panes::Kind;
 use crate::program::{self, NoProgram};
@@ -151,6 +152,9 @@ pub struct Drafted {
     /// For each run, the tools of the proposal it needs: none when it is
     /// cut with one of the project's own.
     pub uses: Vec<Vec<usize>>,
+    /// For each of what was left out, the tool that does not fit it, made
+    /// to be drawn, where the core says one does not.
+    pub misfits: Vec<Option<Arc<Misfit>>>,
     /// How long it took.
     pub took: Duration,
 }
@@ -169,10 +173,14 @@ pub fn draft(job: &Proposes) -> Came {
     let Noted { proposal, left } = propose_noted(&job.text, &machine, &job.library, &job.asked)
         .map_err(|e| Arc::new(Unproposed::Propose(e)))?;
     let uses = uses(&proposal);
+    let misfits = proposal.skipped.iter();
+    let misfits = misfits.map(|skipped| Misfit::of(skipped, &project, &job.library));
+    let misfits = misfits.collect();
     Ok(Arc::new(Drafted {
         proposal,
         left,
         uses,
+        misfits,
         took: began.elapsed(),
     }))
 }
@@ -482,6 +490,7 @@ impl Window {
     /// Asks for runs to be proposed for `scope`, with presets for
     /// `material`, of the text the file holds, or says why none can be.
     fn ask_proposal(&mut self, scope: Scope, material: Option<String>) {
+        self.looked = None;
         let Some(text) = self.held().map(str::to_string) else {
             return;
         };
@@ -593,6 +602,7 @@ impl Window {
                 };
                 review.lit = None;
                 let skipped = review.drafted.proposal.skipped.get(at).cloned();
+                let misfit = review.drafted.misfits.get(at).cloned().flatten();
                 let Some(skipped) = skipped else {
                     return;
                 };
@@ -601,6 +611,7 @@ impl Window {
                 if let Some(statement) = statement {
                     self.choose(statement);
                 }
+                self.look_why(at, statement, misfit);
             }
             Act::Apply => {
                 let Some(proposing) = &self.proposing else {
@@ -1042,9 +1053,11 @@ impl Window {
         shown.into()
     }
 
-    /// What was left out, by its name, with why: pressed, it is chosen.
+    /// What was left out, by its name, with why: pressed, it is chosen,
+    /// and a hole is looked at.
     fn left_out<'a>(&'a self, at: usize, skipped: &'a Skipped) -> Element<'a, Message> {
         let palette = self.palette;
+        let looked = self.looked() == Some(at);
         let line = column![
             text(skipped.name.clone())
                 .font(crate::STRONG)
@@ -1059,7 +1072,7 @@ impl Window {
             .on_press(Message::Propose(Act::Skipped(at)))
             .padding([3, 8])
             .width(Fill)
-            .style(move |_, status| palette.outline_row(false, status))
+            .style(move |_, status| palette.outline_row(looked, status))
             .into()
     }
 }

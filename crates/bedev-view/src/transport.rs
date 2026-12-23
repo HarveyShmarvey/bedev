@@ -33,7 +33,8 @@ impl Window {
     /// How many of the shown ladder's blocks are handed to the graphics
     /// card.
     pub(crate) fn handed(&self) -> usize {
-        let before = usize::from(self.tinted.is_some() || self.painted.is_some());
+        let before = usize::from(self.tinted.is_some() || self.painted.is_some())
+            + self.stood.as_ref().map_or(0, |(tool, _)| tool.0.len());
         match (&self.shapes, self.part()) {
             (Some(shapes), Some(part)) => {
                 let held = shapes.0.len().saturating_sub(part.shapes.0.len());
@@ -45,8 +46,8 @@ impl Window {
 
     /// Hands the graphics card the part's shapes, then the shown stage's
     /// stock coloured, or the finished part in the order of its surfaces,
-    /// when one is shown, and then the first `held` blocks of the shown
-    /// run's ladder.
+    /// when one is shown, then the tool that does not fit, when one is,
+    /// and then the first `held` blocks of the shown run's ladder.
     pub(crate) fn hand(&mut self, held: usize) {
         let blocks = self.ladder().map_or(&[][..], |ladder| &ladder.blocks);
         let blocks = &blocks[..held.min(blocks.len())];
@@ -58,9 +59,13 @@ impl Window {
             (None, Some(faced)) => Some(&faced.shape),
             (None, None) => None,
         };
+        let stood = self.misfit();
+        let tool = stood.iter().flat_map(|(tool, _)| &tool.0);
+        let tool = tool.map(|(shape, _)| shape);
         let shapes = match self.part() {
-            Some(part) if !blocks.is_empty() || between.is_some() => {
-                let all = part.shapes.0.iter().chain(between).chain(blocks).cloned();
+            Some(part) if !blocks.is_empty() || between.is_some() || stood.is_some() => {
+                let all = part.shapes.0.iter().chain(between).chain(tool);
+                let all = all.chain(blocks).cloned();
                 Some(Arc::new(Shapes(all.collect())))
             }
             _ => None,
@@ -70,6 +75,7 @@ impl Window {
         }
         self.tinted = tinted.filter(|_| self.shapes.is_some());
         self.painted = painted.filter(|_| self.shapes.is_some());
+        self.stood = stood.filter(|_| self.shapes.is_some());
     }
 
     /// Looks at the stage's run from its end, as it was left, which is
@@ -86,6 +92,11 @@ impl Window {
             return;
         };
         head.act(act);
+        // The eye goes with a tool that is played, and stays no longer at
+        // the place it went to see.
+        if head.playing {
+            self.went = None;
+        }
         self.want();
     }
 

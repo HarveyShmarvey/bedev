@@ -5,7 +5,7 @@
 //! project is read, off the thread that draws, once for each text.
 
 use bedev_machine::Machine;
-use bedev_project::{Bottom, Break, Cut, HoleFacts, Line, Project, SurfaceFacts, ToolSide};
+use bedev_project::{Bottom, Break, Cut, HoleFacts, Line, Project, SurfaceFacts, Thread, ToolSide};
 
 use crate::outline::Entry;
 
@@ -298,6 +298,9 @@ pub fn said(told: &Told, setups: &[&str]) -> Vec<(&'static str, String)> {
         }
         Some(Facts::Hole(facts)) => {
             rows.push(("dia", format!("{} mm", length(facts.dia))));
+            if let Some(thread) = &facts.thread {
+                rows.push(("thread", threaded(thread)));
+            }
             let depth = match (facts.depth, facts.bottom) {
                 (Some(depth), Some(bottom)) => {
                     let bottom = match bottom {
@@ -327,11 +330,17 @@ pub fn said(told: &Told, setups: &[&str]) -> Vec<(&'static str, String)> {
     rows
 }
 
+/// A hole's thread as its curve's `thread` is written, in millimetres:
+/// its diameter, and how far it goes along the hole in one turn.
+fn threaded(thread: &Thread) -> String {
+    format!("{} {} mm", length(thread.dia), length(thread.pitch))
+}
+
 /// What the properties say of several statements chosen at once, by
-/// what is told of each: for holes their diameters, and for holes or
-/// surfaces the setups that reach every one of them. `setups` names the
-/// project's setups in their order. Nothing when they are not all holes
-/// or all surfaces.
+/// what is told of each: for holes their diameters and threads, and for
+/// holes or surfaces the setups that reach every one of them. `setups`
+/// names the project's setups in their order. Nothing when they are not
+/// all holes or all surfaces.
 pub fn said_of_all(told: &[&Told], setups: &[&str]) -> Vec<(&'static str, String)> {
     let facts: Option<Vec<&Facts>> = told.iter().map(|told| told.facts.as_ref()).collect();
     let Some(facts) = facts.filter(|facts| !facts.is_empty()) else {
@@ -360,6 +369,20 @@ pub fn said_of_all(told: &[&Told], setups: &[&str]) -> Vec<(&'static str, String
             }
         }
         rows.push(("dia", format!("{} mm", dias.join(", "))));
+        // Holes with no thread beside threaded ones are said to have none.
+        let mut threads: Vec<String> = Vec::new();
+        for hole in holes
+            .iter()
+            .filter(|_| holes.iter().any(|h| h.thread.is_some()))
+        {
+            let said = hole.thread.as_ref().map_or("none".to_string(), threaded);
+            if !threads.contains(&said) {
+                threads.push(said);
+            }
+        }
+        if !threads.is_empty() {
+            rows.push(("thread", threads.join(", ")));
+        }
     }
     // The setups that reach the first and each of the rest.
     let reach: Option<Vec<&[usize]>> = facts.iter().map(|facts| facts.setups()).collect();
@@ -630,6 +653,34 @@ run Face(setup=Top, tool=T1, on=Belly, stepover=6.0, stepdown=5,
         }
         assert_eq!(setups(&told), "no setup reaches it");
         assert_eq!(told.setup(), Some(None));
+    }
+
+    #[test]
+    fn a_holes_thread_is_said_beside_its_diameter_for_one_hole_and_for_several() {
+        let threaded = |one: &str, two: &str| {
+            let text = TEXT
+                .replace("centre=15 15, dia=5", &format!("centre=15 15, dia=5{one}"))
+                .replace("centre=45 15, dia=5", &format!("centre=45 15, dia=5{two}"));
+            let entries = told(&text);
+            let (one, two) = (&named(&entries, "One").told, &named(&entries, "Two").told);
+            let row = |rows: Vec<(&'static str, String)>| {
+                let at = rows.iter().position(|(name, _)| *name == "thread")?;
+                assert_eq!(rows[at - 1].0, "dia");
+                Some(rows[at].1.clone())
+            };
+            (
+                row(said(one, &["Top"])),
+                row(said_of_all(&[one, two], &["Top"])),
+            )
+        };
+        let six = ", thread=6 1";
+        let says = |said: &str| Some(said.to_string());
+        assert_eq!(threaded("", ""), (None, None));
+        assert_eq!(threaded(six, six), (says("6 1 mm"), says("6 1 mm")));
+        let both = threaded(six, ", thread=5.8 0.75");
+        assert_eq!(both, (says("6 1 mm"), says("6 1 mm, 5.8 0.75 mm")));
+        // One that states none is not passed over.
+        assert_eq!(threaded("", six), (None, says("none, 6 1 mm")));
     }
 
     #[test]

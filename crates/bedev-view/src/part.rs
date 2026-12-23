@@ -18,6 +18,7 @@ use crate::fixtures::{self, Stood};
 use crate::ladder::Ladder;
 use crate::leftover::{Band, Coloured};
 use crate::lines::Numbered;
+use crate::misfit::Standing;
 use crate::outline::{self, Entry};
 use crate::palette::{floats, Palette};
 use crate::play::{Played, Playhead};
@@ -1022,6 +1023,8 @@ pub struct Camera {
     panning: bool,
     /// Latest keyboard modifiers seen by the view.
     modifiers: keyboard::Modifiers,
+    /// How large the view was last reported to the window to be.
+    size: Size,
     /// Last hover state reported to the window.
     hover: Option<Hover>,
 }
@@ -1036,6 +1039,7 @@ impl Default for Camera {
             also: false,
             panning: false,
             modifiers: keyboard::Modifiers::empty(),
+            size: Size::ZERO,
             hover: None,
         }
     }
@@ -1146,6 +1150,9 @@ pub struct Showing<'a, Message> {
     /// The finished part in the order of its surfaces, whose shape is
     /// among `shapes` where the stock coloured would be, when it is.
     pub faced: Option<&'a Faced>,
+    /// The tool that does not fit a hole, and where it stands, when one
+    /// is shown. Its shapes are among `shapes`, after the stock coloured.
+    pub misfit: Option<&'a Standing>,
     /// Which of the part's stages.
     pub stage: usize,
     /// Where along the stage's run the view is looking.
@@ -1298,9 +1305,29 @@ impl<Message> Showing<'_, Message> {
     }
 
     /// Where among the shapes the first block of the ladder is: after
-    /// the part's, and the stock coloured when it is among them.
+    /// the part's, the stock coloured and the tool that does not fit,
+    /// when they are among them.
     fn blocks_from(&self) -> usize {
+        self.misfit_from() + self.misfit.map_or(0, |(tool, _)| tool.0.len())
+    }
+
+    /// Where among the shapes the first of the tool that does not fit is.
+    fn misfit_from(&self) -> usize {
         self.part.shapes.0.len() + usize::from(self.leftover.is_some() || self.faced.is_some())
+    }
+
+    /// The tool that does not fit a hole, standing at it.
+    fn misfits(&self) -> Vec<Drawn> {
+        let Some((tool, placed)) = self.misfit else {
+            return Vec::new();
+        };
+        let parts = tool.0.iter().enumerate();
+        parts
+            .map(|(at, (_, paint))| Drawn {
+                placed: *placed,
+                ..self.one(self.misfit_from() + at, *paint)
+            })
+            .collect()
     }
 
     /// A stage's stock, whole, as a frame shows it: coloured by how far
@@ -1563,6 +1590,12 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
                 camera.modifiers = *modifiers;
                 None
             }
+            Event::Window(iced::window::Event::RedrawRequested(_))
+                if camera.size != bounds.size() && bounds.width > 0.0 && bounds.height > 0.0 =>
+            {
+                camera.size = bounds.size();
+                Some(Action::publish((self.view)(views::Act::Sized(camera.size))))
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let over = cursor.position_over(bounds)?;
                 if camera.modifiers.shift() {
@@ -1687,7 +1720,8 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
             match self.head.filter(|head| stage.plays(head) && !listing) {
                 Some(head) => {
                     blocks = self.played(stage, head, &mut drawn);
-                    if self.layers.tool {
+                    // One tool is drawn at a time.
+                    if self.layers.tool && self.misfit.is_none() {
                         tool = self.tool(stage, head);
                     }
                 }
@@ -1732,6 +1766,7 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
         drawn.extend(self.fixtures());
         // The tool is seen through, so it is drawn over everything else.
         drawn.extend(tool);
+        drawn.extend(self.misfits());
         let eye = self.eye(camera, bounds);
         drawn.extend(self.marked.map(|place| self.marker(place, &eye, bounds)));
         Frame {
@@ -2114,6 +2149,7 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
             leftover,
             todo: None,
             faced: None,
+            misfit: None,
             stage: 0,
             head: None,
             ladder: None,
@@ -2363,6 +2399,7 @@ fixture Jaw Box(setup=Top, w=150, l=30, h=40, x=-25, y=-30, z=-48)
                 leftover: None,
                 todo,
                 faced,
+                misfit: None,
                 stage: 0,
                 head: None,
                 ladder: None,

@@ -47,10 +47,11 @@ impl Window {
     /// A frame has come `dt` seconds after the one before: while a run
     /// plays, the eye follows its tool, so that the tool does not leave
     /// the picture. An eye that is being moved, by hand or to a view, is
-    /// left to that, and for a moment after a hand let it go.
+    /// left to that, and for a moment after a hand let it go. So is one
+    /// that went to see a place that is marked.
     pub(crate) fn followed(&mut self, dt: f32) {
         self.eye_held = (self.eye_held - dt.max(0.0)).max(0.0);
-        if self.eye_held > 0.0 || self.glide.is_some() {
+        if self.eye_held > 0.0 || self.glide.is_some() || self.seeing() {
             return;
         }
         let Some(tip) = self.playing_tip() else {
@@ -69,14 +70,7 @@ impl Window {
     /// a share of the part's reach. Nothing while no run plays.
     fn playing_tip(&self) -> Option<[f32; 3]> {
         let head = self.head.as_ref().filter(|head| head.playing)?;
-        let part = self.part()?;
-        let tip = head.of.pose(head.at)?.tip;
-        let held = part.stages.get(self.stage).map_or(part::PLACED, |s| s.held);
-        let from: [f32; 3] = [tip.x as f32, tip.y as f32, tip.z as f32];
-        let from: [f32; 3] = std::array::from_fn(|a| from[a] - part.centre[a]);
-        Some(std::array::from_fn(|row| {
-            (0..3).map(|k| held[k][row] * from[k]).sum::<f32>() / part.reach
-        }))
+        self.off_centre(head.of.pose(head.at)?.tip)
     }
 
     /// The tool/surface normal for the chosen statement (or the active
@@ -168,6 +162,7 @@ impl Window {
                         let shown = self.by_surface().map(|faced| &**faced);
                         shown.is_some_and(|shown| std::ptr::eq(shown, *painted))
                     }),
+                    misfit: self.stood.as_ref(),
                     stage: self.stage,
                     head: self.head.as_ref(),
                     ladder: self.ladder(),
@@ -360,6 +355,7 @@ impl Window {
                     self.changed = true;
                 }
             }
+            views::Act::Sized(size) => self.sight = size,
             views::Act::Hover(hover) => self.hovered = hover,
         }
     }
