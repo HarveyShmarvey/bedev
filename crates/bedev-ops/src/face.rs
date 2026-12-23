@@ -127,7 +127,8 @@ pub fn face_less_air(
 /// lifts along its axis from a pose of the pass, goes at its travel
 /// height and comes down its axis onto a later pose of it, at the plunge
 /// feed. Beside each stretch that cuts, the tool's radius of the way in
-/// air is kept. Every pose kept is one [`face`] gives, and a move put in
+/// air is kept. Every pose kept is on the way [`face`] gives, a row
+/// divided where a stretch begins or ends, and a move put in
 /// that would meet material is not put in. The lift and the way over
 /// are counted with `rapid`, or with none at the fastest feed of the
 /// path.

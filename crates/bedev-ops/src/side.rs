@@ -561,8 +561,8 @@ pub fn side_less_air(
 /// it lifts along its axis from a pose of the level, goes at its travel
 /// height and comes down its axis onto a later pose of it, at the plunge
 /// feed. Beside each stretch that cuts, the tool's radius of the way
-/// round in air is kept. Every pose kept is one [`side_passes`] gives,
-/// and a move put in that would meet material is not put in. A spring
+/// round in air is kept. Every pose kept is on the way [`side_passes`]
+/// gives, a straight wall divided where a stretch begins or ends, and a move put in that would meet material is not put in. A spring
 /// pass is gone round whole: it is there for what the tool left by
 /// bending, which the stock does not show. The lift and the way over
 /// are counted with `rapid`, or with none at the fastest feed of the

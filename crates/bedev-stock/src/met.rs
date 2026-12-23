@@ -49,6 +49,14 @@ struct Meeting<'a> {
     /// The sweep of the step before. Every cell centre it holds is air
     /// already.
     before: Option<&'a Stamp>,
+    /// Whether what the step takes is left as it was for the steps after.
+    left_out: bool,
+    /// Where the step is a piece of a longer one, what each cell its
+    /// pieces have raised held before the first of them.
+    held: Option<&'a mut Raised>,
+    /// Whether the pieces so far raise some cell by more than the
+    /// tolerance together.
+    together: bool,
     tolerance: f64,
     raised: &'a mut Raised,
     met: bool,
@@ -112,7 +120,13 @@ impl Meeting<'_> {
         let swept = (-d).clamp(-stock.tau, stock.tau) as f32;
         if swept > now {
             self.met |= f64::from(swept) - f64::from(now) > self.tolerance;
-            self.raised.insert(number, swept);
+            if let Some(held) = &mut self.held {
+                let first = *held.entry(number).or_insert(now);
+                self.together |= f64::from(swept) - f64::from(first) > self.tolerance;
+            }
+            if !self.left_out {
+                self.raised.insert(number, swept);
+            }
         }
     }
 }
@@ -135,22 +149,86 @@ impl Stock {
         path: &Path,
         tolerance: f64,
     ) -> Result<Vec<bool>, StockError> {
+        self.met_without(tool, path, &[], tolerance)
+    }
+
+    /// What [`Stock::met_by`] says of a path some steps of which are not
+    /// to be cut, those `left_out` says so of, by their numbers; a step
+    /// past its end is cut. Each step is asked after the steps before it
+    /// that are cut, and a step left out as if it alone were not.
+    ///
+    /// So where no step left out meets material, a cell that is material
+    /// with them in or out holds no more than `tolerance` from what it
+    /// holds with them in, however many of them each took a little of it.
+    pub fn met_without(
+        &self,
+        tool: &Silhouette,
+        path: &Path,
+        left_out: &[bool],
+        tolerance: f64,
+    ) -> Result<Vec<bool>, StockError> {
+        let (met, _) = self.met_of(tool, path, left_out, &[], tolerance)?;
+        Ok(met)
+    }
+
+    /// What [`Stock::met_by`] says of each step of a path whose steps are
+    /// pieces of longer ones, and with it what it says of each longer
+    /// step cut whole. `lasts` is the last piece of each longer step, in
+    /// their order, and the path's last step is the last of them.
+    ///
+    /// A longer step may meet material though none of its pieces does,
+    /// where each takes less than `tolerance` of one cell.
+    pub fn met_in_pieces(
+        &self,
+        tool: &Silhouette,
+        path: &Path,
+        lasts: &[usize],
+        tolerance: f64,
+    ) -> Result<(Vec<bool>, Vec<bool>), StockError> {
+        self.met_of(tool, path, &[], lasts, tolerance)
+    }
+
+    fn met_of(
+        &self,
+        tool: &Silhouette,
+        path: &Path,
+        left_out: &[bool],
+        lasts: &[usize],
+        tolerance: f64,
+    ) -> Result<(Vec<bool>, Vec<bool>), StockError> {
+        let out = |k: usize| left_out.get(k) == Some(&true);
         let stamps = self.stamps_of(Arc::new(Cutter::of(tool)), path)?;
         let mut raised = Raised::default();
+        let mut held = Raised::default();
         let mut met = Vec::with_capacity(stamps.len());
+        let mut whole = Vec::with_capacity(lasts.len());
+        let (mut first, mut together) = (0, false);
         for (k, sweep) in stamps.iter().enumerate() {
+            let last = lasts.get(whole.len()).copied();
             let mut meeting = Meeting {
                 stock: self,
                 sweep,
-                before: k.checked_sub(1).map(|before| &stamps[before]),
+                before: k
+                    .checked_sub(1)
+                    .filter(|&before| !out(before))
+                    .map(|before| &stamps[before]),
+                left_out: out(k),
+                held: last.is_some_and(|last| last > first).then_some(&mut held),
+                together,
                 tolerance,
                 raised: &mut raised,
                 met: false,
             };
             meeting.walk(&self.root, [0; 3], self.cells);
             met.push(meeting.met);
+            together = meeting.together || meeting.met;
+            if last == Some(k) {
+                whole.push(together);
+                held.clear();
+                (first, together) = (k + 1, false);
+            }
         }
-        Ok(met)
+        Ok((met, whole))
     }
 }
 
@@ -238,6 +316,55 @@ mod tests {
             }
         });
         assert!(seen > 0);
+    }
+
+    #[test]
+    fn steps_left_out_are_each_asked_as_if_none_of_them_had_been_cut() {
+        let stock = Stock::new(block(), Some(0.25)).expect("stock");
+        // The same way along the top again and again, each time 0.008
+        // deeper: each takes less than the tolerance from what the one
+        // before it left, and all but the first more than it from what
+        // stood.
+        let along = path(
+            &[0.008, 0.016, 0.024]
+                .map(|depth| [-4.0, 20.0].map(|x| pose([x, 6.0, -depth], V3::Z)))
+                .concat(),
+        );
+        let met = |left_out: &[bool]| {
+            stock
+                .met_without(&flat(4.0), &along, left_out, TOLERANCE)
+                .expect("met")
+        };
+        assert_eq!(met(&[]), [false; 6]);
+        assert_eq!(
+            met(&[]),
+            stock.met_by(&flat(4.0), &along, TOLERANCE).expect("met")
+        );
+        assert_eq!(met(&[true; 6])[1..], [false, true, true, true, true]);
+        // After one that is cut, the next is asked of what it left.
+        assert!(!met(&[false, false, true, true])[3]);
+    }
+
+    #[test]
+    fn a_step_in_pieces_meets_what_it_meets_whole_and_its_pieces_what_they_do() {
+        let stock = Stock::new(block(), Some(0.25)).expect("stock");
+        for depth in [0.005, 0.012, 0.05, 3.0] {
+            // Along the block and off it, back, and along again deeper.
+            let at = |x: f64, z: f64| pose([x, 6.0, -z], V3::Z);
+            let whole = path(&[at(-8.0, depth), at(30.0, depth), at(-8.0, depth)]);
+            let mut poses = vec![at(-8.0, depth)];
+            poses.extend((1..=38).map(|k| at(-8.0 + f64::from(k), depth)));
+            poses.push(at(-8.0, depth));
+            let pieces = path(&poses);
+            let (each, steps) = stock
+                .met_in_pieces(&flat(4.0), &pieces, &[0, 38, 39], TOLERANCE)
+                .expect("met");
+            let met = |path: &Path| stock.met_by(&flat(4.0), path, TOLERANCE).expect("met");
+            assert_eq!(steps, met(&whole), "{depth}");
+            assert_eq!(each, met(&pieces), "{depth}");
+            // Off the block no piece meets any.
+            assert!(!each[1] && !each[38] && !each[39], "{depth}");
+        }
     }
 
     #[test]

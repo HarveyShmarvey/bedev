@@ -135,7 +135,7 @@ pub fn engagement(
     let limits = Limits {
         cell,
         flute_length: tool.cutting_top(),
-        diameter: 2.0 * cutting_radius(tool),
+        diameter: 2.0 * tool.cutting_radius(),
     };
     let mut found = Engagement {
         axial: None,
@@ -277,19 +277,6 @@ fn carried(start: &Pose, pose: &Pose, cell: P3) -> V3 {
     travelled + turned
 }
 
-/// The widest the cutting part of a tool gets.
-fn cutting_radius(tool: &Silhouette) -> f64 {
-    match tool {
-        Silhouette::Flat { r, .. }
-        | Silhouette::Cornered { r, .. }
-        | Silhouette::Ball { r, .. }
-        | Silhouette::Pointed { r, .. } => *r,
-        Silhouette::Profile { pts, .. }
-        | Silhouette::Rounder { pts, .. }
-        | Silhouette::Chamfer { pts, .. } => pts.iter().map(|p| p.r).fold(0.0, f64::max),
-    }
-}
-
 /// `path` in the pieces a check of what `tool` meets in `before` takes
 /// it in, and for each piece the step of `path` it is a piece of: of at
 /// most eight cells of travel, in which the axis turns by no more than
@@ -300,7 +287,7 @@ pub(crate) fn pieces_for(before: &Stock, tool: &Silhouette, path: &Path) -> (Pat
     // flutes, or through the whole blank where it states none.
     let (lo, hi) = before.blank().bounds();
     let through = (0..3).map(|a| (hi[a] - lo[a]).powi(2)).sum::<f64>().sqrt();
-    let far = cutting_radius(tool) + tool.cutting_top().unwrap_or(through);
+    let far = tool.cutting_radius() + tool.cutting_top().unwrap_or(through);
     in_pieces(path, PIECE_CELLS * cell, cell / far)
 }
 

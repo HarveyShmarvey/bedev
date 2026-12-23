@@ -353,7 +353,21 @@ impl Silhouette {
         }
     }
 
-    /// The widest the tool gets.
+    /// The widest the cutting part of the tool gets, whatever its shank
+    /// and its holder are.
+    pub fn cutting_radius(&self) -> f64 {
+        match self {
+            Silhouette::Flat { r, .. }
+            | Silhouette::Cornered { r, .. }
+            | Silhouette::Ball { r, .. }
+            | Silhouette::Pointed { r, .. } => *r,
+            Silhouette::Profile { pts, .. }
+            | Silhouette::Rounder { pts, .. }
+            | Silhouette::Chamfer { pts, .. } => pts.iter().map(|p| p.r).fold(0.0, f64::max),
+        }
+    }
+
+    /// The widest the tool gets, its shank and its holder with it.
     pub fn max_radius(&self) -> f64 {
         match self {
             Silhouette::Flat { r, body }

@@ -125,10 +125,14 @@ none of the window's graphics.
   without the passes none of whose steps do (`air.rs` of `bedev-ops`).
   Nothing is trimmed inside a pass and no pose is put in. With
   `skip=stretches` the steps inside a pass that meet none are left out
-  as well, where that is quicker: every pose kept is one the pass had,
-  and a pose put in is one of them moved up the tool's axis to the
-  height the pass travels at. A setup that says neither has every pass,
-  so its program is what it was.
+  as well, where that is quicker, and a straight step part of which
+  meets none is divided there: every pose kept is on the way the pass
+  had, and a pose put in is on one of its straight steps, or is moved
+  up the tool's axis to the height the pass travels at. A piece of a
+  step is asked of the stock by its whole sweep, never at places on it,
+  and what is left out is asked again without what else is
+  (`Stock::met_without`), so nothing is missed between two pieces. A
+  setup that says neither has every pass, so its program is what it was.
 - **A path is of the project's text alone, but for one judgement.**
   Whether a stretch is quicker gone round than cut is judged with the
   machine's rates, where a project is planned for a machine that states
