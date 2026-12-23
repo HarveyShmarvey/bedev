@@ -232,6 +232,8 @@ pub struct Palette {
     pub lit: Color,
     /// A fault in the project's file, and what a check found on a run.
     pub fault: Color,
+    /// What is on its way to a fault and is none yet.
+    pub warns: Color,
     /// The stock in the 3D view, and the finished part.
     pub stock: Color,
     /// How much of its cover the stock keeps while the finished part is
@@ -341,6 +343,7 @@ impl Palette {
             row: soft(theme.text, 0.04),
             lit: soft(theme.accent, 0.12),
             fault: theme.red,
+            warns: theme.orange,
             stock,
             glass: 0.22,
             cuts: over_stock(theme.yellow),

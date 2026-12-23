@@ -347,6 +347,20 @@ impl Program {
             .collect()
     }
 
+    /// What [`Program::turned_at`] says at a place along a run, in steps
+    /// from its first: the words are of the step last passed, and where a
+    /// joint stands is between that step's value and the next one's, as
+    /// far along as the place is.
+    pub fn turned_along(&self, run: usize, at: f64) -> Vec<Turned> {
+        let step = at.floor();
+        let mut turned = self.turned_at(run, step as usize);
+        let next = self.turned_at(run, step as usize + 1);
+        for (joint, next) in turned.iter_mut().zip(next) {
+            joint.stood.at += (next.stood.at - joint.stood.at) * (at - step);
+        }
+        turned
+    }
+
     /// The program of a setup, if it has runs.
     pub fn of_setup(&self, setup: usize) -> Option<&SetupProgram> {
         self.setups.iter().find(|program| program.setup == setup)
@@ -596,6 +610,24 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
             let greatest = at().fold(f64::NEG_INFINITY, f64::max);
             assert!((least - travel.least).abs() <= travel.slack, "{travel:?}");
             assert!((greatest - travel.greatest).abs() <= travel.slack);
+        }
+        // Between two steps a joint stands between their values, under
+        // the words of the first, and past the last step at its value.
+        let run = program.setups[0].held.start;
+        let steps = program.joints_of(run).unwrap().steps();
+        for step in 0..steps {
+            let of = program.turned_at(run, step);
+            assert_eq!(program.turned_along(run, step as f64), of);
+            let next = program.turned_at(run, (step + 1).min(steps - 1));
+            for (joint, along) in program
+                .turned_along(run, step as f64 + 0.25)
+                .iter()
+                .enumerate()
+            {
+                let (from, to) = (of[joint].stood.at, next[joint].stood.at);
+                assert!((along.stood.at - (from * 0.75 + to * 0.25)).abs() < 1e-9);
+                assert_eq!(along.said, of[joint].said);
+            }
         }
         // A step no run has stands nowhere, and neither does a run no
         // program holds.
