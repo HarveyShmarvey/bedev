@@ -40,6 +40,9 @@ mod ending_tests;
 mod hole_tests;
 #[cfg(test)]
 mod once_tests;
+mod orbit;
+#[cfg(test)]
+mod orbit_tests;
 mod program;
 #[cfg(test)]
 mod reach_tests;
@@ -65,6 +68,7 @@ use bedev_path::Pose;
 
 pub use arcs::Arc;
 pub use cycles::Cycles;
+pub use orbit::Orbit;
 pub use program::{
     clock, emit, emit_lines, emit_lines_in, emit_reached_in, emit_said_in, read, read_lines,
     Differs, EmitError, Emitted, Fault, JointValue, LeftOut, Lines, Move, Moved, Once, PathTime,
@@ -247,6 +251,10 @@ pub enum MachineError {
     /// is no joint that turns, is named twice, or the value is not within
     /// its limits.
     EndAt(String),
+    /// The slides are said to stand at a value of the joint of this word
+    /// while the part turns, and it is no slide, is named twice, or the
+    /// value is not within its limits.
+    OrbitAt(String),
     /// A brake is stated for the joint of this word, and it is no joint
     /// that turns, is stated twice, or has no line that clamps it or none
     /// that releases it.
@@ -372,6 +380,10 @@ impl fmt::Display for MachineError {
             MachineError::EndAt(word) => write!(
                 f,
                 "a program may end with {word} at a value only if {word} is a joint that turns, named once, and the value is within its limits"
+            ),
+            MachineError::OrbitAt(word) => write!(
+                f,
+                "{word} may stand at a value while the part turns only if {word} is a slide, named once, and the value is within its limits"
             ),
             MachineError::Brake(word) => write!(
                 f,
@@ -553,6 +565,18 @@ impl Machine {
                 return Err(MachineError::EndAt(word.clone()));
             }
         }
+        for (i, (word, value)) in self.words.orbit_at.iter().enumerate() {
+            let within = self.joints.iter().any(|j| match j {
+                Joint::Linear {
+                    word: w, min, max, ..
+                } => w == word && value.is_finite() && min <= value && value <= max,
+                Joint::Rotary { .. } => false,
+            });
+            let twice = self.words.orbit_at[..i].iter().any(|(w, _)| w == word);
+            if !within || twice {
+                return Err(MachineError::OrbitAt(word.clone()));
+            }
+        }
         for (i, brake) in self.words.brakes.iter().enumerate() {
             let turns = self
                 .joints
@@ -662,6 +686,9 @@ impl Machine {
         }
         if let Some(lead) = words.wear.as_mut().and_then(|w| w.lead.as_mut()) {
             *lead /= per;
+        }
+        for (_, value) in &mut words.orbit_at {
+            *value /= per;
         }
         let rapids = words.rapid_rates.iter_mut();
         for (word, rate) in rapids.chain(&mut words.rapid_accelerations) {
@@ -1097,6 +1124,7 @@ pub(crate) mod tests {
             stop: lines(&["M09", "M05", "G53 G00 Z0"]),
             end: lines(&["M30", "%"]),
             end_at: Vec::new(),
+            orbit_at: Vec::new(),
             brakes: Vec::new(),
             arcs: None,
             turning: None,

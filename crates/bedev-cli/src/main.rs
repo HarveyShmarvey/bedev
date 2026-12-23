@@ -317,7 +317,7 @@ fn emit(asked: &EmitAsked) -> Result<Emitted, String> {
     let written = project
         .programs(&machine, &planned)
         .map_err(|e| format!("{at}: {e}"))?;
-    let checked = Checked::of(&project, &report, &written);
+    let checked = Checked::of(&project, &report, &written).map_err(|e| format!("{at}: {e}"))?;
     let asked_for = |p: &&bedev_project::Program| wanted.contains(&&project.setups[p.setup].name);
     let sheets = match asked.sheet {
         true => {
@@ -421,7 +421,9 @@ fn check(asked: &CheckAsked) -> Result<CheckSaid, String> {
     let written = project
         .programs(&machine, &planned)
         .map_err(|e| format!("{at}: {e}"))?;
-    let checked = Checked::of(&project, &report, &written).with_air(&air);
+    let checked = Checked::of(&project, &report, &written)
+        .map_err(|e| format!("{at}: {e}"))?
+        .with_air(&air);
     let name = |file: &Path| {
         file.file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())

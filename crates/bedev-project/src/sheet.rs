@@ -222,6 +222,13 @@ impl Project {
             Some(turned) => turned.on_part(machine.spindle),
             None => machine.spindle,
         };
+        // What the turns between the runs touch is found as finely as
+        // the report looked, and counted with the run each is of.
+        let turned = self
+            .turn_touches(program, report.fineness.tolerance)
+            .map_err(|_| SheetError::Unchecked {
+                line: self.runs[program.runs.start].line,
+            })?;
         let mut tools: Vec<(usize, SheetTool)> = Vec::new();
         let mut runs = Vec::with_capacity(program.runs.len());
         for (at, i) in program.runs.clone().enumerate() {
@@ -281,7 +288,9 @@ impl Project {
                 begins: program.lines[at].first,
                 ends: program.lines[at].last,
                 left_out: program.left_out[at].clone(),
-                findings: found.len() + body.touches.len(),
+                findings: found.len()
+                    + body.touches.len()
+                    + turned.iter().filter(|touch| touch.run == i).count(),
                 air: report.air.as_ref().and_then(|air| Some(air.get(i)?.air)),
                 wear: program.worn[at].clone(),
             });

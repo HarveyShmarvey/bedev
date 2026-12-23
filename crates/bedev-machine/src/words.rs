@@ -121,6 +121,13 @@ pub struct Words {
     /// lines every program ends with. Empty on a machine whose programs
     /// end wherever the last path left them.
     pub end_at: Vec<(String, f64)>,
+    /// Where the slides stand while the part turns between two paths and
+    /// to where a program ends: each a slide and its value as the
+    /// machine counts it. It says where the machine's own lines leave
+    /// the slides and writes no line. A slide that is not named stands
+    /// where the path before left it. Empty on a machine that does not
+    /// say, whose turns between paths cannot be followed.
+    pub orbit_at: Vec<(String, f64)>,
     /// The lines that clamp and release the brakes of joints that turn,
     /// one for each joint that has one. Empty on a machine that states no
     /// brake, whose programs say nothing of one.

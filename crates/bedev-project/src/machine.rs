@@ -220,7 +220,8 @@ fn places_field(body: &mut Body, name: &'static str) -> Result<Option<usize>, Pr
 }
 
 /// A joint's word and one number: one joint every program ends at and
-/// its value, or a joint's most rate.
+/// its value, a slide and where it stands while the part turns, or a
+/// joint's most rate.
 fn word_number(s: &Statement, way: &'static str) -> Result<(String, f64), ProjectError> {
     let found: Vec<&str> = s.rest.split_whitespace().collect();
     match found[..] {
@@ -317,6 +318,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let (mut decimals, mut rapid, mut feed, mut feed_rate) = (None, None, None, None);
     let (mut speed_decimals, mut feed_decimals): (Option<(usize, String)>, _) = (None, None);
     let mut ends: Vec<(usize, (String, f64))> = Vec::new();
+    let mut orbits: Vec<(usize, (String, f64))> = Vec::new();
     let mut brakes: Vec<Brake> = Vec::new();
     let mut brake_lines: Vec<(usize, String, String)> = Vec::new();
     let mut offsets: Option<Vec<String>> = None;
@@ -410,6 +412,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             "stop" => program_line(&mut stop, &s, "stop \"line\"")?,
             "end" => program_line(&mut end, &s, "end \"line\"")?,
             "end_at" => ends.push((s.line, word_number(&s, "end_at Word 0")?)),
+            "orbit_at" => orbits.push((s.line, word_number(&s, "orbit_at Word 0")?)),
             "inverse_time" => once(&mut inverse_time, &s, "inverse_time Word")?,
             "per_minute" => once(&mut per_minute, &s, "per_minute Word")?,
             "turn_within" => once_number(&mut turn_within, &s, "turn_within 0.005")?,
@@ -583,6 +586,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let feed_decimals = own_places(feed_decimals)?;
     let written_lines: Vec<usize> = written.iter().map(|(line, _)| *line).collect();
     let end_lines: Vec<usize> = ends.iter().map(|(line, _)| *line).collect();
+    let orbit_lines: Vec<usize> = orbits.iter().map(|(line, _)| *line).collect();
     let lines: Vec<usize> = joints.iter().map(|(line, _)| *line).collect();
     // A file that says anything of arcs says all a machine needs to take
     // them. Whether it takes a helix it may leave unsaid, and then it
@@ -728,6 +732,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             stop,
             end,
             end_at: ends.into_iter().map(|(_, end)| end).collect(),
+            orbit_at: orbits.into_iter().map(|(_, orbit)| orbit).collect(),
             brakes,
             arcs,
             turning,
@@ -770,6 +775,12 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 .iter()
                 .rposition(|(w, _)| w == word)
                 .map_or(last, |at| end_lines[at]),
+            MachineError::OrbitAt(word) => machine
+                .words
+                .orbit_at
+                .iter()
+                .rposition(|(w, _)| w == word)
+                .map_or(last, |at| orbit_lines[at]),
             MachineError::ArcWithin => within_line,
             MachineError::Comment => longest.map_or(comment_line, |(line, _)| line),
             MachineError::TurnWithin => turn_within_line,
@@ -1906,6 +1917,33 @@ tool_change_time 6.5
                 25,
                 Fault::Machine(MachineError::LineMoves("G00 A0".to_string()))
             ))
+        );
+    }
+
+    #[test]
+    fn where_the_slides_stand_while_the_part_turns_is_read_a_slide_to_a_line() {
+        let m = machine(MILL).expect("read");
+        assert!(m.words.orbit_at.is_empty());
+        let stated =
+            |lines: &str| MILL.replacen("end \"M30\"", &format!("{lines}\nend \"M30\""), 1);
+        let m = machine(&stated("orbit_at Z 0\norbit_at X 250")).expect("read");
+        assert_eq!(
+            m.words.orbit_at,
+            vec![("Z".to_string(), 0.0), ("X".to_string(), 250.0)]
+        );
+        let at = |lines: &str| machine(&stated(lines)).err().map(|e| (e.line, e.fault));
+        assert!(matches!(at("orbit_at Z"), Some((24, Fault::Written(_)))));
+        assert!(matches!(
+            at("orbit_at Z 0 X 0"),
+            Some((24, Fault::Written(_)))
+        ));
+        let refused = |word: &str| Fault::Machine(MachineError::OrbitAt(word.to_string()));
+        assert_eq!(at("orbit_at A 0"), Some((24, refused("A"))));
+        assert_eq!(at("orbit_at Z 1"), Some((24, refused("Z"))));
+        assert_eq!(at("orbit_at Z 0\norbit_at Z -10"), Some((25, refused("Z"))));
+        assert_eq!(
+            refused("Z").to_string(),
+            "Z may stand at a value while the part turns only if Z is a slide, named once, and the value is within its limits"
         );
     }
 
