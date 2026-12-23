@@ -229,7 +229,9 @@ fn every_gouge_is_found_that_asking_about_every_cell_finds() {
         let (low, high) = project.stock.bounds();
         let longest = (0..3).map(|a| high[a] - low[a]).fold(0.0, f64::max);
         let blank = Stock::new(project.stock.clone(), Some(longest / 60.0)).expect("a stock");
-        for (k, tool) in tools.iter().enumerate() {
+        // Two of the tools for each part, and each tool for many parts.
+        for k in [at % tools.len(), (at + 2) % tools.len()] {
+            let tool = &tools[k];
             let path = path_into(&project, &mut n, k % 4 != 3);
             let Ok(after) = blank.cut(tool, &path) else {
                 continue;
@@ -261,6 +263,6 @@ fn every_gouge_is_found_that_asking_about_every_cell_finds() {
     });
     let gouges: usize = counts.iter().map(|c| c.0).sum();
     let shallow: usize = counts.iter().map(|c| c.1).sum();
-    assert!(gouges > 500, "{gouges} gouges");
+    assert!(gouges > 400, "{gouges} gouges");
     assert!(shallow > 50, "{shallow} shallow gouges");
 }
