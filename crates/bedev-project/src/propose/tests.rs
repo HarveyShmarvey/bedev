@@ -1025,3 +1025,57 @@ fn a_pocket_its_tool_clears_has_no_note() {
         noted.text()
     );
 }
+
+/// Walls whose west side bows out from the blank's edge to well past it,
+/// so a pass round them goes a long way in air, in a setup that leaves
+/// out the stretches of a pass that meet no material.
+const BOWED: &str = "\
+units mm
+stock Box(w=80, l=140, h=12, x=0, y=-20, z=0)
+setup Top(offset=G54, sits=0 0 0, skip=stretches)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck
+    40 0
+    40 100
+    0 100
+    -4.3 90
+    -8.2 80
+    -11.3 70
+    -13.3 60
+    -14 50
+    -13.3 40
+    -11.3 30
+    -8.2 20
+    -4.3 10
+    0 0
+)
+surface Walls Extrude(loop=Rim, low=-6, high=0, side=outside)
+";
+
+/// The mill, stating how fast its slides go where they do not cut and
+/// how fast they come to that.
+fn rated_mill() -> Machine {
+    let rates = "rapid_rate X 60000\nrapid_rate Y 60000\nrapid_rate Z 60000\n";
+    machine(&format!("{MILL}{rates}")).unwrap()
+}
+
+#[test]
+fn what_is_tried_is_planned_with_the_machine_s_rates_as_the_program_is() {
+    let library = Library::read(LIBRARY).unwrap();
+    let mut paths = Vec::new();
+    for mill in [machine(MILL).unwrap(), rated_mill()] {
+        let (proposal, ends) =
+            super::proposed(BOWED, &mill, &library, &asked(Scope::Project)).unwrap();
+        let text = proposal.applied(BOWED).unwrap();
+        let project = Project::read(&text).unwrap().planned_for(&mill);
+        let written = project.plan().unwrap();
+        assert_eq!(written.len(), ends.len());
+        // The text asked whether it is sound is the project planned so.
+        assert_eq!(crate::sound(&text, Some(&mill)).unwrap(), project);
+        let tried = ends.last().unwrap().as_ref().expect("planned");
+        assert!(tried.path == written.last().unwrap().path);
+        paths.push(tried.path.clone());
+    }
+    // The two mills' passes are not one: else this says nothing.
+    assert!(paths[0] != paths[1]);
+}

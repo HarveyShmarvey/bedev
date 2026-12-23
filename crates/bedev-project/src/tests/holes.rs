@@ -609,6 +609,7 @@ fn a_circle_may_state_the_thread_of_its_hole() {
     let plain = "curve Thread Circle(frame=Deck, centre=15 20, dia=5)";
     let said = Project::read(HOLES).expect("read");
     assert_eq!(said.curves[0].thread, None);
+    assert_eq!(said.hole_facts(0, None).unwrap().thread, None);
     let project = Project::read(&HOLES.replacen(plain, THREADED, 1)).expect("read");
     assert_eq!(
         project.curves[0].thread,
@@ -655,6 +656,13 @@ fn a_circle_may_state_the_thread_of_its_hole() {
     let both = one.replace("centre=15 30, dia=5)", "centre=15 30, dia=5, thread=6 1)");
     let project = Project::read(&both).expect("read");
     assert_eq!(project.hole_facts(0, None).unwrap().alike, [other]);
+    let one_thread = Some(Thread {
+        dia: 6.0,
+        pitch: 1.0,
+    });
+    for hole in [0, other] {
+        assert_eq!(project.hole_facts(hole, None).unwrap().thread, one_thread);
+    }
     let finer = one.replace(
         "centre=15 30, dia=5)",
         "centre=15 30, dia=5, thread=6 0.75)",

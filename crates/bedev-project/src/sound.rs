@@ -179,14 +179,19 @@ pub(crate) fn spot_fits(tool: &Tool, hole: &Hole, to: SpotTo, deepest: Option<f6
 /// Reads a text and asks of it what [`Project::sound`] asks, without
 /// planning anything: the project it says, or why it would be refused.
 /// With the machine the project is cut on, a run in a setup that does
-/// not reach what it is pointed at is refused too.
+/// not reach what it is pointed at is refused too, and the project given
+/// is the one to be planned for that machine, with its rates. Without it
+/// the project knows no rates. What is asked here is the same with them.
 ///
 /// It is for a text that is about to be written, so that one that reads
 /// and would stop its runs being planned is never in the file.
 pub fn sound(text: &str, machine: Option<&Machine>) -> Result<Project, Unsound> {
     let project = Project::read(text).map_err(Unsound::Read)?;
     project.sound(machine).map_err(Unsound::Plan)?;
-    Ok(project)
+    Ok(match machine {
+        Some(machine) => project.planned_for(machine),
+        None => project,
+    })
 }
 
 impl Project {

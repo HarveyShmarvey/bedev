@@ -151,6 +151,8 @@ pub struct HoleFacts {
     pub depth: Option<f64>,
     /// What is at its bottom. None without walls.
     pub bottom: Option<Bottom>,
+    /// The thread it is cut with. None where its curve states none.
+    pub thread: Option<Thread>,
     /// Where it stands along its axis, which points out of its mouth:
     /// from the low end of its full diameter, or its mouth without walls,
     /// up to its mouth.
@@ -158,9 +160,10 @@ pub struct HoleFacts {
     /// The setups that reach it: those in which the machine can hold the
     /// tool along its axis. None where no machine is given.
     pub setups: Option<Vec<usize>>,
-    /// The project's other holes of its diameter, axis, depth and bottom,
-    /// by their place in the project's curves, in that order: the
-    /// diameters within what a drill may differ from its hole by.
+    /// The project's other holes of its diameter, axis, depth, bottom and
+    /// thread, by their place in the project's curves, in that order: the
+    /// lengths within what a drill may differ from its hole by. Holes
+    /// that state no thread are like no hole that states one.
     pub alike: Vec<usize>,
 }
 
@@ -399,6 +402,7 @@ impl Project {
             walls: shape.walls,
             depth: shape.depth,
             bottom: shape.bottom,
+            thread: shape.thread,
             heights: Heights::of(&self.stock, shape.axis, low, mouth),
             setups: machine.map(|machine| self.reaching(machine, &[(shape.mouth, shape.axis)])),
             alike,

@@ -822,8 +822,8 @@ pub fn propose_noted(
     // Each surface a pocket or a side is the last to cut, with the run
     // and the stock it leaves.
     let mut asked_of: Vec<(usize, usize, &Stock)> = Vec::new();
-    for (at, stock) in ends.iter().enumerate() {
-        let (Some(stock), run) = (stock, &proposal.runs[at]) else {
+    for (at, planned) in ends.iter().enumerate() {
+        let (Some(planned), run) = (planned, &proposal.runs[at]) else {
             continue;
         };
         if !matches!(run.kind, "Pocket" | "Side") {
@@ -831,7 +831,7 @@ pub fn propose_noted(
         }
         for name in &run.surfaces {
             if let Some(surface) = project.surfaces.iter().position(|s| &s.name == name) {
-                asked_of.push((at, surface, stock));
+                asked_of.push((at, surface, &planned.after));
             }
         }
     }
@@ -867,13 +867,13 @@ pub fn propose_noted(
 }
 
 /// The proposal, and for each of its runs that is the last of the runs
-/// proposed for what it cuts, the stock it leaves.
+/// proposed for what it cuts, what was planned of it.
 fn proposed(
     text: &str,
     machine: &Machine,
     library: &Library,
     asked: &Asked,
-) -> Result<(Proposal, Vec<Option<Stock>>), ProposeError> {
+) -> Result<(Proposal, Vec<Option<Planned>>), ProposeError> {
     let project = Project::read(text).map_err(ProposeError::Read)?;
     if library.units != project.units {
         return Err(ProposeError::Units(UnitsDiffer {
@@ -914,7 +914,7 @@ fn proposed(
     // the job: what is proposed is planned as it is proposed.
     let (tried, skipped) = loop {
         let mut skipped = unasked.clone();
-        let tried = tried(&tooled, &kept, &jobs, &mut skipped)?;
+        let tried = tried(&tooled, machine, &kept, &jobs, &mut skipped)?;
         let drilled: Vec<&str> = tried
             .iter()
             .flatten()
@@ -933,12 +933,11 @@ fn proposed(
         let mut stay = stay.into_iter();
         jobs.retain(|_| stay.next().unwrap_or(true));
     };
-    // A job's stock is the one its last run leaves.
     let mut ends = Vec::new();
     let mut chosen = Vec::new();
-    for (drafts, stock) in tried.into_iter().flatten() {
+    for (drafts, planned) in tried.into_iter().flatten() {
         ends.extend(drafts.iter().skip(1).map(|_| None));
-        ends.extend(drafts.last().map(|_| stock));
+        ends.extend(drafts.last().map(|_| planned));
         chosen.push(drafts);
     }
     Ok((finished(&project, &with, &kept, chosen, skipped), ends))
@@ -2370,9 +2369,8 @@ fn push_skips(skipped: &mut Vec<(usize, Skipped)>, job: &Job, why: Skip) {
     }
 }
 
-/// The runs proposed for a job, and the stock the last of them leaves,
-/// as it was planned.
-type Chosen = (Vec<Draft>, Option<Stock>);
+/// The runs proposed for a job, and what was planned of the last of them.
+type Chosen = (Vec<Draft>, Option<Planned>);
 
 /// Tries each job's runs in the order they are cut, with the project's
 /// own runs, and gives the runs of each job the text and the planner
@@ -2391,9 +2389,11 @@ type Chosen = (Vec<Draft>, Option<Stock>);
 /// is the one a job is left out with, before one of the text or the
 /// planner: its run was the nearest to being proposed.
 ///
+/// Each is planned for the machine, with its rates, as the program of
+/// the text will be.
+///
 /// What is given is one for each job, none for a job left out. With
-/// each job's runs comes the stock the last of them leaves, as it was
-/// planned. What a job says of its holes where runs are proposed for it
+/// each job's runs comes what was planned of the last of them. What a job says of its holes where runs are proposed for it
 /// is left out with them, and so is each circle its holes are opened at
 /// that the runs proposed do not drill, or none are proposed to: with
 /// the job's refusal where it has one, and otherwise with why nothing
@@ -2402,6 +2402,7 @@ type Chosen = (Vec<Draft>, Option<Stock>);
 /// with why no tap was tried.
 fn tried(
     tooled: &str,
+    machine: &Machine,
     kept: &[Kept],
     jobs: &[Job],
     skipped: &mut Vec<(usize, Skipped)>,
@@ -2434,6 +2435,7 @@ fn tried(
             Err((_, e)) => return Err(ProposeError::Edit(e)),
             Ok(text) => {
                 let p = Project::read(&text).map_err(ProposeError::Read)?;
+                let p = p.planned_for(machine);
                 // Which of the runs tried a run of the project is, by the
                 // line it is written on: none for one the project already
                 // has.
@@ -2517,10 +2519,9 @@ fn tried(
         }
         match drafts {
             Some(drafts) => {
-                let planned = last[j].and_then(|run| plans.planned.get(run));
-                let stock = planned.map(|planned| planned.after.clone());
+                let planned = last[j].and_then(|run| plans.planned.get(run)).cloned();
                 skipped.extend(job.notes.iter().cloned());
-                chosen.push(Some((drafts.clone(), stock)));
+                chosen.push(Some((drafts.clone(), planned)));
             }
             None => {
                 let why = match refused[j].clone() {
