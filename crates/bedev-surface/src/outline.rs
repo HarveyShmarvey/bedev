@@ -205,10 +205,19 @@ impl Piece {
     /// them, and whether it is of the half of the circle farther along
     /// the first direction, where such a turn rises. A straight piece has
     /// no parts.
-    pub fn rising_and_falling(&self) -> Vec<([f64; 2], [f64; 2], bool)> {
-        let Edge::Arc { centre, ccw } = self.edge else {
-            return Vec::new();
-        };
+    pub fn rising_and_falling(&self) -> impl Iterator<Item = ([f64; 2], [f64; 2], bool)> {
+        // The arc's start, up to two turns and its end, and how many.
+        let (mut stops, mut count, mut rises) = ([[0.0; 2]; 4], 0, false);
+        if let Edge::Arc { centre, ccw } = self.edge {
+            (count, rises) = self.stops(centre, ccw, &mut stops);
+        }
+        (1..count).map(move |k| (stops[k - 1], stops[k], rises == (k % 2 == 1)))
+    }
+
+    /// Puts an arc's start, the places it turns from rising to falling or
+    /// back, and its end in `stops`, in the order a counter-clockwise turn
+    /// reaches them. Gives how many there are and whether it rises first.
+    fn stops(&self, centre: [f64; 2], ccw: bool, stops: &mut [[f64; 2]; 4]) -> (usize, bool) {
         let r = self.radius();
         let (s, e) = if ccw {
             (self.from, self.to)
@@ -219,7 +228,8 @@ impl Piece {
         let rises = s[0] > centre[0] || (s[0] == centre[0] && s[1] < centre[1]);
         let turns = if rises { [top, bottom] } else { [bottom, top] };
         let start = sub(s, centre);
-        let mut stops = vec![s];
+        stops[0] = s;
+        let mut count = 1;
         for stop in turns {
             let d = sub(stop, centre);
             // The arc's own start, come round to again, is no turn.
@@ -227,18 +237,11 @@ impl Piece {
             if again || !self.passes(d) {
                 break;
             }
-            stops.push(stop);
+            stops[count] = stop;
+            count += 1;
         }
-        stops.push(e);
-        let mut right = rises;
-        stops
-            .windows(2)
-            .map(|pair| {
-                let part = (pair[0], pair[1], right);
-                right = !right;
-                part
-            })
-            .collect()
+        stops[count] = e;
+        (count + 1, rises)
     }
 
     /// Whether a line from a point along the plane's first direction
@@ -255,6 +258,13 @@ impl Piece {
             Edge::Arc { centre, .. } => centre,
         };
         let r = self.radius();
+        // Level with the point the arc has nothing: it is all above, or
+        // none of it is.
+        let (low, high) = (centre[1] - r, centre[1] + r);
+        let (from, to) = (self.from[1], self.to[1]);
+        if p[1] >= high.max(from).max(to) || p[1] < low.min(from).min(to) {
+            return false;
+        }
         let mut crossed = false;
         for (a, b, right) in self.rising_and_falling() {
             if (a[1] > p[1]) != (b[1] > p[1]) {
@@ -517,6 +527,21 @@ pub enum OutlineError {
     Arc(usize),
 }
 
+/// How far inside the outline of these pieces a point is, as
+/// [`Outline::depth`] says it.
+pub(crate) fn depth_in(pieces: impl Iterator<Item = Piece>, p: [f64; 2]) -> f64 {
+    let (mut inside, mut off2) = (false, f64::INFINITY);
+    for piece in pieces {
+        inside ^= piece.crossed_from(p);
+        off2 = off2.min(piece.off2(p));
+    }
+    if inside {
+        off2.sqrt()
+    } else {
+        -off2.sqrt()
+    }
+}
+
 impl Outline {
     /// The outline through these corners with straight edges, whatever
     /// the corners are.
@@ -658,11 +683,7 @@ impl Outline {
     /// How far inside the outline a point is: its distance to the
     /// nearest point of the outline, negative outside.
     pub fn depth(&self, p: [f64; 2]) -> f64 {
-        if self.holds(p) {
-            self.off(p)
-        } else {
-            -self.off(p)
-        }
+        depth_in(self.pieces(), p)
     }
 
     /// The low and high corners of the box round the outline.

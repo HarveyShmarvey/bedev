@@ -36,6 +36,10 @@ const AXIS_EPS: f64 = 1e-12;
 /// Instances sampled along a step with both run and rise, ends included.
 const SLOPE_SAMPLES: usize = 9;
 
+/// More than what `least_along` may miss and rounding puts into a
+/// distance, in millimetres.
+const SEARCH_SLACK: f64 = 1e-5;
+
 /// The most intervals a turning step is sampled at.
 const MAX_TURN_INTERVALS: f64 = 4096.0;
 
@@ -233,6 +237,34 @@ fn least_along(of: impl Fn(f64) -> f64) -> (f64, f64) {
         }
     }
     (least, 1e-6)
+}
+
+/// The least of `at` over the whole numbers from nought to `last`, for a
+/// function that changes by no more than `rate` from one to the next, give
+/// or take `slack`.
+///
+/// Between two of them it is no less than the mean of what it is there
+/// less half of what it may change by from the one to the other, so where
+/// that is no less than the least found none of those between is asked.
+fn least_of(last: usize, rate: f64, slack: f64, at: &dyn Fn(usize) -> f64) -> f64 {
+    fn between(
+        (a, at_a): (usize, f64),
+        (b, at_b): (usize, f64),
+        bound: &dyn Fn(f64, usize) -> f64,
+        at: &dyn Fn(usize) -> f64,
+        least: f64,
+    ) -> f64 {
+        if b - a < 2 || bound(at_a + at_b, b - a) >= least {
+            return least;
+        }
+        let middle = a + (b - a) / 2;
+        let half = (middle, at(middle));
+        let least = between((a, at_a), half, bound, at, least.min(half.1));
+        between(half, (b, at_b), bound, at, least)
+    }
+    let ends = (at(0), at(last));
+    let bound = |sum: f64, apart: usize| 0.5 * (sum - apart as f64 * rate) - slack;
+    between((0, ends.0), (last, ends.1), &bound, at, ends.0.min(ends.1))
 }
 
 /// The part of a tool that removes material, measured from its reference
@@ -575,6 +607,15 @@ impl Stamp {
         (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt()
     }
 
+    /// From any point `away` from `p`, `distance` says no less than this
+    /// less `away`.
+    ///
+    /// `distance` keeps within `eps` of one that changes by no more than
+    /// the distance moved, but for what a search along a step may miss.
+    pub(crate) fn least_from(&self, p: P3) -> f64 {
+        self.distance(p) - 2.0 * self.eps - SEARCH_SLACK
+    }
+
     /// Whether the cutter has a top, so that the sweep's box holds it
     /// everywhere and not only in the field.
     pub(crate) fn ends(&self) -> bool {
@@ -609,26 +650,47 @@ impl Stamp {
                 angle,
                 intervals,
             } => {
-                let drop = self.cutter.offset();
-                let sin = angle.psin();
-                let mut best = f64::INFINITY;
-                for i in 0..=*intervals {
-                    let t = i as f64 / *intervals as f64;
-                    let wa = ((1.0 - t) * angle).psin() / sin;
-                    let wb = (t * angle).psin() / sin;
-                    let axis = (from.axis * wa + to.axis * wb).unit().unwrap_or(from.axis);
-                    let reference = from.tip + (to.tip - from.tip) * t + axis * drop;
-                    let v = p - reference;
-                    let h = v.dot(axis);
-                    let rho = (v.dot(v) - h * h).max(0.0).sqrt();
-                    best = best.min(self.cutter.at_rest(rho, h, 0.0));
-                }
+                let at = self.instances(p, from, to, *angle, *intervals);
+                // In the tool's own frame the point moves by the travel,
+                // and by the turn at its distance from the tip.
+                let far = (p - from.tip).length().max((p - to.tip).length());
+                let rate = (to.tip - from.tip).length() + angle * far;
+                // How far the point is off the axis is found less finely the
+                // farther up the axis it is.
+                let slack = SEARCH_SLACK + 1e-7 * far;
+                let best = least_of(*intervals, rate / *intervals as f64, slack, &at);
                 if best <= 0.0 {
                     best.min(-f64::EPSILON)
                 } else {
                     (best - self.eps).max(f64::EPSILON)
                 }
             }
+        }
+    }
+
+    /// The signed distance from `p` to the cutter at each instance of a
+    /// step that turns its axis by `angle`, by the instance's number from
+    /// nought to `intervals`.
+    fn instances<'a>(
+        &'a self,
+        p: P3,
+        from: &'a Pose,
+        to: &'a Pose,
+        angle: f64,
+        intervals: usize,
+    ) -> impl Fn(usize) -> f64 + 'a {
+        let drop = self.cutter.offset();
+        let sin = angle.psin();
+        move |i| {
+            let t = i as f64 / intervals as f64;
+            let wa = ((1.0 - t) * angle).psin() / sin;
+            let wb = (t * angle).psin() / sin;
+            let axis = (from.axis * wa + to.axis * wb).unit().unwrap_or(from.axis);
+            let reference = from.tip + (to.tip - from.tip) * t + axis * drop;
+            let v = p - reference;
+            let h = v.dot(axis);
+            let rho = (v.dot(v) - h * h).max(0.0).sqrt();
+            self.cutter.at_rest(rho, h, 0.0)
         }
     }
 
@@ -1152,6 +1214,59 @@ pub(crate) mod tests {
             // less than the slack.
             let hold = if n == 2 { Hold::Sign } else { Hold::Both };
             never_overclaims(tool, from, to, 60 + n as u64, s.eps + 0.02, hold);
+        }
+    }
+
+    #[test]
+    fn a_turning_step_is_as_far_as_the_nearest_of_all_its_instances() {
+        let from = pose([-3.0, 0.0, 2.0], V3::Z);
+        let to = pose([4.0, 1.0, 1.0], V3::new(0.9, 0.2, 1.0));
+        let mut state = 5u64;
+        for tool in [
+            flat(3.0),
+            ball(3.0),
+            fluted(3.0, true, 6.0),
+            fluted(3.0, true, 2.0),
+            cone(),
+            mushroom(),
+            cornered(3.0, 1.0, Some(4.0)),
+        ] {
+            let s = stamp(&tool, from, to);
+            let Motion::Turning {
+                angle, intervals, ..
+            } = s.motion
+            else {
+                panic!("the step turns");
+            };
+            let (asked, mut inside) = (std::cell::Cell::new(0), 0);
+            for _ in 0..2000 {
+                let mut off = || (lcg(&mut state) - 0.5) * 16.0;
+                let p = P3::new(off(), off(), off());
+                let at = s.instances(p, &from, &to, angle, intervals);
+                let least = (0..=intervals).map(&at).fold(f64::INFINITY, f64::min);
+                let far = (p - from.tip).length().max((p - to.tip).length());
+                let rate = ((to.tip - from.tip).length() + angle * far) / intervals as f64;
+                let counted = |i: usize| {
+                    asked.set(asked.get() + 1);
+                    at(i)
+                };
+                let found = least_of(intervals, rate, SEARCH_SLACK, &counted);
+                assert_eq!(found.to_bits(), least.to_bits(), "{p:?} of {tool:?}");
+                let whole = if least <= 0.0 {
+                    least.min(-f64::EPSILON)
+                } else {
+                    (least - s.eps).max(f64::EPSILON)
+                };
+                assert_eq!(
+                    s.distance(p).to_bits(),
+                    whole.to_bits(),
+                    "{p:?} of {tool:?}"
+                );
+                inside += usize::from(least < 0.0);
+            }
+            assert!(inside > 20, "{inside} points in the sweep of {tool:?}");
+            // Most instances are never asked.
+            assert!(asked.get() < 2000 * intervals / 2, "{}", asked.get());
         }
     }
 

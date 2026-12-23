@@ -470,15 +470,59 @@ impl Stock {
         f
     }
 
+    /// What `raw_value` gives at a point of the cube the field is kept in,
+    /// or, where that is more than `enough`, something that is too.
+    ///
+    /// A sweep is no nearer than the box that holds it, so one whose box is
+    /// farther off than the depth in material found so far does not decide.
+    fn value_up_to(&self, p: P3, which: &[usize], enough: f64) -> f64 {
+        let q = to_array(p);
+        let mut f = self.blank.distance(p);
+        for &i in which {
+            if f > enough {
+                return f;
+            }
+            let s = &self.stamps[i];
+            if s.box_distance(q) <= s.eps + BOX_SLACK - f.min(0.0) {
+                f = f.max(-s.distance(p));
+            }
+        }
+        f
+    }
+
+    /// The sweeps among those listed that may raise a value kept in a brick
+    /// centred at `centre`, each after how far it is from there at least,
+    /// the nearest first.
+    fn nearest_first(&self, centre: P3, which: &[usize]) -> Vec<(f64, usize)> {
+        let reach = self.tau + 3.5 * self.cell * 3f64.sqrt();
+        let q = to_array(centre);
+        let mut near: Vec<(f64, usize)> = which
+            .iter()
+            .filter(|&&i| {
+                let s = &self.stamps[i];
+                s.box_distance(q) <= reach + s.eps + BOX_SLACK
+            })
+            .map(|&i| (self.stamps[i].least_from(centre), i))
+            .filter(|(least, _)| *least <= reach)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near
+    }
+
     /// The value kept for a cell centred at `p` that held `value` before
-    /// the sweeps listed: the greatest of that and each negated sweep
-    /// distance, clamped to the band.
-    fn stored(&self, value: f32, p: P3, which: &[usize]) -> f32 {
+    /// the sweeps given: the greatest of that and each negated sweep
+    /// distance, clamped to the band. The sweeps are as `nearest_first`
+    /// gives them for a point `off` from `p`: once one is too far from
+    /// there to raise the value, so is every one after it.
+    fn stored(&self, value: f32, p: P3, off: f64, near: &[(f64, usize)]) -> f32 {
         let most = self.tau as f32;
         let mut value = value;
-        for &i in which {
+        for &(least, i) in near {
             if value >= most {
                 return most;
+            }
+            if off - least <= f64::from(value) {
+                return value;
             }
             let swept = -self.stamps[i].distance(p);
             value = value.max(swept.clamp(-self.tau, self.tau) as f32);
@@ -524,7 +568,8 @@ impl Stock {
 
         // The field is 1-Lipschitz, so the value at the centre and the
         // half diagonal bracket every value in the cube.
-        let centre = self.raw_value(to_point(min.map(|v| v + side * 0.5)), &local);
+        let middle = to_point(min.map(|v| v + side * 0.5));
+        let centre = self.value_up_to(middle, &local, self.tau + half_diag + BOX_SLACK);
         if centre - half_diag > self.tau {
             return Node::Air;
         }
@@ -538,6 +583,7 @@ impl Stock {
                 _ => (None, 0),
             };
             let measured = &local[local.partition_point(|&i| i < added)..];
+            let near = self.nearest_first(middle, measured);
             let mut brick = [0f32; 512];
             for k in 0..8 {
                 for j in 0..8 {
@@ -545,11 +591,12 @@ impl Stock {
                         let p = [i, j, k].map(|n| (n as f64 + 0.5) * self.cell);
                         let p = to_point([min[0] + p[0], min[1] + p[1], min[2] + p[2]]);
                         let at = (k * 8 + j) * 8 + i;
+                        let off = (p - middle).length();
                         brick[at] = match held {
-                            Some(held) => self.stored(held[at], p, measured),
+                            Some(held) => self.stored(held[at], p, off, &near),
                             None => {
                                 let blank = self.blank.distance(p).clamp(-self.tau, self.tau);
-                                self.stored(blank as f32, p, measured)
+                                self.stored(blank as f32, p, off, &near)
                             }
                         };
                     }
@@ -1056,7 +1103,7 @@ impl Stock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sweep::tests::{ball, flat, fluted, lcg, pose};
+    use crate::sweep::tests::{ball, cornered, flat, fluted, lcg, pose};
     use bedev_math::Portable as _;
     use bedev_path::{Contact, Motion, Pose, SetupId, Step, ToolId};
 
@@ -1264,6 +1311,33 @@ mod tests {
             bricks > 1000,
             "the comparison read the band, not only the clamps"
         );
+    }
+
+    #[test]
+    fn a_stock_cut_again_holds_what_measuring_every_sweep_gives() {
+        let lean = V3::new(0.0, -0.6, 0.8);
+        let turned = path(&[
+            pose([4.0, 4.0, 1.0], V3::Z),
+            pose([4.0, 4.0, -2.0], V3::Z),
+            pose([9.0, 8.0, -3.0], lean),
+            pose([12.0, 8.0, -1.0], lean),
+        ]);
+        let tools = [
+            ball(1.5),
+            fluted(1.5, false, 5.0),
+            cornered(2.0, 0.7, Some(4.0)),
+        ];
+        let mut cut = Stock::new(block(), Some(0.5)).unwrap();
+        for tool in &tools {
+            for along in [slot(), turned.clone()] {
+                cut = cut.cut(tool, &along).unwrap();
+            }
+        }
+        let all: Vec<usize> = (0..cut.stamps.len()).collect();
+        for p in cell_centres(&cut) {
+            let whole = cut.raw_value(p, &all).clamp(-cut.tau, cut.tau) as f32;
+            assert_eq!(cut.value(p), whole, "{p:?}");
+        }
     }
 
     #[test]
