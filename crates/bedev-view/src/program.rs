@@ -7,16 +7,17 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bedev_machine::Machine;
+use bedev_machine::{Joint, Machine};
 use bedev_project::{
-    Lines, PathTime, Planned, ProgramError, Project, ProjectError, StepJoints, StepTimes, Time,
-    TurnTouch, Warning,
+    Lines, PathTime, Planned, ProgramError, Project, ProjectError, Reached, StepJoints, StepTimes,
+    Time, TurnTouch, Warning,
 };
 use bedev_verify::VerifyError;
 
 use bedev_session::NoMachine;
 
 use crate::lines::Numbered;
+use crate::travel::{Stood, Travel};
 
 /// A project's programs, one for each setup that has runs, in the order
 /// the setups first appear among the runs.
@@ -58,10 +59,16 @@ pub struct SetupProgram {
     /// Where each step of each run it holds takes each of the machine's
     /// joints, as the program writes it, one for each in `held`.
     pub joints: Vec<StepJoints>,
-    /// How many letters the longest thing the core says of the joints
-    /// that turn anywhere along each run it holds has, one for each in
-    /// `held`: nothing on a machine with no joint that turns.
-    pub turned_room: Vec<usize>,
+    /// How many letters the longest thing the core says of each joint
+    /// that turns anywhere along each run it holds has, one list for each
+    /// in `held`, each in the joints' order.
+    pub turned_room: Vec<Vec<usize>>,
+    /// The limits of each of the machine's joints that turn, and how far
+    /// the whole program takes it, in the joints' order. A joint that
+    /// turns has one value in a program and on the machine. A slide has
+    /// two, and which a step's is on the machine the core does not say,
+    /// so there is none here for a slide.
+    pub travels: Vec<Travel>,
     /// Which of the project's tools each run it holds is cut with, one
     /// for each in `held`.
     pub tools: Vec<usize>,
@@ -182,11 +189,60 @@ pub fn load_machine(file: &Path, project: &Project) -> Result<Machine, NoProgram
     bedev_session::machine_beside(file, project).map_err(NoProgram::from)
 }
 
-/// How many letters the longest thing the core says of the joints that
-/// turn anywhere along a run has.
-fn turned_room(joints: &StepJoints) -> usize {
-    let said = (0..joints.steps()).map(|step| joints.turned_at(step).chars().count());
-    said.max().unwrap_or(0)
+/// How many letters the longest thing the core says of each joint that
+/// turns anywhere along a run has, in the joints' order.
+fn turned_room(joints: &StepJoints) -> Vec<usize> {
+    let mut rooms = Vec::new();
+    for step in 0..joints.steps() {
+        let turned = joints.at(step).filter(|joint| joint.turns);
+        for (at, joint) in turned.enumerate() {
+            let said = joint.to_string().chars().count();
+            match rooms.get_mut(at) {
+                Some(room) => *room = said.max(*room),
+                None => rooms.push(said),
+            }
+        }
+    }
+    rooms
+}
+
+/// The limits of each of the machine's joints that turn, and how far the
+/// runs of a program that reach these values take it.
+fn travels(machine: &Machine, reached: &[Vec<Reached>]) -> Vec<Travel> {
+    let joints = machine.joints.iter().enumerate();
+    let travel = |(at, joint): (usize, &Joint)| {
+        let Joint::Rotary { min, max, .. } = joint else {
+            return None;
+        };
+        let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
+        for run in reached {
+            if let Some(Reached::Between {
+                least: low,
+                greatest: high,
+            }) = run.get(at)
+            {
+                (least, greatest) = (least.min(*low), greatest.max(*high));
+            }
+        }
+        Some(Travel {
+            min: *min,
+            max: *max,
+            least,
+            greatest,
+            slack: 0.5000001 / 10f64.powi(machine.words.decimals as i32),
+        })
+    };
+    joints.filter_map(travel).collect()
+}
+
+/// What the core says one joint that turns is at a step of a run, as a
+/// line of the program says it, how many letters the longest it says of
+/// it anywhere along the run has, and where that is along its travel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turned {
+    pub said: String,
+    pub room: usize,
+    pub stood: Stood,
 }
 
 impl Program {
@@ -226,6 +282,7 @@ impl Program {
                 step_times: program.step_times,
                 turned_room: program.joints.iter().map(turned_room).collect(),
                 joints: program.joints,
+                travels: travels(machine, &program.reached),
                 versions: program.versions,
             }
         });
@@ -269,15 +326,25 @@ impl Program {
         program.joints.get(run - program.held.start)
     }
 
-    /// What the core says the joints that turn are at a step of a run,
-    /// as a line of the program says them, and how many letters the
-    /// longest it says of them anywhere along the run has. Nothing on a
-    /// machine with no joint that turns.
-    pub fn turned_at(&self, run: usize, step: usize) -> Option<(String, usize)> {
-        let program = self.of_run(run)?;
-        let room = *program.turned_room.get(run - program.held.start)?;
-        let said = self.joints_of(run)?.turned_at(step);
-        (room > 0).then_some((said, room))
+    /// What the core says each joint that turns is at a step of a run, in
+    /// the joints' order. Nothing on a machine with no joint that turns.
+    pub fn turned_at(&self, run: usize, step: usize) -> Vec<Turned> {
+        let Some((program, joints)) = self.of_run(run).zip(self.joints_of(run)) else {
+            return Vec::new();
+        };
+        let rooms = program.turned_room.get(run - program.held.start);
+        let turned = joints.at(step).filter(|joint| joint.turns);
+        turned
+            .zip(rooms.into_iter().flatten().zip(&program.travels))
+            .map(|(joint, (room, travel))| Turned {
+                said: joint.to_string(),
+                room: *room,
+                stood: Stood {
+                    travel: *travel,
+                    at: joint.value,
+                },
+            })
+            .collect()
     }
 
     /// The program of a setup, if it has runs.
@@ -484,15 +551,85 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
         // The joints that turn are said at each step in the core's
         // words, in room the longest of them along the run has.
         let joints = &core[0].joints[0];
-        let room = program.turned_at(0, 0).unwrap().1;
-        let said = (0..joints.steps()).map(|step| program.turned_at(0, step).unwrap());
-        let said: Vec<(String, usize)> = said.collect();
-        for (step, (said, at)) in said.iter().enumerate() {
-            assert_eq!((said, *at), (&joints.turned_at(step), room));
-            assert!(!said.is_empty() && said.chars().count() <= room, "{said}");
+        let steps = 0..joints.steps();
+        let said: Vec<Vec<Turned>> = steps.map(|step| program.turned_at(0, step)).collect();
+        let room = said[0][0].room;
+        for (step, said) in said.iter().enumerate() {
+            let [turned] = &said[..] else {
+                panic!("{said:?}");
+            };
+            assert_eq!((&turned.said, turned.room), (&joints.turned_at(step), room));
+            assert!(turned.said.chars().count() <= room, "{turned:?}");
         }
-        assert!(said.iter().any(|(said, _)| said.chars().count() == room));
-        assert!(program.turned_at(1, 0).is_none());
+        assert!(said.iter().any(|said| said[0].said.chars().count() == room));
+        assert!(program.turned_at(1, 0).is_empty());
+    }
+
+    #[test]
+    fn each_joint_that_turns_stands_along_its_own_limits_and_no_slide_does() {
+        let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
+        let text = std::fs::read_to_string(cases.join("compound_face.part")).unwrap();
+        let project = Project::read(&text).unwrap();
+        let planned = project.plan().unwrap();
+        let machine = load_machine(&cases.join("compound_face.part"), &project).unwrap();
+        let program = Program::emit(&machine, &project, &planned).unwrap();
+        let limits = |travels: &[Travel]| -> Vec<(f64, f64)> {
+            travels.iter().map(|t| (t.min, t.max)).collect()
+        };
+        // The slides of the machine have limits too, and no bar.
+        let travels = &program.setups[0].travels;
+        assert_eq!(limits(travels), [(-100.0, 120.0), (-3600.0, 3600.0)]);
+        // Every step of every run stands within what the program takes
+        // the joint through, and one stands at each end of it.
+        let mut stood = Vec::new();
+        for run in program.setups[0].held.clone() {
+            for step in 0..program.joints_of(run).unwrap().steps() {
+                let turned = program.turned_at(run, step);
+                assert_eq!(turned.len(), 2);
+                assert!(turned[0].said.starts_with('A') && turned[1].said.starts_with('C'));
+                stood.push([turned[0].stood.at, turned[1].stood.at]);
+            }
+        }
+        for (joint, travel) in travels.iter().enumerate() {
+            let at = || stood.iter().map(|at| at[joint]);
+            let least = at().fold(f64::INFINITY, f64::min);
+            let greatest = at().fold(f64::NEG_INFINITY, f64::max);
+            assert!((least - travel.least).abs() <= travel.slack, "{travel:?}");
+            assert!((greatest - travel.greatest).abs() <= travel.slack);
+        }
+        // A step no run has stands nowhere, and neither does a run no
+        // program holds.
+        assert!(program.turned_at(0, usize::MAX).is_empty());
+        assert!(program.turned_at(9, 0).is_empty());
+
+        // Degrees are degrees in a program written in inches.
+        let mill = tilting(LOW)
+            .replace("decimals 3", "writes inch(word=G20, decimals=4)")
+            .replace("start \"G21\"", "start \"{units}\"");
+        let mill = bedev_project::machine(&mill).unwrap();
+        let inch = "\
+units inch
+machine \"tilting_mill.machine\"
+stock Box(w=2, l=2, h=1, x=0, y=0, z=0)
+tool T1 Endmill(dia=0.5)
+setup Top(offset=G54, sits=4 7 -9)
+frame Bevel(origin=0 0 -0.1732050808, normal=0 -1 1.7320508076, u=1 0 0)
+curve Edge Loop(frame=Bevel
+    0 0
+    2 0
+    2 0.3464101615
+    0 0.3464101615
+)
+surface Chamfer Region(loop=Edge)
+run Face(setup=Top, tool=T1, on=Chamfer, stepover=0.3, stepdown=0.2,
+         feed=30, plunge=10, lift=0.2, spindle=3000, coolant=on)
+";
+        let inch = Project::read(inch).unwrap();
+        let program = Program::emit(&mill, &inch, &inch.plan().unwrap()).unwrap();
+        assert!(program.setups[0].text.text().contains("G20"));
+        let turned = program.turned_at(0, 0);
+        assert_eq!(limits(&program.setups[0].travels), [(-120.0, 120.0)]);
+        assert_eq!((turned.len(), turned[0].stood.at.abs()), (1, 30.0));
     }
 
     #[test]
@@ -543,7 +680,7 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
         }
         assert!(program.step_times_of(top.held.end).is_none());
         // A machine with no joint that turns has none to say.
-        assert!(program.turned_at(0, 0).is_none());
+        assert!(program.turned_at(0, 0).is_empty() && top.travels.is_empty());
         assert_eq!(top.tools, [project.runs[0].tool, project.runs[1].tool]);
         assert_eq!(top.time(), bedev_project::Time::of(&top.times));
 
@@ -603,6 +740,7 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
             step_times: Vec::new(),
             joints: Vec::new(),
             turned_room: Vec::new(),
+            travels: Vec::new(),
             tools: Vec::new(),
             versions: true,
         };
@@ -647,6 +785,7 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
                     step_times: Vec::new(),
                     joints: Vec::new(),
                     turned_room: Vec::new(),
+                    travels: Vec::new(),
                     tools: Vec::new(),
                     versions: true,
                 },

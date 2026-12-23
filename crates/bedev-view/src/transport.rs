@@ -12,6 +12,7 @@ use crate::ladder::Ladder;
 use crate::part::Part;
 use crate::play::{self, Playhead};
 use crate::scene::Shapes;
+use crate::travel::{self, Stood};
 use crate::{report, Message, Window, STATUS};
 
 impl Window {
@@ -149,18 +150,28 @@ impl Window {
         Some(Said {
             said: format!("line {number}: {line}"),
             room: "line : ".len() + numbers + text.widest(),
+            stood: None,
         })
     }
 
-    /// What the core says the machine's joints that turn are at the step
-    /// the playhead is at or has last passed, as the program writes them.
-    /// Nothing on a machine with no joint that turns, or with no program.
-    pub(crate) fn turned_said(&self) -> Option<Said> {
-        let head = self.head.as_ref()?;
-        let program = self.part()?.program.as_ref().ok()?;
-        let step = head.at.floor() as usize;
-        let (said, room) = program.turned_at(self.stage_run()?, step)?;
-        Some(Said { said, room })
+    /// What the core says each of the machine's joints that turn is at the
+    /// step the playhead is at or has last passed, as the program writes
+    /// it. Nothing on a machine with no joint that turns, or with no
+    /// program.
+    pub(crate) fn turned_said(&self) -> Vec<Said> {
+        let turned = || {
+            let head = self.head.as_ref()?;
+            let program = self.part()?.program.as_ref().ok()?;
+            Some(program.turned_at(self.stage_run()?, head.at.floor() as usize))
+        };
+        let turned = turned().unwrap_or_default().into_iter();
+        turned
+            .map(|joint| Said {
+                said: joint.said,
+                room: joint.room,
+                stood: Some(joint.stood),
+            })
+            .collect()
     }
 
     /// What plays the stage's run, under the 3D view: nothing for a stage
@@ -233,7 +244,9 @@ impl Window {
         // wherever the playhead is, and the keys over it stay where they
         // are while the run plays.
         let mut readout = row![].spacing(10);
-        for Said { said, room } in readout_of(head, self.turned_said(), self.line_said(), making) {
+        for Said { said, room, stood } in
+            readout_of(head, self.turned_said(), self.line_said(), making)
+        {
             let unseen = text("0".repeat(room))
                 .size(STATUS)
                 .font(Font::MONOSPACE)
@@ -244,7 +257,9 @@ impl Window {
                 .font(Font::MONOSPACE)
                 .color(palette.quiet)
                 .wrapping(Wrapping::None);
-            readout = readout.push(stack![unseen, said]);
+            let bar = stood.map(|stood| travel::bar(stood, palette));
+            let said = row![stack![unseen, said]].push(bar);
+            readout = readout.push(said.spacing(4).align_y(Center));
         }
         let strip = column![
             row![keys, bar, speed].spacing(8).align_y(Center),
@@ -269,6 +284,9 @@ impl Window {
 pub(crate) struct Said {
     pub said: String,
     pub room: usize,
+    /// Where along its travel the joint it says stands, drawn after it,
+    /// when it says a joint's.
+    pub stood: Option<Stood>,
 }
 
 /// What the transport says while a run's ladder is being made.
@@ -276,15 +294,15 @@ pub(crate) const MAKING: &str = "cutting the stock\u{2026}";
 
 /// What the transport says under its keys with the playhead at `head`:
 /// the step the tool is at or has last passed, counted from one, the time
-/// gone of the run's whole time, where the tool is, where the machine's
-/// joints that turn are, `turned`, on a machine that has them, the
+/// gone of the run's whole time, where the tool is, where each of the
+/// machine's joints that turn is, `turned`, on a machine that has them, the
 /// program's `line` for the step where there is one, what is said while
 /// the run's ladder is being made, `making`, which has its room whether
 /// or not anything is said, and what the run's moves that do not cut are
 /// played at where nothing says how long they take.
 pub(crate) fn readout_of(
     head: &Playhead,
-    turned: Option<Said>,
+    turned: Vec<Said>,
     line: Option<Said>,
     making: Option<String>,
 ) -> Vec<Said> {
@@ -298,10 +316,12 @@ pub(crate) fn readout_of(
         Said {
             room: "step /".len() + 2 * count.len(),
             said: format!("step {step}/{count}"),
+            stood: None,
         },
         Said {
             room: 1 + 2 * all.len(),
             said: format!("{now}/{all}"),
+            stood: None,
         },
     ];
     if let Some(pose) = head.of.pose(head.at) {
@@ -310,10 +330,12 @@ pub(crate) fn readout_of(
         said.push(Said {
             said: tip,
             room: tip_room,
+            stood: None,
         });
         said.push(Said {
             said: axis,
             room: axis_room,
+            stood: None,
         });
     }
     said.extend(turned);
@@ -322,12 +344,14 @@ pub(crate) fn readout_of(
     said.push(Said {
         room: making.chars().count().max(MAKING.chars().count()),
         said: making,
+        stood: None,
     });
     if head.of.assumes() {
         let assumed = assumed();
         said.push(Said {
             room: assumed.chars().count(),
             said: assumed,
+            stood: None,
         });
     }
     said
@@ -363,11 +387,11 @@ mod tests {
         let run = run();
         let rooms = |said: &[Said]| said.iter().map(|said| said.room).collect::<Vec<_>>();
         let mut head = Playhead::at_end(run.clone());
-        let ended = rooms(&readout_of(&head, None, None, None));
+        let ended = rooms(&readout_of(&head, Vec::new(), None, None));
         for hundredth in 0..=(run.end() * 100.0) as usize {
             head.at = hundredth as f64 / 100.0;
             for making in [None, Some(MAKING.to_string())] {
-                let said = readout_of(&head, None, None, making);
+                let said = readout_of(&head, Vec::new(), None, making);
                 assert_eq!(rooms(&said), ended, "{}", head.at);
                 for one in &said {
                     assert!(one.said.chars().count() <= one.room, "{}", one.said);
@@ -376,8 +400,8 @@ mod tests {
         }
         // What is said while the ladder is made has its place when
         // nothing is said there.
-        let quiet = readout_of(&head, None, None, None);
-        let making = readout_of(&head, None, None, Some(MAKING.to_string()));
+        let quiet = readout_of(&head, Vec::new(), None, None);
+        let making = readout_of(&head, Vec::new(), None, Some(MAKING.to_string()));
         assert_eq!(quiet.len(), making.len());
         let at = making.iter().position(|said| said.said == MAKING).unwrap();
         assert_eq!(quiet[at].said, "");
@@ -386,8 +410,9 @@ mod tests {
         let turned = Said {
             said: "A88.417 C-2.000".to_string(),
             room: 16,
+            stood: None,
         };
-        let said = readout_of(&head, Some(turned.clone()), None, None);
+        let said = readout_of(&head, vec![turned.clone()], None, None);
         assert_eq!(said.len(), quiet.len() + 1);
         let axis = said
             .iter()

@@ -55,6 +55,7 @@ mod timing;
 mod todo;
 mod topbar;
 mod transport;
+mod travel;
 mod viewport;
 mod views;
 mod watch;
