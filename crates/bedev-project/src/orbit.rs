@@ -73,8 +73,7 @@ impl Project {
     /// A turn or a move is followed only where the program gives its
     /// poses: where the machine states `orbit_at`, the tools state
     /// `gauge_len` and where it begins is known. What could not be
-    /// followed is among the program's warnings, but on a machine with
-    /// no joint that turns and no `orbit_at`, where nothing is.
+    /// followed is among the program's warnings.
     pub fn turn_touches(
         &self,
         program: &Program,

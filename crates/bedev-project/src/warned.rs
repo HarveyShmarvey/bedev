@@ -64,10 +64,13 @@ pub enum Warning {
         tools: Vec<String>,
     },
     /// The same, where no turn goes unjudged, only the moves of the tool
-    /// to and from its runs: these tools state no `gauge_len`.
+    /// to and from its runs, as on a machine with no joint that turns:
+    /// the machine does not state `orbit_at`, or these tools state no
+    /// `gauge_len`.
     Moves {
         setup: String,
-        /// The names of the tools.
+        /// The names of the tools, and none where it is the machine
+        /// that does not say.
         tools: Vec<String>,
     },
     /// Whether a tool touches a fixture of the setup as it is taken
@@ -337,13 +340,14 @@ impl Project {
                     slides: slides.map(|(word, _)| word.clone()).collect(),
                 });
             }
-            let unstated =
-                (unknown && no_word) || turns.iter().any(|turn| **turn == Orbit::Unstated);
+            let unstated = moves.iter().any(|of| of.clear == Reposition::Unstated);
             if unstated || !tools.is_empty() {
                 let named = tools.iter().map(|t| self.tools[*t].name.clone());
                 let tools: Vec<String> = named.filter(|_| !unstated).collect();
                 let setup = setup.name.clone();
-                let turn = unstated || turns.iter().any(|turn| **turn == Orbit::NoGauge);
+                let not_followed = [Orbit::NoGauge, Orbit::Unstated];
+                let turn =
+                    (unknown && no_word) || turns.iter().any(|turn| not_followed.contains(turn));
                 warnings.push(if turn {
                     Warning::Turns { setup, tools }
                 } else {
