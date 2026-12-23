@@ -31,6 +31,25 @@ const MEET: f64 = 1e-9;
 /// along a direction before what is known of them is taken.
 const LOOKS: usize = 64;
 
+/// The least a direction leans from an axis, as a share of its length,
+/// that is a lean. What is left of a direction once its part along the
+/// axis is taken away is wrong by a few parts in 1e16 of its length by
+/// rounding alone, and may then point any way, even along the axis: the
+/// point of a disc's rim that way is one the disc does not have. A lean
+/// of this much is several hundred thousand times that rounding, so its
+/// rim is where it is said to be to a few millionths of the radius. A
+/// lean of less is taken as none, and the disc's middle, which it does
+/// have, is then short of its farthest point by no more than this share
+/// of the radius.
+const LEANS: f64 = 1e-10;
+
+/// The space four corners span, as a share of the cube of how far the
+/// farthest of them is, that is taken as none: rounding alone may give
+/// nearly as much to four that lie flat. Which side of a face the fourth
+/// is on is then not known, and they are not taken to hold anything
+/// inside them.
+const FLAT: f64 = 1e-12;
+
 /// How near the depth said is to the deepest a tool's part goes, in
 /// millimetres.
 const DEPTH_WITHIN: f64 = 1e-5;
@@ -191,7 +210,11 @@ struct Shrunk<'a> {
 /// The direction of unit length across `axis` that `along` leans toward,
 /// if it leans.
 fn across(along: V3, axis: V3) -> Option<V3> {
-    (along - axis * along.dot(axis)).unit()
+    let out = along - axis * along.dot(axis);
+    if out.dot(out) <= LEANS * LEANS * along.dot(along) {
+        return None;
+    }
+    out.unit()
 }
 
 impl Convex for Shrunk<'_> {
@@ -345,6 +368,8 @@ fn nearest_shares(held: &[Corner]) -> Option<Vec<f64>> {
         [a, b, c] => Some(on_face(a, b, c).to_vec()),
         [a, b, c, d] => {
             let corners = [a, b, c, d];
+            let far = corners.iter().map(|w| w.length()).fold(0.0, f64::max);
+            let none = FLAT * far * far * far;
             let mut best: Option<(f64, [f64; 4])> = None;
             for left in 0..4 {
                 let face: Vec<usize> = (0..4).filter(|i| *i != left).collect();
@@ -352,9 +377,9 @@ fn nearest_shares(held: &[Corner]) -> Option<Vec<f64>> {
                 let normal = (q - p).cross(r - p);
                 let nothing = -normal.dot(p);
                 let fourth = normal.dot(corners[left] - p);
-                // Nothing is not on the fourth corner's side of this
-                // face, or the four are flat.
-                if nothing * fourth > 0.0 {
+                // Nothing is on the fourth corner's side of this face, and
+                // the four are not flat.
+                if nothing * fourth > 0.0 && fourth.abs() > none {
                     continue;
                 }
                 let on = on_face(p, q, r);
@@ -570,8 +595,8 @@ fn stood(from: Option<&Pose>, to: &Pose) -> Vec<Pose> {
 ///
 /// A touch names the fixture by its place in `fixtures`. Its depth is
 /// how far inside the fixture the deepest point of the tool's part is,
-/// to a hundredth of a micron and never more than is so, and its place
-/// a point of the part that is as deep in it, as nearly as one was
+/// to less than a micron and never more than that beyond what is so, and
+/// its place a point of the part that is as deep in it, as nearly as one was
 /// found. At most one is given for a step, a part of the tool and a
 /// fixture.
 ///
@@ -1052,7 +1077,7 @@ mod tests {
             unit(2.0, 1.0, -1.0),
         ];
         let tips = [
-            P3::new(0.0, 0.0, -18.0),
+            P3::new(0.0, 0.0, -20.0),
             P3::new(3.0, -2.0, 0.0),
             P3::new(-60.0, 45.0, -1.5),
             P3::new(-6.0, 5.0, 3.0),
@@ -1095,6 +1120,103 @@ mod tests {
             }
         }
         assert!(seen > 200, "{seen}");
+    }
+
+    #[test]
+    fn a_leaning_holder_goes_no_deeper_into_a_rods_end_than_its_own_end_does() {
+        // A rod 10 across along x, from -30 to 30, under a holder whose
+        // end face passes just over the end of the rod's axis.
+        let rod = Solid::Cylinder {
+            base: P3::new(-30.0, 0.0, 0.0),
+            axis: V3::X,
+            radius: 5.0,
+            height: 60.0,
+        };
+        let axis = V3::new(1.0, 0.0, 2.0).unit().expect("a direction");
+        let spots = [(P3::new(0.0, 0.0, -20.0), false)];
+        let found = check(&[rod], &held(), &path(&spots, axis));
+        let holder = found.iter().find(|t| t.part == BodyPart::Holder);
+        // The end face is the plane x + 2 (z + 20) = 30 root 5. A point of
+        // it over the axis is 5 - z from the rod's side and 30 - x from
+        // its end, and is deepest where the two are the same.
+        let deep = (80.0 - 30.0 * 5.0_f64.sqrt()) / 3.0;
+        let depth = holder.expect("found").depth;
+        assert!((depth - deep).abs() < 2e-5, "{depth} {deep}");
+    }
+
+    #[test]
+    fn an_end_flat_or_all_but_flat_to_a_face_is_found_as_deep_as_it_is_driven() {
+        let (u, w) = (V3::new(0.6, 0.8, 0.0), V3::new(-0.48, 0.36, 0.8));
+        let v = w.cross(u);
+        let block = Blank::Box {
+            min: P3::new(-20.0, -20.0, -20.0),
+            max: P3::new(20.0, 20.0, 20.0),
+        };
+        let bar = Solid::Cylinder {
+            base: P3::ORIGIN + w * -20.0,
+            axis: w,
+            radius: 20.0,
+            height: 40.0,
+        };
+        // Every way out of the block square to a face, and out of the bar
+        // along its axis and across it, comes out 20 from the middle.
+        for fixture in [Solid::placed(&block, [u, v, w]), bar] {
+            for (out, aside) in [(u, v), (v, w), (w, u), (-u, w), (-v, u), (-w, v)] {
+                for lean in [0.0, 1e-12, 1e-10, 1e-8, 1e-6] {
+                    let axis = (out + aside * lean).unit().expect("a direction");
+                    for deep in [-0.02, 0.005, 0.02, 0.5, 3.0] {
+                        let spots = [(P3::ORIGIN + out * (20.0 - deep), false)];
+                        let made = path(&spots, axis);
+                        let found = check(std::slice::from_ref(&fixture), &held(), &made);
+                        let of = format!("{out:?} {lean} {deep}: {found:?}");
+                        if deep < TOLERANCE {
+                            assert_eq!(found, vec![], "{of}");
+                            continue;
+                        }
+                        assert_eq!(found.len(), 1, "{of}");
+                        assert_eq!(found[0].part, BodyPart::Flutes, "{of}");
+                        assert!((found[0].depth - deep).abs() < 3e-5, "{of}");
+                        // The point is on the tool's end face, or behind
+                        // it, and that deep in the fixture.
+                        let at = found[0].at - spots[0].0;
+                        let up = at.dot(axis);
+                        assert!((at - axis * up).length() < 5.0 + 1e-3, "{of}");
+                        assert!(up > -1e-3, "{of}");
+                        let inside = -fixture.distance(found[0].at);
+                        assert!(inside > deep - 1e-3, "{of}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_holder_that_lies_all_but_flat_on_a_wide_plate_touches_it_where_both_are() {
+        // A plate 300 square and 8 thick, and a holder that comes 0.7
+        // into its top with its side, leaning from it by about a ten
+        // millionth: the corners the search holds lie all but flat.
+        let (u, w) = (V3::new(0.6, 0.8, 0.0), V3::new(-0.48, 0.36, 0.8));
+        let block = Blank::Box {
+            min: P3::new(-150.0, -150.0, -4.0),
+            max: P3::new(150.0, 150.0, 4.0),
+        };
+        let plate = Solid::placed(&block, [u, w.cross(u), w]);
+        let tip = P3::new(122.70000009543911, 119.60000262470061, 19.800001997958486);
+        let leans = V3::new(
+            -0.6400000028920944,
+            0.47999992046361806,
+            -0.6000000605441965,
+        );
+        let axis = leans.unit().expect("a direction");
+        let spots = [(tip, false)];
+        let found = check(std::slice::from_ref(&plate), &held(), &path(&spots, axis));
+        let holder = found.iter().find(|t| t.part == BodyPart::Holder);
+        let touch = holder.expect("found");
+        assert!((touch.depth - 0.7).abs() < 1e-3, "{touch:?}");
+        assert!(-plate.distance(touch.at) > touch.depth - 1e-3, "{touch:?}");
+        let up = (touch.at - tip).dot(axis);
+        let out = (touch.at - tip - axis * up).length();
+        assert!(up > 30.0 - 1e-3 && out < 20.0 + 1e-3, "{touch:?}");
     }
 
     #[test]
