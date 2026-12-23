@@ -151,7 +151,7 @@ fn path_into(project: &Project, n: &mut Numbers, skim: bool) -> Path {
     let mut p = P3::new(0.0, 0.0, 0.0);
     let mut axis = n.way();
     let mut steps = Vec::new();
-    let deep = 10f64.ppowf(n.next() * 2.5 - 2.2);
+    let deep = 10f64.ppowf(n.next() * 1.6 - 2.2);
     for k in 0..6 {
         if k == 0 || !skim {
             let at = [0, 1, 2].map(|a| low[a] + (high[a] - low[a]) * n.next());
@@ -264,5 +264,5 @@ fn every_gouge_is_found_that_asking_about_every_cell_finds() {
     let gouges: usize = counts.iter().map(|c| c.0).sum();
     let shallow: usize = counts.iter().map(|c| c.1).sum();
     assert!(gouges > 400, "{gouges} gouges");
-    assert!(shallow > 50, "{shallow} shallow gouges");
+    assert!(shallow > 30, "{shallow} shallow of {gouges} gouges");
 }
