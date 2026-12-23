@@ -5,6 +5,7 @@ use bedev_project::{Library, Project, Scope, Skip};
 
 use super::*;
 use crate::edit::{self, Done};
+use crate::jobs::Answer;
 use crate::library::Kept;
 use crate::remembered::Remembered;
 use crate::tests::{named, plate};
@@ -48,11 +49,14 @@ fn plate_file() -> std::path::PathBuf {
 /// that proposes would.
 fn proposed(window: &mut Window) -> u64 {
     window.update(Message::Propose(Act::Ask(Scope::Project)));
-    let mut job = window.take_proposal().expect("a proposal is asked for");
+    let (serial, mut job) = window
+        .jobs
+        .taken::<Proposes>()
+        .expect("a proposal is asked for");
     job.file = plate_file();
     let came = draft(&job);
-    window.update(Message::Proposed(job.serial, came));
-    job.serial
+    window.answer(Answer::of::<Proposes>(serial, Ok(came)));
+    serial
 }
 
 fn review(window: &Window) -> &Review {
@@ -67,7 +71,7 @@ fn nothing_is_proposed_without_a_machine_or_a_library_and_what_to_do_is_said() {
     let cannot = |window: &mut Window| {
         window.update(Message::Propose(Act::Ask(Scope::Project)));
         assert!(
-            window.take_proposal().is_none(),
+            window.jobs.taken::<Proposes>().is_none(),
             "nothing is asked of a thread"
         );
         match &window.proposing.as_ref().unwrap().state {
@@ -105,7 +109,7 @@ fn nothing_is_proposed_without_a_machine_or_a_library_and_what_to_do_is_said() {
         State::Cannot
     ));
     unnamed.update(Message::Propose(Act::Again));
-    assert!(unnamed.take_proposal().is_some());
+    assert!(unnamed.jobs.taken::<Proposes>().is_some());
     assert!(Cannot::NoTools.to_string().contains("save to library"));
 }
 
@@ -113,28 +117,34 @@ fn nothing_is_proposed_without_a_machine_or_a_library_and_what_to_do_is_said() {
 fn runs_are_proposed_off_the_thread_that_draws_and_only_the_last_asked_for_is_taken() {
     let mut window = window(Some(LIBRARY));
     window.update(Message::Propose(Act::Ask(Scope::Project)));
-    let first = window.take_proposal().expect("a proposal is asked for");
-    assert!(window.take_proposal().is_none(), "it is handed over once");
+    let (first, asked) = window
+        .jobs
+        .taken::<Proposes>()
+        .expect("a proposal is asked for");
+    assert!(
+        window.jobs.taken::<Proposes>().is_none(),
+        "it is handed over once"
+    );
     assert!(matches!(
         window.proposing.as_ref().unwrap().state,
         State::Asked { .. }
     ));
-    assert_eq!(first.asked.scope, Scope::Project);
-    assert_eq!(first.text, window.held().unwrap());
+    assert_eq!(asked.asked.scope, Scope::Project);
+    assert_eq!(asked.text, window.held().unwrap());
 
     // Dropped, what comes of it is nothing.
     window.update(Message::Propose(Act::Cancel));
     assert!(window.proposing.is_none());
-    let mut job = first.clone();
+    let mut job = asked;
     job.file = plate_file();
-    window.update(Message::Proposed(job.serial, draft(&job)));
+    window.answer(Answer::of::<Proposes>(first, Ok(draft(&job))));
     assert!(window.proposing.is_none());
 
     // Asked again, what was asked before is not taken.
     window.update(Message::Propose(Act::Ask(Scope::Setup("Top".to_string()))));
-    let second = window.take_proposal().unwrap();
-    assert_ne!(second.serial, first.serial);
-    window.update(Message::Proposed(first.serial, draft(&job)));
+    let (second, _) = window.jobs.taken::<Proposes>().unwrap();
+    assert_ne!(second, first);
+    window.answer(Answer::of::<Proposes>(first, Ok(draft(&job))));
     assert!(matches!(
         window.proposing.as_ref().unwrap().state,
         State::Asked { .. }
@@ -178,7 +188,7 @@ fn apply_puts_in_the_runs_kept_and_only_the_tools_they_use_as_one_change() {
         wrote: Ok(text),
     };
     let written = done.wrote.as_ref().ok().cloned().unwrap();
-    window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+    window.done(&done);
     assert!(window.proposing.is_none());
     assert!(window.edits.can_undo());
 
@@ -284,7 +294,7 @@ fn a_proposal_for_a_text_the_file_no_longer_holds_is_not_applied() {
     assert!(window.take_job().is_none());
     // Asked again, it is for the text as it now is.
     window.update(Message::Propose(Act::Again));
-    let job = window.take_proposal().unwrap();
+    let (_, job) = window.jobs.taken::<Proposes>().unwrap();
     assert_eq!(job.text, window.held().unwrap());
 }
 
@@ -332,8 +342,11 @@ fn what_a_proposed_run_leaves_standing_is_kept_under_it_and_said_once_it_is_put_
     });
     let mut window = window(Some(LIBRARY));
     window.update(Message::Propose(Act::Ask(Scope::Project)));
-    let job = window.take_proposal().expect("a proposal is asked for");
-    window.update(Message::Proposed(job.serial, Ok(drafted)));
+    let (serial, _) = window
+        .jobs
+        .taken::<Proposes>()
+        .expect("a proposal is asked for");
+    window.answer(Answer::of::<Proposes>(serial, Ok(Ok(drafted))));
     // Each note stands under its own run.
     let under =
         |window: &Window, at: usize| -> Vec<Left> { review(window).left_by(at).cloned().collect() };
@@ -366,7 +379,10 @@ fn what_a_proposed_run_leaves_standing_is_kept_under_it_and_said_once_it_is_put_
 fn what_is_drafted_is_what_the_core_proposes_with_its_notes() {
     let mut window = window(Some(LIBRARY));
     window.update(Message::Propose(Act::Ask(Scope::Project)));
-    let mut job = window.take_proposal().expect("a proposal is asked for");
+    let (_, mut job) = window
+        .jobs
+        .taken::<Proposes>()
+        .expect("a proposal is asked for");
     job.file = plate_file();
     let drafted = draft(&job).unwrap();
     let project = Project::read(&job.text).unwrap();

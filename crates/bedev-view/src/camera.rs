@@ -140,7 +140,11 @@ impl Window {
             Show::Solids(shapes) => {
                 let turning = shader(viewport::Turning {
                     shapes: shapes.clone(),
-                    seconds: self.last.duration_since(self.opened).as_secs_f32(),
+                    seconds: self
+                        .frame
+                        .last
+                        .duration_since(self.frame.opened)
+                        .as_secs_f32(),
                     colours: self.palette.solids.map(palette::floats),
                 })
                 .width(Fill)

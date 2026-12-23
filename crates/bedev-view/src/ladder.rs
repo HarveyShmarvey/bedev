@@ -8,15 +8,16 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::thread::{self, JoinHandle};
+use std::sync::Arc;
 
 use bedev_project::through;
 use bedev_stock::{StockError, SurfacePiece, SurfacePieces};
 
 use crate::caught::{caught, Panicked};
+use crate::jobs::{Job, Order, To};
 use crate::play::Played;
 use crate::scene::Shape;
+use crate::Window;
 
 /// The most rungs a ladder has.
 pub const RUNGS: usize = 64;
@@ -163,8 +164,8 @@ impl std::fmt::Display for Unmade {
 
 impl std::error::Error for Unmade {}
 
-/// A ladder to make.
-pub struct Job {
+/// Makes a run's ladder. Ladders are made one after another.
+pub(crate) struct Makes {
     pub of: Arc<Played>,
     /// True once nothing holds the ladder any more.
     pub dropped: Arc<AtomicBool>,
@@ -173,77 +174,50 @@ pub struct Job {
 /// What makes the rungs of a run's ladder, as [`make`] does.
 type Making = fn(&Played, usize, &mut dyn FnMut(Rung) -> bool) -> Result<(), StockError>;
 
-/// The thread that makes ladders, one after another.
-pub struct Maker {
-    jobs: Option<mpsc::Sender<Job>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Maker {
-    /// Starts the thread. Each rung of each ladder handed to it is given
-    /// to `send` as it is made, until `send` says no.
-    pub fn spawn(send: impl FnMut(Made) -> bool + Send + 'static) -> Self {
-        Self::spawn_making(make, send)
-    }
-
-    /// As [`Maker::spawn`], with each ladder's rungs made by `make`. A
-    /// ladder whose making panics is handed over as one with no more rungs
-    /// to come, and the ladder asked for next is made.
-    fn spawn_making(make: Making, mut send: impl FnMut(Made) -> bool + Send + 'static) -> Self {
-        let (jobs, asked) = mpsc::channel::<Job>();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
-        let thread = thread::spawn(move || {
-            for job in asked {
-                let wanted =
-                    || !stopped.load(Ordering::Relaxed) && !job.dropped.load(Ordering::Relaxed);
-                if !wanted() {
-                    continue;
-                }
-                let made = caught(|| {
-                    make(&job.of, RUNGS, &mut |rung| {
-                        let made = Made {
-                            of: job.of.clone(),
-                            rung: Ok(rung),
-                        };
-                        wanted() && send(made)
-                    })
-                });
-                let made = match made {
-                    Ok(made) => made.map_err(Unmade::Stock),
-                    Err(panicked) => Err(Unmade::Panicked(panicked)),
-                };
-                if let Err(why) = made {
-                    send(Made {
-                        of: job.of.clone(),
-                        rung: Err(why),
-                    });
-                }
-            }
+impl Makes {
+    /// Hands each rung over as `make` makes it, until nothing holds the
+    /// ladder or the window is closing. A ladder that cannot be made to
+    /// its end, or whose making panics, is handed over as one with no more
+    /// rungs to come.
+    fn with(self, make: Making, to: &mut To<'_, Self>) {
+        let of = &self.of;
+        let wanted = || !self.dropped.load(Ordering::Relaxed);
+        if to.closing() || !wanted() {
+            return;
+        }
+        let made = caught(|| {
+            make(of, RUNGS, &mut |rung| {
+                let of = of.clone();
+                wanted() && !to.closing() && to.give(Made { of, rung: Ok(rung) })
+            })
         });
-        Self {
-            jobs: Some(jobs),
-            stop,
-            thread: Some(thread),
-        }
-    }
-
-    pub fn send(&self, job: Job) {
-        if let Some(jobs) = &self.jobs {
-            // The thread ends only when this is dropped.
-            let _ = jobs.send(job);
-        }
+        let why = match made {
+            Ok(Ok(())) => return,
+            Ok(Err(why)) => Unmade::Stock(why),
+            Err(panicked) => Unmade::Panicked(panicked),
+        };
+        to.give(Made {
+            of: self.of,
+            rung: Err(why),
+        });
     }
 }
 
-/// A ladder half made is left as it is, and the thread is let go.
-impl Drop for Maker {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        drop(self.jobs.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+impl Job for Makes {
+    const NAME: &'static str = "made";
+    const ORDER: Order = Order::InTurn;
+    type Made = Made;
+
+    fn work(self, to: &mut To<'_, Self>) {
+        self.with(make, to);
+    }
+
+    fn take(window: &mut Window, made: Result<Made, Panicked>) {
+        // A ladder whose making panicked is among what is made.
+        let Ok(made) = made else { return };
+        let mut ladders = window.ladders.iter_mut();
+        if let Some(ladder) = ladders.find(|l| Arc::ptr_eq(&l.of, &made.of)) {
+            ladder.take(&made);
         }
     }
 }
@@ -303,8 +277,8 @@ impl Ladder {
     }
 
     /// What asks for the ladder's rungs to be made.
-    pub fn job(&self) -> Job {
-        Job {
+    pub fn job(&self) -> Makes {
+        Makes {
             of: self.of.clone(),
             dropped: self.dropped.clone(),
         }
@@ -366,6 +340,7 @@ impl Ladder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs;
     use crate::play::tests::run;
 
     fn block(vertices: usize) -> Arc<Shape> {
@@ -543,14 +518,15 @@ run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, stepdown=5,
         fn make(_: &Played, _: usize, _: &mut dyn FnMut(Rung) -> bool) -> Result<(), StockError> {
             panic!("the ladder went wrong")
         }
-        let (send, got) = mpsc::channel();
-        let maker = Maker::spawn_making(make, move |made| send.send(made).is_ok());
-        let wait = std::time::Duration::from_secs(5);
+        let mut window = jobs::tests::window();
         for _ in 0..2 {
-            let mut ladder = Ladder::of(run());
-            maker.send(ladder.job());
-            let made = got.recv_timeout(wait).unwrap();
-            ladder.take(&made);
+            let ladder = Ladder::of(run());
+            let job = ladder.job();
+            window.ladders = vec![ladder];
+            for answer in jobs::tests::given(|to| job.with(make, to)) {
+                window.answer(answer);
+            }
+            let ladder = &window.ladders[0];
             assert_eq!(ladder.left, 0);
             let Some(Unmade::Panicked(why)) = &ladder.failed else {
                 panic!("{:?}", ladder.failed);

@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bedev_import::{Allowance, ImportError, Setup, Sidecar};
 use bedev_project::NEW;
@@ -17,8 +17,10 @@ use iced::window::raw_window_handle::{
     RawWindowHandle, WindowHandle,
 };
 
+use crate::caught::Panicked;
+use crate::jobs::{Job, Order, To};
 use crate::watch::Source;
-use crate::ViewError;
+use crate::{Message, ViewError, Window};
 
 /// What the window asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -315,6 +317,54 @@ fn open(path: &Path, unsaid: Vec<String>) -> Result<Option<Came>, FileError> {
 
 fn write(path: &Path, text: &str) -> Result<(), FileError> {
     std::fs::write(path, text).map_err(|e| FileError::Write(path.to_path_buf(), e))
+}
+
+/// Does what the window asked for of a file. It asks for one thing at a
+/// time, and waits until something comes of it.
+pub(crate) struct Files {
+    pub want: Want,
+    pub dialogs: Dialogs,
+}
+
+/// What is told of what the window asked for of a file.
+pub(crate) enum Told {
+    /// This is being done, and takes long enough to say so.
+    Doing(String),
+    /// This came of it, or nothing did.
+    Came(Result<Option<Came>, FileError>),
+}
+
+impl Job for Files {
+    const NAME: &'static str = "filing";
+    const ORDER: Order = Order::Newest;
+    type Made = Told;
+
+    fn work(mut self, to: &mut To<'_, Self>) {
+        let sidecar = to.sidecar().to_path_buf();
+        let mut doing = |doing| {
+            to.give(Told::Doing(doing));
+        };
+        let came = carry_out(self.want, &mut self.dialogs, &sidecar, &mut doing);
+        to.give(Told::Came(came));
+    }
+
+    fn take(window: &mut Window, made: Result<Told, Panicked>) {
+        let came = made.unwrap_or_else(|e| Told::Came(Err(FileError::Panicked(e))));
+        window.update(match came {
+            Told::Doing(doing) => Message::Filing(Some(doing)),
+            // What it came to is shown once it is watched.
+            Told::Came(Ok(Some(Came::Opened(opened)))) => {
+                window.opening = Some(opened);
+                return;
+            }
+            Told::Came(Ok(Some(Came::Picked(step)))) => Message::Picked(step),
+            Told::Came(Ok(Some(Came::Wrote(files)))) => Message::Wrote(files),
+            Told::Came(Ok(Some(Came::Machines(files)))) => Message::Machines(files),
+            Told::Came(Ok(Some(Came::Machine(name)))) => Message::Copied(name),
+            Told::Came(Ok(None)) => Message::Filing(None),
+            Told::Came(Err(why)) => Message::Unopened(Arc::new(why)),
+        });
+    }
 }
 
 /// What came of what the window asked for.

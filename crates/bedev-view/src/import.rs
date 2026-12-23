@@ -9,7 +9,6 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use bedev_import::{
@@ -21,7 +20,9 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, opaque, row, shader, stack, text, text_input};
 use iced::{Bottom, Center, Element, Fill, Font, Left};
 
+use crate::caught::Panicked;
 use crate::file::{FileError, Want};
+use crate::jobs::{Job, Jobs, Order, To};
 use crate::palette::Palette;
 use crate::preview::{self, Looked, Previewing};
 use crate::scene::{Shape, Shapes};
@@ -121,10 +122,8 @@ pub struct Importing {
     give: Option<Field>,
     /// What is shown of the file, once a look at it has come.
     looked: Option<Arc<Looked>>,
-    /// The look at the file last asked for, until it comes.
-    awaited: Option<u64>,
-    /// A look at the file to be asked for at the next frame.
-    asked: Option<Look>,
+    /// True until the look at the file last asked for comes.
+    awaited: bool,
     /// How far the blank stands past the model as last typed so that it
     /// reads.
     grown: Allowance,
@@ -138,18 +137,30 @@ pub struct Importing {
     lit: Option<Arc<Shape>>,
 }
 
-/// A look at one solid of a STEP file, asked for off the thread that
-/// draws.
+/// Has the sidecar look at one solid of a STEP file.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Look {
-    /// What tells this look from those asked for before it.
-    pub serial: u64,
+pub(crate) struct Look {
     pub step: PathBuf,
     pub solid: Option<u32>,
 }
 
-/// The serial of the next look asked for, of any file.
-static LOOKS: AtomicU64 = AtomicU64::new(1);
+impl Job for Look {
+    const NAME: &'static str = "looked";
+    const ORDER: Order = Order::Newest;
+    type Made = Result<Looked, FileError>;
+
+    fn work(self, to: &mut To<'_, Self>) {
+        let looked = preview::look(to.sidecar(), &self.step, self.solid);
+        to.give(looked);
+    }
+
+    fn take(window: &mut Window, made: Result<Self::Made, Panicked>) {
+        let looked = made.unwrap_or_else(|panicked| Err(FileError::Panicked(panicked)));
+        if let Some(importing) = &mut window.importing {
+            importing.came(looked, &mut window.jobs);
+        }
+    }
+}
 
 /// What is done to an import that is being asked for.
 #[derive(Debug, Clone)]
@@ -171,7 +182,7 @@ pub enum Act {
 impl Importing {
     /// A file to be imported as the command does when it is told nothing
     /// more, and looked at at once.
-    pub fn of(step: PathBuf) -> Self {
+    pub(crate) fn of(step: PathBuf, jobs: &mut Jobs) -> Self {
         let mut importing = Self {
             step,
             allowance: String::new(),
@@ -180,59 +191,48 @@ impl Importing {
             refused: None,
             give: Some(Field::Allowance),
             looked: None,
-            awaited: None,
-            asked: None,
+            awaited: false,
             grown: Allowance::default(),
             face: None,
             blank: None,
             shapes: None,
             lit: None,
         };
-        importing.look(None);
+        importing.look(None, jobs);
         importing
     }
 
     /// Asks for a look at a solid of the file, in the place of any asked
     /// for before.
-    fn look(&mut self, solid: Option<u32>) {
-        let serial = LOOKS.fetch_add(1, Ordering::Relaxed);
-        self.awaited = Some(serial);
-        self.asked = Some(Look {
-            serial,
+    fn look(&mut self, solid: Option<u32>, jobs: &mut Jobs) {
+        self.awaited = true;
+        jobs.ask(Look {
             step: self.step.clone(),
             solid,
         });
     }
 
-    /// The look at the file to be asked for, once.
-    pub fn take_look(&mut self) -> Option<Look> {
-        self.asked.take()
-    }
-
-    /// Takes in a look at the file that came, or why it did not. Only
-    /// the last asked for is taken. A file of several solids that was
-    /// asked for none says so, and its first is shown.
-    pub fn came(&mut self, serial: u64, looked: Result<Arc<Looked>, Arc<FileError>>) {
-        if self.awaited != Some(serial) {
-            return;
-        }
-        self.awaited = None;
+    /// Takes in the look at the file last asked for, or why it did not
+    /// come. A file of several solids that was asked for none says so, and
+    /// its first is shown.
+    fn came(&mut self, looked: Result<Looked, FileError>, jobs: &mut Jobs) {
+        self.awaited = false;
         match looked {
             Ok(looked) => {
-                self.looked = Some(looked);
+                self.looked = Some(Arc::new(looked));
                 self.face = None;
                 self.lit = None;
                 self.draw();
             }
             Err(why) => {
                 let several = matches!(
-                    &*why,
+                    &why,
                     FileError::Import(_, ImportError::Solid { asked: None, solids, .. })
                         if *solids > 1
                 );
-                self.refuse(Refused::Import(why));
+                self.refuse(Refused::Import(Arc::new(why)));
                 if several {
-                    self.look(Some(1));
+                    self.look(Some(1), jobs);
                 }
             }
         }
@@ -260,7 +260,7 @@ impl Importing {
     }
 
     /// Shows the solid that is said, when it reads and another is shown.
-    fn solid_said(&mut self) {
+    fn solid_said(&mut self, jobs: &mut Jobs) {
         let typed = self.solid.trim();
         let solid = if typed.is_empty() {
             None
@@ -274,10 +274,10 @@ impl Importing {
         // With none said, the first of several is shown.
         let shown = self.looked.as_ref().map(|looked| looked.bare.solid);
         if shown.is_none() || shown != Some(solid.unwrap_or(1)) {
-            self.look(solid.or(shown.map(|_| 1)));
+            self.look(solid.or(shown.map(|_| 1)), jobs);
         } else {
-            self.awaited = None;
-            self.asked = None;
+            self.awaited = false;
+            jobs.forget::<Look>();
         }
     }
 
@@ -352,7 +352,7 @@ impl Window {
                     }
                     Field::Solid => {
                         importing.solid = typed;
-                        importing.solid_said();
+                        importing.solid_said(&mut self.jobs);
                     }
                 }
             }
@@ -399,19 +399,7 @@ impl Window {
     pub(crate) fn end_import(&mut self) {
         if self.importing.take().is_some() {
             self.aim_epoch = self.aim_epoch.wrapping_add(1);
-        }
-    }
-
-    /// The look at a STEP file to be asked for, once.
-    pub(crate) fn take_look(&mut self) -> Option<Look> {
-        self.importing.as_mut()?.take_look()
-    }
-
-    /// Takes in a look at a STEP file being imported, or why there is
-    /// none. One at a file no longer being imported is nothing.
-    pub(crate) fn looked(&mut self, serial: u64, looked: Result<Arc<Looked>, Arc<FileError>>) {
-        if let Some(importing) = &mut self.importing {
-            importing.came(serial, looked);
+            self.jobs.forget::<Look>();
         }
     }
 }
@@ -443,7 +431,7 @@ pub fn scene(importing: &Importing, palette: Palette) -> Option<Element<'_, Mess
         .align_y(if bottom { Bottom } else { iced::Top })
     };
     let (Some(shapes), Some(blank)) = (&importing.shapes, &importing.blank) else {
-        let waiting = importing.awaited.is_some();
+        let waiting = importing.awaited;
         return waiting.then(|| {
             container(small(reading).color(palette.quiet))
                 .center(Fill)
@@ -462,7 +450,7 @@ pub fn scene(importing: &Importing, palette: Palette) -> Option<Element<'_, Mess
     .width(Fill)
     .height(Fill);
     let mut scene = stack![view];
-    if importing.awaited.is_some() {
+    if importing.awaited {
         scene = scene.push(card(small(reading).color(palette.quiet).into(), false));
     }
     if let Some((face, up)) = importing.offered() {
@@ -568,6 +556,7 @@ pub fn view(importing: &Importing, free: bool, palette: Palette) -> Element<'_, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::Answer;
     use crate::remembered::Remembered;
     use crate::scene::Shapes;
     use crate::Show;
@@ -714,13 +703,22 @@ mod tests {
         assert!(refused(&window).is_none());
     }
 
+    /// The look last asked for that has yet to be begun, with its serial.
+    fn taken(window: &mut Window) -> Option<(u64, Look)> {
+        window.jobs.taken::<Look>()
+    }
+
+    /// The look asked for under `serial` comes as this.
+    fn came(window: &mut Window, serial: u64, looked: Result<Looked, FileError>) {
+        window.answer(Answer::of::<Look>(serial, Ok(looked)));
+    }
+
     /// What the window shows of a file once the look last asked for
     /// comes as `preview`.
     fn shown(window: &mut Window, preview: bedev_import::Preview) -> Arc<Looked> {
-        let look = window.take_look().expect("a look is asked for");
-        let looked = Arc::new(Looked::of(preview));
-        window.update(Message::Looked(look.serial, Ok(looked.clone())));
-        looked
+        let (serial, _) = taken(window).expect("a look is asked for");
+        came(window, serial, Ok(Looked::of(preview)));
+        importing(window).looked.clone().expect("it is shown")
     }
 
     fn importing(window: &Window) -> &Importing {
@@ -730,23 +728,24 @@ mod tests {
     #[test]
     fn a_file_picked_is_looked_at_and_only_the_last_look_asked_for_is_shown() {
         let mut window = picked();
-        let look = window.take_look().expect("it is looked at at once");
+        let (serial, look) = taken(&mut window).expect("it is looked at at once");
         assert_eq!(
             (look.step.as_path(), look.solid),
             (std::path::Path::new("a.step"), None)
         );
-        assert!(window.take_look().is_none());
+        assert!(taken(&mut window).is_none());
         assert!(importing(&window).shapes.is_none());
         // One asked for before it is nothing.
-        let looked = Arc::new(Looked::of(crate::preview::tests::boxed()));
-        window.update(Message::Looked(look.serial - 1, Ok(looked.clone())));
+        let boxed = || Ok(Looked::of(crate::preview::tests::boxed()));
+        came(&mut window, serial - 1, boxed());
         assert!(importing(&window).shapes.is_none());
-        window.update(Message::Looked(look.serial, Ok(looked.clone())));
+        came(&mut window, serial, boxed());
         let importing = importing(&window);
+        let looked = importing.looked.as_ref().expect("it came");
         let shapes = importing.shapes.as_ref().expect("it is shown");
         assert!(Arc::ptr_eq(&shapes.0[preview::MODEL], &looked.model));
         assert_eq!(importing.blank, Some(looked.bare.bounds));
-        assert!(window.importing.as_ref().unwrap().awaited.is_none());
+        assert!(!importing.awaited);
     }
 
     #[test]
@@ -774,7 +773,7 @@ mod tests {
         act(&mut window, typed(""));
         assert_eq!(importing(&window).blank, Some(turned));
         // Nothing is asked of the sidecar for any of it.
-        assert!(window.take_look().is_none());
+        assert!(taken(&mut window).is_none());
     }
 
     #[test]
@@ -828,49 +827,51 @@ mod tests {
     #[test]
     fn a_file_of_several_solids_says_so_and_shows_the_first_until_one_is_said() {
         let mut window = picked();
-        let look = window.take_look().unwrap();
+        let (serial, _) = taken(&mut window).unwrap();
         let why = ImportError::Solid {
             tool: "import_step.py",
             asked: None,
             solids: 2,
             message: "pick the part with --solid N".to_string(),
         };
-        let why = Arc::new(FileError::Import(PathBuf::from("a.step"), why));
-        window.update(Message::Looked(look.serial, Err(why)));
+        let why = FileError::Import(PathBuf::from("a.step"), why);
+        came(&mut window, serial, Err(why));
         assert_eq!(
             refused(&window).and_then(Refused::field),
             Some(Field::Solid)
         );
         let mut first = crate::preview::tests::boxed();
         first.solids = 2;
-        let look = window.take_look().expect("the first is looked at");
+        let (serial, look) = taken(&mut window).expect("the first is looked at");
         assert_eq!(look.solid, Some(1));
-        let looked = Arc::new(Looked::of(first.clone()));
-        window.update(Message::Looked(look.serial, Ok(looked)));
+        came(&mut window, serial, Ok(Looked::of(first)));
         // Shown, it is still to be said.
         assert!(refused(&window).is_some());
         // The solid said is shown; the one shown again is not asked for.
         act(&mut window, Act::Typed(Field::Solid, "2".to_string()));
-        assert_eq!(window.take_look().map(|look| look.solid), Some(Some(2)));
+        assert_eq!(
+            taken(&mut window).map(|(_, look)| look.solid),
+            Some(Some(2))
+        );
         act(&mut window, Act::Typed(Field::Solid, "1".to_string()));
-        assert!(window.take_look().is_none());
-        assert!(importing(&window).awaited.is_none());
+        assert!(taken(&mut window).is_none());
+        assert!(!importing(&window).awaited);
         act(&mut window, Act::Typed(Field::Solid, "two".to_string()));
-        assert!(window.take_look().is_none());
+        assert!(taken(&mut window).is_none());
     }
 
     #[test]
     fn a_look_that_fails_is_said_where_a_failed_import_is() {
         let mut window = picked();
-        let look = window.take_look().unwrap();
+        let (serial, _) = taken(&mut window).unwrap();
         let why = ImportError::Refused {
             tool: "import_step.py",
             message: "no solid in it".to_string(),
         };
-        let why = Arc::new(FileError::Import(PathBuf::from("a.step"), why));
-        window.update(Message::Looked(look.serial, Err(why)));
+        let why = FileError::Import(PathBuf::from("a.step"), why);
+        came(&mut window, serial, Err(why));
         assert!(matches!(refused(&window), Some(Refused::Import(_))));
-        assert!(window.take_look().is_none());
+        assert!(taken(&mut window).is_none());
         assert!(importing(&window).shapes.is_none());
     }
 
@@ -879,7 +880,7 @@ mod tests {
         use iced::keyboard::{key::Named, Key, Modifiers};
         let mut window = picked();
         let escape = Key::Named(Named::Escape);
-        let look = window.take_look().unwrap();
+        let (serial, _) = taken(&mut window).unwrap();
         let epoch = window.aim_epoch;
         let said = window.key(&escape, Modifiers::empty(), true).unwrap();
         window.update(said);
@@ -888,8 +889,8 @@ mod tests {
         // The project's view takes back the window's eye, and a look that
         // comes late is nothing.
         assert_ne!(window.aim_epoch, epoch);
-        let looked = Arc::new(Looked::of(crate::preview::tests::boxed()));
-        window.update(Message::Looked(look.serial, Ok(looked)));
+        let looked = Looked::of(crate::preview::tests::boxed());
+        came(&mut window, serial, Ok(looked));
         assert!(window.importing.is_none());
     }
 }

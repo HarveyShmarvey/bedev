@@ -23,8 +23,9 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, text, text_input};
 use iced::{Center, Element, Fill};
 
-use crate::caught::caught;
+use crate::caught::{caught, Panicked};
 use crate::edit::Refused;
+use crate::jobs::{Job, Order, To};
 use crate::properties::{BESIDE, INSET};
 use crate::{report, Message, Window, STATUS};
 
@@ -205,6 +206,21 @@ pub(crate) struct Shelving {
     pub text: String,
     /// What is said once it is written.
     pub done: String,
+}
+
+impl Job for Shelving {
+    const NAME: &'static str = "shelved";
+    const ORDER: Order = Order::Newest;
+    /// What is said once it is written, or why it was not.
+    type Made = Result<String, Unshelved>;
+
+    fn work(self, to: &mut To<'_, Self>) {
+        to.give(shelve(&self).map(|()| self.done));
+    }
+
+    fn take(window: &mut Window, made: Result<Self::Made, Panicked>) {
+        window.shelved(made.unwrap_or_else(|panicked| Err(Unshelved::Panicked(panicked))));
+    }
 }
 
 /// Why the library's file was not written.
@@ -442,8 +458,6 @@ pub(crate) enum Act {
     Name(String),
     /// Save the chosen run's values as a preset of the name typed.
     SavePreset,
-    /// The library's file was written, or why it was not.
-    Shelved(Result<String, Arc<Unshelved>>),
 }
 
 /// What the window keeps while something is saved to the library: of
@@ -485,11 +499,6 @@ impl Window {
         vec![Box::new(focus(naming())), Box::new(select_all(naming()))]
     }
 
-    /// Takes the text to be written to the library's file, if one is.
-    pub(crate) fn take_shelving(&mut self) -> Option<Shelving> {
-        self.shelving.take()
-    }
-
     /// Takes in what the library's file keeps now.
     pub(crate) fn kept(&mut self, kept: Arc<Kept>) {
         self.kept = Some(kept);
@@ -507,7 +516,7 @@ impl Window {
         }
         self.shelf.busy = true;
         self.shelf.said = None;
-        self.shelving = Some(Shelving {
+        self.jobs.ask(Shelving {
             place: kept.place.clone(),
             base,
             text,
@@ -555,10 +564,6 @@ impl Window {
     }
 
     pub(crate) fn shelf_act(&mut self, act: Act) {
-        if let Act::Shelved(shelved) = act {
-            self.shelved(shelved);
-            return;
-        }
         let Some(at) = self.chosen else {
             return;
         };
@@ -591,12 +596,11 @@ impl Window {
                     self.shelf.said = Some((at, why));
                 }
             }
-            Act::Shelved(_) => {}
         }
     }
 
     /// Takes in what came of writing the library's file.
-    fn shelved(&mut self, shelved: Result<String, Arc<Unshelved>>) {
+    fn shelved(&mut self, shelved: Result<String, Unshelved>) {
         self.shelf.busy = false;
         match shelved {
             Ok(done) => {
@@ -773,6 +777,7 @@ const NO_PLACE: &str = "the system names no place for the library: give one with
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::Answer;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("bedev-library-{name}-{}", std::process::id()));
@@ -1052,9 +1057,10 @@ tool T5 Endmill(dia=0.375)
         bench.window.update(Message::Choose(tool));
         bench.window.update(Message::Shelf(Act::SaveTool));
         let said = bench.window.shelf.said.clone().map(|(_, said)| said);
-        let job = bench
+        let (_, job) = bench
             .window
-            .take_shelving()
+            .jobs
+            .taken::<Shelving>()
             .unwrap_or_else(|| panic!("it is asked to be written: {said:?}"));
         assert_eq!(job.base, None);
         assert_eq!(
@@ -1091,19 +1097,19 @@ run Pocket(setup=Top, tool=T5, floor=Deck, stepover=4.0, stepdown=5, direction=c
         let tool = at(&bench, Line::Tool);
         bench.window.update(Message::Choose(tool));
         bench.window.update(Message::Shelf(Act::SaveTool));
-        let job = bench
+        let (serial, job) = bench
             .window
-            .take_shelving()
+            .jobs
+            .taken::<Shelving>()
             .expect("it is asked to be written");
         assert_eq!(job.base, None);
         assert_eq!(job.text, "version 1\nunits mm\ntool T5 Endmill(dia=10.0)\n");
         // One thing is written at a time.
         bench.window.update(Message::Shelf(Act::SaveTool));
-        assert!(bench.window.take_shelving().is_none());
+        assert!(bench.window.jobs.taken::<Shelving>().is_none());
         shelve(&job).unwrap();
-        bench
-            .window
-            .update(Message::Shelf(Act::Shelved(Ok(job.done.clone()))));
+        let written = Answer::of::<Shelving>(serial, Ok(Ok(job.done.clone())));
+        bench.window.answer(written);
         read(&mut bench);
         let library = bench.window.library().unwrap();
         assert_eq!(library.tools[0].tool.name, "T5");
@@ -1118,7 +1124,7 @@ run Pocket(setup=Top, tool=T5, floor=Deck, stepover=4.0, stepdown=5, direction=c
             .window
             .update(Message::Shelf(Act::Name("two words".to_string())));
         bench.window.update(Message::Shelf(Act::SavePreset));
-        assert!(bench.window.take_shelving().is_none());
+        assert!(bench.window.jobs.taken::<Shelving>().is_none());
         let said = bench.window.shelf.said.clone().map(|(_, said)| said);
         assert!(
             said.as_ref()
@@ -1129,9 +1135,10 @@ run Pocket(setup=Top, tool=T5, floor=Deck, stepover=4.0, stepdown=5, direction=c
             .window
             .update(Message::Shelf(Act::Name("Rough".to_string())));
         bench.window.update(Message::Shelf(Act::SavePreset));
-        let job = bench
+        let (_, job) = bench
             .window
-            .take_shelving()
+            .jobs
+            .taken::<Shelving>()
             .expect("it is asked to be written");
         assert_eq!(
             job.base.as_deref(),

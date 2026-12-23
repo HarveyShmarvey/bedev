@@ -65,7 +65,7 @@ impl Window {
     /// clip.
     pub(crate) fn topbar(&self) -> Element<'_, Message> {
         let palette = self.palette;
-        let custom = self.custom_chrome;
+        let custom = self.frame.custom_chrome;
         let bar = responsive(move |size| self.topbar_within(size.width));
         container(bar)
             .padding(if custom { [0, 8] } else { [0, 10] })
@@ -87,7 +87,7 @@ impl Window {
     pub(crate) fn topbar_within(&self, width: f32) -> Element<'_, Message> {
         let palette = self.palette;
         let has_project = self.part().is_some();
-        let fit = TopbarFit::for_width(width, self.custom_chrome, has_project);
+        let fit = TopbarFit::for_width(width, self.frame.custom_chrome, has_project);
         let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
         let name = self.name().unwrap_or_else(|| "no project".to_string());
         let name_color = if has_project {
@@ -222,7 +222,7 @@ impl Window {
                 });
             }
         }
-        if self.custom_chrome {
+        if self.frame.custom_chrome {
             right = right.push(self.caption_buttons());
         }
         // Left cluster clips inside `Fill` so long filenames never push the
@@ -247,7 +247,7 @@ impl Window {
                 background: Some(line_color.into()),
                 ..container::Style::default()
             });
-        let max_icon: Element<'_, Message> = if self.maximized {
+        let max_icon: Element<'_, Message> = if self.frame.maximized {
             let back = container(space::horizontal().width(7).height(7)).style(move |_| {
                 container::Style {
                     border: iced::border::rounded(1).color(line_color).width(1),
@@ -290,7 +290,7 @@ impl Window {
                 })
                 .into()
         };
-        let max_hovered = self.max_hovered;
+        let max_hovered = self.frame.max_hovered;
         let min_btn = button(container(min_icon).center(Fill))
             .on_press(Message::Chrome(chrome::Act::Minimize))
             .width(34)

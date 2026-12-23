@@ -129,7 +129,7 @@ impl Bench {
             return false;
         };
         let done = write::run(&self.path, job);
-        self.act(Act::Done(Arc::new(done)));
+        self.window.done(&done);
         true
     }
 
@@ -1024,7 +1024,7 @@ fn a_job_the_window_did_not_ask_for_is_nothing_to_it() {
         job,
         wrote: Ok([HEAD, CLEAR].concat()),
     };
-    bench.act(Act::Done(Arc::new(done)));
+    bench.window.done(&done);
     bench.act(Act::Undo);
     assert!(!bench.work());
     assert_eq!(bench.window.edits.said, None);

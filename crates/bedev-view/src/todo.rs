@@ -15,7 +15,6 @@
 //! shape is drawn once for each surface in that surface's colour.
 
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use bedev_math::P3;
 use bedev_project::{Line, Project};
@@ -25,8 +24,9 @@ use iced::widget::{button, column, container, opaque, row, text, Space};
 use iced::{Center, Element, Fill};
 
 use crate::away::away;
-use crate::caught::{caught, joined, Panicked};
+use crate::caught::Panicked;
 use crate::hint::{self, hinted, Side};
+use crate::jobs::{Job, Order, To};
 use crate::outline::Entry;
 use crate::palette::Palette;
 use crate::panes::Kind;
@@ -246,23 +246,32 @@ pub fn faced(
 pub struct Painting {
     /// Which finished part: where its shape is kept.
     pub of: usize,
-    /// The thread doing it, until it has.
-    making: Option<JoinHandle<Result<Faced, Panicked>>>,
     /// What came of it, once it has, or why nothing did.
     pub made: Option<Result<Arc<Faced>, Panicked>>,
 }
 
 impl Painting {
-    /// Begins putting `finished`, the finished part of `project`, in the
-    /// order of its surfaces, on a thread of its own. `entries` are the
-    /// project's statements as the outline lists them. Nothing where the
-    /// project's blank has no cells to say how near a surface a place on
-    /// it is drawn.
-    pub fn begin(
-        project: Arc<Project>,
-        entries: &[Entry],
-        finished: Arc<Shape>,
-    ) -> Option<Painting> {
+    fn making(&self) -> bool {
+        self.made.is_none()
+    }
+}
+
+/// Puts the finished part of a project in the order of its surfaces.
+pub(crate) struct Faces {
+    project: Arc<Project>,
+    finished: Arc<Shape>,
+    /// How near a surface a place on it is drawn.
+    within: f64,
+    /// The statement of each of the project's surfaces.
+    statements: Vec<Option<usize>>,
+}
+
+impl Faces {
+    /// Puts `finished`, the finished part of `project`, in that order.
+    /// `entries` are the project's statements as the outline lists them.
+    /// Nothing where the project's blank has no cells to say how near a
+    /// surface a place on it is drawn.
+    fn of(project: Arc<Project>, entries: &[Entry], finished: Arc<Shape>) -> Option<Faces> {
         let within = project.fineness(0.0).ok()?.cell;
         let statements = (0..project.surfaces.len())
             .map(|surface| {
@@ -270,40 +279,36 @@ impl Painting {
                 entries.iter().position(is)
             })
             .collect();
-        let of = Arc::as_ptr(&finished) as usize;
-        let making = std::thread::Builder::new()
-            .name("bedev faces".to_string())
-            .spawn(move || {
-                caught(|| {
-                    let on = |at: P3| project.surface_at(at, within);
-                    let (shape, from) = faced(&finished, project.surfaces.len(), &on);
-                    Faced {
-                        shape,
-                        from,
-                        statements,
-                    }
-                })
-            });
-        Some(Painting {
-            of,
-            making: making.ok(),
-            made: None,
+        Some(Faces {
+            project,
+            finished,
+            within,
+            statements,
         })
     }
+}
 
-    fn making(&self) -> bool {
-        self.making.is_some()
+impl Job for Faces {
+    const NAME: &'static str = "faces";
+    const ORDER: Order = Order::Newest;
+    type Made = Faced;
+
+    fn work(self, to: &mut To<'_, Self>) {
+        let on = |at: P3| self.project.surface_at(at, self.within);
+        let (shape, from) = faced(&self.finished, self.project.surfaces.len(), &on);
+        to.give(Faced {
+            shape,
+            from,
+            statements: self.statements,
+        });
     }
 
-    /// Takes in what came of it once its thread has ended. True when it
-    /// just has.
-    fn land(&mut self) -> bool {
-        if !self.making.as_ref().is_some_and(JoinHandle::is_finished) {
-            return false;
+    fn take(window: &mut Window, made: Result<Faced, Panicked>) {
+        match &mut window.painting {
+            Some(painting) => painting.made = Some(made.map(Arc::new)),
+            // The part is no longer shown as its to-do list.
+            None => away(made),
         }
-        let made = self.making.take().map(|making| joined(making).flatten());
-        self.made = made.map(|made| made.map(Arc::new));
-        true
     }
 }
 
@@ -388,21 +393,22 @@ impl Window {
             });
         }
         let wanted = self.painting_of();
-        let landed = self.painting.as_mut().is_some_and(Painting::land);
         let has = self.painting.as_ref().map(|painting| painting.of);
         let making = self.painting.as_ref().is_some_and(Painting::making);
         if has != wanted && !making {
             away(self.painting.take());
-            self.painting = wanted.and_then(|_| {
+            self.painting = wanted.and_then(|of| {
                 let part = self.part()?;
                 let finished = part.shapes.0.get(part.finished?)?.clone();
-                Painting::begin(part.project.clone(), &part.outline, finished)
+                let faces = Faces::of(part.project.clone(), &part.outline, finished)?;
+                self.jobs.ask(faces);
+                Some(Painting { of, made: None })
             });
         }
         // What stands among the shapes is the finished part of the part
         // shown, in the order of its surfaces, or nothing.
         let shown = self.by_surface().map(Arc::as_ptr);
-        if landed || shown != self.painted.as_ref().map(Arc::as_ptr) {
+        if shown != self.painted.as_ref().map(Arc::as_ptr) {
             self.hand(self.handed());
         }
     }

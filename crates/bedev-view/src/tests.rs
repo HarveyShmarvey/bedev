@@ -694,24 +694,20 @@ fn head(window: &Window) -> (f64, bool) {
     (head.at, head.playing)
 }
 
-/// A rung of the ladder of the run a window's playhead is on, with
-/// one block of its own.
-fn rung(window: &Window, at: f64, block: u32, left: usize) -> Message {
-    let of = window
-        .head
-        .as_ref()
-        .expect("the stage is a run's")
-        .of
-        .clone();
-    Message::Made(Arc::new(ladder::Made {
-        of,
+/// Gives a window a rung of the ladder of the run its playhead is on,
+/// with one block of its own.
+fn rung(window: &mut Window, at: f64, block: u32, left: usize) {
+    let head = window.head.as_ref().expect("the stage is a run's");
+    let made = ladder::Made {
+        of: head.of.clone(),
         rung: Ok(ladder::Rung {
             at,
             new: vec![Arc::new(solid::shape())],
             blocks: vec![block],
             left,
         }),
-    }))
+    };
+    <ladder::Makes as jobs::Job>::take(window, Ok(made));
 }
 
 #[test]
@@ -720,18 +716,18 @@ fn a_run_is_looked_at_from_its_end_until_it_is_played() {
     // As it opens, the last run is as it was left, and nothing is
     // asked for.
     assert_eq!(head(&window), (5.0, false));
-    assert!(window.take_asked().is_none());
+    assert!(window.jobs.taken::<ladder::Makes>().is_none());
 
     // Played, it begins again, and its ladder is asked for once.
     window.update(Message::Play(play::Act::Toggle));
     assert_eq!(head(&window), (0.0, true));
-    assert!(window.take_asked().is_some());
+    assert!(window.jobs.taken::<ladder::Makes>().is_some());
     window.played(0.25);
     let (at, playing) = head(&window);
     assert!(at > 0.0 && at < 5.0 && playing);
     window.update(Message::Play(play::Act::Toggle));
     window.update(Message::Play(play::Act::Toggle));
-    assert!(window.take_asked().is_none());
+    assert!(window.jobs.taken::<ladder::Makes>().is_none());
 
     // The speed it plays at is the next of a few, round and round.
     let first = window.speed;
@@ -776,7 +772,7 @@ fn a_run_is_looked_at_from_its_end_until_it_is_played() {
     window.update(Message::Choose(0));
     assert!(window.head.is_none());
     window.update(Message::Play(play::Act::Toggle));
-    assert!(window.head.is_none() && window.take_asked().is_none());
+    assert!(window.head.is_none() && window.jobs.taken::<ladder::Makes>().is_none());
 
     let mut none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
     none.update(Message::Play(play::Act::Toggle));
@@ -789,15 +785,15 @@ fn a_ladder_is_handed_to_the_graphics_card_as_it_is_made() {
     let mut window = opened(Show::Part(playable("a.part", 1)));
     let part = shown(&window).clone();
     // A rung of a ladder that was not asked for is nobody's.
-    window.update(rung(&window, 1.0, 0, 3));
+    rung(&mut window, 1.0, 0, 3);
     assert!(window.ladders.is_empty() && window.shapes.is_none());
 
     window.update(Message::Play(play::Act::Seek(5.0)));
     assert!(window
         .ladder()
         .is_some_and(|ladder| ladder.rungs.is_empty()));
-    window.update(rung(&window, 1.0, 0, 3));
-    window.update(rung(&window, 2.0, 1, 2));
+    rung(&mut window, 1.0, 0, 3);
+    rung(&mut window, 2.0, 1, 2);
     // Its blocks stand after the part's shapes once a frame has come.
     assert_eq!(window.handed(), 0);
     window.played(0.0);
@@ -815,7 +811,10 @@ fn a_ladder_is_handed_to_the_graphics_card_as_it_is_made() {
     assert!(window.shapes.is_none());
     window.update(Message::Choose(2));
     window.update(Message::Play(play::Act::Seek(5.0)));
-    assert!(window.take_asked().is_some() && window.take_asked().is_none());
+    assert!(
+        window.jobs.taken::<ladder::Makes>().is_some()
+            && window.jobs.taken::<ladder::Makes>().is_none()
+    );
     window.played(0.0);
     assert_eq!((window.handed(), window.ladders.len()), (2, 1));
 }
@@ -843,17 +842,14 @@ fn a_surface_of_the_report_pressed_is_chosen_looked_down_on_and_marked() {
     assert!(window.retarget.is_none() && window.take_job().is_none());
 }
 
-/// Lets frames come to a window until the stock of the stage it shows
-/// is coloured and among its shapes.
+/// Lets a frame come to a window that has the stock of the stage it shows
+/// coloured, and another once it is, to stand among its shapes.
 fn coloured(window: &mut Window) {
-    for _ in 0..2000 {
-        window.colour();
-        if window.tinted.is_some() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("the stock was not coloured");
+    window.colour();
+    assert!(window.tinted.is_none(), "it is coloured off this thread");
+    window.work();
+    window.colour();
+    assert!(window.tinted.is_some(), "the stock was not coloured");
 }
 
 #[test]
@@ -887,7 +883,7 @@ fn the_stock_is_coloured_while_the_leftover_is_shown_and_stands_before_the_ladde
 
     // The blocks of the run's ladder stand after it.
     window.update(Message::Play(play::Act::Seek(5.0)));
-    window.update(rung(&window, 1.0, 0, 3));
+    rung(&mut window, 1.0, 0, 3);
     window.played(0.0);
     assert_eq!(window.handed(), 1);
     let shapes = window.shapes.clone().unwrap();
@@ -991,8 +987,11 @@ fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     let mut window = opened(Show::Part(first.clone()));
     window.update(Message::Play(play::Act::Seek(5.0)));
     window.update(Message::Play(play::Act::Toggle));
-    let job = window.take_asked().expect("the run's ladder is asked for");
-    window.update(rung(&window, 1.0, 0, 3));
+    let (_, job) = window
+        .jobs
+        .taken::<ladder::Makes>()
+        .expect("the run's ladder is asked for");
+    rung(&mut window, 1.0, 0, 3);
     window.played(0.0);
     let was = head(&window);
     assert_eq!(window.handed(), 1);
@@ -1004,7 +1003,7 @@ fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     window.update(Message::Reloaded(Arc::new(same)));
     assert_eq!(head(&window), was);
     assert_eq!((window.ladders.len(), window.handed()), (1, 1));
-    assert!(window.take_asked().is_none());
+    assert!(window.jobs.taken::<ladder::Makes>().is_none());
     assert!(!job.dropped.load(std::sync::atomic::Ordering::Relaxed));
 
     // A run of the same path over another stock keeps the playhead
@@ -1013,7 +1012,7 @@ fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     assert_eq!(head(&window), was);
     assert!(job.dropped.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!((window.ladders.len(), window.handed()), (1, 0));
-    assert!(window.take_asked().is_some());
+    assert!(window.jobs.taken::<ladder::Makes>().is_some());
 
     // A run whose path changed is looked at from its end, stopped.
     let mut other = unshared(playable("a.part", 2));
@@ -1167,7 +1166,7 @@ fn pressing_what_was_found_shows_its_run_its_step_and_its_place() {
     assert_eq!(window.marked, Some(place));
     // Its ladder is asked for, since the stock there is not the one
     // the run left.
-    assert!(window.take_asked().is_some());
+    assert!(window.jobs.taken::<ladder::Makes>().is_some());
 
     // A step alone moves the playhead and leaves what is marked, and
     // a step past the path's end is its end.
@@ -1429,7 +1428,7 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
             job,
             wrote: Ok(text.clone()),
         };
-        window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+        window.done(&done);
         text
     };
     // A tool too wide to go round inside the pocket is one the core
@@ -1460,7 +1459,7 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
         wrote: job.text(),
         job,
     };
-    window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+    window.done(&done);
     // The change that was refused is not one to go back from.
     assert!(!window.edits.can_undo());
     assert_eq!(window.chosen, Some(pocket));
@@ -1475,7 +1474,7 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
     let wrote = job.text();
     assert!(wrote.is_err());
     let done = edit::Done { job, wrote };
-    window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+    window.done(&done);
     let editing = window.edits.editing.as_ref().expect("still typed over");
     let why = editing.refused.as_deref().expect("why");
     assert!(why.starts_with("run Pocket Pit: "), "{why}");
@@ -1491,7 +1490,7 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
         job,
         wrote: Err(edit::Refused::Changed),
     };
-    window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+    window.done(&done);
     assert!(window.under_outline().contains(&Under::Fault));
 
     // A fault in a run the change was not typed in is the file's: the
@@ -1513,7 +1512,7 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
                 job,
                 wrote: Ok(text.clone()),
             };
-            window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+            window.done(&done);
             if let Err(why) = Project::read(&text).unwrap().plan() {
                 window.faulted(watch::Faulted {
                     why: Arc::new(LoadError::Plan(why)),
@@ -2250,9 +2249,9 @@ fn the_bar_of_the_timeline_chooses_the_run_under_it_and_the_step_within_it() {
     assert!((head.of.share(head.at) - 0.5).abs() < 1e-9);
     // The stock of a run the bar passes over is asked for when the bar
     // is let go of, and of the run it is already on at once.
-    assert!(window.take_asked().is_none());
+    assert!(window.jobs.taken::<ladder::Makes>().is_none());
     window.update(Message::Timeline(timeline::Act::Released));
-    assert!(window.take_asked().is_some());
+    assert!(window.jobs.taken::<ladder::Makes>().is_some());
     window.update(to(1, 0.25));
     assert_eq!((window.stage, window.chosen), (2, Some(3)));
     assert_eq!(window.head.as_ref().map(|h| h.of.share(h.at)), Some(0.25));

@@ -679,8 +679,6 @@ pub enum Act {
     },
     Undo,
     Redo,
-    /// A job was tried.
-    Done(Arc<Done>),
 }
 
 /// What is said of a field typed with no `=` in it.
@@ -1264,9 +1262,7 @@ impl Window {
     }
 
     pub(crate) fn edit(&mut self, act: Act) {
-        if !matches!(act, Act::Done(_)) {
-            self.edits.notice = None;
-        }
+        self.edits.notice = None;
         match act {
             Act::Open(spot) => {
                 let entry = self.entry();
@@ -1420,14 +1416,13 @@ impl Window {
                     self.show_toast("nothing to redo");
                 }
             },
-            Act::Done(done) => self.done(&done),
         }
     }
 
     /// Takes in a job that was tried. One that was not asked for by this
     /// window as it is now, such as one tried on a project it no longer
     /// shows, is nothing to it.
-    fn done(&mut self, done: &Done) {
+    pub(crate) fn done(&mut self, done: &Done) {
         if !std::mem::take(&mut self.edits.busy) {
             return;
         }
