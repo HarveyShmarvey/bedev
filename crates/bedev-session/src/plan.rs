@@ -339,13 +339,14 @@ impl Begun {
     /// The project with its runs planned, once they all are, with the
     /// machine's file taken as it is now: it is asked for just before the
     /// program is written from that file, so that no change to it since
-    /// goes unseen. While a run is left to plan, this is given back.
-    pub fn whole(self) -> Result<Whole, Begun> {
+    /// goes unseen. Nothing while a run is left to plan, and then no
+    /// further run is planned.
+    pub fn whole(self) -> Option<Whole> {
         if self.left() {
-            return Err(self);
+            return None;
         }
         let machine = machine_stamp(Path::new(&self.name), &self.project);
-        Ok(Whole {
+        Some(Whole {
             project: self.project,
             blank: self.blank,
             same_stock: self.same_stock,
@@ -447,7 +448,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover={second}, direction=climb, en
         while begun.left() {
             begun.wait(WAIT).unwrap();
         }
-        let whole = begun.whole().unwrap();
+        let whole = begun.whole().expect("every run is planned");
         assert_eq!((whole.same_stock, whole.kept), (true, 1));
         assert!(whole.planned[0].path == all[0].path);
         assert!(whole.planned[1].path != all[1].path);
@@ -457,8 +458,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover={second}, direction=climb, en
         // one whose runs are not all planned is not held whole.
         let begun = held.begin(&pockets("3.0", "3.0")).unwrap();
         assert_eq!(begun.done(), 0);
-        let begun = begun.whole().expect_err("a run is left to plan");
-        drop(begun);
+        assert!(begun.whole().is_none());
         assert!(same(held.planned(), &all));
 
         // A text that does not read, and a run that cannot be planned,

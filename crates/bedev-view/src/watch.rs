@@ -519,7 +519,7 @@ impl Loaded {
             .collect::<Result<_, _>>()
             .map_err(LoadError::Panicked)?;
         // Every run is planned: nothing is left to wait for.
-        let Ok(whole) = begun.whole() else {
+        let Some(whole) = begun.whole() else {
             let ended = Panicked("the runs were not all planned".to_string());
             return Err(LoadError::Panicked(ended));
         };
@@ -811,9 +811,9 @@ impl Drop for Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::measure::TOLERANCE;
     use crate::program::NoProgram;
     use bedev_project::Checks;
+    use bedev_project::TOLERANCE;
     use std::io::ErrorKind;
 
     /// How long a test waits for what must come. A stock is made a shape
@@ -1210,10 +1210,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         // finely the project says its checking looks.
         assert!(first.fineness.is_none());
         let project = Project::read(TWO_RUNS).unwrap();
-        assert_eq!(
-            one.fineness,
-            project.fineness(crate::measure::TOLERANCE).ok()
-        );
+        assert_eq!(one.fineness, project.fineness(TOLERANCE).ok());
         assert!(one.fineness.is_some());
         assert!(loaded.measure());
         assert!(loaded.checked().leftover.is_none());

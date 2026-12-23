@@ -105,8 +105,10 @@ pub enum NotOpened {
     File(PathBuf, std::io::Error),
     /// The project's text does not read.
     Project(PathBuf, ProjectError),
-    /// The project's machine was not read.
-    Machine(PathBuf, NoMachine),
+    /// The project, whose file this is, names no machine.
+    NoMachine(PathBuf),
+    /// The machine the project names was not read.
+    Machine(NoMachine),
 }
 
 impl fmt::Display for NotOpened {
@@ -114,10 +116,10 @@ impl fmt::Display for NotOpened {
         match self {
             NotOpened::File(path, e) => write!(f, "{}: {e}", path.display()),
             NotOpened::Project(path, e) => write!(f, "{}: {e}", path.display()),
-            NotOpened::Machine(path, NoMachine::NotNamed) => {
+            NotOpened::NoMachine(path) => {
                 write!(f, "{}: {}", path.display(), NoMachine::NotNamed)
             }
-            NotOpened::Machine(_, e) => write!(f, "{e}"),
+            NotOpened::Machine(e) => write!(f, "{e}"),
         }
     }
 }
@@ -134,9 +136,8 @@ pub fn open(path: &Path) -> Result<Opened, NotOpened> {
         Some(name) => project.from_file(name),
         None => project,
     };
-    let machine_file = machine_file(path, &project)
-        .ok_or_else(|| NotOpened::Machine(at(), NoMachine::NotNamed))?;
-    let machine = machine_beside(path, &project).map_err(|e| NotOpened::Machine(at(), e))?;
+    let machine_file = machine_file(path, &project).ok_or_else(|| NotOpened::NoMachine(at()))?;
+    let machine = machine_beside(path, &project).map_err(NotOpened::Machine)?;
     Ok(Opened {
         project,
         machine,
@@ -234,7 +235,7 @@ mod tests {
         let machine = dir.join("m.machine").display().to_string();
         let missing = open(&file).unwrap_err();
         assert!(
-            matches!(&missing, NotOpened::Machine(_, NoMachine::File(..))),
+            matches!(&missing, NotOpened::Machine(NoMachine::File(..))),
             "{missing}"
         );
         assert!(
@@ -244,7 +245,7 @@ mod tests {
         std::fs::write(dir.join("m.machine"), "no machine\n").unwrap();
         let unread = open(&file).unwrap_err();
         assert!(
-            matches!(&unread, NotOpened::Machine(_, NoMachine::Reads(..))),
+            matches!(&unread, NotOpened::Machine(NoMachine::Reads(..))),
             "{unread}"
         );
         assert!(

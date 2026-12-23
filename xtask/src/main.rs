@@ -53,8 +53,8 @@ usage: cargo xtask <command>
                         crates/bedev-oracle/cases, one for each setup. CI
                         compares what Windows and Linux print, byte for
                         byte.
-  layers                fail if a core crate depends on the view, the CLI
-                        or the oracle
+  layers                fail if a core crate depends on the session, the
+                        view, the CLI or the oracle
   oracle [name]         report what the previous engine did on every project
                         in oracle/, or on one, and how the new pipeline
                         compares. Differences are reported, never failed on.
