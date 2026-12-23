@@ -9,10 +9,11 @@
 //! Inside a pass that is kept, a stretch of steps that meet no material
 //! may be left out as well: the tool lifts along its own axis, goes at
 //! the same height and comes down its axis onto a later pose of the
-//! pass.
+//! pass. A straight step may be divided for it, where the stretch
+//! begins or ends inside the step.
 
-use bedev_math::rest_to_rest;
-use bedev_path::{Contact, Motion, Path, Pose, Step};
+use bedev_math::{rest_to_rest, V3};
+use bedev_path::{between, Contact, Motion, Path, Pose, Step};
 use bedev_stock::Stock;
 use bedev_tool::{Silhouette, Tool};
 
@@ -78,14 +79,7 @@ fn kept_passes(
     tolerance: f64,
     met: &[bool],
 ) -> Option<Vec<(usize, usize)>> {
-    // Each pass that has a step, from its first to past its last.
-    let ends = starts.iter().skip(1).copied().chain([path.steps.len()]);
-    let passes: Vec<(usize, usize)> = starts
-        .iter()
-        .copied()
-        .zip(ends)
-        .filter(|(from, to)| from < to)
-        .collect();
+    let passes = passes_of(path, starts);
     let mut keep: Vec<bool> = passes
         .iter()
         .map(|&(from, to)| met[from..to].iter().any(|&met| met))
@@ -152,21 +146,36 @@ impl Rapid {
 /// [`less_air`] leaves them out, and without the stretches inside a pass
 /// that meet none.
 ///
-/// A stretch is steps of one pass, one after another, none of which
-/// meets material. Where the pass cuts before it, the first of its steps
-/// are kept until they are as long as the tool's radius, and as many of
-/// its last where the pass cuts after it: the tool leaves what it cut,
-/// and comes to what it will cut, along the pass. From the last pose
-/// kept the tool lifts along its own axis to the height the pass
+/// A stretch is steps of one pass, and pieces of its straight steps, one
+/// after another, none of which meets material. Where the pass cuts
+/// before it, the first of them are kept until they are as long as the
+/// tool's radius where it cuts, and as many of its last where the pass
+/// cuts after it: the tool leaves what it cut, and comes to what it will
+/// cut, along the pass. From the last pose kept the tool lifts along its own axis to the height the pass
 /// travels at, goes at that height to over the first pose kept after
 /// the stretch, and comes down its axis onto it at `plunge`, in
 /// millimetres a minute. A stretch that begins the pass is left from
 /// over the pass's start, with no lift, and one that ends it ends at
 /// the pose the pass lifts to, with no way down.
 ///
+/// A straight step is looked at in equal pieces no longer than a cell of
+/// the stock or a quarter of the tool's radius, whichever is more, and
+/// [`MOST_PIECES`] at most. Each piece is asked of the stock as the
+/// whole way the tool goes along it, not at places on it, so a piece
+/// that meets material anywhere is one that cuts, and longer pieces
+/// leave out less and never more. One piece may take less than the
+/// tolerance from a cell and the next as little again; so what is to be
+/// left out of a step is asked again in one, with nothing else that is
+/// left out cut before it ([`Stock::met_without`]), and a stretch with
+/// any of it that meets material is kept. [`straight`] says which steps
+/// are looked at so. Every other is one piece.
+///
 /// Every pose the pass had that is kept is in its place and in its
 /// order. A pose that is put in is a pose of the pass moved up its axis
-/// to the height the pass travels at.
+/// to the height the pass travels at, or the end of a piece at which a
+/// stretch that is left out begins or ends: on the line of its step, the
+/// kept part of which has the step's axis and feed. No step is divided
+/// but there.
 ///
 /// A stretch is left out only where that takes less time than cutting
 /// it: its steps at their feeds, against the lift, the way over and the
@@ -194,9 +203,22 @@ pub(crate) fn trimmed(
     rapid: Option<Rapid>,
 ) -> Path {
     let cutter = Silhouette::of(tool);
-    let Ok(met) = stock.met_by(&cutter, &path, tolerance) else {
+    let margin = cutter.cutting_radius();
+    // A step that is kept whatever it meets parts the stretches in air
+    // as one that cuts does.
+    let mut held = vec![false; path.steps.len()];
+    for &(from, to) in whole {
+        held[from..to].fill(true);
+    }
+    let longest = stock.cell().max(margin / 4.0);
+    let pieces = Pieces::of(&path, starts, &held, longest);
+    let Ok((mut parts, met)) = stock.met_in_pieces(&cutter, &pieces.path, &pieces.lasts, tolerance)
+    else {
         return path;
     };
+    for (part, &step) in parts.iter_mut().zip(&pieces.owners) {
+        *part |= held[step];
+    }
     let Some(passes) = kept_passes(stock, &cutter, &path, starts, tolerance, &met) else {
         return path;
     };
@@ -214,46 +236,242 @@ pub(crate) fn trimmed(
             rate: fastest,
             acceleration: None,
         }),
-        margin: cutter.max_radius(),
+        margin,
     };
-    // A step that is kept whatever it meets parts the stretches in air
-    // as one that cuts does.
-    let mut parts = met.clone();
-    for &(from, to) in whole {
-        parts[from..to].fill(true);
-    }
     let mut gaps: Vec<Gap> = passes
         .iter()
-        .flat_map(|&(from, to)| gaps_of(&path, &parts, from, to, &rates))
+        .flat_map(|&(from, to)| {
+            let (from, to) = (pieces.first(from), pieces.first(to));
+            gaps_of(&pieces.path, &parts, from, to, &rates)
+        })
         .collect();
     loop {
-        let (less, put_in) = without(&path, &passes, &gaps, plunge);
         if gaps.is_empty() {
-            return less;
+            return without(&pieces, &passes, &gaps, plunge);
         }
-        // A move put in that meets material takes its gap back.
-        let Ok(met) = stock.met_by(&cutter, &less, tolerance) else {
+        // A move put in that meets material takes its gap back, and so
+        // does what it leaves out of the path where that does.
+        let (asked, of, gone) = pieces.asked(&passes, &gaps, plunge);
+        let Ok(met) = stock.met_without(&cutter, &asked, &gone, tolerance) else {
             gaps.clear();
             continue;
         };
         let mut sound = vec![true; gaps.len()];
-        for (step, gap) in put_in.iter().enumerate() {
+        for (gap, met) in of.iter().zip(met) {
             if let Some(gap) = *gap {
-                sound[gap] &= !met[step];
+                sound[gap] &= !met;
             }
         }
         if sound.iter().all(|&sound| sound) {
-            return less;
+            return without(&pieces, &passes, &gaps, plunge);
         }
         let mut sound = sound.into_iter();
         gaps.retain(|_| sound.next() == Some(true));
     }
 }
 
-/// Steps left out of a pass: those after `after` and before `to`. The
-/// tool goes from the one to the other at the height the pass travels
-/// at, `up` above the first and `down` above the second along the
-/// pass's axis.
+/// The most pieces one step is looked at in. The pieces of a step that
+/// is longer than so many are longer.
+const MOST_PIECES: f64 = 4096.0;
+
+/// The least cosine of the angle two chords of an arc turn by: of 30
+/// degrees.
+const ARC_TURN: f64 = 0.866_025_403_784_438_6;
+
+/// Whether step `i` of a path may be divided: a straight cut square to
+/// the tool's axis, which is the same at both its ends, and no chord of
+/// an arc.
+///
+/// The stock measures the sweep of a step that goes along the axis and
+/// across it at once by sampling it, so one in two parts leaves other
+/// distances in its cells than one in one. Going round a part of a step
+/// that goes along the axis alone takes the tool the same way down.
+///
+/// A path has no arcs, only their chords. A step is taken for one where
+/// the cut before it or after it is as long, to a hundredth, and turns
+/// from it, by no more than 30 degrees: a pose on a chord would be off
+/// the arc the chords stand for.
+fn straight(path: &Path, i: usize) -> bool {
+    let way = |k: usize| {
+        let step = path.steps.get(k)?;
+        let before = path.steps.get(k.checked_sub(1)?)?;
+        let cuts = matches!(step.motion, Motion::Cut { .. });
+        (cuts && step.pose.axis == before.pose.axis).then(|| step.pose.tip - before.pose.tip)
+    };
+    let Some(along) = way(i) else {
+        return false;
+    };
+    let long = along.length();
+    let rise = along.dot(path.steps[i].pose.axis).abs();
+    if long <= LEVEL || rise > LEVEL {
+        return false;
+    }
+    let chord = |other: Option<V3>| {
+        other.is_some_and(|other| {
+            let both = long * other.length();
+            (long - other.length()).abs() <= 0.01 * long
+                && along.dot(other) >= ARC_TURN * both
+                && along.cross(other).length() > 1e-6 * both
+        })
+    };
+    !chord(i.checked_sub(1).and_then(way)) && !chord(way(i + 1))
+}
+
+/// A path with its straight steps in pieces.
+struct Pieces {
+    /// The pieces as steps, one after another.
+    path: Path,
+    /// For each piece, the step of the path it is a piece of.
+    owners: Vec<usize>,
+    /// For each step of the path, its last piece, which ends at the
+    /// step's own pose.
+    lasts: Vec<usize>,
+}
+
+impl Pieces {
+    /// `path` with the straight steps of its passes, which begin at
+    /// `starts`, in pieces no longer than `longest`, but for those `held`
+    /// and those of a pass nothing is left out of the inside of.
+    fn of(path: &Path, starts: &[usize], held: &[bool], longest: f64) -> Pieces {
+        let mut divides = vec![false; path.steps.len()];
+        for (from, to) in passes_of(path, starts) {
+            if goes_round(path, from, to) {
+                for i in from + 1..to - 1 {
+                    divides[i] = !held[i] && straight(path, i);
+                }
+            }
+        }
+        let mut steps = Vec::with_capacity(path.steps.len());
+        let mut owners = Vec::with_capacity(path.steps.len());
+        let mut lasts = Vec::with_capacity(path.steps.len());
+        for (i, step) in path.steps.iter().enumerate() {
+            if divides[i] {
+                let from = path.steps[i - 1].pose;
+                let long = (step.pose.tip - from.tip).length();
+                let count = (long / longest).ceil().clamp(1.0, MOST_PIECES);
+                for k in 1..count as usize {
+                    steps.push(Step {
+                        pose: between(&from, &step.pose, k as f64 / count),
+                        motion: step.motion,
+                    });
+                    owners.push(i);
+                }
+            }
+            lasts.push(steps.len());
+            steps.push(*step);
+            owners.push(i);
+        }
+        let path = Path {
+            steps,
+            setup: path.setup,
+            tool: path.tool,
+        };
+        Pieces {
+            path,
+            owners,
+            lasts,
+        }
+    }
+
+    /// The first piece of a step, or past the last of all for the step
+    /// past the last.
+    fn first(&self, step: usize) -> usize {
+        step.checked_sub(1)
+            .map_or(0, |before| self.lasts[before] + 1)
+    }
+
+    /// Whether a piece ends where its step does.
+    fn ends(&self, piece: usize) -> bool {
+        self.lasts[self.owners[piece]] == piece
+    }
+
+    /// A path to ask the stock of all at once whether the `gaps` are
+    /// sound; for each of its steps the gap it says that of, if one; and
+    /// whether the step is not cut.
+    ///
+    /// It is the path with its steps divided where the gaps begin and
+    /// end, what they leave out in its place. After what a gap leaves out
+    /// the path goes back to where the gap begins and then round it, with
+    /// the moves [`without`] puts in. Nothing left out is cut, nor is a
+    /// step of no pass that is kept, nor a move put in.
+    fn asked(
+        &self,
+        passes: &[(usize, usize)],
+        gaps: &[Gap],
+        plunge: f64,
+    ) -> (Path, Vec<Option<usize>>, Vec<bool>) {
+        let mut kept = vec![false; self.lasts.len()];
+        for &(from, to) in passes {
+            kept[from..to].fill(true);
+        }
+        let mut steps = Vec::with_capacity(self.lasts.len() + 6 * gaps.len());
+        let mut of = Vec::with_capacity(steps.capacity());
+        let mut gone = Vec::with_capacity(steps.capacity());
+        let mut next = 0;
+        for (k, &step) in self.path.steps.iter().enumerate() {
+            let inside = gaps.get(next).filter(|gap| gap.after < k).map(|_| next);
+            let ends = inside.is_some_and(|gap| gaps[gap].to == k);
+            let begins = gaps[next + usize::from(ends)..]
+                .first()
+                .is_some_and(|gap| gap.after == k);
+            if self.ends(k) || begins || ends {
+                steps.push(step);
+                of.push(inside);
+                gone.push(inside.is_some() || !kept[self.owners[k]]);
+            }
+            if ends {
+                let gap = &gaps[next];
+                steps.push(Step {
+                    motion: Motion::Reposition,
+                    ..self.path.steps[gap.after]
+                });
+                of.push(None);
+                let round = round(&self.path, gap, plunge);
+                of.extend(round.iter().map(|_| Some(next)));
+                steps.extend(round);
+                gone.resize(steps.len(), true);
+                next += 1;
+            }
+        }
+        let asked = Path {
+            steps,
+            setup: self.path.setup,
+            tool: self.path.tool,
+        };
+        (asked, of, gone)
+    }
+}
+
+/// The passes of a path that have a step, each from its first to past
+/// its last, given the step each begins at.
+fn passes_of(path: &Path, starts: &[usize]) -> Vec<(usize, usize)> {
+    let ends = starts.iter().skip(1).copied().chain([path.steps.len()]);
+    let passes = starts.iter().copied().zip(ends);
+    passes.filter(|(from, to)| from < to).collect()
+}
+
+/// Whether stretches may be left out of the pass from step `from` to
+/// before step `to`, where it lifts to its last through air: its poses
+/// have one axis, and it begins and ends at one height along it with
+/// none of its poses above that.
+fn goes_round(path: &Path, from: usize, to: usize) -> bool {
+    let steps = &path.steps;
+    if to < from + 4 {
+        return false;
+    }
+    let (first, last) = (steps[from].pose, steps[to - 1].pose);
+    let axis = first.axis;
+    let below = |i: usize| (first.tip - steps[i].pose.tip).dot(axis);
+    steps[from..to].iter().all(|step| step.pose.axis == axis)
+        && (first.tip - last.tip).dot(axis).abs() <= LEVEL
+        && steps[to - 1].motion == Motion::Reposition
+        && (from + 1..to - 1).all(|i| below(i) >= -LEVEL)
+}
+
+/// Pieces left out of a pass: those after `after` and before `to`, and
+/// the way onto the end of `to`. The tool goes from the one to the other
+/// at the height the pass travels at, `up` above the first and `down`
+/// above the second along the pass's axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Gap {
     after: usize,
@@ -276,24 +494,22 @@ struct Rates {
 /// travels at is that height.
 const LEVEL: f64 = 1e-9;
 
-/// The gaps of the pass from step `from` to before step `to`, as
-/// [`trimmed`] says them.
+/// Two times no farther apart than this share of them are one: a stretch
+/// in pieces is no longer than the way straight over it but for the
+/// rounding of their sum.
+const ROUNDING: f64 = 1e-9;
+
+/// The gaps of the pass from piece `from` to before piece `to` of a path
+/// in pieces, as [`trimmed`] says them.
 fn gaps_of(path: &Path, met: &[bool], from: usize, to: usize, rates: &Rates) -> Vec<Gap> {
     let steps = &path.steps;
-    if to < from + 4 {
+    if met[to - 1] || !goes_round(path, from, to) {
         return Vec::new();
     }
-    let (first, last) = (steps[from].pose, steps[to - 1].pose);
+    let first = steps[from].pose;
     let axis = first.axis;
     // How far below the height the pass travels at a step's pose is.
     let below = |i: usize| (first.tip - steps[i].pose.tip).dot(axis);
-    let one_axis = steps[from..to].iter().all(|step| step.pose.axis == axis);
-    let lifted = (first.tip - last.tip).dot(axis).abs() <= LEVEL
-        && steps[to - 1].motion == Motion::Reposition
-        && !met[to - 1];
-    if !one_axis || !lifted || (from + 1..to - 1).any(|i| below(i) < -LEVEL) {
-        return Vec::new();
-    }
     let long = |i: usize| (steps[i].pose.tip - steps[i - 1].pose.tip).length();
     let time = |i: usize| match steps[i].motion {
         Motion::Cut { feed, .. } => long(i) / feed,
@@ -357,7 +573,7 @@ fn gaps_of(path: &Path, met: &[bool], from: usize, to: usize, rates: &Rates) -> 
                 rates.rapid.minutes(up) + rates.rapid.minutes(over.length()) + down / rates.plunge
             }
         };
-        if gone_round < cut {
+        if cut - gone_round > ROUNDING * cut {
             gaps.push(Gap {
                 after,
                 to: before,
@@ -369,79 +585,71 @@ fn gaps_of(path: &Path, met: &[bool], from: usize, to: usize, rates: &Rates) -> 
     gaps
 }
 
-/// The kept passes of a path one after another, without the steps its
-/// gaps leave out and with the moves that go round each put in: the
-/// path, and for each of its steps the gap whose move it is, if it is
-/// one's. A move is a gap's where the path did not have it: the lift,
-/// the way over and the way down.
-fn without(
-    path: &Path,
-    passes: &[(usize, usize)],
-    gaps: &[Gap],
-    plunge: f64,
-) -> (Path, Vec<Option<usize>>) {
-    let mut steps = Vec::with_capacity(path.steps.len());
-    let mut put_in = Vec::with_capacity(path.steps.len());
-    let mut next = 0;
+/// The moves that go round a gap in the place of what it leaves out, of
+/// a path in pieces: the lift, the way over and the way down.
+fn round(path: &Path, gap: &Gap, plunge: f64) -> Vec<Step> {
+    let (from, onto) = (path.steps[gap.after].pose, path.steps[gap.to]);
+    let axis = from.axis;
+    let over = |pose: Pose, high: f64| Step {
+        pose: Pose {
+            tip: pose.tip + axis * high,
+            axis,
+        },
+        motion: Motion::Reposition,
+    };
+    let mut steps = Vec::with_capacity(3);
+    if gap.up > 0.0 {
+        steps.push(over(from, gap.up));
+    }
+    if gap.down > 0.0 {
+        steps.push(over(onto.pose, gap.down));
+        steps.push(Step {
+            pose: onto.pose,
+            motion: Motion::Cut {
+                contact: Contact::Face,
+                feed: plunge,
+            },
+        });
+    } else {
+        steps.push(onto);
+    }
+    steps
+}
+
+/// The kept passes of a path one after another, without the pieces its
+/// gaps leave out and with the moves that go round each put in, and with
+/// a step divided only where a gap begins or ends inside it.
+fn without(pieces: &Pieces, passes: &[(usize, usize)], gaps: &[Gap], plunge: f64) -> Path {
+    let path = &pieces.path;
+    let mut steps = Vec::with_capacity(pieces.lasts.len() + 3 * gaps.len());
+    let mut gaps = gaps.iter().peekable();
     for &(from, to) in passes {
-        let mut at = from;
+        let (mut at, to) = (pieces.first(from), pieces.first(to));
         while at < to {
-            let step = path.steps[at];
-            steps.push(step);
-            put_in.push(None);
+            let mut gap = gaps.next_if(|gap| gap.after == at);
+            if pieces.ends(at) || gap.is_some() {
+                steps.push(path.steps[at]);
+            }
+            while let Some(round_it) = gap {
+                steps.extend(round(path, round_it, plunge));
+                at = round_it.to;
+                gap = gaps.next_if(|gap| gap.after == at);
+            }
             at += 1;
-            let Some(gap) = gaps.get(next).filter(|gap| gap.after + 1 == at) else {
-                continue;
-            };
-            let axis = step.pose.axis;
-            if gap.up > 0.0 {
-                steps.push(Step {
-                    pose: Pose {
-                        tip: step.pose.tip + axis * gap.up,
-                        axis,
-                    },
-                    motion: Motion::Reposition,
-                });
-                put_in.push(Some(next));
-            }
-            let onto = path.steps[gap.to];
-            if gap.down > 0.0 {
-                steps.push(Step {
-                    pose: Pose {
-                        tip: onto.pose.tip + axis * gap.down,
-                        axis,
-                    },
-                    motion: Motion::Reposition,
-                });
-                put_in.push(Some(next));
-                steps.push(Step {
-                    pose: onto.pose,
-                    motion: Motion::Cut {
-                        contact: Contact::Face,
-                        feed: plunge,
-                    },
-                });
-            } else {
-                steps.push(onto);
-            }
-            put_in.push(Some(next));
-            at = gap.to + 1;
-            next += 1;
         }
     }
-    let less = Path {
+    Path {
         steps,
         setup: path.setup,
         tool: path.tool,
-    };
-    (less, put_in)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::endmill;
-    use bedev_math::{P3, V3};
+    use bedev_math::{Portable as _, P3};
     use bedev_path::{Contact, Pose, SetupId, ToolId};
     use bedev_stock::Blank;
 
@@ -641,6 +849,21 @@ mod tests {
             }
         }
 
+        /// A pass 3 deep through the places given, one step to each:
+        /// over its start at `travel`, down, along, up.
+        fn pass_in_legs(self, places: &[[f64; 2]], travel: f64) -> Vec<Step> {
+            let [x, y] = places[0];
+            let mut steps = vec![
+                self.step(x, y, travel, None),
+                self.step(x, y, -3.0, Some(PLUNGE)),
+            ];
+            let legs = places[1..].iter();
+            steps.extend(legs.map(|&[x, y]| self.step(x, y, -3.0, Some(500.0))));
+            let [x, y] = places[places.len() - 1];
+            steps.push(self.step(x, y, travel, None));
+            steps
+        }
+
         /// A pass 3 deep through the places given, 8 apart or nearer
         /// along each leg: over its start at `travel`, down, along, up.
         fn pass_through(self, places: &[[f64; 2]], travel: f64) -> Vec<Step> {
@@ -691,21 +914,329 @@ mod tests {
         path(&[set.pass_through(&[[-6.0, 8.0], a, b, c, d, [206.0, 8.0]], 5.0)])
     }
 
-    /// Whether a step of `less` is a step of `whole`, for each, taking
-    /// them in order: one that is not is a move put in.
+    /// Whether the pose of a step of `less` is one the way along `whole`
+    /// comes to, for each, taking them in order: a move to one that is
+    /// not is put in.
     fn had(less: &Path, whole: &Path) -> Vec<bool> {
-        let mut rest = whole.steps.iter();
-        less.steps
-            .iter()
-            .map(|step| {
-                let mut ahead = rest.clone();
-                let found = ahead.any(|other| other.pose == step.pose);
-                if found {
-                    rest = ahead;
-                }
-                found
+        places(less, whole).iter().map(Option::is_some).collect()
+    }
+
+    /// Where along the way of `whole` each pose of `less` is, taking them
+    /// in order: the step, and how far along it.
+    fn places(less: &Path, whole: &Path) -> Vec<Option<(usize, f64)>> {
+        let mut now = (0, 0.0);
+        let mut place = |pose: &Pose| {
+            (now.0..whole.steps.len()).find_map(|k| {
+                let end = whole.steps[k].pose;
+                let from = whole.steps[k.saturating_sub(1)].pose;
+                let (way, gone) = (end.tip - from.tip, pose.tip - from.tip);
+                let long = way.length();
+                let along = way.unit().map_or(0.0, |way| gone.dot(way));
+                let off = (gone - way.unit().map_or(way, |way| way * along)).length();
+                let on = off < 1e-9 && along > -1e-9 && along < long + 1e-9;
+                let ahead = k > now.0 || along > now.1 - 1e-9;
+                (on && ahead && pose.axis == end.axis).then(|| {
+                    now = (k, along.clamp(0.0, long));
+                    now
+                })
             })
-            .collect()
+        };
+        less.steps.iter().map(|step| place(&step.pose)).collect()
+    }
+
+    /// What must be so of a path and of it trimmed: what is left out of
+    /// it meets no material as the stock stands when the whole path comes
+    /// to it; what is kept is the path's own, and with what is left out
+    /// is as long as the path; a move put in meets none; a step is
+    /// divided only where one is put in; and what stands is what stood.
+    /// Gives how many moves were put in, how far down the axis cutting,
+    /// and the length left out.
+    fn proved(stock: &Stock, tool: &Tool, whole: &Path, less: &Path) -> (usize, f64) {
+        let cutter = Silhouette::of(tool);
+        let long = |k: usize| {
+            let from = whole.steps[k.saturating_sub(1)].pose.tip;
+            (whole.steps[k].pose.tip - from).length()
+        };
+        let places = places(less, whole);
+        let now = stock.met_by(&cutter, less, TOLERANCE).expect("met");
+        // The parts of each step that are kept.
+        let mut kept = vec![Vec::new(); whole.steps.len()];
+        let mut put_in = 0;
+        let mut is_put_in = vec![false; less.steps.len()];
+        for j in 1..less.steps.len() {
+            let own = places[j - 1].zip(places[j]).and_then(|(from, to)| {
+                let from = if from.0 == to.0 {
+                    from.1
+                } else if from.0 + 1 == to.0 && (from.1 - long(from.0)).abs() < 1e-9 {
+                    0.0
+                } else {
+                    return None;
+                };
+                let same = whole.steps[to.0].motion == less.steps[j].motion;
+                same.then_some((to.0, from, to.1))
+            });
+            if let Some((k, from, to)) = own {
+                kept[k].push((from, to));
+            } else {
+                put_in += 1;
+                is_put_in[j] = true;
+                assert!(!now[j], "move {j} put in meets material");
+            }
+        }
+        for j in 1..less.steps.len() - 1 {
+            let (k, along) = places[j].unwrap_or((0, 0.0));
+            if places[j].is_some() && along < long(k) - 1e-9 {
+                assert!(
+                    is_put_in[j] || is_put_in[j + 1],
+                    "{j} is divided for nothing"
+                );
+            }
+        }
+        // The whole path again, divided where what is kept begins and
+        // ends, and which of its steps are left out.
+        let mut divided = Vec::new();
+        let mut out = Vec::new();
+        let (mut stays, mut goes, mut all) = (0.0, 0.0, 0.0);
+        for (k, step) in whole.steps.iter().enumerate() {
+            let from = whole.steps[k.saturating_sub(1)].pose;
+            let mut at = 0.0;
+            let mut to = |end: f64, gone: bool| {
+                if k == 0 || end > at + 1e-9 {
+                    let share = if k == 0 { 1.0 } else { end / long(k) };
+                    divided.push(Step {
+                        pose: between(&from, &step.pose, share),
+                        motion: step.motion,
+                    });
+                    out.push(gone && k > 0);
+                    *(if gone { &mut goes } else { &mut stays }) += end - at;
+                    at = end;
+                }
+            };
+            for &(begins, ends) in &kept[k] {
+                to(begins, true);
+                to(ends, false);
+            }
+            to(long(k), true);
+            all += long(k);
+        }
+        assert!((stays + goes - all).abs() < 1e-6, "{stays} {goes} {all}");
+        let divided = Path {
+            steps: divided,
+            ..whole.clone()
+        };
+        let met = stock.met_by(&cutter, &divided, TOLERANCE).expect("met");
+        for (k, out) in out.iter().enumerate() {
+            assert!(!(*out && met[k]), "left out {k} of {divided:?}");
+        }
+        if goes < 1e-9 {
+            assert_eq!(less, whole);
+        }
+        let with = stock.cut(&cutter, whole).expect("cut");
+        let without = stock.cut(&cutter, less).expect("cut");
+        with.rebuilt_since(stock, &mut |centre, _, held| {
+            let other = without.value(centre);
+            if held < 0.0 || other < 0.0 {
+                assert!(f64::from((held - other).abs()) <= TOLERANCE, "{centre:?}");
+            }
+        });
+        (put_in, goes)
+    }
+
+    const QUICK: Rapid = Rapid {
+        rate: 60000.0,
+        acceleration: Some(19613.3),
+    };
+
+    fn trim(stock: &Stock, tool: &Tool, whole: &Path, starts: &[usize]) -> Path {
+        let quick = Some(QUICK);
+        let whole = whole.clone();
+        trimmed(stock, tool, whole, starts, &[], TOLERANCE, PLUNGE, quick)
+    }
+
+    #[test]
+    fn a_straight_step_is_divided_where_the_way_in_air_beside_a_cut_ends() {
+        for set in [Set::UPRIGHT, Set::ON_ITS_SIDE] {
+            let tool = endmill(6.0);
+            let cutter = Silhouette::of(&tool);
+            let (slot, _) = path(&[set.pass_in_legs(&[[40.0, 8.0], [160.0, 8.0]], 5.0)]);
+            let stock = set.long_block().cut(&cutter, &slot).expect("cut");
+            // One step along the whole block, with 126 of it in a slot.
+            let (whole, starts) = path(&[set.pass_in_legs(&[[-6.0, 8.0], [203.0, 8.0]], 5.0)]);
+            let less = trim(&stock, &tool, &whole, &starts);
+            assert_eq!(less.steps.len(), whole.steps.len() + 4, "{less:?}");
+            // The kept part, up, over, down, and the rest of the step.
+            let (left, came) = (less.steps[2], less.steps[5]);
+            assert_eq!(left.motion, whole.steps[2].motion);
+            assert_eq!(less.steps[6], whole.steps[2]);
+            let along = |step: Step| (step.pose.tip - set.at(0.0, 8.0, -3.0)).length();
+            // The tool leaves material with its axis at 40 and comes to
+            // more at 160. What is kept beside each is its radius of 3,
+            // and no more than two pieces of 0.75 and a cell over.
+            assert!((43.0..45.5).contains(&along(left)), "{left:?}");
+            assert!((154.5..157.0).contains(&along(came)), "{came:?}");
+            let (put_in, gone) = proved(&stock, &tool, &whole, &less);
+            assert_eq!(put_in, 3);
+            assert!((109.0..114.0).contains(&gone), "{gone}");
+            assert_eq!(less, trim(&stock, &tool, &whole, &starts));
+            // Held, or its axis turned, it is whole; and so is a path all
+            // of which cuts, pose for pose.
+            let held = trimmed(
+                &stock,
+                &tool,
+                whole.clone(),
+                &starts,
+                &[(2, 3)],
+                TOLERANCE,
+                PLUNGE,
+                Some(QUICK),
+            );
+            assert_eq!(held, whole);
+            assert_eq!(trim(&set.long_block(), &tool, &whole, &starts), whole);
+        }
+    }
+
+    #[test]
+    fn the_way_kept_beside_a_cut_is_as_long_whatever_holds_the_tool() {
+        let set = Set::UPRIGHT;
+        let tool = endmill(6.0);
+        let cutter = Silhouette::of(&tool);
+        let (slot, _) = path(&[set.pass_in_legs(&[[40.0, 8.0], [160.0, 8.0]], 5.0)]);
+        let stock = set.long_block().cut(&cutter, &slot).expect("cut");
+        let (whole, starts) = path(&[set.pass_in_legs(&[[-6.0, 8.0], [203.0, 8.0]], 5.0)]);
+        let mut held = tool.clone();
+        held.flute_len = Some(20.0);
+        held.stickout = Some(30.0);
+        held.holder_nose_dia = Some(60.0);
+        assert!(Silhouette::of(&held).max_radius() > 25.0);
+        assert_eq!(
+            trim(&stock, &held, &whole, &starts),
+            trim(&stock, &tool, &whole, &starts)
+        );
+    }
+
+    #[test]
+    fn material_thinner_than_a_piece_in_the_way_of_a_long_step_is_cut() {
+        let set = Set::UPRIGHT;
+        let tool = endmill(20.0);
+        let cutter = Silhouette::of(&tool);
+        // Two slots end a rib's thickness apart, nearer than the 2.5 a
+        // piece of a step is long.
+        for thick in [0.6, 1.0, 2.0] {
+            let slots = [
+                [[30.0, 20.0], [90.0, 20.0]],
+                [[110.0 + thick, 20.0], [170.0, 20.0]],
+            ];
+            let slots = slots.map(|slot| set.pass_in_legs(&slot, 5.0));
+            let stock = set.long_block().cut(&cutter, &path(&slots).0).expect("cut");
+            let (whole, starts) = path(&[set.pass_in_legs(&[[-12.0, 20.0], [212.0, 20.0]], 5.0)]);
+            let less = trim(&stock, &tool, &whole, &starts);
+            let (put_in, _) = proved(&stock, &tool, &whole, &less);
+            assert_eq!(put_in, 6, "{thick}");
+        }
+    }
+
+    #[test]
+    fn chords_of_an_arc_and_moves_that_rise_or_turn_are_not_divided() {
+        let set = Set::UPRIGHT;
+        let round = |k: f64| {
+            let (sin, cos) = ((k * 0.2_f64).psin(), (k * 0.2_f64).pcos());
+            [60.0 * sin, 60.0 - 60.0 * cos]
+        };
+        let mut places = vec![[-50.0, 0.0]];
+        places.extend((0..6).map(|k| round(f64::from(k))));
+        let (arc, _) = path(&[set.pass_in_legs(&places, 5.0)]);
+        // Over the start, down, the line that comes to the arc, its five
+        // chords, and up.
+        let says: Vec<bool> = (0..arc.steps.len()).map(|i| straight(&arc, i)).collect();
+        assert_eq!(
+            says,
+            [false, false, true, false, false, false, false, false, false]
+        );
+        // The sides of a square are straight, and so are steps on a line.
+        let square = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
+        let (square, _) = path(&[set.pass_in_legs(&square, 5.0)]);
+        assert!((2..5).all(|i| straight(&square, i)));
+        let (line, _) = path(&[set.pass_in_legs(&[[0.0, 0.0], [9.0, 0.0], [18.0, 0.0]], 5.0)]);
+        assert!(straight(&line, 2) && straight(&line, 3));
+        // A step that rises as it goes, or whose axis turns, is not.
+        let mut rises = line.clone();
+        rises.steps[2].pose.tip = rises.steps[2].pose.tip + set.up * 0.5;
+        assert!(!straight(&rises, 2) && !straight(&rises, 3));
+        let mut turns = square.clone();
+        turns.steps[3].pose.axis = V3::X;
+        assert!(straight(&turns, 2) && !straight(&turns, 3) && !straight(&turns, 4));
+    }
+
+    #[test]
+    fn what_is_left_out_of_a_path_meets_nothing_and_leaves_what_stood() {
+        let (trims, divided) = proved_of_some(0..6);
+        assert!(trims > 2 && divided > 4, "{trims} {divided}");
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn what_is_left_out_of_any_path_meets_nothing_and_leaves_what_stood() {
+        let (trims, divided) = proved_of_some(6..60);
+        assert!(trims > 27 && divided > 54, "{trims} {divided}");
+    }
+
+    /// Holds paths made by chance through slots made by chance to
+    /// [`proved`], and gives how many of them had a stretch left out and
+    /// how many poses were put on their steps.
+    fn proved_of_some(cases: std::ops::Range<usize>) -> (usize, usize) {
+        let mut state = cases.start as u64 + 7;
+        let mut some = |from: f64, to: f64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            from + (to - from) * ((state >> 40) as f64 / (1_u64 << 24) as f64)
+        };
+        let (mut trims, mut divided) = (0, 0);
+        for case in cases {
+            let set = [Set::UPRIGHT, Set::ON_ITS_SIDE][case % 2];
+            let tool = endmill([6.0, 10.0, 16.0][case % 3]);
+            let cutter = Silhouette::of(&tool);
+            // Slots cut before, anywhere, some a skim shallower than the
+            // path or deeper; and a pass of long steps, some sloping.
+            let mut slots = Vec::new();
+            for _ in 0..3 {
+                let legs = [0, 1, 2].map(|_| [some(-10.0, 210.0), some(0.0, 60.0)]);
+                let mut slot = set.pass_in_legs(&legs, 5.0);
+                let off = [some(-0.03, 0.03), some(-2.0, 2.0)][case / 2 % 2];
+                for step in &mut slot[1..4] {
+                    step.pose.tip = step.pose.tip + set.up * off;
+                }
+                slots.push(slot);
+            }
+            let stock = set.long_block().cut(&cutter, &path(&slots).0).expect("cut");
+            let mut legs = vec![[-12.0, some(0.0, 60.0)]];
+            legs.extend((0..4).map(|k| [some(0.0, 50.0) + 50.0 * f64::from(k), some(0.0, 60.0)]));
+            let mut pass = set.pass_in_legs(&legs, 5.0);
+            // Where a slot went, the pass goes again for a part.
+            let (a, b) = (slots[0][1].pose.tip, slots[0][2].pose.tip);
+            for (k, tip) in [(2, a), (3, b)] {
+                pass[k].pose.tip = tip;
+            }
+            if case % 4 == 3 {
+                pass[4].pose.tip = pass[4].pose.tip + set.up * some(0.0, 2.0);
+            }
+            let (whole, starts) = path(&[pass.clone(), pass]);
+            let less = trim(&stock, &tool, &whole, &starts);
+            assert_eq!(less, trim(&stock, &tool, &whole, &starts));
+            let once = Path {
+                steps: whole.steps[..starts[1]].to_vec(),
+                ..whole.clone()
+            };
+            // The second time round is all in air and is gone.
+            let (put_in, _) = proved(&stock, &tool, &once, &less);
+            trims += usize::from(put_in > 0);
+            let own = |step: &Step| whole.steps.iter().any(|had| had.pose == step.pose);
+            let new = less.steps.iter().filter(|step| !own(step));
+            divided += new
+                .filter(|step| matches!(step.motion, Motion::Cut { .. }))
+                .count();
+        }
+        (trims, divided)
     }
 
     #[test]
@@ -713,7 +1244,6 @@ mod tests {
         for set in [Set::UPRIGHT, Set::ON_ITS_SIDE] {
             let stock = hooked(set, 40.0, 160.0, 48.0);
             let tool = endmill(6.0);
-            let cutter = Silhouette::of(&tool);
             let (whole, starts) = along(set, 48.0);
             let less = trimmed(
                 &stock,
@@ -739,11 +1269,11 @@ mod tests {
             );
             assert_eq!(less, again);
 
-            // Every pose is one the pass had, in its order, but three:
-            // one straight up the axis from the pose before it, at the
-            // height the pass travels at, the next at that height
-            // straight up from the pose after it, and that pose, which
-            // the pass had, come down onto at the plunge feed.
+            // Every pose is on the way of the pass, in its order, but
+            // two: one straight up the axis from the pose before it, at
+            // the height the pass travels at, and the next at that
+            // height straight up from the pose after it, which the tool
+            // comes down onto at the plunge feed.
             let had = had(&less, &whole);
             let put_in: Vec<usize> = (0..had.len()).filter(|&i| !had[i]).collect();
             assert_eq!(put_in.len(), 2, "{put_in:?}");
@@ -765,40 +1295,7 @@ mod tests {
                     feed: PLUNGE
                 }
             );
-            // The steps that cut are kept, with the way in air beside
-            // them as long as the tool's radius.
-            let met = stock.met_by(&cutter, &whole, TOLERANCE).expect("met");
-            let was = |step: &Step| whole.steps.iter().position(|other| other == step);
-            for (i, step) in whole.steps.iter().enumerate() {
-                if met[i] {
-                    assert!(less.steps.contains(step), "step {i}");
-                }
-            }
-            let (left, came) = (
-                was(&less.steps[lift - 1]),
-                whole.steps.iter().position(|s| s.pose == pose(over + 1)),
-            );
-            let (left, came) = (left.expect("had"), came.expect("had"));
-            assert!(!met[left] && !met[came] && !met[came + 1]);
-            assert!(met[..left].iter().any(|&met| met) && met[came..].iter().any(|&met| met));
-
-            // No move put in meets material, and the way down is at a
-            // pose the pass came to through air.
-            let now = stock.met_by(&cutter, &less, TOLERANCE).expect("met");
-            assert!(!now[lift] && !now[over] && !now[over + 1], "{now:?}");
-
-            // What stands is what stood, to the tolerance.
-            let with = stock.cut(&cutter, &whole).expect("cut");
-            let without = stock.cut(&cutter, &less).expect("cut");
-            let mut seen = 0;
-            with.rebuilt_since(&set.long_block(), &mut |centre, _, held| {
-                let other = without.value(centre);
-                if held < 0.0 || other < 0.0 {
-                    seen += 1;
-                    assert!(f64::from((held - other).abs()) <= TOLERANCE, "{centre:?}");
-                }
-            });
-            assert!(seen > 0);
+            assert_eq!(proved(&stock, &tool, &whole, &less).0, 3);
             // Trimmed again, nothing more goes.
             let starts = [0];
             let twice = trimmed(
@@ -842,8 +1339,8 @@ mod tests {
         assert!(m < n - 8, "{m} of {n}");
         assert_eq!(less.steps[0], whole.steps[0]);
         assert!(straight_up(&less.steps[1], &less.steps[2]));
-        assert_eq!(less.steps[2].pose, whole.steps[n - (m - 2)].pose);
         assert_eq!(less.steps[3..], whole.steps[n - (m - 3)..]);
+        proved(&stock, &tool, &whole, &less);
         // One that ends round it: the tool lifts from a pose of the
         // pass and goes to where the pass lifted to.
         let (whole, starts) = path(&[set.pass_through(&[[-6.0, 8.0], a, b, c, d], 5.0)]);
@@ -859,7 +1356,8 @@ mod tests {
         );
         let (n, m) = (whole.steps.len(), less.steps.len());
         assert!(m < n - 8, "{m} of {n}");
-        assert_eq!(less.steps[..m - 2], whole.steps[..m - 2]);
+        assert_eq!(less.steps[..m - 3], whole.steps[..m - 3]);
+        proved(&stock, &tool, &whole, &less);
         assert!(straight_up(&less.steps[m - 2], &less.steps[m - 3]));
         assert_eq!(less.steps[m - 1], whole.steps[n - 1]);
     }
@@ -918,7 +1416,7 @@ mod tests {
             let (slot, _) = path(&[set.pass_through(&[[from, 8.0], [to, 8.0]], 5.0)]);
             set.long_block().cut(&cutter, &slot).expect("cut")
         };
-        let (whole, starts) = path(&[set.pass_through(&[[-6.0, 8.0], [206.0, 8.0]], 5.0)]);
+        let (whole, starts) = path(&[set.pass_through(&[[-6.0, 8.0], [203.0, 8.0]], 5.0)]);
         let with = |stock: &Stock, rapid: Option<Rapid>| {
             trimmed(
                 stock,

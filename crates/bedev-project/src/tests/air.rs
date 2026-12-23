@@ -2,7 +2,7 @@
 //! material are left out, and what stands is what stood.
 
 use super::*;
-use bedev_path::{Motion, Step};
+use bedev_path::{Motion, Pose, Step};
 
 /// A pit cut 6 deep, and then a floor round it that is 2 wider on every
 /// side: of the floor's loops only those along the walls meet material.
@@ -38,6 +38,18 @@ fn skipping() -> String {
     let with = PITTED.replace("sits=0 0 0)", "sits=0 0 0, skip=air)");
     assert_ne!(with, PITTED);
     with
+}
+
+/// How far from its start a pose is along a step of a path, where it is
+/// on the straight line the step goes.
+fn along(path: &Path, step: usize, pose: &Pose) -> Option<f64> {
+    let end = path.steps[step].pose;
+    let from = path.steps[step.saturating_sub(1)].pose.tip;
+    let (way, gone) = (end.tip - from, pose.tip - from);
+    let far = way.unit().map_or(0.0, |way| gone.dot(way));
+    let off = way.unit().map_or(gone, |way| gone - way * far);
+    let on = off.length() < 1e-9 && far > -1e-9 && far < way.length() + 1e-9;
+    (on && pose.axis == end.axis).then_some(far)
 }
 
 fn planned(text: &str) -> (Project, Vec<Planned>) {
@@ -233,17 +245,20 @@ fn stretches_in_air_are_left_out_of_a_pass_and_what_stands_is_what_stood() {
         let (project, less) = planned(&trimming(&text));
         let (short, long) = (&less[0].path, &whole[0].path);
 
-        // Every pose is one the whole path has, in its order, or one of
-        // them moved up the tool's axis to the height the run travels
-        // at: a move without cutting.
+        // Every pose is on the way the whole path goes, in its order,
+        // or one of them moved up the tool's axis to the height the run
+        // travels at: a move without cutting.
         let axis = long.steps[0].pose.axis;
         let high = |step: &Step| (step.pose.tip - long.steps[0].pose.tip).dot(axis);
-        let mut rest = long.steps.iter();
+        let mut at = (0, 0.0);
         let mut put_in = 0;
         for (i, step) in short.steps.iter().enumerate() {
-            let mut ahead = rest.clone();
-            if ahead.any(|other| other.pose == step.pose) {
-                rest = ahead;
+            let found = (at.0..long.steps.len()).find_map(|k| {
+                let far = along(long, k, &step.pose)?;
+                (k > at.0 || far > at.1 - 1e-9).then_some((k, far))
+            });
+            if let Some(found) = found {
+                at = found;
                 continue;
             }
             put_in += 1;
@@ -252,7 +267,7 @@ fn stretches_in_air_are_left_out_of_a_pass_and_what_stands_is_what_stood() {
             let straight_up = |other: &Step| {
                 let rise = step.pose.tip - other.pose.tip;
                 rise.cross(axis).length() < 1e-9
-                    && long.steps.iter().any(|had| had.pose == other.pose)
+                    && (1..long.steps.len()).any(|k| along(long, k, &other.pose).is_some())
             };
             assert!(
                 straight_up(&short.steps[i - 1]) || straight_up(&short.steps[i + 1]),
@@ -424,7 +439,7 @@ fn a_pocket_is_trimmed_inside_its_passes_and_what_stands_is_what_stood() {
     // whole path has.
     for step in &short.steps {
         if step.motion != Motion::Reposition {
-            assert!(long.steps.iter().any(|had| had.pose == step.pose));
+            assert!((0..long.steps.len()).any(|k| along(long, k, &step.pose).is_some()));
         }
     }
     let blank = project.stock().expect("stock");
@@ -509,6 +524,41 @@ fn rated_mill() -> Machine {
     mill.words.rapid_rates = each(60000.0);
     mill.words.rapid_accelerations = each(19613.3);
     mill
+}
+
+#[test]
+fn a_wall_part_of_which_is_in_air_is_divided_where_what_is_left_out_of_it_ends() {
+    // The boss at the end of its blank, begun from a corner in air: its
+    // wall beside material runs on past the blank at both its ends.
+    let text = trimming(ENDED);
+    let read = Project::read(&text).expect("read");
+    let whole = Project::read(ENDED).expect("read").plan().expect("planned");
+    let rated = read.planned_for(&rated_mill());
+    let less = rated.plan().expect("planned");
+    let (short, long) = (&less[0].path, &whole[0].path);
+    // The other three walls are 40, 60 and 40 long, and are gone round
+    // at each of two levels, but for the way beside the one that cuts.
+    let gone = cut_length(long) - cut_length(short);
+    assert!(gone > 200.0, "{gone}");
+    let own = |step: &Step| long.steps.iter().any(|had| had.pose == step.pose);
+    let cuts = short.steps.iter().enumerate();
+    let divided: Vec<usize> = cuts
+        .filter(|(_, step)| step.motion != Motion::Reposition && !own(step))
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!divided.is_empty());
+    for i in divided {
+        // It lifts from there, or has come down there.
+        let beside = [i - 1, i + 1].map(|k| short.steps[k].motion);
+        assert!(beside.contains(&Motion::Reposition), "{i}");
+    }
+    let report = |planned: &[Planned]| {
+        let report = rated.report(planned, Checks::ALL, TOLERANCE);
+        let report = report.expect("report");
+        let left = report.leftover.expect("left");
+        (report.runs[0].findings.clone(), left.cells, left.volume)
+    };
+    assert_eq!(report(&less), report(&whole));
 }
 
 /// How far a path goes cutting.

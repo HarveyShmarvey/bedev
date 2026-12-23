@@ -319,7 +319,8 @@ pub fn pocket_less_air(
 /// tool lifts along its axis from a pose of the pass, goes at its travel
 /// height and comes down its axis onto a later pose of it, at the plunge
 /// feed. Beside each stretch that cuts, the tool's radius of the way in
-/// air is kept. Every pose kept is one [`pocket_entered`] gives, and a
+/// air is kept. Every pose kept is on the way [`pocket_entered`] gives,
+/// a straight step divided where a stretch begins or ends, and a
 /// move put in that would meet material is not put in: the tool comes
 /// straight down only where it stood in air. The lift and the way over
 /// are counted with `rapid`, or with none at the fastest feed of the

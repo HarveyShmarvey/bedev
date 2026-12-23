@@ -1372,8 +1372,8 @@ A pass may meet material in one place and go on in air for the rest: a
 pass round a boss that stands at the end of its blank, with material
 beside one wall only. `skip=stretches` leaves out what `skip=air` does,
 and inside each pass that is kept the stretches that meet no material:
-steps one after another, none of which takes more than the tolerance
-from the stock the steps before left.
+steps, and parts of straight steps, one after another, none of which
+takes more than the tolerance from the stock the steps before left.
 
 Where a stretch is left out the tool lifts along its own axis from a
 pose of the pass to the height the run travels at, goes at that height
@@ -1381,14 +1381,30 @@ to over a later pose of the pass, and comes down its axis onto it at
 the plunge feed. A stretch that begins a pass is left from over the
 pass's start, and one that ends it ends where the pass lifts.
 
-- **Every pose kept is one the whole pass has**, in its place and its
-  order. A pose that is put in is one of them moved up the tool's axis.
-  No step is cut in two, so a long straight move in air is cut whole
-  or left out whole.
+- **Every pose kept is on the way of the whole pass**, in its place and
+  its order. A pose that is put in is one moved up the tool's axis, or
+  one on a straight step.
+- **A straight step is divided where a stretch begins or ends inside
+  it**, and nowhere else: a wall that is cut for part of its length has
+  a pose where the part that is kept ends, with the step's own axis and
+  feed. A pass nothing is left out of has not one pose more.
+  - To find where, the step is looked at in pieces, no longer than a
+    cell of the stock or a quarter of the tool's radius, whichever is
+    more, and each is asked of the stock as the whole way the tool goes
+    along it. So material however thin that the stock holds is not
+    passed over between two places looked at; a longer piece only
+    keeps more of the way in air. What is left out is then asked again
+    in one.
+  - A straight step is a cut square to the tool's axis. A chord of an
+    arc is not divided, nor a step that goes down or up as it goes, as
+    a ramp does, nor one along the axis: each is cut whole or left out
+    whole. Chords are known by one another: two cuts one after the
+    other, as long to a hundredth, that turn by no more than 30
+    degrees.
 - **Beside each stretch that cuts, the way in air is kept** for as
-  long as the tool's radius, by whole steps: the tool leaves what it
-  cut, and comes to what it will cut, along the pass. So it comes down
-  only onto a pose it would have come to through air.
+  long as the tool's radius: the tool leaves what it cut, and comes to
+  what it will cut, along the pass. So it comes down only onto a place
+  it would have come to through air.
 - **A move that is put in meets no material**, in the stock as the
   steps before it leave it. A stretch whose lift, way over or way down
   would meet any is cut as it was.
@@ -1412,9 +1428,10 @@ pass's start, and one that ends it ends where the pass lifts.
     than the way straight over by more than the lift and the way down
     cost.
 
-  Either way a straight wall or row is one step, and is cut whole or
-  left out whole.
-- **A spring pass is gone round whole.** It is there for what the tool
+  However little it saves, a stretch that is quicker gone round is left
+  out: the end of a pass that goes on past its last cut for longer than
+  the tool's radius lifts sooner.
+- **A spring pass is gone round whole**, with no step divided. It is there for what the tool
   left by bending, which the stock does not show.
 - **A `Side` run with `wear=on` is not trimmed inside a pass**, and
   neither is a pass whose poses do not all have one tool axis.
