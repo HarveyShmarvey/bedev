@@ -126,7 +126,6 @@ impl Window {
         self.unrevealed = Kind::LIT.to_vec();
         self.places = lines::Places::default();
         self.replaced = true;
-        self.filing = None;
         self.end_import();
         self.unopened = None;
         self.hovered = None;

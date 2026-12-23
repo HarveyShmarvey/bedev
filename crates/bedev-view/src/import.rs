@@ -556,6 +556,7 @@ pub fn view(importing: &Importing, free: bool, palette: Palette) -> Element<'_, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file::Came;
     use crate::jobs::Answer;
     use crate::remembered::Remembered;
     use crate::scene::Shapes;
@@ -568,7 +569,7 @@ mod tests {
         let mut window = Window::new(show, Remembered::default());
         window.update(Message::File(Want::Model));
         assert_eq!(window.take_want(), Some(Want::Model));
-        window.update(Message::Picked(PathBuf::from("a.step")));
+        window.filed(Ok(Some(Came::Picked(PathBuf::from("a.step")))));
         assert!(window.filing.is_none());
         window
     }
@@ -645,7 +646,7 @@ mod tests {
             message: "2 solids".to_string(),
         };
         let why = FileError::Import(PathBuf::from("a.step"), why);
-        window.update(Message::Unopened(Arc::new(why)));
+        window.filed(Err(why));
         assert!(matches!(refused(&window), Some(Refused::Import(_))));
         assert!(window.unopened.is_none());
         let solid = Act::Typed(Field::Solid, "1".to_string());
@@ -656,7 +657,7 @@ mod tests {
             Some(Want::Import { setup, .. }) if setup.solid == Some(1) && setup.up == Up::YPlus
         ));
         // Where to write it was not said: it is still there.
-        window.update(Message::Filing(None));
+        window.filed(Ok(None));
         assert!(window.importing.is_some());
     }
 
@@ -673,7 +674,7 @@ mod tests {
                 message: "pick the part with --solid N".to_string(),
             };
             let why = FileError::Import(PathBuf::from("parts/a.step"), why);
-            window.update(Message::Unopened(Arc::new(why)));
+            window.filed(Err(why));
             let refused = refused(window).expect("it is refused");
             assert_eq!(refused.field(), Some(Field::Solid));
             assert_eq!(window.importing.as_ref().unwrap().give, Some(Field::Solid));
@@ -803,7 +804,7 @@ mod tests {
             window.take_want(),
             Some(Want::Import { setup, .. }) if setup.up == Up::YPlus
         ));
-        window.update(Message::Filing(None));
+        window.filed(Ok(None));
         // A face that leans, or is not flat, says so and is not up.
         for (triangle, said) in [
             (

@@ -24,8 +24,13 @@ use crate::Window;
 pub(crate) enum Order {
     /// Each is begun at once on a thread of its own, and what an older one
     /// gives is nothing once a newer is asked for. Closing the window waits
-    /// for none of them.
+    /// for none of them. It is for work that only finds something out: why
+    /// an older one failed is not said either.
     Newest,
+    /// Each is begun at once on a thread of its own, and each is heard,
+    /// whatever was asked for since. Closing the window waits for none of
+    /// them.
+    AtOnce,
     /// One after another on one thread, each heard. Closing the window
     /// waits until those asked for are done; one that may take long asks
     /// [`To::closing`].
@@ -242,7 +247,7 @@ impl<S: Hand> Runner<S> {
     /// done before it.
     pub fn begin(&mut self, asked: Asked) {
         let (place, send) = (self.place.clone(), self.send.clone());
-        if asked.order == Order::Newest {
+        if asked.order != Order::InTurn {
             begin(asked.name, move || {
                 asked
                     .job
@@ -340,9 +345,14 @@ pub(crate) mod tests {
 
     /// All that work of a kind of job gives, in its order.
     pub(crate) fn given<J: Job>(work: impl FnOnce(&mut To<'_, J>)) -> Vec<Answer> {
+        given_as(1, work)
+    }
+
+    /// As [`given`], for the job of this serial.
+    pub(crate) fn given_as<J: Job>(serial: u64, work: impl FnOnce(&mut To<'_, J>)) -> Vec<Answer> {
         let mut came = Vec::new();
         work(&mut To {
-            serial: 1,
+            serial,
             place: &nowhere(),
             send: &mut |answer| {
                 came.push(answer);
@@ -367,14 +377,18 @@ pub(crate) mod tests {
         }
     }
 
+    const NEWEST: u8 = 0;
+    const AT_ONCE: u8 = 1;
+    const IN_TURN: u8 = 2;
+
     /// Says its word once it is let, or panics with it.
-    struct Says<const IN_TURN: bool> {
+    struct Says<const ORDER: u8> {
         word: &'static str,
         after: Option<mpsc::Receiver<()>>,
         panics: bool,
     }
 
-    impl<const IN_TURN: bool> Says<IN_TURN> {
+    impl<const ORDER: u8> Says<ORDER> {
         fn at_once(word: &'static str) -> Self {
             Self {
                 word,
@@ -384,13 +398,9 @@ pub(crate) mod tests {
         }
     }
 
-    impl<const IN_TURN: bool> Job for Says<IN_TURN> {
-        const NAME: &'static str = if IN_TURN { "says in turn" } else { "says" };
-        const ORDER: Order = if IN_TURN {
-            Order::InTurn
-        } else {
-            Order::Newest
-        };
+    impl<const ORDER: u8> Job for Says<ORDER> {
+        const NAME: &'static str = ["says", "says at once", "says in turn"][ORDER as usize];
+        const ORDER: Order = [Order::Newest, Order::AtOnce, Order::InTurn][ORDER as usize];
         type Made = &'static str;
 
         fn work(self, to: &mut To<'_, Self>) {
@@ -419,12 +429,12 @@ pub(crate) mod tests {
         let (mut runner, got) = runner();
         let mut window = window();
         let (go, after) = mpsc::channel();
-        window.jobs.ask(Says::<false> {
+        window.jobs.ask(Says::<NEWEST> {
             after: Some(after),
             ..Says::at_once("older")
         });
         begun(&mut runner, &mut window);
-        window.jobs.ask(Says::<false>::at_once("newer"));
+        window.jobs.ask(Says::<NEWEST>::at_once("newer"));
         begun(&mut runner, &mut window);
         // The older is still at it, and the newer does not wait for it.
         window.answer(got.recv_timeout(WAIT).unwrap());
@@ -435,12 +445,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn jobs_done_at_once_wait_for_no_other_and_each_is_heard() {
+        let (mut runner, got) = runner();
+        let mut window = window();
+        let (go, after) = mpsc::channel();
+        window.jobs.ask(Says::<AT_ONCE> {
+            after: Some(after),
+            ..Says::at_once("older")
+        });
+        window.jobs.ask(Says::<AT_ONCE>::at_once("newer"));
+        begun(&mut runner, &mut window);
+        window.answer(got.recv_timeout(WAIT).unwrap());
+        assert_eq!(said(&window), ["newer"]);
+        go.send(()).unwrap();
+        window.answer(got.recv_timeout(WAIT).unwrap());
+        assert_eq!(said(&window), ["newer", "older"]);
+    }
+
+    #[test]
     fn of_jobs_asked_for_between_two_frames_only_the_newest_is_begun() {
         let mut window = window();
-        window.jobs.ask(Says::<false>::at_once("older"));
-        window.jobs.ask(Says::<false>::at_once("newer"));
+        window.jobs.ask(Says::<NEWEST>::at_once("older"));
+        window.jobs.ask(Says::<NEWEST>::at_once("newer"));
         // Another kind is not its business.
-        window.jobs.ask(Says::<true>::at_once("other"));
+        window.jobs.ask(Says::<IN_TURN>::at_once("other"));
         assert_eq!(window.jobs.asked.len(), 2);
         window.work();
         assert_eq!(said(&window), ["newer", "other"]);
@@ -451,11 +479,11 @@ pub(crate) mod tests {
         let (mut runner, got) = runner();
         let mut window = window();
         let (go, after) = mpsc::channel();
-        window.jobs.ask(Says::<true> {
+        window.jobs.ask(Says::<IN_TURN> {
             after: Some(after),
             ..Says::at_once("first")
         });
-        window.jobs.ask(Says::<true>::at_once("second"));
+        window.jobs.ask(Says::<IN_TURN>::at_once("second"));
         begun(&mut runner, &mut window);
         assert!(got.recv_timeout(Duration::from_millis(50)).is_err());
         go.send(()).unwrap();
@@ -468,54 +496,59 @@ pub(crate) mod tests {
     #[test]
     fn a_kind_forgotten_is_not_begun_and_not_heard_and_may_be_asked_for_again() {
         let mut window = window();
-        window.jobs.ask(Says::<true>::at_once("waiting"));
+        window.jobs.ask(Says::<IN_TURN>::at_once("waiting"));
         let begun = window.jobs.asked();
-        window.jobs.ask(Says::<true>::at_once("never"));
-        window.jobs.forget::<Says<true>>();
+        window.jobs.ask(Says::<IN_TURN>::at_once("never"));
+        window.jobs.forget::<Says<IN_TURN>>();
         assert!(window.jobs.asked.is_empty());
-        window.answer(Answer::of::<Says<true>>(begun[0].serial, Ok("waiting")));
+        window.answer(Answer::of::<Says<IN_TURN>>(begun[0].serial, Ok("waiting")));
         assert!(said(&window).is_empty());
-        window.jobs.ask(Says::<true>::at_once("again"));
+        window.jobs.ask(Says::<IN_TURN>::at_once("again"));
         window.work();
         assert_eq!(said(&window), ["again"]);
     }
 
     #[test]
     fn a_job_that_panics_says_so_and_the_next_of_its_kind_is_done() {
-        fn after_a_panic<const IN_TURN: bool>() {
+        fn after_a_panic<const ORDER: u8>() {
             let (mut runner, got) = runner();
             let mut window = window();
-            window.jobs.ask(Says::<IN_TURN> {
+            window.jobs.ask(Says::<ORDER> {
                 panics: true,
                 ..Says::at_once("it went wrong")
             });
             begun(&mut runner, &mut window);
             window.answer(got.recv_timeout(WAIT).unwrap());
-            window.jobs.ask(Says::<IN_TURN>::at_once("well"));
+            window.jobs.ask(Says::<ORDER>::at_once("well"));
             begun(&mut runner, &mut window);
             window.answer(got.recv_timeout(WAIT).unwrap());
             let said = said(&window);
             assert!(said[0].contains("it went wrong"), "{said:?}");
             assert_eq!(said[1], "well");
         }
-        after_a_panic::<false>();
-        after_a_panic::<true>();
+        after_a_panic::<NEWEST>();
+        after_a_panic::<AT_ONCE>();
+        after_a_panic::<IN_TURN>();
     }
 
     #[test]
     fn closing_waits_for_no_job_on_a_thread_of_its_own() {
-        let (mut runner, _got) = runner();
-        let mut window = window();
-        // Not let until this test is over.
-        let (_go, after) = mpsc::channel();
-        window.jobs.ask(Says::<false> {
-            after: Some(after),
-            ..Says::at_once("late")
-        });
-        begun(&mut runner, &mut window);
-        let began = Instant::now();
-        drop(runner);
-        assert!(began.elapsed() < WAIT / 2);
+        fn closed<const ORDER: u8>() {
+            let (mut runner, _got) = runner();
+            let mut window = window();
+            // Not let until this is over.
+            let (_go, after) = mpsc::channel();
+            window.jobs.ask(Says::<ORDER> {
+                after: Some(after),
+                ..Says::at_once("late")
+            });
+            begun(&mut runner, &mut window);
+            let began = Instant::now();
+            drop(runner);
+            assert!(began.elapsed() < WAIT / 2);
+        }
+        closed::<NEWEST>();
+        closed::<AT_ONCE>();
     }
 
     /// Gives until nothing more is wanted.
@@ -540,8 +573,8 @@ pub(crate) mod tests {
         let (mut runner, got) = runner();
         let mut window = window();
         window.jobs.ask(Endless);
-        window.jobs.ask(Says::<true>::at_once("first"));
-        window.jobs.ask(Says::<true>::at_once("second"));
+        window.jobs.ask(Says::<IN_TURN>::at_once("first"));
+        window.jobs.ask(Says::<IN_TURN>::at_once("second"));
         begun(&mut runner, &mut window);
         window.answer(got.recv_timeout(WAIT).unwrap());
         let began = Instant::now();

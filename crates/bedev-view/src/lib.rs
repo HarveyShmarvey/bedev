@@ -331,7 +331,8 @@ struct Window {
     /// What is being done of what was asked for of a file, while it is:
     /// nothing said while the person is asked for a file.
     filing: Option<String>,
-    /// Why what was last asked for of a file was not done.
+    /// Why what was last asked for of a file was not done, or what else
+    /// failed that no card or pane says.
     unopened: Option<Arc<file::FileError>>,
     /// The files the setups' programs were last written to, while the
     /// programs are still the ones that were written.
@@ -476,8 +477,6 @@ enum Message {
     ConfirmSaveProgram,
     /// Dismiss the program save warning.
     CancelSaveProgram,
-    /// What was asked for of a file is being done, or came to nothing.
-    Filing(Option<String>),
     /// A project was opened: its part, its file, and what an import
     /// could not say of it.
     Opened(Arc<Part>, PathBuf, Arc<[String]>),
@@ -904,10 +903,8 @@ impl Window {
                 }
             }
             Message::Hovering(over) => self.hovering = over,
-            Message::Filing(doing) => self.filing = doing,
             Message::Opened(part, path, unsaid) => self.opened(part, path, &unsaid),
             Message::Picked(step) => {
-                self.filing = None;
                 self.importing = Some(import::Importing::of(step, &mut self.jobs));
                 // The file is looked at in the 3D view.
                 if self.bring_front(Kind::View) {
@@ -919,27 +916,19 @@ impl Window {
                 for file in &files {
                     printed::print(format!("wrote: {}", file.display()));
                 }
-                self.filing = None;
                 self.wrote = files;
             }
-            Message::Machines(files) => {
-                self.filing = None;
-                match &mut self.adding {
-                    Some(adding) => adding.files(files),
-                    None => self.machines_listed(files),
-                }
-            }
-            Message::Copied(name) => {
-                self.filing = None;
-                match &mut self.adding {
-                    Some(adding) => adding.copied(name),
-                    None => self.machine_copied(&name),
-                }
-            }
+            Message::Machines(files) => match &mut self.adding {
+                Some(adding) => adding.files(files),
+                None => self.machines_listed(files),
+            },
+            Message::Copied(name) => match &mut self.adding {
+                Some(adding) => adding.copied(name),
+                None => self.machine_copied(&name),
+            },
             Message::Planning(planning) => self.planning_runs(planning),
             Message::Unopened(why) => {
                 printed::print(format!("not opened: {why}"));
-                self.filing = None;
                 // Why a model was not imported is said where it was asked
                 // for how.
                 if let (file::FileError::Import(..), Some(importing)) = (&*why, &mut self.importing)

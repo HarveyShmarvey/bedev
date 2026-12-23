@@ -1503,7 +1503,9 @@ fn a_machines_file_is_offered_the_librarys_machines_and_those_beside_the_project
     let mill = &editing.offered[0].as_ref().unwrap().offers[0];
     assert_eq!(mill.beside.as_deref(), Some("Mill"));
     let files = ["arc.machine", "mill.machine"].map(String::from).to_vec();
-    bench.window.update(Message::Machines(files));
+    bench
+        .window
+        .filed(Ok(Some(crate::file::Came::Machines(files))));
     let quoted = ["\"arc.machine\"", "\"mill.machine\""].map(String::from);
     assert_eq!(offered(&bench), Some([&[vmc][..], &quoted].concat()));
     // One pressed is written at once.
@@ -1515,12 +1517,14 @@ fn a_machines_file_is_offered_the_librarys_machines_and_those_beside_the_project
     bench.reload();
     bench.act(Act::Open(Spot::Value));
     assert!(bench.window.take_want().is_some());
-    bench.window.update(Message::Machines(Vec::new()));
-    bench.act(Act::Choose);
-    assert_eq!(bench.window.take_want(), Some(Want::Machine(folder)));
     bench
         .window
-        .update(Message::Copied("bench.machine".to_string()));
+        .filed(Ok(Some(crate::file::Came::Machines(Vec::new()))));
+    bench.act(Act::Choose);
+    assert_eq!(bench.window.take_want(), Some(Want::Machine(folder)));
+    bench.window.filed(Ok(Some(crate::file::Came::Machine(
+        "bench.machine".to_string(),
+    ))));
     assert!(bench.work());
     assert!(bench.disk().contains("machine \"bench.machine\"\n"));
 }

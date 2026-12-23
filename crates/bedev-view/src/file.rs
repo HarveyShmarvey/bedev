@@ -19,6 +19,7 @@ use iced::window::raw_window_handle::{
 
 use crate::caught::Panicked;
 use crate::jobs::{Job, Order, To};
+use crate::library::Unshelved;
 use crate::watch::Source;
 use crate::{Message, ViewError, Window};
 
@@ -93,6 +94,8 @@ pub enum FileError {
     Capitals(String, String),
     /// A file dropped on the window is neither a project nor a STEP file.
     Dropped(PathBuf),
+    /// The library's file was not written.
+    Library(Unshelved),
     /// What was doing it panicked.
     Panicked(crate::caught::Panicked),
 }
@@ -121,6 +124,7 @@ impl fmt::Display for FileError {
                 "{}: neither a project (.part) nor a STEP file (.step, .stp)",
                 path.display()
             ),
+            FileError::Library(e) => write!(f, "{e}"),
             FileError::Panicked(e) => write!(f, "{e}"),
         }
     }
@@ -336,7 +340,7 @@ pub(crate) enum Told {
 
 impl Job for Files {
     const NAME: &'static str = "filing";
-    const ORDER: Order = Order::Newest;
+    const ORDER: Order = Order::AtOnce;
     type Made = Told;
 
     fn work(mut self, to: &mut To<'_, Self>) {
@@ -349,20 +353,31 @@ impl Job for Files {
     }
 
     fn take(window: &mut Window, made: Result<Told, Panicked>) {
-        let came = made.unwrap_or_else(|e| Told::Came(Err(FileError::Panicked(e))));
-        window.update(match came {
-            Told::Doing(doing) => Message::Filing(Some(doing)),
-            // What it came to is shown once it is watched.
-            Told::Came(Ok(Some(Came::Opened(opened)))) => {
-                window.opening = Some(opened);
+        match made.unwrap_or_else(|e| Told::Came(Err(FileError::Panicked(e)))) {
+            Told::Doing(doing) => window.filing = Some(doing),
+            Told::Came(came) => window.filed(came),
+        }
+    }
+}
+
+impl Window {
+    /// Takes in what came of what was asked for of a file. This alone lets
+    /// the next thing be asked for, so there is never more than one being
+    /// done.
+    pub(crate) fn filed(&mut self, came: Result<Option<Came>, FileError>) {
+        self.filing = None;
+        self.update(match came {
+            // It is shown once it is watched.
+            Ok(Some(Came::Opened(opened))) => {
+                self.opening = Some(opened);
                 return;
             }
-            Told::Came(Ok(Some(Came::Picked(step)))) => Message::Picked(step),
-            Told::Came(Ok(Some(Came::Wrote(files)))) => Message::Wrote(files),
-            Told::Came(Ok(Some(Came::Machines(files)))) => Message::Machines(files),
-            Told::Came(Ok(Some(Came::Machine(name)))) => Message::Copied(name),
-            Told::Came(Ok(None)) => Message::Filing(None),
-            Told::Came(Err(why)) => Message::Unopened(Arc::new(why)),
+            Ok(Some(Came::Picked(step))) => Message::Picked(step),
+            Ok(Some(Came::Wrote(files))) => Message::Wrote(files),
+            Ok(Some(Came::Machines(files))) => Message::Machines(files),
+            Ok(Some(Came::Machine(name))) => Message::Copied(name),
+            Ok(None) => return,
+            Err(why) => Message::Unopened(Arc::new(why)),
         });
     }
 }

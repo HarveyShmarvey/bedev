@@ -1273,21 +1273,89 @@ fn one_thing_is_asked_for_of_a_file_at_a_time_and_what_went_wrong_is_kept() {
     // While the person is asked, nothing more is.
     window.update(Message::File(file::Want::New));
     assert_eq!(window.take_want(), None);
-    window.update(Message::Filing(Some("opening a.part\u{2026}".to_string())));
+    let doing = file::Told::Doing("opening a.part\u{2026}".to_string());
+    <file::Files as jobs::Job>::take(&mut window, Ok(doing));
     assert_eq!(window.filing.as_deref(), Some("opening a.part\u{2026}"));
 
     let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
     let why = file::FileError::Write(PathBuf::from("a.part"), gone);
-    window.update(Message::Unopened(Arc::new(why)));
+    window.filed(Err(why));
     assert!(window.filing.is_none() && window.unopened.is_some());
     // What is asked for next takes what went wrong away, and a dialog
     // closed without a file leaves the window free to ask again.
     window.update(Message::File(file::Want::Model));
     assert!(window.unopened.is_none());
     assert_eq!(window.take_want(), Some(file::Want::Model));
-    window.update(Message::Filing(None));
+    window.filed(Ok(None));
     window.update(Message::File(file::Want::New));
     assert_eq!(window.take_want(), Some(file::Want::New));
+}
+
+/// Asks for a file job as the host does, and takes it with its serial.
+fn file_job(window: &mut Window, want: file::Want) -> (u64, file::Files) {
+    let dialogs = file::Dialogs {
+        over: None,
+        folder: None,
+    };
+    window.jobs.ask(file::Files { want, dialogs });
+    window.jobs.taken().expect("it is asked for")
+}
+
+/// The save of a program that fails, for its setup's name names no file.
+fn failing_save() -> file::Want {
+    file::Want::Program {
+        project: PathBuf::from("/work/a.part"),
+        programs: vec![("a b".to_string(), String::new())],
+    }
+}
+
+/// All that a file job gives.
+fn done(serial: u64, job: file::Files) -> Vec<jobs::Answer> {
+    jobs::tests::given_as::<file::Files>(serial, |to| jobs::Job::work(job, to))
+}
+
+#[test]
+fn a_save_that_fails_is_said_though_another_project_is_shown_and_more_is_asked_for() {
+    let mut window = opened(Show::Part(programmed("/work/a.part", 1)));
+    let (serial, save) = file_job(&mut window, failing_save());
+    let said: Arc<[String]> = Arc::new([]);
+    let path = PathBuf::from("/work/b.part");
+    window.update(Message::Opened(fake_part("/work/b.part", 1), path, said));
+    let nowhere = file::Want::Machines(PathBuf::from("/work"));
+    let _newer = file_job(&mut window, nowhere);
+    for answer in done(serial, save) {
+        window.answer(answer);
+    }
+    assert!(matches!(
+        window.unopened.as_deref(),
+        Some(file::FileError::Unnamed(setup)) if setup == "a b"
+    ));
+}
+
+#[test]
+fn nothing_but_what_came_of_a_file_job_lets_another_be_asked_for() {
+    let mut window = opened(Show::Part(programmed("/work/a.part", 1)));
+    window.update(Message::File(failing_save()));
+    let want = window.take_want().expect("it is asked for");
+    let (serial, save) = file_job(&mut window, want);
+    let refused = |window: &mut Window| {
+        window.update(Message::File(file::Want::New));
+        window.take_want().is_none()
+    };
+    // The watch says a finished part was not made.
+    let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let why = file::FileError::Read(PathBuf::from("a"), gone);
+    window.update(Message::Unopened(Arc::new(why)));
+    assert!(refused(&mut window));
+    let said: Arc<[String]> = Arc::new([]);
+    let path = PathBuf::from("/work/b.part");
+    window.update(Message::Opened(fake_part("/work/b.part", 1), path, said));
+    assert!(refused(&mut window));
+    for answer in done(serial, save) {
+        window.answer(answer);
+    }
+    assert!(window.unopened.is_some());
+    assert!(!refused(&mut window));
 }
 
 #[test]
@@ -1320,7 +1388,9 @@ fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
         window.take_want(),
         Some(file::Want::Program { .. })
     ));
-    window.update(Message::Wrote(vec![PathBuf::from("a.Top.nc")]));
+    window.filed(Ok(Some(crate::file::Came::Wrote(vec![PathBuf::from(
+        "a.Top.nc",
+    )]))));
     assert!(window.filing.is_none() && !window.wrote.is_empty());
 
     let text = "units mm\nstock Box(w=10, l=10, h=10, x=0, y=0, z=0)\n";
@@ -2056,7 +2126,9 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
         window.take_want(),
         Some(file::Want::Program { .. })
     ));
-    window.update(Message::Wrote(vec![PathBuf::from("a.Top.nc")]));
+    window.filed(Ok(Some(crate::file::Came::Wrote(vec![PathBuf::from(
+        "a.Top.nc",
+    )]))));
 
     // Check with findings -> SaveProgram raises guard; Cancel dismisses it.
     let dirty = Arc::new(Checked {
@@ -2333,7 +2405,7 @@ fn the_sheet_pane_waits_for_checking_and_then_shows_and_saves_the_sheet_of_the_s
     let names: Vec<&str> = sheets.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["Top", "Side"]);
     assert!(sheets[1].1.contains("name  Side"));
-    window.update(Message::Filing(None));
+    window.filed(Ok(None));
 
     // Why the core makes none is said in the sheets' place, and nothing
     // is written.
@@ -2405,7 +2477,7 @@ fn saving_writes_each_setups_program_as_the_project_writes_it_on_a_machine_with_
         assert_eq!(*file, dir.join(format!("side_slot_setups.{setup}.nc")));
         assert_eq!(std::fs::read(file).unwrap(), program.text.as_bytes());
     }
-    window.update(Message::Wrote(files));
+    window.filed(Ok(Some(crate::file::Came::Wrote(files))));
     assert_eq!(window.wrote.len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }

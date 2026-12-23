@@ -25,6 +25,7 @@ use iced::{Center, Element, Fill};
 
 use crate::caught::{caught, Panicked};
 use crate::edit::Refused;
+use crate::file::FileError;
 use crate::jobs::{Job, Order, To};
 use crate::properties::{BESIDE, INSET};
 use crate::{report, Message, Window, STATUS};
@@ -210,7 +211,7 @@ pub(crate) struct Shelving {
 
 impl Job for Shelving {
     const NAME: &'static str = "shelved";
-    const ORDER: Order = Order::Newest;
+    const ORDER: Order = Order::AtOnce;
     /// What is said once it is written, or why it was not.
     type Made = Result<String, Unshelved>;
 
@@ -607,9 +608,15 @@ impl Window {
                 self.shelf.naming = None;
                 self.show_toast(done);
             }
+            // Said on the card of what is chosen, or at the window's foot
+            // where that says nothing of the library.
             Err(why) => {
-                if let Some(at) = self.chosen {
-                    self.shelf.said = Some((at, why.to_string()));
+                let card = self.entry().map(|entry| entry.placed.line);
+                match self.chosen {
+                    Some(at) if matches!(card, Some(Line::Tool | Line::Run)) => {
+                        self.shelf.said = Some((at, why.to_string()));
+                    }
+                    _ => self.unopened = Some(Arc::new(FileError::Library(why))),
                 }
             }
         }
@@ -1068,6 +1075,43 @@ tool T5 Endmill(dia=0.375)
             "version 1\nunits inch\ntool T5 Endmill(dia=0.375)\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_library_not_written_is_said_whatever_is_chosen_or_asked_for_since() {
+        let text = "units mm
+stock Box(w=4, l=4, h=1, x=0, y=0, z=0)
+tool T5 Endmill(dia=3)
+";
+        let mut bench = crate::edit::tests::Bench::open("shelf-fails", text);
+        let window = &mut bench.window;
+        let ask = |window: &mut Window| {
+            window.jobs.ask(Shelving {
+                place: PathBuf::from("library.txt"),
+                base: None,
+                text: String::new(),
+                done: String::new(),
+            });
+            let (serial, _) = window.jobs.taken::<Shelving>().unwrap();
+            Answer::of::<Shelving>(serial, Ok(Err(Unshelved::Changed)))
+        };
+        let tool = window
+            .entries()
+            .iter()
+            .position(|e| e.placed.line == Line::Tool);
+        window.chosen = tool;
+        let (older, newer) = (ask(window), ask(window));
+        window.answer(older);
+        let said = window.shelf.said.take();
+        assert_eq!(said.map(|(at, _)| Some(at)), Some(tool));
+        // Where no card says anything of the library, the window's foot
+        // says it.
+        window.chosen = None;
+        window.answer(newer);
+        assert!(matches!(
+            window.unopened.as_deref(),
+            Some(FileError::Library(Unshelved::Changed))
+        ));
     }
 
     #[test]
