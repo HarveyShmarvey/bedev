@@ -601,6 +601,7 @@ run Face(setup=Top, tool=T1, on=Belly, stepover=6.0, stepdown=5,
                 walls: None,
                 depth: None,
                 bottom: None,
+                thread: None,
                 heights: bedev_project::Heights {
                     axis: bedev_math::V3::new(0.0, 0.0, 1.0),
                     low: 0.0,

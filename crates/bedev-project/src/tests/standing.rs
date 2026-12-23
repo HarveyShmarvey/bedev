@@ -319,7 +319,11 @@ fn what_stands_between_walls_a_side_run_goes_round_is_said_as_beyond_its_reach()
             .chain([stands.at.y - 20.0, 80.0 - stands.at.y])
             .fold(f64::INFINITY, f64::min);
         match stands.why {
-            WhyLeft::Beyond { run: 0, reach } => {
+            WhyLeft::Beyond {
+                run: 0,
+                reach,
+                led: false,
+            } => {
                 assert_eq!(reach, 10.5);
                 assert!(from_walls > reach, "{stands:?}");
                 middle += 1;
@@ -335,6 +339,7 @@ fn what_stands_between_walls_a_side_run_goes_round_is_said_as_beyond_its_reach()
     let beyond = WhyLeft::Beyond {
         run: 0,
         reach: 10.5,
+        led: false,
     };
     assert_eq!(
         beyond.to_string(),
@@ -382,4 +387,62 @@ fn a_place_a_hair_under_nothing_is_never_said_as_negative_nothing() {
         project.stands_said(&off),
         "0.250 mm stands on the finished part at (0.000, -4.000, 0.000)"
     );
+}
+
+#[test]
+fn a_pass_that_leads_in_clears_no_farther_out_but_along_its_lead() {
+    // Led 10 in and out, the pass cuts as far as 20 from the walls, at
+    // one place of them: everywhere else what stands more than the
+    // tool's width from them is what the pass does not clear.
+    for text in [
+        include_str!("../../../bedev-oracle/cases/profile_pocket_lead.part"),
+        include_str!("../../../bedev-oracle/cases/profile_boss_lead.part"),
+    ] {
+        let (project, report) = stands(text);
+        let on = report.stands.expect("measured");
+        assert!(!on.is_empty());
+        let beyond = WhyLeft::Beyond {
+            run: 0,
+            reach: 10.0,
+            led: true,
+        };
+        for stands in &on {
+            assert_eq!(stands.why, beyond, "{stands:?}");
+        }
+        assert!(project.why_said(&beyond).ends_with(
+            " goes round the walls and clears nothing farther than 10.000 mm from them but where it leads in and out"
+        ));
+    }
+}
+
+#[test]
+fn what_a_run_leaves_on_a_floor_and_its_walls_is_what_stands_in_their_corner() {
+    let text = include_str!("../../../bedev-oracle/cases/profile_pocket_clear_rough.part");
+    let (project, report) = stands(text);
+    let left = WhyLeft::Leave { run: 0, leave: 0.5 };
+    let mut foot = 0;
+    for stands in &report.stands.expect("measured") {
+        // At the foot of a wall air is over the half millimetre on the
+        // floor and past the half on the wall.
+        if stands.least > 0.52 && stands.why == left {
+            assert!(stands.least < 0.5 * 2f64.sqrt() + 0.02, "{stands:?}");
+            foot += 1;
+        }
+        assert_ne!(stands.why, WhyLeft::NotKnown, "{stands:?}");
+    }
+    assert!(foot > 0);
+    let why = |project: &Project, at: P3, least: f64| project.why_left(0, at, least, 0.01);
+    let beside = P3::new(20.1, 50.0, -5.0);
+    assert_eq!(why(&project, beside, 0.64), left);
+    // Farther from air than the two put it, or out of the walls' strip,
+    // it is not what the run left.
+    assert_ne!(why(&project, beside, 0.7), left);
+    assert_ne!(why(&project, P3::new(21.0, 50.0, -5.0), 0.64), left);
+    // At an edge of the floor past which nothing stands there are no
+    // walls to leave stock on.
+    let open = text.replace("x=0, y=0, z=0)\ntool", "x=20, y=0, z=0)\ntool");
+    assert_ne!(open, text);
+    let open = Project::read(&open).expect("reads");
+    assert_ne!(why(&open, beside, 0.64), left);
+    assert_eq!(why(&open, P3::new(50.0, 20.1, -5.0), 0.64), left);
 }
