@@ -1,6 +1,6 @@
 //! A joint's travel as a small bar: from its least value to its greatest,
 //! how far along that a program takes it, and where it stands at the
-//! playhead.
+//! playhead, in a colour that warms as it comes near a limit.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
@@ -8,6 +8,7 @@ use iced::advanced::widget::{Tree, Widget};
 use iced::{mouse, Color, Element, Length, Rectangle, Size};
 
 use crate::palette::Palette;
+use crate::theme::mix;
 
 /// Where a joint may go, and how far of it one program takes it, all as
 /// the machine counts them.
@@ -24,17 +25,9 @@ pub struct Travel {
     pub slack: f64,
 }
 
-/// How a joint's value stands to its limits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stands {
-    Within,
-    /// Within the last [`NEAR`] of its travel, or at a limit.
-    Near,
-    Past,
-}
-
-/// How large a share of a joint's travel is near a limit, at each end.
-pub const NEAR: f64 = 0.05;
+/// How large a share of a joint's travel is near a limit, at each end:
+/// along it the mark's colour goes from the accent to that of a fault.
+pub const NEAR: f64 = 0.1;
 
 impl Travel {
     /// How far along the travel a value is, from none at the least to one
@@ -48,15 +41,17 @@ impl Travel {
         }
     }
 
-    pub fn stands(&self, value: f64) -> Stands {
+    /// Whether a value is past a limit.
+    pub fn is_past(&self, value: f64) -> bool {
+        value < self.min - self.slack || value > self.max + self.slack
+    }
+
+    /// How near a limit a value is: none until the last [`NEAR`] of the
+    /// travel, and from there evenly to one at the limit and past it.
+    pub fn nearness(&self, value: f64) -> f64 {
         let share = self.share(value);
-        if value < self.min - self.slack || value > self.max + self.slack {
-            Stands::Past
-        } else if share <= NEAR || share >= 1.0 - NEAR {
-            Stands::Near
-        } else {
-            Stands::Within
-        }
+        let left = share.min(1.0 - share);
+        (1.0 - left / NEAR).clamp(0.0, 1.0)
     }
 }
 
@@ -94,7 +89,6 @@ impl Bar {
     /// the mark where it stands.
     fn drawn(&self, bounds: Rectangle) -> [(Rectangle, Color); 3] {
         let Stood { travel, at } = self.stood;
-        let stands = travel.stands(at);
         // The middle of the mark is at the value, and the mark is whole
         // inside the bar at either end.
         let along =
@@ -117,19 +111,27 @@ impl Bar {
         };
         let palette = &self.palette;
         let accent = palette.accent;
-        let ground = match stands {
-            Stands::Past => palette.fault,
-            Stands::Near | Stands::Within => palette.edge,
+        let ground = if travel.is_past(at) {
+            palette.fault
+        } else {
+            palette.edge
         };
-        let marked = match stands {
-            Stands::Within => accent,
-            Stands::Near | Stands::Past => palette.fault,
-        };
+        let marked = warmed(palette, travel.nearness(at) as f32);
         let faint = Color {
             a: accent.a * SPAN,
             ..accent
         };
         [(rail, ground), (span, faint), (mark, marked)]
+    }
+}
+
+/// The colour of a mark so near a limit: the accent, by way of what warns,
+/// to that of a fault.
+fn warmed(palette: &Palette, near: f32) -> Color {
+    if near <= 0.5 {
+        mix(palette.accent, palette.warns, near * 2.0)
+    } else {
+        mix(palette.warns, palette.fault, near * 2.0 - 1.0)
     }
 }
 
@@ -190,20 +192,40 @@ mod tests {
     }
 
     #[test]
-    fn a_value_at_a_limit_is_near_it_and_only_one_beyond_it_is_past() {
-        assert_eq!(TILT.stands(0.0), Stands::Within);
-        assert_eq!(TILT.stands(-88.0), Stands::Within);
-        for near in [-100.0, -90.0, 110.0, 120.0] {
-            assert_eq!(TILT.stands(near), Stands::Near, "{near}");
+    fn a_value_is_nearer_a_limit_the_less_of_its_last_tenth_is_left() {
+        for (value, near) in [
+            (0.0, 0.0),
+            (-78.0, 0.0),
+            (-89.0, 0.5),
+            (-100.0, 1.0),
+            (-500.0, 1.0),
+            (98.0, 0.0),
+            (109.0, 0.5),
+            (120.0, 1.0),
+        ] {
+            assert!((TILT.nearness(value) - near).abs() < 1e-9, "{value}");
         }
+        let mut before = 0.0;
+        for tenth in 0..=1200 {
+            let near = TILT.nearness(f64::from(tenth) / 10.0);
+            assert!(near >= before && near - before < 0.01, "{tenth}");
+            before = near;
+        }
+    }
+
+    #[test]
+    fn a_value_at_a_limit_is_not_past_it_and_one_beyond_it_is() {
         // A limit the places of a program's words cut short of.
         let fine = Travel {
             max: 119.9996,
             ..TILT
         };
-        assert_eq!(fine.stands(120.0), Stands::Near);
+        assert!(!fine.is_past(120.0));
+        for within in [-100.0, -90.0, 0.0, 120.0] {
+            assert!(!TILT.is_past(within), "{within}");
+        }
         for past in [-100.001, 120.001, 400.0] {
-            assert_eq!(TILT.stands(past), Stands::Past, "{past}");
+            assert!(TILT.is_past(past), "{past}");
         }
     }
 
@@ -215,7 +237,7 @@ mod tests {
             ..TILT
         };
         for turn in [-720.0, -360.0, 0.0, 360.0, 720.0] {
-            assert_eq!(round.stands(turn), Stands::Within, "{turn}");
+            assert_eq!(round.nearness(turn), 0.0, "{turn}");
         }
     }
 
@@ -243,11 +265,16 @@ mod tests {
                 assert!(part.y + part.height <= bounds.y + bounds.height, "{at}");
             }
         }
-        // Its mark moves with it, and says when it is near a limit; past
-        // one the whole bar does.
-        let [within, near, past] = [0.0, 120.0, 121.0].map(drawn);
-        assert!(within[2].0.x < near[2].0.x);
+        // Its mark moves with it, and warms as it comes near a limit;
+        // past one the whole bar is a fault's.
+        let [within, warm, near, past] = [0.0, 109.0, 120.0, 121.0].map(drawn);
+        assert!(within[2].0.x < warm[2].0.x && warm[2].0.x < near[2].0.x);
         assert_eq!(within[2].1, palette.accent);
+        assert_eq!(warm[0].1, palette.edge);
+        let (is, warns) = (warm[2].1, palette.warns);
+        for (is, warns) in [(is.r, warns.r), (is.g, warns.g), (is.b, warns.b)] {
+            assert!((is - warns).abs() < 1e-5, "{is} {warns}");
+        }
         assert_eq!((near[0].1, near[2].1), (palette.edge, palette.fault));
         assert_eq!((past[0].1, past[2].1), (palette.fault, palette.fault));
         // What the program takes it through stays where it is.

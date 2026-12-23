@@ -671,8 +671,10 @@ neither reads what is remembered nor writes it.
   live tip coordinates and tool axis, and on a machine with joints that
   turn, what the program takes each to at the step last passed
   (`StepJoints::at`) and, on a bar from the joint's `min` to its `max`
-  (`travel.rs`), where that is and how far the whole program takes it
-  (`Program::reached`). A slide has no bar: its limits are counted as
+  (`travel.rs`), where the playhead has it, between two steps as far
+  between their values, and how far the whole program takes it
+  (`Program::reached`). The bar's mark warms over the last tenth of the
+  travel, evenly, to the colour of a fault at the limit. A slide has no bar: its limits are counted as
   the machine counts them and a step's value from the work offset.
 - **What holds the part is drawn where the core says it stands.**
   `fixtures.rs` makes each fixture's faces and edges of the solid

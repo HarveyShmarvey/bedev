@@ -162,7 +162,7 @@ impl Window {
         let turned = || {
             let head = self.head.as_ref()?;
             let program = self.part()?.program.as_ref().ok()?;
-            Some(program.turned_at(self.stage_run()?, head.at.floor() as usize))
+            Some(program.turned_along(self.stage_run()?, head.at))
         };
         let turned = turned().unwrap_or_default().into_iter();
         turned
