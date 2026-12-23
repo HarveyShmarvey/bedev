@@ -131,7 +131,9 @@ none of the window's graphics.
 - **A path is of the project's text alone, but for one judgement.**
   Whether a stretch is quicker gone round than cut is judged with the
   machine's rates, where a project is planned for a machine that states
-  them (`Project::planned_for`): the least rapid rate of its slides and
+  them (`Project::planned_for`, which `bedev-session` calls wherever it
+  opens a project with its machine and wherever it plans one it holds,
+  so the command line and the window plan alike): the least rapid rate of its slides and
   the least acceleration any states, handed to `bedev-ops` as two
   numbers (`bedev_ops::Rapid`), since `bedev-ops` knows no machine. So
   the paths of a setup that says `skip=stretches` may change with the

@@ -1686,11 +1686,25 @@ impl Project {
     /// with nothing else of the machine; every other run's path is what
     /// it is with no machine known.
     pub fn planned_for(mut self, machine: &Machine) -> Project {
-        self.rapid = machine.slowest_slide().map(|slowest| Rapid {
+        self.rapid = Project::rapid_of(machine);
+        self
+    }
+
+    /// What [`Project::planned_for`] takes from a machine.
+    pub fn rapid_of(machine: &Machine) -> Option<Rapid> {
+        machine.slowest_slide().map(|slowest| Rapid {
             rate: slowest.rate,
             acceleration: slowest.acceleration,
-        });
-        self
+        })
+    }
+
+    /// Whether a path of the project would be another were it planned
+    /// for this machine, or for none, in the place of the one it is
+    /// planned for: a setup of it leaves out stretches of a pass, and
+    /// the rates it is planned with are not that machine's.
+    pub fn rates_differ(&self, machine: Option<&Machine>) -> bool {
+        let trims = self.setups.iter().any(|setup| setup.trims_air);
+        trims && self.rapid != machine.and_then(Project::rapid_of)
     }
 
     /// Whether the paths of a setup are planned with the machine's

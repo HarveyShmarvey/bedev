@@ -127,7 +127,9 @@ impl fmt::Display for NotOpened {
 impl std::error::Error for NotOpened {}
 
 /// Reads a project's file and the file of the machine it names. The
-/// project is its file's, by name: a program says the name.
+/// project is its file's, by name: a program says the name. And it is
+/// to be planned for that machine: with its rates, where a setup leaves
+/// out stretches of a pass.
 pub fn open(path: &Path) -> Result<Opened, NotOpened> {
     let at = || path.to_path_buf();
     let text = std::fs::read_to_string(path).map_err(|e| NotOpened::File(at(), e))?;
@@ -138,6 +140,7 @@ pub fn open(path: &Path) -> Result<Opened, NotOpened> {
     };
     let machine_file = machine_file(path, &project).ok_or_else(|| NotOpened::NoMachine(at()))?;
     let machine = machine_beside(path, &project).map_err(NotOpened::Machine)?;
+    let project = project.planned_for(&machine);
     Ok(Opened {
         project,
         machine,

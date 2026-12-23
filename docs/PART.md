@@ -1344,7 +1344,8 @@ from them. No other setup's paths are. A program that holds such paths
 says so after what it was written from, header or no header, in the
 comment `paths planned with the machine's rapid rates`, and its sheet
 has `planned with the machine's rapid rates` among the setup's lines.
-`cargo bedev emit` and `cargo bedev check` plan so.
+`cargo bedev emit`, `cargo bedev check` and the window plan so, and
+the window plans such a project again when those lines change.
 
 How a comment is written, with which letters and how long, is the
 machine's, and `docs/MACHINE.md` says how its file states it and what
