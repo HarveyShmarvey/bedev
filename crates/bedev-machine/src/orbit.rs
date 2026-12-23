@@ -5,6 +5,11 @@
 //! they leave the slides is what the machine states as `orbit_at`. With
 //! that, a turn is the tool standing there while the joints that turn go
 //! from where the path before left them to where the next begins.
+//!
+//! The moves of the tool to there and from there are given as well: the
+//! one that takes it clear of a path, and those the program writes to
+//! bring it to a path's first pose. Each is taken as one straight move
+//! of the slides, all of them going their whole way at one share of it.
 
 use bedev_path::Pose;
 
@@ -43,29 +48,235 @@ pub enum Orbit {
     Followed(Vec<Pose>),
 }
 
+/// A move of the tool between a path and where the slides stand while
+/// the part turns, as it is seen from the part, which stays where it is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reposition {
+    /// No slide is written at another number than it stands at, or the
+    /// program writes no such move.
+    Still,
+    /// Where a slide goes from is not known: the machine does not name
+    /// it, and no path before left it anywhere, as before the first path
+    /// of a program and before the first after the part is moved.
+    FromUnknown,
+    /// The machine does not state where its slides stand while the part
+    /// turns.
+    Unstated,
+    /// Where the tool's tip is rests on how long a tool is, and the tool
+    /// does not state it.
+    NoGauge,
+    /// More than one slide goes to where the machine says it stands, and
+    /// which of them goes first is not known.
+    NoOrder,
+    /// The poses the tool has where the move begins and where it ends,
+    /// in the frame of the path's setup and in millimetres. The tool's
+    /// axis is the same at both.
+    Followed([Pose; 2]),
+}
+
+/// The moves of the tool to a path's first pose and from its last, with
+/// the path's tool in the spindle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Repositions {
+    /// The line that takes the tool across to the path's first pose,
+    /// after the part has turned.
+    pub across: Reposition,
+    /// The line that arrives at the path's first pose.
+    pub to_first: Reposition,
+    /// The machine's own lines that take the tool clear of the path's
+    /// last pose, to where the slides stand while the part turns.
+    pub clear: Reposition,
+}
+
+/// Why where a slide stands is not known.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Unknown {
+    /// Nothing says where it was left.
+    Start,
+    /// It rests on the length of a tool that does not state it.
+    Gauge,
+}
+
+/// Where each joint is, as a program for a run's setup and tool writes
+/// it, in the joints' order.
+type Stands = Vec<Result<f64, Unknown>>;
+
+/// One of the lines that bring the tool to a path's first pose.
+pub(crate) struct Comes {
+    pub from: Stands,
+    pub to: Stands,
+    /// Whether the line names each joint.
+    pub names: Vec<bool>,
+}
+
 impl Machine {
+    /// Which joints the line that takes the tool across to a path's
+    /// first pose names, before the line that arrives there: the slides
+    /// that do not move the tool along the spindle. `None` on a machine
+    /// for which no such line is written.
+    pub(crate) fn goes_across(&self) -> Option<Vec<bool>> {
+        let along = self.along_spindle();
+        let across: Vec<bool> = self
+            .joints
+            .iter()
+            .zip(&along)
+            .map(|(joint, along)| !along && !joint.turns())
+            .collect();
+        (along.contains(&true) && across.contains(&true)).then_some(across)
+    }
+
+    /// The value the machine says a joint stands at while the part
+    /// turns, as the machine counts it.
+    fn orbit_value(&self, j: usize) -> Option<f64> {
+        let word = self.joints[j].word();
+        let named = self.words.orbit_at.iter().find(|(w, _)| w == word);
+        named.map(|(_, value)| *value)
+    }
+
     /// The values the slides are written with to stand where the machine
     /// says they do while the part turns, for `run`'s setup and tool,
     /// each joint in its place and a joint that turns at nothing. A
     /// slide the machine does not name is where `left` has it: the run
-    /// whose path was cut before the turn, and its last values.
-    fn orbit_slides(&self, run: &Run, left: (&Run, &[f64])) -> Option<Vec<f64>> {
+    /// whose path was cut before, and its last values.
+    fn orbit_slides(&self, run: &Run, left: Option<(&Run, &[f64])>) -> Stands {
         let past = self.past_offset(run.origin, run.gauge);
-        let left_past = self.past_offset(left.0.origin, left.0.gauge);
-        let mut slides = Vec::with_capacity(self.joints.len());
+        let left = left.map(|(run, last)| (self.past_offset(run.origin, run.gauge), last));
+        let slide = |j: usize| {
+            let past = past[j].ok_or(Unknown::Gauge);
+            match (self.orbit_value(j), &left) {
+                (Some(value), _) => Ok(value - past?),
+                (None, None) => Err(Unknown::Start),
+                (None, Some((left_past, last))) => {
+                    let (was, is) = (left_past[j].ok_or(Unknown::Gauge)?, past?);
+                    Ok(if was == is {
+                        last[j]
+                    } else {
+                        last[j] + was - is
+                    })
+                }
+            }
+        };
+        let joints = self.joints.iter().enumerate();
+        joints
+            .map(|(j, joint)| if joint.turns() { Ok(0.0) } else { slide(j) })
+            .collect()
+    }
+
+    /// The lines that bring the tool to `first`, the first values of
+    /// `run`'s path, from where the machine says its slides stand, with
+    /// the part turned already. `left` is the run whose path was cut
+    /// before, and its last values.
+    pub(crate) fn comes(
+        &self,
+        run: &Run,
+        left: Option<(&Run, &[f64])>,
+        first: &[f64],
+    ) -> Vec<Comes> {
+        let mut from = self.orbit_slides(run, left);
         for (j, joint) in self.joints.iter().enumerate() {
             if joint.turns() {
-                slides.push(0.0);
-                continue;
+                from[j] = Ok(first[j]);
             }
-            let named = self.words.orbit_at.iter().find(|(w, _)| w == joint.word());
-            let stands = match named {
-                Some((_, value)) => *value,
-                None => left.1[j] + left_past[j]?,
-            };
-            slides.push(stands - past[j]?);
         }
-        Some(slides)
+        let every = vec![true; self.joints.len()];
+        let mut lines = Vec::new();
+        for names in self.goes_across().into_iter().chain([every]) {
+            let mut to = from.clone();
+            for j in 0..to.len() {
+                if names[j] {
+                    to[j] = Ok(first[j]);
+                }
+            }
+            lines.push(Comes {
+                from: std::mem::replace(&mut from, to.clone()),
+                to,
+                names,
+            });
+        }
+        lines
+    }
+
+    /// Whether a joint is written at two numbers, or is not known to be
+    /// written at one.
+    fn moves(&self, from: Result<f64, Unknown>, to: Result<f64, Unknown>) -> bool {
+        match (from, to) {
+            (Ok(from), Ok(to)) => self.words.number(from) != self.words.number(to),
+            (from, to) => from != to,
+        }
+    }
+
+    /// The move of `run`'s tool from one set of values to another.
+    fn reposition(&self, run: &Run, from: &Stands, to: &Stands) -> Reposition {
+        if !from.iter().zip(to).any(|(from, to)| self.moves(*from, *to)) {
+            return Reposition::Still;
+        }
+        let known = |stands: &Stands| stands.iter().copied().collect::<Result<Vec<f64>, _>>();
+        match (known(from), known(to)) {
+            (Ok(from), Ok(to)) => {
+                Reposition::Followed([self.pose(&from, run.origin), self.pose(&to, run.origin)])
+            }
+            _ if from.iter().chain(to).any(|at| *at == Err(Unknown::Start)) => {
+                Reposition::FromUnknown
+            }
+            _ => Reposition::NoGauge,
+        }
+    }
+
+    /// The move that takes `run`'s tool clear of its path, whose last
+    /// values are `last`. It is one straight move where one slide goes.
+    fn clear_of(&self, run: &Run, last: &[f64]) -> Reposition {
+        let from: Stands = last.iter().map(|value| Ok(*value)).collect();
+        let to: Stands = self
+            .orbit_slides(run, Some((run, last)))
+            .into_iter()
+            .enumerate()
+            .map(|(j, stands)| match self.orbit_value(j) {
+                Some(_) => stands,
+                None => Ok(last[j]),
+            })
+            .collect();
+        let going = from
+            .iter()
+            .zip(&to)
+            .filter(|(from, to)| self.moves(**from, **to));
+        if going.count() > 1 && to.iter().all(Result::is_ok) {
+            return Reposition::NoOrder;
+        }
+        self.reposition(run, &from, &to)
+    }
+
+    /// The moves of the tool to the first pose of each path and from its
+    /// last, one for each path in their order. `ends` and `moved` are as
+    /// [`Machine::orbits`] takes them.
+    pub(crate) fn repositions(
+        &self,
+        runs: &[Run],
+        ends: &[(&[f64], &[f64])],
+        moved: &dyn Fn(usize) -> bool,
+    ) -> Vec<Repositions> {
+        let of = |path: usize| {
+            let (run, (first, last)) = (&runs[path], ends[path]);
+            if self.words.orbit_at.is_empty() {
+                return Repositions {
+                    across: Reposition::Unstated,
+                    to_first: Reposition::Unstated,
+                    clear: Reposition::Unstated,
+                };
+            }
+            let left = path.checked_sub(1).filter(|_| !moved(path));
+            let left = left.map(|left| (&runs[left], ends[left].1));
+            let mut lines = self
+                .comes(run, left, first)
+                .into_iter()
+                .map(|line| self.reposition(run, &line.from, &line.to))
+                .rev();
+            Repositions {
+                to_first: lines.next().unwrap_or(Reposition::Still),
+                across: lines.next().unwrap_or(Reposition::Still),
+                clear: self.clear_of(run, last),
+            }
+        };
+        (0..runs.len().min(ends.len())).map(of).collect()
     }
 
     /// The turn from the joints at `from` to them at `to`, made with
@@ -77,7 +288,8 @@ impl Machine {
         if self.words.orbit_at.is_empty() {
             return Orbit::Unstated;
         }
-        let Some(slides) = self.orbit_slides(run, left) else {
+        let slides = self.orbit_slides(run, Some(left));
+        let Ok(slides) = slides.into_iter().collect::<Result<Vec<f64>, _>>() else {
             return Orbit::NoGauge;
         };
         let turning = self.joints.iter().enumerate().filter(|(_, j)| j.turns());

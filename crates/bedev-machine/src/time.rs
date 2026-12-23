@@ -14,9 +14,12 @@
 //! Not counted: how long a joint takes to come to its feed and to rest
 //! in a move that cuts or is fed, and to its rate where the file states
 //! no acceleration for it, and the machine's own lines, which start the
-//! spindle and take the tool clear. Where those lines leave the tool is
-//! not known either, so the moves that bring it from there to a path's
-//! first pose are counted and not timed. An arc is timed as the chords
+//! spindle and take the tool clear. Where those lines leave a slide is
+//! known where the machine states it as `orbit_at`, and of a slide it
+//! does not name where a path before left it. A move that brings the tool
+//! from there to a path's first pose is timed at the joints' rates where
+//! that is known of every slide it moves, and is else counted and not
+//! timed. An arc is timed as the chords
 //! it is written for, and every move by its values before they are
 //! rounded to the program's decimal places.
 
@@ -25,7 +28,7 @@ use std::fmt;
 use bedev_math::rest_to_rest;
 use bedev_path::Motion;
 
-use super::{turning_feed, turns_between, Run, Solved};
+use super::{moved, turning_feed, turns_between, Run, Solved};
 use crate::turning::minutes;
 use crate::Machine;
 
@@ -49,7 +52,8 @@ pub struct PathTime {
     /// The minutes of its moves that cut, and of its waits.
     pub cutting: f64,
     /// The minutes of its moves that do not cut, from the turn of the
-    /// part before it to its last, and for a program's last path the
+    /// part before it, through those of the moves to its first pose that
+    /// are timed, to its last, and for a program's last path the
     /// turn that ends the program. `None` where the machine's file
     /// states no rate for them.
     pub repositioning: Option<f64>,
@@ -216,8 +220,8 @@ impl fmt::Display for PathTime {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Moved {
     /// The step is the path's first, and no move of the path arrives at
-    /// it: the moves that bring the tool to it are the machine's, and
-    /// are counted in [`PathTime::untimed`].
+    /// it: the moves that bring the tool to it are timed in
+    /// [`StepTimes::to_first`] or counted in [`PathTime::untimed`].
     First,
     /// The move cuts, and takes this long.
     Cut(f64),
@@ -281,6 +285,10 @@ pub struct StepTimes {
     /// where it is counted in [`PathTime::untimed`], and where the
     /// machine's file states no rates.
     pub turn_before: Option<f64>,
+    /// The moves that bring the tool to the path's first pose, after
+    /// that turn: those of them that are timed. `None` where none is,
+    /// and those that are not are counted in [`PathTime::untimed`].
+    pub to_first: Option<f64>,
     /// Each step, in the path's order.
     pub steps: Vec<StepTime>,
     /// The turn that ends the program, after its last path. Nothing for
@@ -307,13 +315,13 @@ impl StepTimes {
     }
 
     /// The minutes of the path's moves that do not cut, the turns
-    /// before and after it among them: [`PathTime::repositioning`], to
+    /// before and after it and the moves to its first pose among them: [`PathTime::repositioning`], to
     /// the last bit. `None` where the machine's file states no rates.
     pub fn repositioning(&self) -> Option<f64> {
         if !self.rated {
             return None;
         }
-        let mut at_rates = self.turn_before.unwrap_or(0.0);
+        let mut at_rates = self.turn_before.unwrap_or(0.0) + self.to_first.unwrap_or(0.0);
         let mut fed = 0.0;
         for step in &self.steps {
             match step.moved {
@@ -375,13 +383,51 @@ fn rapid(rapids: &[Rapid], from: &[f64], to: &[f64], which: &dyn Fn(usize) -> bo
     })
 }
 
+/// How long the lines that bring the tool to a path's first pose take,
+/// those of them that are timed, and how many are not: each is timed
+/// where the machine states its rates and where its slides stand while
+/// the part turns, and where every slide the line names goes from is
+/// known.
+fn to_first(
+    machine: &Machine,
+    runs: &[Run],
+    solved: &[Solved],
+    rates: Option<&[Rapid]>,
+    path: usize,
+) -> (Option<f64>, usize) {
+    let left = path.checked_sub(1).filter(|_| !moved(runs, path));
+    let left = left.and_then(|left| Some((&runs[left], &**solved[left].values.last()?)));
+    let lines = machine.comes(&runs[path], left, &solved[path].values[0]);
+    let count = lines.len();
+    let Some(rates) = rates.filter(|_| !machine.words.orbit_at.is_empty()) else {
+        return (None, count);
+    };
+    let timed: Vec<f64> = lines
+        .iter()
+        .filter_map(|line| {
+            let named = |j: &usize| line.names[*j];
+            let joints = (0..rates.len()).filter(named);
+            joints.into_iter().try_fold(0.0, |most: f64, j| {
+                let far = (line.to[j].ok()? - line.from[j].ok()?).abs();
+                Some(most.max(rates[j].minutes(far)))
+            })
+        })
+        .collect();
+    let minutes = timed.iter().copied().reduce(|all, took| all + took);
+    (minutes, count - timed.len())
+}
+
 /// How long each path takes, as [`super::write`] writes them: the sums
 /// of what [`step_times`] gives.
-pub(super) fn times(machine: &Machine, runs: &[Run], steps: &[StepTimes]) -> Vec<PathTime> {
+pub(super) fn times(
+    machine: &Machine,
+    runs: &[Run],
+    solved: &[Solved],
+    steps: &[StepTimes],
+) -> Vec<PathTime> {
     let change = machine.words.tool_change_time.map(|seconds| seconds / 60.0);
     let turns = machine.joints.iter().any(|j| j.turns());
-    let along = machine.along_spindle();
-    let across = |j: usize| !along[j] && !machine.joints[j].turns();
+    let rates = machine.rapids();
     let mut all: Vec<PathTime> = Vec::with_capacity(runs.len());
     for (path, (run, steps)) in runs.iter().zip(steps).enumerate() {
         let kept = path > 0 && runs[path - 1].path.tool == run.path.tool;
@@ -390,15 +436,12 @@ pub(super) fn times(machine: &Machine, runs: &[Run], steps: &[StepTimes]) -> Vec
         } else {
             ToolChange::Changed(change)
         };
-        // The turn before a program's first path starts where the
-        // machine's own lines left the joints that turn. The tool then
-        // comes across, and to the first pose, from where the lines that
-        // took it clear left it.
-        let mut untimed = 1;
+        // The turn before a program's first path starts where the joints
+        // that turn stood when the program began. The tool then comes
+        // across, and to the first pose, from where the lines that took
+        // it clear left it.
+        let (_, mut untimed) = to_first(machine, runs, solved, rates.as_deref(), path);
         if turns && path == 0 {
-            untimed += 1;
-        }
-        if along.iter().any(|a| *a) && (0..along.len()).any(across) {
             untimed += 1;
         }
         all.push(PathTime {
@@ -413,7 +456,7 @@ pub(super) fn times(machine: &Machine, runs: &[Run], steps: &[StepTimes]) -> Vec
 
 /// How long each step of each path takes, as [`super::write`] writes
 /// them.
-pub(super) fn step_times(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Vec<StepTimes> {
+pub(super) fn step_times(machine: &Machine, runs: &[Run], all_solved: &[Solved]) -> Vec<StepTimes> {
     let words = &machine.words;
     let rates = machine.rapids();
     let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
@@ -423,7 +466,7 @@ pub(super) fn step_times(machine: &Machine, runs: &[Run], solved: &[Solved]) -> 
     // lines do not turn them, so the turn before a path starts there.
     let mut stood: Option<&Vec<f64>> = None;
     let mut all: Vec<StepTimes> = Vec::with_capacity(runs.len());
-    for (run, solved) in runs.iter().zip(solved) {
+    for (path, (run, solved)) in runs.iter().zip(all_solved).enumerate() {
         let (values, on_way) = (&solved.values, &solved.on_way);
         let turn_before = match (any_turns, stood, &rates) {
             (false, _, _) => Some(0.0),
@@ -473,6 +516,7 @@ pub(super) fn step_times(machine: &Machine, runs: &[Run], solved: &[Solved]) -> 
         all.push(StepTimes {
             rated: rates.is_some(),
             turn_before,
+            to_first: to_first(machine, runs, all_solved, rates.as_deref(), path).0,
             steps: timed,
             turn_after: Some(0.0),
         });

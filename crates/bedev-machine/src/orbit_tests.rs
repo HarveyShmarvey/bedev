@@ -4,7 +4,9 @@ use bedev_math::Portable;
 use bedev_path::{Contact, Motion, Path, Pose, SetupId, Step, ToolId};
 
 use crate::tests::{tilting, upright, SITS};
-use crate::{emit_reached_in, Emitted, Machine, MachineError, Once, Orbit, Run, Unit, Writes};
+use crate::{
+    emit_reached_in, Emitted, Machine, MachineError, Once, Orbit, Reposition, Run, Unit, Writes,
+};
 
 /// The tilting mill, which says its third slide stands at nothing while
 /// its table turns.
@@ -207,6 +209,7 @@ fn a_program_in_inches_gives_its_turns_in_millimetres() {
     let runs = [run(&first, Some(100.0)), run(&second, Some(80.0))];
     let mm = emit_reached_in(&machine, &runs, Unit::Mm).expect("written");
     let inch = emit_reached_in(&machine, &runs, Unit::Inch).expect("written");
+    let (of_mm, of_inch) = (mm.repositions.clone(), inch.repositions.clone());
     let (Orbit::Followed(mm), Orbit::Followed(inch)) = (&mm.orbits[1], &inch.orbits[1]) else {
         panic!("not followed");
     };
@@ -214,4 +217,86 @@ fn a_program_in_inches_gives_its_turns_in_millimetres() {
     for (a, b) in mm.iter().zip(inch) {
         assert!((a.tip - b.tip).length() < 1e-9 && (a.axis - b.axis).length() < 1e-12);
     }
+    let moves = [&of_mm, &of_inch].map(|of| [&of[1].across, &of[1].to_first, &of[1].clear]);
+    for (mm, inch) in moves[0].iter().zip(moves[1]) {
+        let Reposition::Followed([from, to]) = inch else {
+            panic!("not followed");
+        };
+        assert!(goes(mm, *from, *to), "{mm:?} {inch:?}");
+    }
+}
+
+/// Whether a move is followed from one pose to another.
+fn goes(made: &Reposition, from: Pose, to: Pose) -> bool {
+    matches!(made, Reposition::Followed([a, b]) if near(a, &from) && near(b, &to))
+}
+
+#[test]
+fn the_moves_round_a_turn_are_given_as_the_programs_lines_make_them() {
+    let machine = orbiting();
+    let (first, second) = (tilted(&machine, 0.0), tilted(&machine, 90.0));
+    let runs = [run(&first, Some(100.0)), run(&second, Some(80.0))];
+    let emitted = written(&machine, &runs);
+    let [one, two] = &emitted.repositions[..] else {
+        panic!("{:?}", emitted.repositions);
+    };
+    let at = |x: f64, z: f64, a: f64| machine.pose(&[x, 1.0, z, a], SITS);
+    // Where the first two slides stand when a program begins is not
+    // known, and the line that comes down after they are named is.
+    assert_eq!(one.across, Reposition::FromUnknown);
+    let (long, short) = (25.0 - 100.0, 25.0 - 80.0);
+    assert!(goes(&one.to_first, at(-5.0, long, 0.0), at(-5.0, 5.0, 0.0)));
+    // Each path's own tool is taken clear of it, and the next path's
+    // comes to the next: across first, and then along the spindle, with
+    // the table where that path has it.
+    assert!(goes(&one.clear, at(65.0, 5.0, 0.0), at(65.0, long, 0.0)));
+    assert!(goes(
+        &two.across,
+        at(65.0, short, 90.0),
+        at(-5.0, short, 90.0)
+    ));
+    assert!(goes(
+        &two.to_first,
+        at(-5.0, short, 90.0),
+        at(-5.0, 5.0, 90.0)
+    ));
+    assert!(goes(&two.clear, at(65.0, 5.0, 90.0), at(65.0, short, 90.0)));
+}
+
+#[test]
+fn a_move_whose_ends_or_order_are_not_known_is_given_as_none() {
+    let level = tilted(&orbiting(), 0.0);
+    let two = |machine: &Machine, gauges: [Option<f64>; 2]| {
+        let runs = gauges.map(|gauge| run(&level, gauge));
+        written(machine, &runs).repositions
+    };
+    // No `orbit_at`.
+    for of in two(&tilting(), [Some(100.0); 2]) {
+        for made in [of.across, of.to_first, of.clear] {
+            assert_eq!(made, Reposition::Unstated);
+        }
+    }
+    // Tools of no stated length under a spindle whose place is.
+    let of = two(&orbiting(), [None, Some(80.0)]);
+    assert_eq!(of[0].across, Reposition::FromUnknown);
+    assert_eq!(of[0].to_first, Reposition::NoGauge);
+    assert_eq!(of[0].clear, Reposition::NoGauge);
+    // The next tool's own moves rest on its own length.
+    assert!(matches!(of[1].across, Reposition::Followed(_)));
+    assert!(matches!(of[1].to_first, Reposition::Followed(_)));
+    // Two slides go to where they are said to stand, in no known order;
+    // from there the program's own lines say which goes first.
+    let mut named = orbiting();
+    named.words.orbit_at.push(("X".to_string(), 400.0));
+    let of = two(&named, [Some(100.0); 2]);
+    assert_eq!(of[0].clear, Reposition::NoOrder);
+    assert!(matches!(of[1].across, Reposition::Followed(_)));
+    // The one that stands there already does not go.
+    named.words.orbit_at[1].1 = 165.0;
+    let of = two(&named, [Some(100.0); 2]);
+    assert!(matches!(of[0].clear, Reposition::Followed(_)));
+    // With every slide named the first move across is known as well.
+    named.words.orbit_at.push(("Y".to_string(), 200.0));
+    let of = two(&named, [Some(100.0); 2]);
+    assert!(matches!(of[0].across, Reposition::Followed(_)));
 }

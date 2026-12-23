@@ -1198,8 +1198,8 @@ Where a setup has fixtures and such a turn cannot be followed, one
 warning says so and why, once for the setup:
 
 ```
-warning: mill.machine: the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while the part turns between runs is not judged
-warning: plate.part: `T1` does not state `gauge_len`, so whether a tool touches a fixture of setup `Top` while the part turns between runs is not judged
+warning: mill.machine: the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while the part turns or the tool moves between runs is not judged
+warning: plate.part: `T1` does not state `gauge_len`, so whether a tool touches a fixture of setup `Top` while the part turns or the tool moves between runs is not judged
 ```
 
 The first turn of a program is never followed, since where the machine's
@@ -1210,9 +1210,33 @@ joint that turns, a setup with fixtures is warned of it once:
 warning: plate.part: the turn that begins the program is made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged
 ```
 
-How the tool goes from the end of one run to where the slides stand for
-a turn, and from there to the first pose of the next, is not followed
-either.
+The moves of the tool from the end of a run to where the slides stand
+for a turn, and from there across and down to the first pose of the next,
+are followed against the fixtures as well, on a machine with no joint
+that turns too. A touch is a finding with the line of the run the tool is
+taken clear of or comes to:
+
+```
+finding: plate.part: line 25: the move across before the run takes the tool's flutes 3.200 mm into fixture `FixedJaw` at (12.000, -31.500, 40.250)
+finding: plate.part: line 25: the move to the run's first pose takes the tool's flutes 3.200 mm into fixture `FixedJaw` at (12.000, -31.500, 40.250)
+finding: plate.part: line 25: the move clear of the run takes the tool's flutes 3.200 mm into fixture `FixedJaw` at (12.000, -31.500, 40.250)
+```
+
+Each is taken as straight, as `docs/MACHINE.md` says. One that cannot be
+followed is warned of once for the setup and the reason. Where a turn
+cannot be followed for the same reason the warning above says it of both,
+and a first move that starts from nowhere known is said with the first
+turn:
+
+```
+warning: plate.part: the turn that begins the program and the move to its first run are made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during them is not judged
+warning: plate.part: the move that begins the program is made from where the slides then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged
+warning: plate.part: `T1` does not state `gauge_len`, so whether a tool touches a fixture of setup `Top` while it moves between runs is not judged
+warning: mill.machine: the machine states `orbit_at` for X and Z and not which goes first, so whether a tool touches a fixture of setup `Top` as it is taken clear of a run is not judged
+```
+
+On a machine with no joint that turns and no `orbit_at` these moves are
+not judged, and no warning says so.
 
 ## What a program says once
 
@@ -1541,12 +1565,12 @@ bytes, on any system.
 | `version` | `1`. It changes when a field is taken away, renamed or comes to mean something else, and not when one is put in. |
 | `project`, `machine` | The names of the two files, without their folders. |
 | `checked` | How finely it looked: `cell`, the side of a cell of the stock, `tolerance`, and `said`. |
-| `findings` | Each finding, in the runs' order: `line`, the run's; `kind`, one of `gouge`, `reposition_in_material`, `stock_grew`, `touch` and `turn_touch`; `step`; `depth`; `at`; for a `touch`, `part`, the tool's `flutes`, `neck`, `shank` or `holder`, `into`, one of `stock`, `finished_part` and `fixture`, and `fixture`, its name; for a `turn_touch`, a touch made while the part turns between two runs, the same with no `step`; and `said`. |
+| `findings` | Each finding, in the runs' order: `line`, the run's; `kind`, one of `gouge`, `reposition_in_material`, `stock_grew`, `touch`, `turn_touch` and `move_touch`; `step`; `depth`; `at`; for a `touch`, `part`, the tool's `flutes`, `neck`, `shank` or `holder`, `into`, one of `stock`, `finished_part` and `fixture`, and `fixture`, its name; for a `turn_touch`, a touch made while the part turns between two runs, and a `move_touch`, one made as the tool goes to a run's first pose or is taken clear of its last, the same with no `step`; and `said`. |
 | `touch_stretches` | The touches of fixtures as the lines say them, in the runs' order: one part of the tool in one fixture on steps that follow one another is one. `line`, the run's; `first` and `last`, its steps; `count`, how many findings it stands for; `part`; `fixture`, its name; `deepest`, the deepest of them, by its `step`, `depth` and `at`; and `said`. |
-| `warnings` | Each warning, in the order the lines say them: `kind`, one of `tool_not_judged`, `leftover`, `sits`, `past_limit`, `slide_not_judged`, `turns_not_judged`, `first_turn_not_judged` and `no_comment`; `line`, where it is said of one; `setup`, where it is of one setup's program; and `said`. |
+| `warnings` | Each warning, in the order the lines say them: `kind`, one of `tool_not_judged`, `leftover`, `sits`, `past_limit`, `slide_not_judged`, `turns_not_judged`, `moves_not_judged`, `first_turn_not_judged`, `first_move_not_judged` and `no_comment`; `line`, where it is said of one; `setup`, where it is of one setup's program; and `said`. |
 | `leftover` | What is left standing that the finished part does not keep, whether or not anything is: `cells`, `volume` in cubic millimetres, `thickest` and `places`, each a `thickness` and where it is `at`, the thickest first, `unprobed`, the cells not looked at closely, and `said`. Then `stands`, each of `places` in their order with the surface it stands on: `at`; `surface`, its name, `null` on a face of the blank that no surface cuts; `thickness`, how thick it stands along that surface's normal; `least`, its least distance to air; `why`, why it was left; and `said`. `why` holds `kind`, one of `no_run`, `leave`, `corner`, `beyond` and `not_known`; `line`, the line of the run it is said of; `leave`, the stock that run leaves, whichever of its words says it; `dia`, how far across that run's tool is; and `reach`, how far from the walls that run clears going round them, its `lead` aside; each is `null` where the kind is another. |
 | `air_held_to` | The sentence that says what a cut that meets no material is held to. |
-| `runs` | Each run, in the project's order: `line`, `kind`, `cuts`, the names of what it is pointed at, `setup`, `tool`, `engagement`, `air` and `time`. `engagement` holds `axial` and `radial`, each an `amount` and the `step` it happened on, `flute_len` and `said`. `air` holds `cuts`, every cut of the run, and `air`, those that meet no material, each a `length` and its `minutes` at the run's feeds; `longest`, the longest stretch of them, by the steps it is `first` and `last` on with its `length` and `minutes`; `said`; and `stretches`, every stretch of them in the path's order, each as `longest` is. `time` is the run's part of its setup's program, `null` for a run no program holds: `known`, what of it is known, `cutting`, `rapid`, `turn_before` and `turn_after`, the turns of the part before the run and at the program's end that `rapid` counts, `tool_change`, `kept` or `changed`, `tool_changing`, the minutes that change takes, nothing where the tool is kept, and `untimed`, how many of its moves are not timed. |
+| `runs` | Each run, in the project's order: `line`, `kind`, `cuts`, the names of what it is pointed at, `setup`, `tool`, `engagement`, `air` and `time`. `engagement` holds `axial` and `radial`, each an `amount` and the `step` it happened on, `flute_len` and `said`. `air` holds `cuts`, every cut of the run, and `air`, those that meet no material, each a `length` and its `minutes` at the run's feeds; `longest`, the longest stretch of them, by the steps it is `first` and `last` on with its `length` and `minutes`; `said`; and `stretches`, every stretch of them in the path's order, each as `longest` is. `time` is the run's part of its setup's program, `null` for a run no program holds: `known`, what of it is known, `cutting`, `rapid`, `turn_before` and `turn_after`, the turns of the part before the run and at the program's end that `rapid` counts, as it does the moves to the run's first pose that are timed, `tool_change`, `kept` or `changed`, `tool_changing`, the minutes that change takes, nothing where the tool is kept, and `untimed`, how many of its moves are not timed. |
 | `setups` | Each setup that has a program, in the programs' order: `setup`, its name, and `time`: `known`, what of it is known, `cutting`, `rapid`, `tool_changes`, how many, `tool_changing`, `untimed`, how many moves are not timed, and `said`. |
 
 ## Comparing two programs
