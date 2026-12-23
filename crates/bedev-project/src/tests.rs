@@ -921,6 +921,7 @@ fn frames_and_curves_are_what_the_surfaces_were_made_from() {
             frame: 0,
             corners: vec![[20.0, 20.0], [80.0, 20.0], [80.0, 80.0], [20.0, 80.0]],
             edges: vec![Edge::Line; 4],
+            thread: None,
         }]
     );
     for text in texts() {

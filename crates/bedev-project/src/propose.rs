@@ -30,8 +30,8 @@ use crate::report::{Checks, RunReport};
 use crate::sound::{as_wide, drill_reaches, fits_loops, spot_fits, SAME};
 use crate::{
     article, insert_after, Bottom, EditError, Fault, Library, Line, PlanError, Planned, Preset,
-    PresetTool, Project, ProjectError, Run, SurfaceFacts, SurfaceKind, Takes, Unfit, UnitsDiffer,
-    Why, TAKES, TOLERANCE,
+    PresetTool, Project, ProjectError, Run, SurfaceFacts, SurfaceKind, Takes, Thread, Unfit,
+    UnitsDiffer, Why, TAKES, TOLERANCE,
 };
 
 /// How far past a surface the finished part is looked for, in
@@ -255,6 +255,18 @@ pub enum Skip {
     /// diameter, this one, and nothing in a project's text says a hole
     /// has a thread. The tool is said as [`Tried::tool`] is.
     NoThread { tool: String, library: bool },
+    /// The hole is drilled and not tapped: it states a thread of this
+    /// diameter and pitch, and neither the library nor the project has a
+    /// tap that cuts it.
+    NoTap { dia: f64, pitch: f64 },
+    /// The hole is drilled and not tapped: a tap cuts the thread it
+    /// states and goes into a hole of this diameter, which the hole is
+    /// not. The tool is said as [`Tried::tool`] is.
+    TapHole {
+        tool: String,
+        library: bool,
+        into: f64,
+    },
     /// The hole is drilled and not reamed or bored: a reamer or a boring
     /// bar is of its diameter, this one, and no narrower circle at its
     /// centre says it is opened for one. The tool is said as
@@ -436,6 +448,22 @@ impl fmt::Display for Skip {
                 f,
                 "nothing says it has a thread, which {}{tool} would cut",
                 whose(*library)
+            ),
+            Skip::NoTap { dia, pitch } => write!(
+                f,
+                "no `Tap` cuts its thread {} across with a pitch of {}",
+                written(*dia),
+                written(*pitch)
+            ),
+            Skip::TapHole {
+                tool,
+                library,
+                into,
+            } => write!(
+                f,
+                "{}{tool} cuts its thread and goes into a hole {} across, which it is not",
+                whose(*library),
+                written(*into)
             ),
             Skip::NoNarrower { tool, library } => write!(
                 f,
@@ -669,6 +697,9 @@ struct Job {
     /// drill them and none was refused.
     opened_at: Vec<(usize, String)>,
     unopened: Skip,
+    /// Where its holes state a thread, why they are not tapped where the
+    /// runs proposed do not tap them and none was refused.
+    untapped: Option<Skip>,
 }
 
 impl Job {
@@ -689,6 +720,7 @@ impl Job {
             before: None,
             opened_at: Vec::new(),
             unopened: Skip::NoWalls,
+            untapped: None,
         }
     }
 }
@@ -732,11 +764,15 @@ fn run_takes(kind: &str) -> &'static Takes {
 /// chamfer its walls state, or to a mouth of its own diameter. A hole
 /// that goes through and has a narrower circle with no walls at its
 /// centre is opened there, where a reamer or a boring bar is of its
-/// diameter: a `Drill` at the circle and then a `Ream` or a `Bore`. No
-/// `Tap` is proposed, since no text says a hole has a thread; a tap
-/// that would go into a hole, and a reamer or a boring bar as wide as a
-/// hole with no circle to open it at, are said of the hole among what
-/// is left out, though the hole is drilled.
+/// diameter: a `Drill` at the circle and then a `Ream` or a `Bore`. A
+/// hole whose circle states a thread is drilled and then tapped, in a
+/// `Tap` with a tap of that diameter and pitch that goes into a hole of
+/// its diameter, to the depth its walls go; where none is proposed the
+/// hole is drilled and why is said of it. No `Tap` is proposed for a
+/// hole that states no thread; a tap that would go into such a hole,
+/// and a reamer or a boring bar as wide as a hole with no circle to
+/// open it at, are said of the hole among what is left out, though the
+/// hole is drilled.
 ///
 /// An end mill is the widest whose radius fits the narrowest inside arc
 /// of what it cuts and that is no wider than the narrowest gap between
@@ -1072,14 +1108,15 @@ impl Ask<'_> {
     }
 
     /// The circle a hole is opened at, among the project's holes: where
-    /// the hole goes through and a reamer or a boring bar is of its
-    /// diameter, the widest narrower circle with no walls at its centre,
-    /// on its mouth's plane and along its axis.
+    /// the hole goes through, states no thread and a reamer or a boring
+    /// bar is of its diameter, the widest narrower circle with no walls
+    /// at its centre, on its mouth's plane and along its axis.
     fn opened_at(&self, holes: &[Hole], hole: usize) -> Option<usize> {
         let p = self.project;
         let fit = &holes[hole];
         let through = matches!(fit.facts.bottom, Some(Bottom::Through));
-        if !through || self.finishers(fit.facts.dia).is_empty() {
+        let threaded = p.curves[fit.curve].thread.is_some();
+        if !through || threaded || self.finishers(fit.facts.dia).is_empty() {
             return None;
         }
         let axis = |h: &Hole| p.frames[p.curves[h.curve].frame].normal;
@@ -1606,9 +1643,11 @@ impl Ask<'_> {
     /// `at`, one for each, the job first tries drilling those and
     /// reaming or boring the holes, and with `drilled` the circles are
     /// drilled already and it tries the reamer or the boring bar alone.
-    /// With the drill come what is said of the holes where they are
-    /// drilled: a tap that would go into them, and a reamer or a boring
-    /// bar of their diameter with no circle to open them at.
+    /// Where the holes state a thread, the job first tries drilling them
+    /// and tapping them. With the drill come what is said of the holes
+    /// where they are drilled: a tap that would go into holes that state
+    /// no thread, and a reamer or a boring bar of their diameter with no
+    /// circle to open them at.
     fn down_holes(&self, holes: &[&Hole], at: &[&Hole], drilled: bool, setup: usize) -> Vec<Job> {
         let p = self.project;
         let mut job = self.drill(holes, setup);
@@ -1645,12 +1684,30 @@ impl Ask<'_> {
             let tool = &self.kept[k].tool;
             tool.kind == Kind::Tap && tool.hole_dia.is_some_and(|into| as_wide(into, dia))
         });
+        let thread = p.curves[holes[0].curve].thread;
         let mut notes = Vec::new();
-        if let Some(tap) = tap {
-            let (tool, library) = self.kept[tap].said();
-            notes.push(Skip::NoThread { tool, library });
+        match (thread, tap) {
+            (Some(thread), _) => {
+                let (taps, why) = self.tapped(holes, thread, setup);
+                // Each drill with each tap, before the drill alone.
+                let mut both = Vec::new();
+                for tap in &taps {
+                    both.extend(job.tries.iter().map(|drill| {
+                        let runs = drill.iter().chain(tap);
+                        runs.cloned().collect::<Vec<Draft>>()
+                    }));
+                }
+                job.tries.splice(0..0, both);
+                job.untapped = Some(why);
+            }
+            (None, Some(tap)) => {
+                let (tool, library) = self.kept[tap].said();
+                notes.push(Skip::NoThread { tool, library });
+            }
+            (None, None) => {}
         }
-        if let (Some(finisher), true, true) = (finisher, through, at.is_empty()) {
+        let plain = thread.is_none() && at.is_empty();
+        if let (Some(finisher), true, true) = (finisher, through, plain) {
             let (tool, library) = self.kept[finisher].said();
             notes.push(Skip::NoNarrower { tool, library });
         }
@@ -1667,6 +1724,61 @@ impl Ask<'_> {
         }
         jobs.push(job);
         jobs
+    }
+
+    /// The runs that tap holes alike that state this thread, best first:
+    /// a `Tap` with a tap of the thread's diameter and pitch that goes
+    /// into a hole of the holes' diameter, to the depth the holes' walls
+    /// go. And why the holes are not tapped where nothing is tried or
+    /// nothing tried is taken: no tap cuts the thread, the holes are not
+    /// as wide as the hole one that does goes into, or what keeps a
+    /// preset from the run.
+    fn tapped(&self, holes: &[&Hole], thread: Thread, setup: usize) -> (Vec<Vec<Draft>>, Skip) {
+        let p = self.project;
+        let first = holes[0];
+        let none = Skip::NoTap {
+            dia: thread.dia,
+            pitch: thread.pitch,
+        };
+        let cutting: Vec<usize> = (0..self.kept.len())
+            .filter(|&k| thread.cut_by(&self.kept[k].tool))
+            .filter(|&k| self.kept[k].tool.kind == Kind::Tap)
+            .collect();
+        let Some(&nearest) = cutting.first() else {
+            return (Vec::new(), none);
+        };
+        let into = |k: usize| self.kept[k].tool.hole_dia;
+        let fitting: Vec<usize> = cutting
+            .iter()
+            .copied()
+            .filter(|&k| into(k).is_some_and(|into| as_wide(into, first.facts.dia)))
+            .collect();
+        if fitting.is_empty() {
+            let (tool, library) = self.kept[nearest].said();
+            let into = into(nearest).unwrap_or(0.0);
+            return (
+                Vec::new(),
+                Skip::TapHole {
+                    tool,
+                    library,
+                    into,
+                },
+            );
+        }
+        let names = holes.iter().map(|h| p.curves[h.curve].name.clone());
+        let names = names.collect::<Vec<_>>().join(" ");
+        let surfaces: Vec<usize> = holes.iter().filter_map(|h| h.walls).collect();
+        let depth = written(first.facts.depth.unwrap_or(0.0) / p.units.mm());
+        let draft = |tool: usize, preset: &Preset| {
+            let target = ("holes", names.clone());
+            let mut made = self.draft("Tap", setup, tool, preset, target, surfaces.clone());
+            // How deep a thread goes is the hole's to say.
+            made.facts.push(("depth", depth.clone()));
+            made.fields.retain(|(f, _)| *f != "depth");
+            made
+        };
+        let (tries, lacking) = self.tries("Tap", &fitting, &draft, true);
+        (tries, lacking.unwrap_or(none))
     }
 
     /// The runs that open holes alike at narrower circles and bring
@@ -2270,7 +2382,9 @@ type Chosen = (Vec<Draft>, Option<Stock>);
 /// is left out with them, and so is each circle its holes are opened at
 /// that the runs proposed do not drill, or none are proposed to: with
 /// the job's refusal where it has one, and otherwise with why nothing
-/// that drills it was tried.
+/// that drills it was tried. So are holes that state a thread where the
+/// runs proposed for them do not tap them: with the job's refusal, or
+/// with why no tap was tried.
 fn tried(
     tooled: &str,
     kept: &[Kept],
@@ -2374,6 +2488,16 @@ fn tried(
                         why,
                     },
                 ));
+            }
+        }
+        let taps = |draft: &Draft| draft.kind == "Tap";
+        if let (Some(drafts), Some(untapped)) = (drafts, &job.untapped) {
+            if !drafts.iter().any(taps) {
+                let why = match refused[j].clone() {
+                    Some(r) => Skip::Refused(r),
+                    None => untapped.clone(),
+                };
+                push_skips(skipped, job, why);
             }
         }
         match drafts {

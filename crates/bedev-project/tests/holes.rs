@@ -14,7 +14,7 @@ fn kept(name: &str) -> String {
 }
 
 #[test]
-fn the_plate_s_holes_are_spotted_drilled_and_reamed_and_the_rest_is_said() {
+fn the_plate_s_holes_are_spotted_drilled_tapped_and_reamed_and_the_rest_is_said() {
     let text = kept("plate.part");
     let mill = machine(&kept("mill.machine")).unwrap();
     let library = Library::read(&kept("library.txt")).unwrap();
@@ -31,12 +31,16 @@ fn the_plate_s_holes_are_spotted_drilled_and_reamed_and_the_rest_is_said() {
             "tool T1 Drill(dia=10, point=90, flute_len=12)",
             "tool T2 Drill(dia=5, point=118, flute_len=30)",
             "tool T3 Drill(dia=5.8, point=118, flute_len=30)",
+            "tool T4 Tap(dia=6, pitch=1, hole_dia=5, flute_len=15)",
             "tool T5 Reamer(dia=6, flute_len=20)",
             "tool T6 Drill(dia=14, point=118, flute_len=40)",
             "run Spot(setup=Top, tool=T1, holes=Plain, feed=100, lift=5, spindle=2000, coolant=on, mouth=5)",
             "run Spot(setup=Top, tool=T1, holes=Broken, feed=100, lift=5, spindle=2000, coolant=on, chamfer=0.5)",
+            "run Spot(setup=Top, tool=T1, holes=Tapped, feed=100, lift=5, spindle=2000, coolant=on, mouth=5)",
             "run Spot(setup=Top, tool=T1, holes=Pilot, feed=100, lift=5, spindle=2000, coolant=on, mouth=5.8)",
             "run Drill(setup=Top, tool=T2, holes=Plain Broken, depth=12, feed=120, lift=5, spindle=3000, coolant=on)",
+            "run Drill(setup=Top, tool=T2, holes=Tapped, depth=12, feed=120, lift=5, spindle=3000, coolant=on)",
+            "run Tap(setup=Top, tool=T4, holes=Tapped, depth=12, lift=5, spindle=400, coolant=on)",
             "run Drill(setup=Top, tool=T3, holes=Pilot, depth=12, feed=120, lift=5, spindle=3000, coolant=on)",
             "run Ream(setup=Top, tool=T5, holes=Fit, depth=12, feed=80, lift=5, spindle=600, coolant=on)",
             "run Drill(setup=Top, tool=T6, holes=Wide, depth=12, feed=120, lift=5, spindle=3000, coolant=on)",

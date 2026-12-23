@@ -1,7 +1,8 @@
 # The library runs are proposed from for `plate.part`: a drill ground to
 # spot with, a drill for each circle, a reamer for the hole that is
-# opened narrower, a tap that would go into the holes 5 across, and a
-# preset for each kind of run.
+# opened narrower, a tap for the hole that states its thread, which
+# would go into the other holes 5 across, and a preset for each kind of
+# run.
 units mm
 
 tool T1 Drill(dia=10, point=90, flute_len=12)

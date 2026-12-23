@@ -330,3 +330,196 @@ fn a_hole_whose_narrower_circle_is_drilled_already_is_reamed_alone() {
     let mill = machine(MILL).unwrap();
     plans_checks_and_fits_its_gaps(&text, &proposal, &mill);
 }
+
+/// The library with a tap 5 across of pitch 0.8 that goes into a hole 4
+/// across, and a preset it taps with.
+fn tapping() -> String {
+    format!(
+        "{LIBRARY}tool T6 Tap(dia=5, pitch=0.8, hole_dia=4, flute_len=15)\n\
+         preset Threads Tap(tool=Tap, lift=5, spindle=400, coolant=on)\n"
+    )
+}
+
+/// The part with these of its holes 4 across stating a thread.
+fn threaded(holes: &[&str], thread: &str) -> String {
+    let mut text = PART.to_string();
+    for hole in holes {
+        let plain = format!("curve {hole} Circle(frame=Mouth, centre=5{} 5, dia=4)", {
+            if *hole == "H1" {
+                ""
+            } else {
+                "5"
+            }
+        });
+        assert!(text.contains(&plain), "{plain}");
+        let stated = plain.replace("dia=4)", &format!("dia=4, thread={thread})"));
+        text = text.replace(&plain, &stated);
+    }
+    text
+}
+
+#[test]
+fn a_hole_that_states_a_thread_is_drilled_and_tapped() {
+    let text = threaded(&["H1", "H2"], "5 0.8");
+    let proposal = proposed(&text, &tapping());
+    assert_eq!(
+        kinds(&proposal),
+        ["Face", "Pocket", "Pocket", "Side", "Drill", "Tap"]
+    );
+    let tap = run_of(&proposal, "Tap");
+    assert_eq!(
+        tap.text,
+        "run Tap(setup=Top, tool=T6, holes=H1 H2, depth=12, lift=5, spindle=400, coolant=on)"
+    );
+    assert_eq!(tap.surfaces, ["H1Walls", "H2Walls"]);
+    assert_eq!(tap.preset, "Threads");
+    assert!(run_of(&proposal, "Drill").text.contains("holes=H1 H2"));
+    assert!(proposal
+        .tools
+        .contains(&"tool T6 Tap(dia=5, pitch=0.8, hole_dia=4, flute_len=15)".to_string()));
+    assert!(whys(&proposal, "H1").is_empty());
+    assert!(whys(&proposal, "H2").is_empty());
+    let mill = machine(MILL).unwrap();
+    plans_checks_and_fits_its_gaps(&text, &proposal, &mill);
+    // What is proposed is sound: the tap is the one the holes state.
+    let written = proposal.applied(&text).unwrap();
+    assert!(crate::sound(&written, Some(&mill)).is_ok());
+}
+
+#[test]
+fn a_hole_that_states_a_thread_is_spotted_before_it_is_drilled_and_tapped() {
+    let text = threaded(&["H1", "H2"], "5 0.8");
+    let proposal = proposed(&text, &format!("{}{SPOTTER}", tapping()));
+    assert_eq!(
+        kinds(&proposal),
+        ["Face", "Pocket", "Pocket", "Side", "Spot", "Drill", "Tap"]
+    );
+    assert!(run_of(&proposal, "Spot").text.contains("holes=H1 H2"));
+}
+
+#[test]
+fn only_the_holes_that_state_a_thread_are_tapped() {
+    let text = threaded(&["H1"], "5 0.8");
+    let proposal = proposed(&text, &tapping());
+    assert_eq!(
+        kinds(&proposal),
+        ["Face", "Pocket", "Pocket", "Side", "Drill", "Tap", "Drill"]
+    );
+    assert!(run_of(&proposal, "Tap").text.contains("holes=H1,"));
+    assert!(whys(&proposal, "H1").is_empty());
+    // The hole as wide that states none is drilled, and what the tap
+    // would do is said of it.
+    let why = Skip::NoThread {
+        tool: "T6".to_string(),
+        library: true,
+    };
+    assert_eq!(whys(&proposal, "H2"), [&why]);
+}
+
+#[test]
+fn a_thread_no_tap_cuts_is_said_and_the_hole_is_still_drilled() {
+    let plain = proposed(PART, LIBRARY);
+    // A tap of another pitch.
+    let text = threaded(&["H1", "H2"], "5 0.5");
+    let proposal = proposed(&text, &tapping());
+    assert_eq!(proposal.runs, plain.runs);
+    assert_eq!(proposal.tools, plain.tools);
+    let why = Skip::NoTap {
+        dia: 5.0,
+        pitch: 0.5,
+    };
+    assert_eq!(whys(&proposal, "H1"), [&why]);
+    assert_eq!(whys(&proposal, "H2"), [&why]);
+    assert_eq!(
+        format!("{why}"),
+        "no `Tap` cuts its thread 5 across with a pitch of 0.5"
+    );
+    // No tap at all.
+    let text = threaded(&["H1", "H2"], "5 0.8");
+    let proposal = proposed(&text, LIBRARY);
+    assert_eq!(proposal.runs, plain.runs);
+    assert!(matches!(whys(&proposal, "H1")[..], [Skip::NoTap { .. }]));
+}
+
+#[test]
+fn a_hole_that_is_not_its_tap_s_drill_size_is_said_and_still_drilled() {
+    let plain = proposed(PART, LIBRARY);
+    let text = threaded(&["H1", "H2"], "5 0.8");
+    let library = tapping().replace("hole_dia=4,", "hole_dia=4.2,");
+    let proposal = proposed(&text, &library);
+    assert_eq!(proposal.runs, plain.runs);
+    let why = Skip::TapHole {
+        tool: "T6".to_string(),
+        library: true,
+        into: 4.2,
+    };
+    assert_eq!(whys(&proposal, "H1"), [&why]);
+    assert_eq!(
+        format!("{why}"),
+        "the library's T6 cuts its thread and goes into a hole 4.2 across, which it is not"
+    );
+}
+
+#[test]
+fn a_tap_with_no_preset_or_one_that_is_refused_is_said_and_the_hole_is_still_drilled() {
+    let plain = proposed(PART, LIBRARY);
+    let text = threaded(&["H1", "H2"], "5 0.8");
+    let unset = tapping().replace(
+        "preset Threads Tap(tool=Tap, lift=5, spindle=400, coolant=on)\n",
+        "",
+    );
+    let proposal = proposed(&text, &unset);
+    assert_eq!(proposal.runs, plain.runs);
+    assert!(matches!(
+        whys(&proposal, "H1")[..],
+        [Skip::NoPreset { run: "Tap", .. }]
+    ));
+    // A tap that turns at no speed is refused.
+    let still = tapping().replace("spindle=400", "spindle=0");
+    let proposal = proposed(&text, &still);
+    assert_eq!(proposal.runs, plain.runs);
+    assert!(matches!(whys(&proposal, "H1")[..], [Skip::Refused(_)]));
+    assert!(matches!(whys(&proposal, "H2")[..], [Skip::Refused(_)]));
+}
+
+#[test]
+fn a_hole_that_states_a_thread_is_not_opened_for_a_reamer() {
+    // A reamer as wide as the hole and a narrower circle at its centre:
+    // the thread says what the hole is.
+    let text = threaded(&["H1", "H2"], "5 0.8")
+        + "curve P1 Circle(frame=Mouth, centre=5 5, dia=3.8)\n\
+           curve P2 Circle(frame=Mouth, centre=55 5, dia=3.8)\n";
+    let library = format!(
+        "{}tool T4 Drill(dia=3.8, point=118, flute_len=30)\n\
+         tool T5 Reamer(dia=4, flute_len=20)\n\
+         preset Sizing Ream(tool=Reamer, feed=80, lift=5, spindle=600, coolant=on)\n",
+        tapping()
+    );
+    let proposal = proposed(&text, &library);
+    assert_eq!(
+        kinds(&proposal),
+        ["Face", "Pocket", "Pocket", "Side", "Drill", "Tap"]
+    );
+    assert!(whys(&proposal, "H1").is_empty());
+}
+
+#[test]
+fn a_hole_that_ends_in_a_point_is_tapped_to_where_its_full_diameter_ends() {
+    let mut text = threaded(&["H1", "H2"], "5 0.8");
+    for hole in ["H1", "H2"] {
+        let through = format!("loop={hole}, low=-12, high=0, side=inside)");
+        assert!(text.contains(&through));
+        let blind = format!("loop={hole}, low=-6, high=0, side=inside, point=118)");
+        text = text.replace(&through, &blind);
+    }
+    let proposal = proposed(&text, &tapping());
+    assert_eq!(
+        kinds(&proposal),
+        ["Face", "Pocket", "Pocket", "Side", "Drill", "Tap"]
+    );
+    assert!(run_of(&proposal, "Drill").text.contains("depth=6,"));
+    assert!(run_of(&proposal, "Tap").text.contains("depth=6,"));
+    assert!(whys(&proposal, "H1").is_empty());
+    let mill = machine(MILL).unwrap();
+    plans_checks_and_fits_its_gaps(&text, &proposal, &mill);
+}
