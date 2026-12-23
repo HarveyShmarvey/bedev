@@ -284,6 +284,103 @@ fn a_proposed_run_lights_its_targets_and_what_was_left_out_is_chosen() {
     assert!(window.proposing.is_some());
 }
 
+/// A window on the bare plate whose middle hole states a thread, with a
+/// tap for that thread in the library that goes into a narrower hole.
+fn threaded() -> Window {
+    let text = |text| bare(text).replace("dia=6)\n", "dia=6, thread=7 1)\n");
+    let mut window = window(Some(&format!(
+        "{LIBRARY}tool T9 Tap(dia=7, pitch=1, hole_dia=5.5, flute_len=15)\n"
+    )));
+    let mut part = Arc::into_inner(plate(text)).unwrap();
+    part.centre = [40.0, 30.0, -6.0];
+    part.reach = 50.4;
+    part.hold = 60.0;
+    window.show = Show::Part(Arc::new(part));
+    window
+}
+
+/// The row of what was left out for this reason.
+fn left_out(window: &Window, why: impl Fn(&Skip) -> bool) -> usize {
+    let skipped = &proposal_of(window).skipped;
+    let at = skipped.iter().position(|skipped| why(&skipped.why));
+    at.unwrap_or_else(|| panic!("none is among {skipped:?}"))
+}
+
+/// Lets a frame come to the window.
+fn frame(window: &mut Window) {
+    window.update(Message::Frame(std::time::Instant::now()));
+}
+
+#[test]
+fn a_hole_left_out_is_glided_to_and_the_tap_that_does_not_fit_stands_at_its_mouth() {
+    let mut window = threaded();
+    proposed(&mut window);
+    let tap = left_out(&window, |why| matches!(why, Skip::TapHole { .. }));
+    let below = crate::views::Aim::along([0.0, 0.0, -1.0]).unwrap();
+    window.update(Message::View(crate::views::Act::Moved(below)));
+    let mouth = bedev_math::P3::new(40.0, 30.0, 0.0);
+
+    window.update(Message::Propose(Act::Skipped(tap)));
+    window.work();
+    assert_eq!(window.chosen, Some(named(&window, "Middle")));
+    assert_eq!((window.marked, window.looked()), (Some(mouth), Some(tap)));
+    assert!(window.target_aim().above > 0.0, "it is seen from over it");
+    // The tap is among the shapes from the next frame on, where the hole
+    // begins and along its axis.
+    let whole = window.part().unwrap().shapes.0.len();
+    frame(&mut window);
+    let (tool, placed) = window.stood.clone().expect("the tap stands");
+    assert_eq!(placed[3], [40.0, 30.0, 0.0, 1.0]);
+    assert_eq!(placed[2], [0.0, 0.0, 1.0, 0.0]);
+    let shapes = window
+        .shapes
+        .clone()
+        .expect("there is more than the part's");
+    assert_eq!(shapes.0.len(), whole + tool.0.len());
+    assert!(Arc::ptr_eq(&shapes.0[whole], &tool.0[0].0));
+    let wide = |shape: &crate::scene::Shape| {
+        let vertices = shape.vertices.iter();
+        vertices.map(|v| v[0].hypot(v[1])).fold(0.0, f32::max)
+    };
+    let widest = tool.0.iter().map(|(shape, _)| wide(shape));
+    // A tap is drawn as wide as the hole it goes into.
+    assert!((widest.fold(0.0, f32::max) - 2.75).abs() < 1e-4);
+    assert_eq!(window.handed(), 0, "none of it is a ladder's block");
+
+    // Pressed again it is as it was.
+    window.update(Message::Propose(Act::Skipped(tap)));
+    frame(&mut window);
+    assert_eq!((window.marked, window.looked()), (None, None));
+    assert!(window.stood.is_none() && window.shapes.is_none());
+    assert_eq!(window.target_aim(), below);
+
+    // The tool goes with the proposal.
+    window.update(Message::Propose(Act::Skipped(tap)));
+    frame(&mut window);
+    assert!(window.stood.is_some());
+    window.update(Message::Propose(Act::Cancel));
+    frame(&mut window);
+    assert!(window.stood.is_none());
+}
+
+#[test]
+fn a_reason_that_names_no_tool_that_does_not_fit_draws_none() {
+    let mut window = window(Some(
+        &LIBRARY.replace("tool T8 Drill(dia=6", "tool T8 Drill(dia=7"),
+    ));
+    proposed(&mut window);
+    let hole = left_out(&window, |why| matches!(why, Skip::NoDrill { .. }));
+    window.update(Message::Propose(Act::Skipped(hole)));
+    frame(&mut window);
+    assert_eq!(window.looked(), Some(hole));
+    assert!(window.marked.is_some() && window.stood.is_none());
+    // A surface has no place the core says: it is chosen and no more,
+    // and the hole looked at before it is no longer.
+    let floor = named(&window, "Blind");
+    window.look_why(hole + 1, Some(floor), None);
+    assert_eq!((window.looked(), window.marked), (None, None));
+}
+
 #[test]
 fn a_proposal_for_a_text_the_file_no_longer_holds_is_not_applied() {
     let mut window = window(Some(LIBRARY));
@@ -338,6 +435,7 @@ fn what_a_proposed_run_leaves_standing_is_kept_under_it_and_said_once_it_is_put_
         uses: uses(&proposal),
         proposal,
         left: vec![floor.clone(), rim.clone()],
+        misfits: Vec::new(),
         took: Duration::ZERO,
     });
     let mut window = window(Some(LIBRARY));

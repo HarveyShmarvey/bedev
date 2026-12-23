@@ -351,7 +351,9 @@ neither reads what is remembered nor writes it.
   pressed, it marks the thickest place, and what the runs kept leave is
   said again once they are put in. A run pressed lights its targets in the 3D view and the
   outline, as choosing them does, and shows its statement in full; what
-  was left out, pressed, is chosen. Where the library's presets name
+  was left out, pressed, is chosen, and a hole is marked at its mouth
+  (`misfit.rs`), where the tap that does not go into it stands when that
+  is why (`Skip::TapHole`). Where the library's presets name
   materials, one is chosen there and it is proposed again. Nothing is
   written before `apply`, which puts in the runs kept and only the tools
   they use (`Proposal::applied`) as one change, undone as any other, and
@@ -620,9 +622,14 @@ neither reads what is remembered nor writes it.
 - **A place is marked.** What checking found at a point is pressed to be
   shown there: the 3D view draws a marker at the point, as large in the
   picture wherever it stands and seen through everything, and what was
-  found at a step of a run moves the playhead to that step. What is
-  marked is how the window is looked at, and goes when the file is read
-  again.
+  found at a step of a run moves the playhead to that step. A place that
+  is not in sight is glided to (`sight.rs`): one outside the picture from
+  where the whole part and the place are both seen, looking the same way,
+  and one behind the finished part from the nearest way to look that the
+  part does not stand in, which a job looks for. One in sight leaves the
+  eye alone. Pressed again the mark goes, and the eye goes back to where
+  it was unless it was moved since. What is marked is how the window is
+  looked at, and goes when the file is read again.
 - **Colours are one palette.** `palette.rs` holds every colour the window
   draws, widgets and 3D view alike, as one value on `Window`. A shape says
   what it is, not what colour it has. Each colour has a role, which is the
