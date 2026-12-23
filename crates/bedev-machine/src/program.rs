@@ -10,7 +10,7 @@ use crate::cycles::{Hole, Said};
 use crate::turning::{follow, minutes, sweep};
 use crate::words::{pieces, Blank, Piece};
 use crate::words::{with_places, Held, Unit, Writes, EDGE};
-use crate::{scaled, Machine, MachineError, DIR_EPS};
+use crate::{scaled, Machine, MachineError, Orbit, DIR_EPS};
 
 #[path = "time.rs"]
 mod time;
@@ -159,6 +159,12 @@ pub struct Emitted {
     /// Where each step of each path takes each joint, as the program
     /// writes it, one for each path in their order.
     pub joints: Vec<StepJoints>,
+    /// The turn of the part written before each path, one for each path
+    /// in their order, as the tool is seen from the part while it is
+    /// made.
+    pub orbits: Vec<Orbit>,
+    /// The turn that ends the program, after its last path.
+    pub orbit_ends: Orbit,
     /// What each path's lines leave out, one for each path in their
     /// order.
     pub left_out: Vec<LeftOut>,
@@ -2689,6 +2695,15 @@ pub fn emit_said_in(
                 }
             }
         }
+        // A turn's poses are given in millimetres as well.
+        let turns = emitted.orbits.iter_mut().chain([&mut emitted.orbit_ends]);
+        for orbit in turns {
+            if let Orbit::Followed(poses) = orbit {
+                for pose in poses {
+                    pose.tip = scaled(pose.tip, 1.0 / per);
+                }
+            }
+        }
         emitted
     });
     emitted.map_err(|e| match e {
@@ -2754,6 +2769,11 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         .iter()
         .map(|solved| StepJoints::of(machine, &solved.values))
         .collect();
+    let path_ends: Vec<(&[f64], &[f64])> = values
+        .iter()
+        .filter_map(|solved| Some((&**solved.values.first()?, &**solved.values.last()?)))
+        .collect();
+    let (orbits, orbit_ends) = machine.orbits(runs, &path_ends, &|path| moved(runs, path));
     let shifts = runs
         .iter()
         .zip(&values)
@@ -2795,6 +2815,8 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         times,
         step_times,
         joints,
+        orbits,
+        orbit_ends,
         left_out,
         worn,
     })

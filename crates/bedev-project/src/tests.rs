@@ -12,6 +12,7 @@ mod header;
 mod holes;
 mod islands;
 mod leaves;
+mod orbit;
 mod passes;
 mod round;
 mod ruled;
@@ -93,6 +94,7 @@ fn mill() -> Machine {
             stop: lines(&["M05"]),
             end: lines(&["M30"]),
             end_at: Vec::new(),
+            orbit_at: Vec::new(),
             brakes: Vec::new(),
             arcs: None,
             turning: None,

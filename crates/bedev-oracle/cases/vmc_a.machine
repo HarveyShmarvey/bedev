@@ -55,6 +55,11 @@ stop "M09"
 stop "M05"
 stop "G53 G00 Z0"
 
+# Where the slides stand while the rotary table turns the part between two runs
+# and at a program's end: the lines above leave the spindle at the top of
+# the third slide, and the other two where the run before left them.
+orbit_at Z 0
+
 end "M30"
 end "%"
 

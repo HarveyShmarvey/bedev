@@ -25,6 +25,7 @@ mod kept;
 mod library;
 mod machine;
 mod nearby;
+mod orbit;
 mod propose;
 mod read;
 mod report;
@@ -44,7 +45,7 @@ use std::ops::Range;
 use bedev_machine::{emit_said_in, EmitError, Emitted, Machine, MachineError, Says};
 
 pub use bedev_machine::{
-    clock, JointValue, LeftOut, Lines, Moved, Once, PathTime, Reached, StepJoints, StepTime,
+    clock, JointValue, LeftOut, Lines, Moved, Once, Orbit, PathTime, Reached, StepJoints, StepTime,
     StepTimes, Time, ToolChange, Unit,
 };
 use bedev_math::{Portable as _, Said, P3, V3};
@@ -87,6 +88,7 @@ pub use library::{
 };
 pub use machine::machine;
 use nearby::Nearby;
+pub use orbit::TurnTouch;
 pub use propose::{
     propose, propose_noted, Asked, Left, Noted, Proposal, ProposeError, ProposedRun, Refusal,
     Scope, Skip, Skipped, Touches, Tried,
@@ -1590,6 +1592,12 @@ pub struct Program {
     /// Where each step of each of its runs takes each of the machine's
     /// joints, as the program writes it, one for each in `runs`.
     pub joints: Vec<StepJoints>,
+    /// The turn of the part written before each of its runs, one for
+    /// each in `runs`, as the tool is seen from the part while it is
+    /// made, in the setup's frame.
+    pub orbits: Vec<Orbit>,
+    /// The turn that ends it, after its last run.
+    pub orbit_ends: Orbit,
     /// Where each of its runs takes each of the machine's joints, one
     /// list for each in `runs`, each in the joints' order.
     pub reached: Vec<Vec<Reached>>,
@@ -2370,7 +2378,9 @@ impl Project {
                 .emit(machine, runs.clone(), &told)
                 .map_err(|e| ProgramError::Emit(e.counted_from(first)))?;
             first = runs.end;
-            let warnings = self.warned(machine, runs.clone(), &emitted.reached);
+            let turns = emitted.orbits.iter().chain([&emitted.orbit_ends]);
+            let turns: Vec<&Orbit> = turns.collect();
+            let warnings = self.warned(machine, runs.clone(), &emitted.reached, &turns);
             programs.push(Program {
                 setup,
                 runs,
@@ -2380,6 +2390,8 @@ impl Project {
                 times: emitted.times,
                 step_times: emitted.step_times,
                 joints: emitted.joints,
+                orbits: emitted.orbits,
+                orbit_ends: emitted.orbit_ends,
                 reached: emitted.reached,
                 left_out: emitted.left_out,
                 worn: emitted.worn,
