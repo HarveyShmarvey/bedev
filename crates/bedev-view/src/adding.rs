@@ -81,7 +81,7 @@ impl Given {
             name,
             typed: String::new(),
             holds,
-            hint: hint(holds),
+            hint: hint(name, holds),
         }
     }
 
@@ -100,16 +100,22 @@ impl Given {
 }
 
 /// What stands in a field until something is typed: how a value of what
-/// it holds is written, where it is more than a number or a name.
-fn hint(holds: Holds) -> String {
+/// it holds is written, where it is more than a number or a name. Two
+/// numbers are a place on a frame's plane, but for a `thread`'s.
+fn hint(name: &str, holds: Holds) -> String {
     match holds {
         Holds::Words(words) => words.join(" / "),
+        Holds::Pair if name == "thread" => THREAD.to_string(),
         Holds::Pair => properties::ROW.to_string(),
         Holds::Triple => TRIPLE.to_string(),
         Holds::Quoted => QUOTED.to_string(),
         Holds::Number | Holds::Count | Holds::Offset | Holds::Names(_) => String::new(),
     }
 }
+
+/// What stands where a circle's `thread` is typed until something is,
+/// as the project's reader says it is written.
+const THREAD: &str = "dia pitch";
 
 /// What stands where three numbers are typed until something is.
 const TRIPLE: &str = "x y z";

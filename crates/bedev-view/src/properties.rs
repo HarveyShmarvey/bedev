@@ -6,7 +6,7 @@
 
 use bedev_machine::{Carried, Joint, Machine};
 use bedev_math::P3;
-use bedev_project::{Line, Names, Placed, Project, RunReport, Takes, TAKES};
+use bedev_project::{Line, Names, Placed, Project, RunReport, Takes, TurnTouch, TAKES};
 use bedev_verify::{Air, Finding, Worst};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
@@ -67,6 +67,9 @@ pub struct Context<'a> {
     pub editing: Option<&'a Editing>,
     pub refused: Option<&'a (Spot, String)>,
     pub checked: Option<&'a RunReport>,
+    /// Where the turns of the part that are the chosen run's take a
+    /// tool into a fixture.
+    pub turns: Vec<TurnTouch>,
     /// How much of the chosen run's cutting meets no material, for a
     /// run that is planned: nothing in it while that is not measured.
     pub air: Option<Option<&'a Air>>,
@@ -1291,6 +1294,16 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             .color(palette.quiet)
             .wrapping(Wrapping::WordOrGlyph)
     };
+    // What a turn of the part touches is said where the turn is: the one
+    // written before the run over what the run did, and the one that
+    // ends the program under it.
+    let turned = |ends: bool| {
+        let turns = ctx.turns.iter().filter(move |touch| touch.ends == ends);
+        turns.filter_map(|touch| Some(report::turn_touch(touch, ctx.project?, statement)))
+    };
+    for (said, mark) in turned(false) {
+        rows = rows.push(found(said, mark, ctx.marked, palette));
+    }
     let findings = ctx.checked.and_then(|checked| checked.findings.as_ref());
     for finding in findings.into_iter().flatten() {
         let (step, at) = match *finding {
@@ -1325,6 +1338,9 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                     .wrapping(Wrapping::WordOrGlyph),
             );
         }
+    }
+    for (said, mark) in turned(true) {
+        rows = rows.push(found(said, mark, ctx.marked, palette));
     }
     if ctx.checked.is_some() && (findings.is_none() || body.is_none()) {
         rows = rows.push(quiet(report::CHECKING));

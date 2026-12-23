@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use bedev_math::P3;
-use bedev_project::{Fineness, Line, Project, RunReport, SheetError, Stands};
+use bedev_project::{Fineness, Line, Project, RunReport, SheetError, Stands, TurnTouch};
 use bedev_verify::{
     Air, AirStretch, AirStretches, BodyPart, Finding, Leftover, Standing, Touch, Worst,
 };
@@ -144,17 +144,21 @@ impl Checked {
         if !done {
             return Tally::Running;
         }
+        // A tool taken into a fixture while the part turns is a touch as
+        // one along a run's path is.
+        let turns = self.of.program.as_ref().map_or(0, |p| p.turns.len());
+        let along: usize = self
+            .runs
+            .iter()
+            .filter_map(|r| r.body.as_ref().map(|b| b.touches.len()))
+            .sum();
         Tally::Done(Found {
             findings: self
                 .runs
                 .iter()
                 .filter_map(|r| r.findings.as_ref().map(Vec::len))
                 .sum(),
-            touches: self
-                .runs
-                .iter()
-                .filter_map(|r| r.body.as_ref().map(|b| b.touches.len()))
-                .sum(),
+            touches: along + turns,
             leftover: self.leftover.as_ref().is_some_and(|l| l.cells > 0),
         })
     }
@@ -225,6 +229,18 @@ pub fn touch(touch: &Touch, of: Option<(&Project, usize)>) -> String {
         Some((project, run)) => project.touch_said(run, &touch),
         None => touch.to_string(),
     }
+}
+
+/// A touch made while the part turns, in the core's words, and where to
+/// show it: on the statement of the run the turn is of, at no step of
+/// its path.
+pub fn turn_touch(touch: &TurnTouch, project: &Project, statement: usize) -> (String, Mark) {
+    let mark = Mark {
+        statement: Some(statement),
+        step: None,
+        at: Some(touch.at),
+    };
+    (project.turn_touch_said(touch), mark)
 }
 
 /// The most of something a run put in the cut, and the step it was at.

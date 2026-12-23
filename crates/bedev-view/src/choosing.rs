@@ -102,6 +102,24 @@ impl Window {
         Some(self.reports().get(run).unwrap_or(&UNKNOWN))
     }
 
+    /// Where the turns of the part that are no step of a path take a
+    /// tool into a fixture, in the programs of the part shown. Nothing
+    /// while the text shown could not be planned.
+    pub(crate) fn turns(&self) -> &[bedev_project::TurnTouch] {
+        let part = self.part().filter(|_| self.unplanned.is_none());
+        let program = part.and_then(|part| part.program.as_ref().ok());
+        program.map_or(&[], |program| &program.turns)
+    }
+
+    /// Those of them that are of the chosen statement's run.
+    pub(crate) fn turns_of(&self) -> Vec<bedev_project::TurnTouch> {
+        let part = self.part().filter(|_| self.unplanned.is_none());
+        let program = part.and_then(|part| part.program.as_ref().ok());
+        let run = self.entry().and_then(|entry| entry.run());
+        let of = program.zip(run).map(|(program, run)| program.turns_of(run));
+        of.into_iter().flatten().copied().collect()
+    }
+
     /// How much of the chosen statement's run's cutting meets no
     /// material, when the statement is a run that is planned: nothing
     /// said of it while that is not measured yet.

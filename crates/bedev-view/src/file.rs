@@ -85,6 +85,10 @@ pub enum FileError {
     /// A setup's program was not written: the setup's name does not name
     /// a file.
     Unnamed(String),
+    /// The setups' programs or sheets were not written: the names of
+    /// these two setups differ only in their capitals, and where a
+    /// file's name is found whatever its capitals they name one file.
+    Capitals(String, String),
     /// A file dropped on the window is neither a project nor a STEP file.
     Dropped(PathBuf),
     /// What was doing it panicked.
@@ -105,6 +109,10 @@ impl fmt::Display for FileError {
             FileError::Unnamed(setup) => write!(
                 f,
                 "setup `{setup}` is not written with letters, digits, `_` and `-` alone, so it does not name a file"
+            ),
+            FileError::Capitals(other, setup) => write!(
+                f,
+                "setups `{other}` and `{setup}` differ only in their capitals, so their programs name one file"
             ),
             FileError::Dropped(path) => write!(
                 f,
@@ -357,6 +365,19 @@ fn sheet_name(project: &Path, setup: &str) -> Result<String, FileError> {
     Ok(bedev_session::sheet_name(&program_name(project, setup)?))
 }
 
+/// Refuses setups two of whose names differ only in their capitals, as
+/// `cargo bedev emit --out` does: their programs, and their sheets,
+/// would be written to one file.
+fn apart<'a>(setups: impl Iterator<Item = &'a String> + Clone) -> Result<(), FileError> {
+    for (i, setup) in setups.clone().enumerate() {
+        let mut before = setups.clone().take(i);
+        if let Some(other) = before.find(|other| other.eq_ignore_ascii_case(setup)) {
+            return Err(FileError::Capitals(other.clone(), setup.clone()));
+        }
+    }
+    Ok(())
+}
+
 /// What a folder is asked for under, to write several setups' programs
 /// in: it names every file that will be written there.
 pub(crate) fn programs_asked(names: &[String]) -> String {
@@ -369,12 +390,14 @@ pub(crate) fn programs_asked(names: &[String]) -> String {
 /// project, and is written to the file that is given, whatever it is
 /// called. Several are written under their own names in a folder that is
 /// asked for by those names, the project's being offered first. Nothing
-/// is asked or written unless every setup's name names a file.
+/// is asked or written unless every setup's name names a file, and a
+/// file of its own.
 fn place_programs(
     ask: &mut dyn Ask,
     project: &Path,
     programs: &[(String, String)],
 ) -> Result<Option<Vec<PathBuf>>, FileError> {
+    apart(programs.iter().map(|(setup, _)| setup))?;
     let names = programs
         .iter()
         .map(|(setup, _)| program_name(project, setup))
@@ -404,6 +427,7 @@ fn place_sheets(
     project: &Path,
     sheets: &[(String, String)],
 ) -> Result<Option<Vec<PathBuf>>, FileError> {
+    apart(sheets.iter().map(|(setup, _)| setup))?;
     let names = sheets
         .iter()
         .map(|(setup, _)| sheet_name(project, setup))
@@ -731,6 +755,36 @@ mod tests {
         assert!(matches!(&why, Err(FileError::Unnamed(setup)) if setup == ".."));
         assert!(told.asked.is_empty());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        // Two setups whose names differ only in their capitals would be
+        // written to one file where a name is found whatever its
+        // capitals: nothing is asked or written, for programs or sheets,
+        // and why is said as `cargo bedev emit --out` begins it.
+        let alike = vec![
+            ("Top".to_string(), "G21\nM30\n".to_string()),
+            ("Side".to_string(), "G20\nM30\n".to_string()),
+            ("top".to_string(), "G20\nM30\n".to_string()),
+        ];
+        let wants = [
+            Want::Program {
+                project: dir.join("plate.part"),
+                programs: alike.clone(),
+            },
+            Want::Sheets {
+                project: dir.join("plate.part"),
+                sheets: alike,
+            },
+        ];
+        for want in wants {
+            let mut told = Told::of(&[&dir]);
+            let why = carry_out(want, &mut told, &dir, &mut |_| {}).unwrap_err();
+            assert_eq!(
+                why.to_string(),
+                "setups `Top` and `top` differ only in their capitals, so their programs name one file"
+            );
+            assert!(told.asked.is_empty());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

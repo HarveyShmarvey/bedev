@@ -1,6 +1,6 @@
 //! The outline: every statement of a project in one list, to choose from.
 
-use bedev_project::{Line, Placed, Project, RunReport};
+use bedev_project::{Line, Placed, Project, RunReport, TurnTouch};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, scrollable, space, text};
@@ -475,12 +475,14 @@ pub fn bar() -> scrollable::Scrollbar {
         .spacing(6)
 }
 
-/// What a run's row says checking found on it: how many findings, and how
-/// many times the tool above its flutes went into material. Nothing when
-/// there is neither, and nothing of what is not checked yet.
-pub fn mark(report: &RunReport) -> Option<String> {
+/// What a run's row says was found on it: how many findings, and how
+/// many touches, which are the times the tool above its flutes went into
+/// material along its path and the `turns`, the times a turn of the part
+/// that is the run's took a tool into a fixture. Nothing when there is
+/// none of them, and nothing of what is not checked yet.
+pub fn mark(report: &RunReport, turns: usize) -> Option<String> {
     let found = report.findings.as_ref().map_or(0, Vec::len);
-    let touches = report.body.as_ref().map_or(0, |body| body.touches.len());
+    let touches = turns + report.body.as_ref().map_or(0, |body| body.touches.len());
     let counted = |count: usize, one: &str, many: &str| match count {
         0 => None,
         1 => Some(format!("1 {one}")),
@@ -618,12 +620,14 @@ fn propose_for<'a>(setup: String, palette: Palette) -> Element<'a, Message> {
 /// chooses it, or with Shift held chooses it alongside the chosen one.
 /// The rows of `also`, chosen alongside the chosen one, are lit as it is.
 /// `retarget`, when present, highlights what an active run retarget may
-/// pick.
+/// pick. `turns` is where the turns of the part take a tool into a
+/// fixture, each counted on the row of the run it is of.
 #[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
     id: Id,
     entries: &'a [Entry],
     reports: &[RunReport],
+    turns: &[TurnTouch],
     chosen: Option<usize>,
     also: &[usize],
     collapsed: Collapsed,
@@ -722,8 +726,12 @@ pub fn view<'a>(
             );
         }
         line = line.push(container(name).width(Fill).clip(true));
-        let report = entry.run().and_then(|run| reports.get(run));
-        if let Some(mark) = report.and_then(mark) {
+        // What the turns touch is known before anything is checked.
+        let found = entry.run().and_then(|run| {
+            let turns = turns.iter().filter(|touch| touch.run == run).count();
+            mark(reports.get(run).unwrap_or(&RunReport::default()), turns)
+        });
+        if let Some(mark) = found {
             line = line.push(text(mark).color(palette.fault).wrapping(Wrapping::None));
         }
         // A run its setup does not reach cannot be written.
@@ -879,7 +887,7 @@ fixture Clamp Box(setup=Back, w=20, l=20, h=10, x=120, y=0, z=40)
                 unjudged: vec![BodyPart::Holder],
             }),
         };
-        let said = |found, touches| mark(&report(found, touches));
+        let said = |found, touches| mark(&report(found, touches), 0);
         // What is not checked yet, and what was checked and found
         // nothing, say nothing.
         assert_eq!(said(None, None), None);
@@ -891,6 +899,11 @@ fixture Clamp Box(setup=Back, w=20, l=20, h=10, x=120, y=0, z=40)
             said(Some(2), Some(5)).as_deref(),
             Some("2 findings, 5 touches")
         );
+        // A turn that takes a tool into a fixture is a touch, said
+        // before the run is checked and counted with the rest after.
+        let turned = |found, touches| mark(&report(found, touches), 1);
+        assert_eq!(turned(None, None).as_deref(), Some("1 touch"));
+        assert_eq!(turned(Some(0), Some(1)).as_deref(), Some("2 touches"));
     }
 
     fn standing(line: Line, first: usize, last: usize, index: usize) -> Entry {
