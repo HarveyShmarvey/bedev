@@ -359,7 +359,10 @@ fn the_steps_an_arc_or_a_cycle_stands_for_have_their_joints_too() {
         drill: Some("G98 G81 {hole} Z{bottom} R{clear} F{feed}".to_string()),
         dwell: None,
         tap: None,
-        cancel: "G80".to_string(),
+        peck: None,
+        cancel: Some("G80".to_string()),
+        feed: None,
+        modal: None,
     });
     let hole = |x: f64| {
         [

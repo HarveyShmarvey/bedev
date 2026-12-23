@@ -13,6 +13,7 @@ fn wearing() -> Wearing {
         right: "G42 D{tool}".to_string(),
         off: "G40".to_string(),
         lead: None,
+        alone: false,
     }
 }
 
@@ -530,4 +531,93 @@ fn words_for_it_that_could_not_be_read_back_are_refused() {
     let mut planeless = mill();
     planeless.words.arcs = None;
     assert_eq!(planeless.check(), Err(MachineError::WearPlane));
+}
+
+#[test]
+fn the_words_are_each_a_line_of_their_own_where_the_machine_says_so() {
+    let mut machine = mill();
+    machine.words.wear.as_mut().expect("the words").alone = true;
+    machine.check().expect("sound");
+    let path = led(&machine, &rectangle());
+    let wear = over(&path, Shifted::Left);
+    let runs = [run(&path, &wear)];
+    let emitted = emit_reached_in(&machine, &runs, Unit::Mm).expect("written");
+    let moves = "\
+G01 X20.000 Y10.000 Z-2.000 F300.000
+G17
+G41 D7
+G01 X20.000 Y20.000 Z-2.000 F800.000
+G01 X70.000 Y20.000 Z-2.000
+G01 X70.000 Y50.000 Z-2.000
+G01 X20.000 Y50.000 Z-2.000
+G01 X20.000 Y20.000 Z-2.000
+G40
+G01 X10.000 Y20.000 Z-2.000
+G00 X10.000 Y20.000 Z3.000
+";
+    assert!(emitted.text.contains(moves), "{}", emitted.text);
+    assert_eq!(emitted.worn, vec![vec!["G41 D7".to_string()]]);
+    // Read, the shift is where it is on the machine whose words stand
+    // on the moves' own lines, and each step's line is still its move's.
+    let on_moves = emit_reached_in(&mill(), &runs, Unit::Mm).expect("written");
+    let read_alone = read(&machine, &emitted.text).expect("read");
+    let read_on = read(&mill(), &on_moves.text).expect("read");
+    assert_eq!(read_alone, read_on);
+    let lines: Vec<&str> = emitted.text.lines().collect();
+    let line_of = |step: usize| lines[emitted.lines[0].steps[step] - 1];
+    assert!(line_of(2).starts_with("G01 X20.000 Y20.000"));
+    assert!(line_of(7).starts_with("G01 X10.000 Y20.000"));
+    // The words where they cannot stand are not read: before a move
+    // that does not cut, twice, with nothing after, and on a move's
+    // line.
+    let fault = |text: &str| read(&machine, text).expect_err("not read").fault;
+    let text = &emitted.text;
+    assert_eq!(
+        fault(&text.replacen("G40\nG01", "G40\nG00", 1)),
+        Fault::Wear
+    );
+    assert_eq!(
+        fault(&text.replacen("G41 D7\n", "G41 D7\nG41 D7\n", 1)),
+        Fault::Wear
+    );
+    assert_eq!(fault(&text.replacen("G40\n", "", 1)), Fault::Wear);
+    assert!(read(&machine, &on_moves.text).is_err());
+    // A line of the table that begins as one of them could not be told
+    // from it.
+    machine.words.stop.insert(0, "G40 G49".to_string());
+    let off = MachineError::Wear("G40".to_string());
+    assert_eq!(machine.check(), Err(off));
+}
+
+#[test]
+fn a_register_kept_for_each_edge_of_the_tool_is_said_by_the_edges_number() {
+    let mut machine = mill();
+    let words = &mut machine.words;
+    words.wear = Some(Wearing {
+        left: "G41 D{edge}".to_string(),
+        right: "G42 D{edge}".to_string(),
+        ..wearing()
+    });
+    // The edge is chosen where the tool is readied, in a line that is
+    // written for every path.
+    let length = words.ready.iter().position(|l| l == "G43 H{tool}");
+    words.ready[length.expect("the line")] = "D{edge}".to_string();
+    machine.check().expect("sound");
+    let path = led(&machine, &rectangle());
+    let wear = over(&path, Shifted::Left);
+    let once = |path| Run {
+        once: Once::ALL,
+        ..run(path, &wear)
+    };
+    let runs = [once(&path), once(&path)];
+    let emitted = emit_reached_in(&machine, &runs, Unit::Mm).expect("written");
+    let text = &emitted.text;
+    assert_eq!(text.lines().filter(|l| *l == "D1").count(), 2, "{text}");
+    assert_eq!(text.lines().filter(|l| *l == "M06 T7").count(), 1, "{text}");
+    assert!(text.contains("G01 G41 D1 X20.000 Y20.000 Z-2.000 F800.000\n"));
+    assert_eq!(emitted.worn[0], ["G41 D1".to_string()]);
+    assert_eq!(read(&machine, text).expect("read").len(), 2);
+    // An edge that is not the tool's is not read.
+    let other = read(&machine, &text.replacen("\nD1\n", "\nD2\n", 1));
+    assert_eq!(other.expect_err("not read").fault, Fault::Filled("edge"));
 }

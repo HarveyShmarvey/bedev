@@ -24,7 +24,9 @@
 //!
 //! A machine that can be told to wait says how in the line `dwell`, and
 //! one with cycles of its own that go down a hole states each in a line
-//! that begins `cycle_`.
+//! that begins `cycle_`, with how its control is told a cycle's feed and
+//! to make a cycle after every move where that is not on the cycle's own
+//! line.
 //!
 //! A machine that can be told to shift the tool by what a wear register
 //! holds says how in the lines that begin `wear_`.
@@ -332,7 +334,9 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let mut dwell = None;
     let (mut cycle_drill, mut cycle_dwell, mut cycle_tap, mut cycle_cancel) =
         (None, None, None, None);
+    let (mut cycle_peck, mut cycle_feed, mut cycle_modal) = (None, None, None);
     let (mut wear_left, mut wear_right, mut wear_off, mut wear_lead) = (None, None, None, None);
+    let mut wear_alone = None;
     for mut s in versioned(text, VERSION)? {
         // An old word is read as the word that took its place. Nothing
         // writes a machine's text, so where it stands is not kept.
@@ -427,11 +431,25 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 &s,
                 "cycle_tap \"G84 {hole} Z{bottom} R{clear} F{feed}\"",
             )?,
+            "cycle_peck" => once_line(
+                &mut cycle_peck,
+                &s,
+                "cycle_peck \"CYCLE83({clear},{top},{lift},{bottom},,{first},,{peck},,,1,1,,,,,{back})\"",
+            )?,
+            "cycle_feed" => once_line(&mut cycle_feed, &s, "cycle_feed \"F{feed}\"")?,
+            "cycle_modal" => once_line(&mut cycle_modal, &s, "cycle_modal \"MCALL {cycle}\"")?,
             "cycle_cancel" => once_line(&mut cycle_cancel, &s, "cycle_cancel \"G80\"")?,
             "wear_left" => once_line(&mut wear_left, &s, "wear_left \"G41 D{tool}\"")?,
             "wear_right" => once_line(&mut wear_right, &s, "wear_right \"G42 D{tool}\"")?,
             "wear_off" => once_line(&mut wear_off, &s, "wear_off \"G40\"")?,
             "wear_lead" => once_number(&mut wear_lead, &s, "wear_lead 1")?,
+            "wear_alone" => {
+                const WAY: &str = "wear_alone yes or wear_alone no";
+                once(&mut wear_alone, &s, WAY)?;
+                if !matches!(s.rest.as_str(), "yes" | "no") {
+                    return fail(s.line, Fault::Written(WAY));
+                }
+            }
             "clamp" | "release" => {
                 let clamps = s.word == "clamp";
                 let way = if clamps {
@@ -626,23 +644,40 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
         }
         None => None,
     };
-    // A file that states a cycle states the line that ends one.
-    let cycle_lines: Vec<(usize, String)> = [&cycle_drill, &cycle_dwell, &cycle_tap, &cycle_cancel]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect();
+    // A file that states a cycle that goes on after its own line states
+    // the line that ends one: a cycle whose line says where its hole is,
+    // and every cycle where one is made after every move.
+    let cycle_lines: Vec<(usize, String)> = [
+        &cycle_drill,
+        &cycle_dwell,
+        &cycle_tap,
+        &cycle_peck,
+        &cycle_feed,
+        &cycle_modal,
+        &cycle_cancel,
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
     let line_of = |slot: Option<(usize, String)>| slot.map(|(_, line)| line);
-    let cycles = match cycle_cancel {
-        Some((_, cancel)) => Some(Cycles {
-            drill: line_of(cycle_drill),
-            dwell: line_of(cycle_dwell),
-            tap: line_of(cycle_tap),
-            cancel,
-        }),
-        None if !cycle_lines.is_empty() => return Err(lacks("cycle_cancel")),
-        None => None,
-    };
+    let goes_on = cycle_modal.is_some()
+        || [&cycle_drill, &cycle_dwell, &cycle_tap, &cycle_peck]
+            .into_iter()
+            .flatten()
+            .any(|(_, line)| line.contains("{hole}"));
+    if cycle_cancel.is_none() && goes_on {
+        return Err(lacks("cycle_cancel"));
+    }
+    let cycles = (!cycle_lines.is_empty()).then(|| Cycles {
+        drill: line_of(cycle_drill),
+        dwell: line_of(cycle_dwell),
+        tap: line_of(cycle_tap),
+        peck: line_of(cycle_peck),
+        cancel: line_of(cycle_cancel),
+        feed: line_of(cycle_feed),
+        modal: line_of(cycle_modal),
+    });
     let dwell_line = dwell.as_ref().map_or(last, |(line, _)| *line);
     // A file that states wear compensation states all three of its
     // words, and its least length only with them.
@@ -658,8 +693,9 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             right,
             off,
             lead: wear_lead.map(|(_, lead)| lead),
+            alone: wear_alone.as_deref() == Some("yes"),
         }),
-        (None, None, None) if wear_lead.is_none() => None,
+        (None, None, None) if wear_lead.is_none() && wear_alone.is_none() => None,
         (None, ..) => return Err(lacks("wear_left")),
         (_, None, _) => return Err(lacks("wear_right")),
         (.., None) => return Err(lacks("wear_off")),
@@ -1068,7 +1104,7 @@ wear_lead 1.5
             .dwell
             .is_some_and(|line| line.contains("P{milliseconds}")));
         assert!(cycles.tap.is_some_and(|line| line.starts_with("G84 ")));
-        assert_eq!(cycles.cancel, "G80");
+        assert_eq!(cycles.cancel.as_deref(), Some("G80"));
         // A machine may state none of it, or some.
         let plain = machine(MILL).expect("read");
         assert_eq!((plain.words.dwell, plain.words.cycles), (None, None));
@@ -1113,6 +1149,118 @@ wear_lead 1.5
             cycled_fault("G04 P{seconds}", "G04 P{time}"),
             Some((first, Fault::Machine(MachineError::Dwell)))
         );
+    }
+
+    /// The lines of a control that calls its cycles by name, each made
+    /// after every move until the call is ended.
+    const CALLED: &str = "\
+dwell \"G4 F{seconds}\"
+cycle_feed \"F{feed}\"
+cycle_modal \"MCALL {cycle}\"
+cycle_cancel \"MCALL\"
+cycle_drill \"CYCLE81({clear},{clear},0,{bottom})\"
+cycle_peck \"CYCLE83({clear},{top},{lift},{bottom},,{first},,{peck},0,0,1,1,,,,0,{back})\"
+cycle_tap \"CYCLE84({clear},{clear},0,{bottom},,0,3,,{pitch},0,{speed},{speed})\"
+";
+
+    #[test]
+    fn a_machine_whose_cycles_are_called_by_name_is_read_with_how_they_are() {
+        let called = |text: &str| machine(&format!("{MILL}{text}"));
+        let cycles = called(CALLED).expect("read").words.cycles.expect("cycles");
+        assert_eq!(cycles.feed.as_deref(), Some("F{feed}"));
+        assert_eq!(cycles.modal.as_deref(), Some("MCALL {cycle}"));
+        assert_eq!(cycles.cancel.as_deref(), Some("MCALL"));
+        assert!(cycles.peck.is_some_and(|line| line.starts_with("CYCLE83(")));
+        assert!(cycles.tap.is_some_and(|line| line.contains("{pitch}")));
+        // Cycles that are each made once, where the tool stands, need no
+        // line that ends one.
+        let once = CALLED
+            .replace("cycle_modal \"MCALL {cycle}\"\n", "")
+            .replace("cycle_cancel \"MCALL\"\n", "");
+        let cycles = called(&once).expect("read").words.cycles.expect("cycles");
+        assert_eq!((cycles.modal, cycles.cancel), (None, None));
+        // One made after every move does, and so does one that says
+        // where its hole is.
+        let fault = |text: &str| called(text).err().map(|e| (e.line, e.fault));
+        let first = MILL.lines().count() + 1;
+        let last = first + CALLED.lines().count() - 2;
+        assert_eq!(
+            fault(&CALLED.replace("cycle_cancel \"MCALL\"\n", "")),
+            Some((last, Fault::Lacks("cycle_cancel")))
+        );
+        let placed = once.replace("CYCLE81({clear}", "CYCLE81({hole},{clear}");
+        assert_eq!(
+            fault(&placed),
+            Some((last - 1, Fault::Lacks("cycle_cancel")))
+        );
+        // Each is said once, and a line that is not sound is refused
+        // where it stands.
+        assert_eq!(
+            fault(&format!("{CALLED}cycle_feed \"F{{feed}}\"\n")),
+            Some((last + 2, Fault::Twice("cycle_feed".to_string())))
+        );
+        let bare = CALLED.replace("MCALL {cycle}", "MCALL");
+        assert_eq!(
+            fault(&bare),
+            Some((
+                first + 2,
+                Fault::Machine(MachineError::Cycle("MCALL".to_string()))
+            ))
+        );
+        let unfed = once.replace("cycle_feed \"F{feed}\"\n", "");
+        assert_eq!(
+            fault(&unfed),
+            Some((
+                first + 1,
+                Fault::Machine(MachineError::Cycle(
+                    "CYCLE81({clear},{clear},0,{bottom})".to_string()
+                ))
+            ))
+        );
+    }
+
+    #[test]
+    fn words_for_wear_compensation_may_be_lines_of_their_own_and_name_the_tools_edge() {
+        let worn = |text: &str| machine(&format!("{MILL}{ARCS}{text}"));
+        let edged = WORN.replace("D{tool}", "D{edge}");
+        let wear = worn(&edged).expect("read").words.wear.expect("the words");
+        assert_eq!((wear.left.as_str(), wear.alone), ("G41 D{edge}", false));
+        let alone = format!("{edged}wear_alone yes\n");
+        assert!(
+            worn(&alone)
+                .expect("read")
+                .words
+                .wear
+                .expect("the words")
+                .alone
+        );
+        let on_moves = format!("{edged}wear_alone no\n");
+        assert!(
+            !worn(&on_moves)
+                .expect("read")
+                .words
+                .wear
+                .expect("the words")
+                .alone
+        );
+        let first = MILL.lines().count() + ARCS.lines().count() + 1;
+        let fault = |text: &str| worn(text).err().map(|e| (e.line, e.fault));
+        assert!(matches!(
+            fault(&format!("{edged}wear_alone maybe\n")),
+            Some((line, Fault::Written(_))) if line == first + 4
+        ));
+        assert!(matches!(
+            fault("wear_alone yes\n"),
+            Some((_, Fault::Lacks("wear_left")))
+        ));
+        // A line that readies a tool may say the edge as well.
+        let readied = MILL.replace(
+            "ready \"{offset}\"",
+            "ready \"D{edge}\"\nready \"{offset}\"",
+        );
+        assert_ne!(readied, MILL);
+        let read = machine(&readied).expect("read");
+        assert!(read.words.ready.contains(&"D{edge}".to_string()));
     }
 
     const TIMED: &str = "\
