@@ -117,6 +117,12 @@
 //! `tilted_drill` spotted, drilled and tapped, on a machine that states
 //! its own cycles, so that each hole is one line of one.
 //!
+//! `drilled_plate_calls` and `profile_wear_calls` are no projects of the
+//! previous engine's: a plate spotted, drilled in pecks and in one go,
+//! and tapped, and the walls of `profile_wear`, on a machine whose
+//! control calls its cycles by name, has one made after every move, and
+//! keeps a wear register for each edge of the tool in the spindle.
+//!
 //! `spot_ream` is no project of the previous engine's: two holes spotted,
 //! one drilled and chamfered at its mouth by a second spot, the other
 //! drilled and reamed.
@@ -195,6 +201,13 @@ pub fn machine() -> Machine {
 /// first slide.
 pub fn vmc_machine() -> Machine {
     bedev_project::machine(include_str!("../cases/vmc_a.machine"))
+        .expect("the cases' machine file reads")
+}
+
+/// The owner's machining centre with a control that calls its cycles by
+/// name.
+pub fn calling_machine() -> Machine {
+    bedev_project::machine(include_str!("../cases/vmc_a_calls.machine"))
         .expect("the cases' machine file reads")
 }
 
@@ -284,7 +297,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 22] = [
+pub const OWN: [&str; 24] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
@@ -292,6 +305,7 @@ pub const OWN: [&str; 22] = [
     "compound_face",
     "disc_ribs",
     "drilled_plate",
+    "drilled_plate_calls",
     "pocket_boss",
     "pocket_foot",
     "pocket_leaves",
@@ -300,6 +314,7 @@ pub const OWN: [&str; 22] = [
     "profile_boss_stretches",
     "profile_pocket_ramp",
     "profile_wear",
+    "profile_wear_calls",
     "round_pocket",
     "side_groove",
     "side_slot_fixtures",
@@ -385,6 +400,10 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "disc_ribs" => (include_str!("../cases/disc_ribs.part"), vmc_machine()),
         "disc_step" => (include_str!("../cases/disc_step.part"), machine()),
         "drilled_plate" => (include_str!("../cases/drilled_plate.part"), machine()),
+        "drilled_plate_calls" => (
+            include_str!("../cases/drilled_plate_calls.part"),
+            calling_machine(),
+        ),
         "edge_round" => (include_str!("../cases/edge_round.part"), machine()),
         "edge_round_whole" => (include_str!("../cases/edge_round_whole.part"), machine()),
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
@@ -436,6 +455,10 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             machine(),
         ),
         "profile_wear" => (include_str!("../cases/profile_wear.part"), arc_machine()),
+        "profile_wear_calls" => (
+            include_str!("../cases/profile_wear_calls.part"),
+            calling_machine(),
+        ),
         "round_pocket" => (include_str!("../cases/round_pocket.part"), machine()),
         "side_groove" => (include_str!("../cases/side_groove.part"), machine()),
         "side_slot_fixtures" => (include_str!("../cases/side_slot_fixtures.part"), machine()),
@@ -906,6 +929,71 @@ mod tests {
         let text = case.program().expect("written");
         let sections = bedev_machine::read(&case.machine, &text).expect("read");
         assert_eq!(sections.len(), 2);
+    }
+
+    #[test]
+    fn the_plate_of_a_machine_that_calls_its_cycles_is_a_call_and_a_move_to_each_hole() {
+        let case = planned("drilled_plate_calls");
+        let found = case.findings(0.01).expect("checked");
+        assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
+        let text = case.program().expect("written");
+        // Each run is its cycle called once, and no cut is a move.
+        let calls: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("MCALL "))
+            .map(|call| &call[..call.find('(').expect("a bracket")])
+            .collect();
+        assert_eq!(calls, ["CYCLE82", "CYCLE83", "CYCLE81", "CYCLE84"]);
+        assert_eq!(text.lines().filter(|l| *l == "MCALL").count(), 4);
+        assert!(!text.lines().any(|l| l.starts_with("G1 ")), "{text}");
+        // The spot, the pecks and the drill say their feed before the
+        // call, and the tap its pitch and the spindle's speed in it.
+        let fed: Vec<&str> = text.lines().filter(|l| l.starts_with('F')).collect();
+        assert_eq!(fed, ["F100.000", "F120.000", "F150.000"]);
+        assert!(text.contains(",0.800,0,500,500)\n"), "{text}");
+        // A move to each hole follows its call: five, four, one, four.
+        let lines: Vec<&str> = text.lines().collect();
+        let holes = |call: &str| {
+            let at = lines.iter().position(|l| l.contains(call)).expect("it");
+            let after = lines[at + 1..].iter();
+            after.take_while(|l| l.starts_with("G0 ")).count()
+        };
+        let made = ["CYCLE82", "CYCLE83", "CYCLE81", "CYCLE84"].map(holes);
+        assert_eq!(made, [5, 4, 1, 4]);
+        // The drill's bites are the path's: read back, each run is a
+        // move for every step, where the path has it.
+        assert!(case.planned[1].path.steps.len() > 4 * 12);
+        programs_of("drilled_plate_calls", case, &text);
+        // The edge whose lengths apply is said for every run, after the
+        // line that takes them off.
+        assert_eq!(text.lines().filter(|l| *l == "D1").count(), 4);
+    }
+
+    #[test]
+    fn walls_are_brought_to_size_by_the_register_of_the_edge_in_the_spindle() {
+        let case = planned("profile_wear_calls");
+        let found = case.findings(0.01).expect("checked");
+        assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
+        // The paths are those of the machine that names a register.
+        let named = planned("profile_wear");
+        assert!(case.paths().eq(named.paths()));
+        let text = case.program().expect("written");
+        let programs = case.programs().expect("written");
+        assert_eq!(programs[0].worn, vec![vec!["G41".to_string()]; 2]);
+        // The shift comes on and goes off on a move's own line, with no
+        // register named there, the edge chosen where the tool is
+        // readied.
+        let on: Vec<&str> = text.lines().filter(|l| l.contains("G41")).collect();
+        let off: Vec<&str> = text.lines().filter(|l| l.contains(" G40 ")).collect();
+        assert_eq!((on.len(), off.len()), (2, 2), "{text}");
+        assert!(on.iter().all(|l| l.starts_with("G1 G41 X")), "{text}");
+        assert!(off.iter().all(|l| l.starts_with("G1 G40 X")), "{text}");
+        assert_eq!(text.lines().filter(|l| *l == "D1").count(), 2);
+        // Read back, the cuts between are made shifted.
+        let sections = bedev_machine::read(&case.machine, &text).expect("read");
+        for section in &sections {
+            assert!(section.moves.iter().any(|m| m.shift.is_some()));
+        }
     }
 
     #[test]

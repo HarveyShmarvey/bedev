@@ -1,0 +1,112 @@
+# The vertical machining centre of `vmc_a.machine`, with a control that
+# calls its cycles by name: three slides that carry the tool, a spindle
+# along the third, and a rotary table on the machine's table that turns
+# the part about a line along the first slide.
+#
+# Its words are written after the Sinumerik family of controls. The
+# travels, where the rotary table's line lies and how far it turns are
+# the stand-ins of `vmc_a.machine`, to be replaced with the machine's own.
+units mm
+
+spindle 0 0 1
+
+joint X Linear(carries=tool, direction=1 0 0, min=0, max=760)
+joint Y Linear(carries=tool, direction=0 1 0, min=0, max=410)
+joint Z Linear(carries=tool, direction=0 0 1, min=-510, max=0)
+joint A Rotary(carries=part, axis=-1 0 0, through=0 205 -350, min=-360, max=360)
+
+# The word of a unit is the one that has the control take feeds in that
+# unit as well as lengths.
+writes mm(word=G710, decimals=3, speed_decimals=0)
+writes inch(word=G700, decimals=4, speed_decimals=0)
+rapid G0
+feed G1
+feed_rate F
+offsets G54 G55 G56 G57
+
+comment "; {text}"
+
+start "{units}"
+start "G90 G94 G17 G40"
+
+# A tool is taken clear in the machine's own count with its lengths off,
+# so the edge whose lengths the control applies is said again for every
+# path: a line that holds `{edge}` is never left out.
+ready "SUPA G0 Z0 D0"
+ready "T{tool} M6"
+ready "D{edge}"
+ready "{offset}"
+ready "S{speed} M3"
+
+coolant "M8"
+
+# Written only in the one program for the whole part, between two setups.
+setup_change "M0"
+
+stop "M9"
+stop "M5"
+stop "SUPA G0 Z0 D0"
+
+end "M30"
+
+# Arcs in each plane two slides span, a full circle to a line, with the
+# third slide free to move as the tool goes round (a helix). An arc may
+# lie 0.015 from its poses: above the 0.01 chord the project's runs state,
+# by a few of the least steps the program writes.
+arc_clockwise G2
+arc_counter G3
+arc_within 0.015
+arc_largest 360
+arc_helix yes
+arc_plane X Y Centre(words=I J, select=G17)
+arc_plane Z X Centre(words=K I, select=G18)
+arc_plane Y Z Centre(words=J K, select=G19)
+
+# A wait, in seconds.
+dwell "G4 F{seconds}"
+
+# The control's cycles. Each is called by name with its numbers in
+# brackets, in the control's own order, and none says where its hole is:
+# it is made where the tool stands. The feed is the one last said, so it
+# is said on a line before. A cycle is called once for all the holes it
+# is the same for, and is then made after every move until the call is
+# ended.
+#
+# Each comes down without cutting to its plane and what stands after
+# that, and goes back to its first number. The drill and the tap are fed
+# from where the tool travels, so their plane is that and nothing stands
+# after it. The tap is told its pitch and the spindle's speed down and
+# back, to turn as before when it is out (3), and where to stop the
+# spindle before it goes in (0).
+#
+# The cycle that pecks is told the plane its bites are counted from and
+# how far above it the drill comes down from, the depth its first bite
+# ends at, and what each bite after is no deeper than. It is told to
+# come right out after each (the second 1), to feed the first bite as
+# the rest (the first 1), and how far above where it left off to come
+# back down to (the last number).
+cycle_feed "F{feed}"
+cycle_modal "MCALL {cycle}"
+cycle_cancel "MCALL"
+cycle_drill "CYCLE81({clear},{clear},0,{bottom})"
+cycle_dwell "CYCLE82({clear},{clear},0,{bottom},,{seconds})"
+cycle_tap "CYCLE84({clear},{clear},0,{bottom},,0,3,,{pitch},0,{speed},{speed})"
+cycle_peck "CYCLE83({clear},{top},{lift},{bottom},,{first},,{peck},0,0,1,1,,,,0,{back})"
+
+# Wear compensation, by what the control holds for the edge of the tool
+# in the spindle: no register is named on the line, and `D{edge}` above
+# has chosen it.
+wear_left "G41"
+wear_right "G42"
+wear_off "G40"
+wear_lead 1
+
+# How fast each joint moves when the tool does not cut, in millimetres a
+# minute, and A in degrees a minute, and the seconds a tool change takes.
+# All five are stand-ins, to be replaced with the machine's own. No
+# program changes with them: they say only how long one takes.
+rapid_rate X 30000
+rapid_rate Y 30000
+rapid_rate Z 20000
+rapid_rate A 9000
+tool_change_time 6

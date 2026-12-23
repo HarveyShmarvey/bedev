@@ -24,7 +24,10 @@ fn cycled(mut machine: Machine) -> Machine {
         drill: line("G81", ""),
         dwell: line("G82", " P{milliseconds}"),
         tap: line("G84", ""),
-        cancel: "G80".to_string(),
+        peck: None,
+        cancel: Some("G80".to_string()),
+        feed: None,
+        modal: None,
     });
     machine.check().expect("sound");
     machine
@@ -317,12 +320,12 @@ fn lines_no_cycle_can_be_written_with_and_told_apart_by_are_refused() {
         machine.check()
     };
     let cycle = |line: &str| Err(MachineError::Cycle(line.to_string()));
-    // A blank missing, one it has no place for, one twice, a brace that
-    // is no blank, and a line that begins with a blank.
+    // A blank missing, one it has no place for, a brace that is no
+    // blank, and a line that begins with a blank.
     for line in [
         "G81 {hole} Z{bottom} R{clear}",
         "G81 {hole} Z{bottom} R{clear} P{seconds} F{feed}",
-        "G81 {hole} Z{bottom} R{clear} F{feed} E{feed}",
+        "G81 {hole} Z{bottom} R{clear} F{feed} Q{peck}",
         "G81 {hole} Z{bottom} R{clear} F{feed} {tool}",
         "{hole} Z{bottom} R{clear} F{feed}",
         "G01 {hole} Z{bottom} R{clear} F{feed}",
@@ -340,7 +343,7 @@ fn lines_no_cycle_can_be_written_with_and_told_apart_by_are_refused() {
     });
     assert_eq!(said, cycle("G98 G81 "));
     for end in ["", "G00", "G8{feed}"] {
-        let said = with(&|m| m.words.cycles.as_mut().expect("cycles").cancel = end.into());
+        let said = with(&|m| m.words.cycles.as_mut().expect("cycles").cancel = Some(end.into()));
         assert_eq!(said, cycle(end));
     }
     // A wait holds how long once, after something.

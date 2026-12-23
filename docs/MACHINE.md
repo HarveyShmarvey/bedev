@@ -62,7 +62,7 @@ end "%"
 | `rapid Word`, `feed Word`, `feed_rate Word` | The words for a move that does not cut, a move that cuts, and the feed. Once each. |
 | `offsets Word ...` | The words for the work offsets. A project's setup names one of them. Once. |
 | `start "line"` | One line every program begins with. On a machine with a `writes` line, one of them holds `{units}`, where the word of the program's unit is written. |
-| `ready "line"` | One line that readies a tool before a path. It may hold `{tool}`, `{speed}` and `{offset}`, and between them the lines must hold all three. |
+| `ready "line"` | One line that readies a tool before a path. It may hold `{tool}`, `{speed}`, `{offset}` and `{edge}`, and between them the lines must hold the first three. |
 | `coolant "line"` | One line that turns the coolant on. None on a machine with none. |
 | `setup_change "line"` | One line that stops the program for the part to be moved, written between two paths of different setups in the one program for the whole part that the window shows. `cargo bedev emit` writes a program for each setup, and none of them holds it. None on a machine whose programs each hold one setup. The first of them is not the first `ready` line, the first `ready` line after those `stop` ends with, or the first `end` line. |
 | `stop "line"` | One line that stops the tool and takes it clear after a path. |
@@ -80,10 +80,13 @@ end "%"
 | `rapid_rate Word rate` | How fast the joint the word names moves in a move that does not cut: millimetres a minute for a slide, degrees a minute for a joint that turns. Once for every joint, or for none. See below. |
 | `tool_change_time seconds` | The seconds a tool change takes. Once, or left out. See below. |
 | `dwell "line"` | The line that has the tool wait where it is. It holds `{seconds}` or `{milliseconds}` once. Once, or left out. See below. |
-| `cycle_drill "line"`, `cycle_dwell "line"`, `cycle_tap "line"` | The machine's own cycles that go down a hole: one that drills, one that drills and waits at the bottom, and one that taps. Each holds `{hole}`, `{bottom}`, `{clear}` and `{feed}`, and `cycle_dwell` holds `{seconds}` or `{milliseconds}` as well. Each once, or left out. See below. |
-| `cycle_cancel "line"` | The line that ends a cycle. Once, on a machine that states a cycle. |
-| `wear_left "words"`, `wear_right "words"`, `wear_off "words"` | The words that shift the tool to the left of its way by what a register holds, to the right, and that end the shift. The first two may hold `{tool}`. All three, or none. See below. |
+| `cycle_drill "line"`, `cycle_dwell "line"`, `cycle_tap "line"`, `cycle_peck "line"` | The machine's own cycles that go down a hole: one that drills, one that drills and waits at the bottom, one that taps, and one that drills in bites. Each holds `{bottom}` and `{clear}`, and may hold `{hole}` and `{feed}`. `cycle_dwell` holds `{seconds}` or `{milliseconds}` as well, `cycle_tap` may hold `{pitch}` and `{speed}`, and `cycle_peck` holds `{first}`, `{peck}` and `{back}` and may hold `{top}` and `{lift}`. Each once, or left out. See below. |
+| `cycle_feed "line"` | The line that says the feed a cycle is made at, with `{feed}`, written before a cycle whose own line does not hold its feed. Once, or left out. |
+| `cycle_modal "line"` | The line that has the control make a cycle after every move that follows, with `{cycle}` where the cycle's own line stands. Once, or left out, and only on a machine none of whose cycles holds `{hole}`. |
+| `cycle_cancel "line"` | The line that ends a cycle. Once, on a machine that states a cycle that goes on after its own line: one whose line holds `{hole}`, or any where `cycle_modal` is stated. |
+| `wear_left "words"`, `wear_right "words"`, `wear_off "words"` | The words that shift the tool to the left of its way by what a register holds, to the right, and that end the shift. Each may hold `{tool}` and `{edge}`. All three, or none. See below. |
 | `wear_lead 1` | The least length of a move the shift comes on or goes off during, in millimetres. Once, or left out, and only with the three above. |
+| `wear_alone yes` or `wear_alone no` | Whether those words are each a line of their own before the move, or stand on the move's line. Once, or left out, which is `no`, and only with the three above. |
 | `comment "line"` | How a comment is written: a line the control does not act on. The line holds `{text}` once, where what the comment says is written, and something before it. Once, or left out on a machine whose programs hold no comment. See below. |
 | `comment_longest n` | The most characters one line of a comment holds, with what stands round `{text}` counted. Once, or left out, which is any length. |
 | `comment_capitals yes` or `comment_capitals no` | Whether a comment's letters are all written as capitals. Once, or left out, which is `no`. |
@@ -103,8 +106,13 @@ of a path where it would be written exactly as it was for the path
 before, with no `setup_change` between them. The `stop` lines between
 the two are still written, so they must leave in force what such a
 `ready` line says: the tool in the spindle with its length, and the work
-offset. A line that holds `{speed}`, and one that holds no blank, is
-written for every path.
+offset. A line that holds `{speed}` or `{edge}`, and one that holds no
+blank, is written for every path.
+
+`{edge}` is the number of the tool's cutting edge, for a control that
+keeps a tool's lengths under each of its edges and is told which apply
+on a line of its own, as `ready "D{edge}"` tells it. It is 1: no tool
+states another edge yet.
 
 Joints are listed from the machine's base outward. That is the order their
 words are written in on a line that moves. A joint carries every joint
@@ -533,12 +541,20 @@ blanks are:
 - `{hole}`: the slides across the spindle, each with its word and its
   value at the hole, as a move writes them: `X15.000 Y20.000`.
 - `{bottom}`: the value of the slide along the spindle where the tool is
-  deepest. The slide's own word stands before it in the line.
+  deepest.
 - `{clear}`: the value of that slide where the tool comes down from and
   goes back to.
 - `{feed}`: the feed.
 - `{seconds}` or `{milliseconds}`: how long the tool waits at the bottom,
   in `cycle_dwell` alone.
+- `{pitch}` and `{speed}`: how far a tap goes for each turn of the
+  spindle, and the spindle's speed, in `cycle_tap` alone.
+- `{first}`, `{peck}`, `{back}`, `{top}` and `{lift}`: a drill's bites,
+  in `cycle_peck` alone. See below.
+
+A line may hold a blank more than once, and it is filled the same each
+time: `CYCLE81({clear},{clear},0,{bottom})` tells a control the tool
+goes back to where its cut begins.
 
 What steps each cycle stands for is fixed, and a control's cycle must be
 those steps for its line to be stated here:
@@ -549,13 +565,95 @@ those steps for its line to be stated here:
 - `cycle_dwell`: the same, with a wait at the bottom.
 - `cycle_tap`: across; fed to the bottom; the spindle turned the other
   way and the tap fed out to `{clear}` at the same feed, then turned back.
+- `cycle_peck`: across; fed to `{first}`; then, until the bottom, out to
+  `{clear}` without cutting, back down without cutting to `{back}` above
+  where it left off, and fed on a bite; out to `{clear}` from the bottom.
 
 The tool is at `{clear}` when a cycle begins and when it ends, so a line
 that says where the control goes back to, as `G98` or `G99` does, says
-the same place either way. Every hole is written as the whole line,
-nothing of it left to what the line before said, and `cycle_cancel` is
-written once after the last, before the next line that is not of a
-cycle.
+the same place either way, and so does one that says a plane the tool
+comes down to without cutting before it is fed, which is `{clear}` too.
+
+### How a cycle is called
+
+There are three ways, and the file's own lines say which.
+
+- **The cycle's line says where the hole is.** It holds `{hole}`. Every
+  hole is written as the whole line, nothing of it left to what the line
+  before said, and `cycle_cancel` is written once after the last, before
+  the next line that is not of a cycle.
+- **The cycle is made where the tool stands.** Its line holds no
+  `{hole}`. The move that takes the tool across to the hole is written
+  as any move that does not cut, and the cycle's line after it. Nothing
+  ends such a cycle, and a file whose cycles are all so states no
+  `cycle_cancel`.
+- **The cycle is made after every move.** The file states `cycle_modal`,
+  and no cycle's line holds `{hole}`. The line `cycle_modal` is written
+  once, with the cycle's own line where it holds `{cycle}`, before the
+  move that does not cut and brings the tool over the first hole. The
+  control then makes the cycle after that move and after each move to a
+  hole that follows, and `cycle_cancel` is written after the last. A
+  move to anywhere else, and a hole whose cycle's line is another, ends
+  the call first.
+
+```
+cycle_feed "F{feed}"
+cycle_modal "MCALL {cycle}"
+cycle_cancel "MCALL"
+cycle_drill "CYCLE81({clear},{clear},0,{bottom})"
+```
+
+```
+G0 X8.000 Y8.000
+F150.000
+MCALL CYCLE81(5.000,5.000,0,-9.803)
+G0 X8.000 Y8.000 Z5.000
+G0 X72.000 Y8.000 Z5.000
+MCALL
+```
+
+A control that makes a cycle at the feed last said, and not at one on
+the cycle's line, is given the feed by `cycle_feed`: a line of its own
+with `{feed}`, written before the cycle's, or before the line that has
+it made after every move, wherever the feed is not the one the line
+before said. Every cycle's line holds `{feed}`, or `cycle_tap` its
+`{pitch}`, unless the file states `cycle_feed`.
+
+### A drill's bites
+
+```
+cycle_peck "CYCLE83({clear},{top},{lift},{bottom},,{first},,{peck},0,0,1,1,,,,0,{back})"
+```
+
+A `Drill` run with `peck=` comes out of its hole between bites
+(`PART.md`). A machine that states `cycle_peck` is given such a hole as
+one line of it, and one that does not is given each bite move by move.
+The line's blanks, besides `{bottom}`, `{clear}` and those of every
+cycle:
+
+- `{first}`: the value of the slide along the spindle where the first
+  bite ends.
+- `{peck}`: the most a bite after the first takes, a length. What is
+  left under `{first}` is taken in bites evenly deep, as few as leaves
+  none deeper than this. It is written as the bites' own depth, never
+  less than they are.
+- `{back}`: how far above where it left off the drill comes back down to
+  without cutting, a length.
+- `{top}`: the value of that slide at the plane the bites are counted
+  from, for a control that is told one: where the stock's top is, and
+  never more than `{peck}` above `{first}`, so that the first bite is no
+  deeper than the rest may be.
+- `{lift}`: how far above `{top}` the tool comes down from, a length:
+  `{clear}` less `{top}`.
+
+A control divides a hole into bites its own way, and its cycle is
+stated here only if, told these numbers, it takes the bites this says:
+the first to `{first}`, the rest evenly deep and no deeper than
+`{peck}`, right out to `{clear}` after each, and back down to `{back}`
+above the last. Read back, the line is those steps, and a hole whose
+steps they are not, to within what the numbers show, is written move by
+move: bites that are not evenly deep, a way back that is not one
+length, a wait at the bottom.
 
 A cycle is fitted where the program is written, as an arc is: the path
 is poses, and where the steps at a hole are exactly a cycle's they are
@@ -575,12 +673,18 @@ of a drilled hole.
 
 The feed of a cycle that taps is the tap's pitch for each turn of the
 spindle, in the program's unit a minute, as every feed is. A control
-that wants the pitch itself, or a word before the cycle that holds the
-spindle to the feed, is not yet written for.
+that wants the pitch itself is told it where `cycle_tap` holds
+`{pitch}`, in the program's unit, and the spindle's speed where it
+holds `{speed}`. Read back, the tap's feed is the one times the other,
+and a speed that is not the one the tool was readied with is refused. A
+control that wants a word before the cycle that holds the spindle to
+the feed is not yet written for.
 
 A machine needs one slide alone along its spindle, and another across
 it, to state a cycle. No cycle line may begin as another does, or as
-the `dwell` line does, and none may begin with a word that moves.
+the `dwell` line or the `cycle_feed` line does, and none may begin with
+a word that moves. The `cycle_modal` line begins with something no
+other line begins with.
 
 ## Wear compensation
 
@@ -597,9 +701,9 @@ one side of the way it goes by the length in a register, which the
 operator changes to bring walls to size. How a control is told is its
 own words, so they are said here.
 
-The words are not a line of their own. They are written on the line of
-a straight move that cuts, after the word that begins it, and the shift
-comes on or goes off as that move is made:
+The words are written on the line of a straight move that cuts, after
+the word that begins it, and the shift comes on or goes off as that
+move is made:
 
 ```
 G17
@@ -609,9 +713,19 @@ G01 X55.000 Y45.000 Z-2.000
 G01 G40 X47.828 Y47.828 Z-2.000
 ```
 
-- **`{tool}`** is filled with the tool's number, as in a `ready` line:
-  the register is the tool's own. `wear_off` holds no blank that is
-  another's either.
+- **`{tool}`** is filled with the tool's number, as in a `ready` line,
+  where the register is the tool's own. **`{edge}`** is filled with the
+  number of the tool's cutting edge, where the control keeps a register
+  for each edge of the tool in the spindle. A control that shifts by the
+  register of the edge already chosen is given words with no blank:
+  `wear_left "G41"`, after a `ready "D{edge}"`. None of the three holds
+  a blank that is another's.
+- **`wear_alone yes`** has each of the three written as a line of its
+  own, before the line of the move the shift comes on or goes off
+  during, and that move's line is then as it is with no shift. The line
+  that chooses the plane stands before it. No line of the `ready`,
+  `coolant`, `setup_change` or `stop` lines, or of a brake's, may then
+  begin with the word one of the three begins with.
 - **Which is left** is seen from the side the rising values of the
   plane's third slide take the tool to, looking back, as which way an
   arc goes round is. A path says its side about the tool's own axis, and
@@ -638,7 +752,9 @@ the tool rightly:
 
 - the machine's file states none of these words;
 - the tool does not stand square to a plane the file states, as on a
-  machine whose head tilts the spindle off its slides;
+  machine whose head tilts the spindle off its slides: these words shift
+  the tool in a plane, and a shift along a surface the tool leans to is
+  not yet written for;
 - between the move the shift comes on during and the one it goes off
   during, a joint that is not one of the plane's two slides moves: the
   tool leaves the plane, as down a ramp, or the part turns. A part
