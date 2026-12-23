@@ -5,16 +5,16 @@
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 use bedev_machine::Machine;
 use bedev_project::{PlanError, Project, Why};
 
-use crate::caught::caught;
+use crate::caught::{caught, Panicked};
 use crate::edit::{self, Done, Job, Refused};
-use crate::outline;
+use crate::jobs::{self, Order, To};
+use crate::{outline, Window};
 
 /// Attempts to put the new file in the old one's place while something
 /// else has the old one open.
@@ -146,42 +146,26 @@ fn run_with(path: &Path, job: Job, text: fn(&Job) -> Result<String, Refused>) ->
     Done { job, wrote }
 }
 
-/// The thread that tries jobs on one project's file.
-pub struct Writer {
-    jobs: Option<mpsc::Sender<Job>>,
-    thread: Option<JoinHandle<()>>,
+/// Tries a change on a project's file. Changes are tried one after
+/// another, and those asked for are tried before the window is gone.
+pub(crate) struct Writes {
+    pub path: PathBuf,
+    pub job: Job,
 }
 
-impl Writer {
-    /// Starts the thread. Each job handed to it is tried in turn and
-    /// given to `send` once done.
-    pub fn spawn(path: PathBuf, mut send: impl FnMut(Done) + Send + 'static) -> Self {
-        let (jobs, asked) = mpsc::channel();
-        let thread = thread::spawn(move || {
-            for job in asked {
-                send(run(&path, job));
-            }
-        });
-        Self {
-            jobs: Some(jobs),
-            thread: Some(thread),
-        }
+impl jobs::Job for Writes {
+    const NAME: &'static str = "done";
+    const ORDER: Order = Order::InTurn;
+    type Made = Done;
+
+    fn work(self, to: &mut To<'_, Self>) {
+        to.give(run(&self.path, self.job));
     }
 
-    pub fn send(&self, job: Job) {
-        if let Some(jobs) = &self.jobs {
-            // The thread ends only when this is dropped.
-            let _ = jobs.send(job);
-        }
-    }
-}
-
-/// Jobs already handed over are finished before the thread is let go.
-impl Drop for Writer {
-    fn drop(&mut self) {
-        drop(self.jobs.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+    fn take(window: &mut Window, made: Result<Done, Panicked>) {
+        // A change that panicked is refused as that, and so done.
+        if let Ok(done) = made {
+            window.done(&done);
         }
     }
 }
@@ -288,15 +272,18 @@ mod tests {
                 chosen: None,
             }),
         };
-        let (done, tried) = mpsc::channel();
-        let writer = Writer::spawn(path.clone(), move |d| done.send(d).unwrap());
-        writer.send(put("one", "two"));
-        writer.send(put("one", "three"));
-        writer.send(put("two", "four"));
-        drop(writer);
+        let (mut runner, tried) = jobs::tests::runner();
+        let mut window = jobs::tests::window();
+        for job in [put("one", "two"), put("one", "three"), put("two", "four")] {
+            let path = path.clone();
+            window.jobs.ask(Writes { path, job });
+        }
+        jobs::tests::begun(&mut runner, &mut window);
+        drop(runner);
 
-        let wrote: Vec<_> = tried.iter().map(|done| done.wrote.is_ok()).collect();
-        assert_eq!(wrote, [true, false, true]);
+        // The second was made to a text the file no longer held, and only
+        // so could the third be written.
+        assert_eq!(tried.try_iter().count(), 3);
         assert_eq!(std::fs::read(&path).unwrap(), b"four");
         let _ = std::fs::remove_dir_all(&dir);
     }

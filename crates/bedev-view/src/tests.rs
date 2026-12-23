@@ -694,24 +694,20 @@ fn head(window: &Window) -> (f64, bool) {
     (head.at, head.playing)
 }
 
-/// A rung of the ladder of the run a window's playhead is on, with
-/// one block of its own.
-fn rung(window: &Window, at: f64, block: u32, left: usize) -> Message {
-    let of = window
-        .head
-        .as_ref()
-        .expect("the stage is a run's")
-        .of
-        .clone();
-    Message::Made(Arc::new(ladder::Made {
-        of,
+/// Gives a window a rung of the ladder of the run its playhead is on,
+/// with one block of its own.
+fn rung(window: &mut Window, at: f64, block: u32, left: usize) {
+    let head = window.head.as_ref().expect("the stage is a run's");
+    let made = ladder::Made {
+        of: head.of.clone(),
         rung: Ok(ladder::Rung {
             at,
             new: vec![Arc::new(solid::shape())],
             blocks: vec![block],
             left,
         }),
-    }))
+    };
+    <ladder::Makes as jobs::Job>::take(window, Ok(made));
 }
 
 #[test]
@@ -720,18 +716,18 @@ fn a_run_is_looked_at_from_its_end_until_it_is_played() {
     // As it opens, the last run is as it was left, and nothing is
     // asked for.
     assert_eq!(head(&window), (5.0, false));
-    assert!(window.take_asked().is_none());
+    assert!(window.jobs.taken::<ladder::Makes>().is_none());
 
     // Played, it begins again, and its ladder is asked for once.
     window.update(Message::Play(play::Act::Toggle));
     assert_eq!(head(&window), (0.0, true));
-    assert!(window.take_asked().is_some());
+    assert!(window.jobs.taken::<ladder::Makes>().is_some());
     window.played(0.25);
     let (at, playing) = head(&window);
     assert!(at > 0.0 && at < 5.0 && playing);
     window.update(Message::Play(play::Act::Toggle));
     window.update(Message::Play(play::Act::Toggle));
-    assert!(window.take_asked().is_none());
+    assert!(window.jobs.taken::<ladder::Makes>().is_none());
 
     // The speed it plays at is the next of a few, round and round.
     let first = window.speed;
@@ -776,7 +772,7 @@ fn a_run_is_looked_at_from_its_end_until_it_is_played() {
     window.update(Message::Choose(0));
     assert!(window.head.is_none());
     window.update(Message::Play(play::Act::Toggle));
-    assert!(window.head.is_none() && window.take_asked().is_none());
+    assert!(window.head.is_none() && window.jobs.taken::<ladder::Makes>().is_none());
 
     let mut none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
     none.update(Message::Play(play::Act::Toggle));
@@ -789,15 +785,15 @@ fn a_ladder_is_handed_to_the_graphics_card_as_it_is_made() {
     let mut window = opened(Show::Part(playable("a.part", 1)));
     let part = shown(&window).clone();
     // A rung of a ladder that was not asked for is nobody's.
-    window.update(rung(&window, 1.0, 0, 3));
+    rung(&mut window, 1.0, 0, 3);
     assert!(window.ladders.is_empty() && window.shapes.is_none());
 
     window.update(Message::Play(play::Act::Seek(5.0)));
     assert!(window
         .ladder()
         .is_some_and(|ladder| ladder.rungs.is_empty()));
-    window.update(rung(&window, 1.0, 0, 3));
-    window.update(rung(&window, 2.0, 1, 2));
+    rung(&mut window, 1.0, 0, 3);
+    rung(&mut window, 2.0, 1, 2);
     // Its blocks stand after the part's shapes once a frame has come.
     assert_eq!(window.handed(), 0);
     window.played(0.0);
@@ -815,7 +811,10 @@ fn a_ladder_is_handed_to_the_graphics_card_as_it_is_made() {
     assert!(window.shapes.is_none());
     window.update(Message::Choose(2));
     window.update(Message::Play(play::Act::Seek(5.0)));
-    assert!(window.take_asked().is_some() && window.take_asked().is_none());
+    assert!(
+        window.jobs.taken::<ladder::Makes>().is_some()
+            && window.jobs.taken::<ladder::Makes>().is_none()
+    );
     window.played(0.0);
     assert_eq!((window.handed(), window.ladders.len()), (2, 1));
 }
@@ -843,17 +842,14 @@ fn a_surface_of_the_report_pressed_is_chosen_looked_down_on_and_marked() {
     assert!(window.retarget.is_none() && window.take_job().is_none());
 }
 
-/// Lets frames come to a window until the stock of the stage it shows
-/// is coloured and among its shapes.
+/// Lets a frame come to a window that has the stock of the stage it shows
+/// coloured, and another once it is, to stand among its shapes.
 fn coloured(window: &mut Window) {
-    for _ in 0..2000 {
-        window.colour();
-        if window.tinted.is_some() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("the stock was not coloured");
+    window.colour();
+    assert!(window.tinted.is_none(), "it is coloured off this thread");
+    window.work();
+    window.colour();
+    assert!(window.tinted.is_some(), "the stock was not coloured");
 }
 
 #[test]
@@ -887,7 +883,7 @@ fn the_stock_is_coloured_while_the_leftover_is_shown_and_stands_before_the_ladde
 
     // The blocks of the run's ladder stand after it.
     window.update(Message::Play(play::Act::Seek(5.0)));
-    window.update(rung(&window, 1.0, 0, 3));
+    rung(&mut window, 1.0, 0, 3);
     window.played(0.0);
     assert_eq!(window.handed(), 1);
     let shapes = window.shapes.clone().unwrap();
@@ -991,8 +987,11 @@ fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     let mut window = opened(Show::Part(first.clone()));
     window.update(Message::Play(play::Act::Seek(5.0)));
     window.update(Message::Play(play::Act::Toggle));
-    let job = window.take_asked().expect("the run's ladder is asked for");
-    window.update(rung(&window, 1.0, 0, 3));
+    let (_, job) = window
+        .jobs
+        .taken::<ladder::Makes>()
+        .expect("the run's ladder is asked for");
+    rung(&mut window, 1.0, 0, 3);
     window.played(0.0);
     let was = head(&window);
     assert_eq!(window.handed(), 1);
@@ -1004,7 +1003,7 @@ fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     window.update(Message::Reloaded(Arc::new(same)));
     assert_eq!(head(&window), was);
     assert_eq!((window.ladders.len(), window.handed()), (1, 1));
-    assert!(window.take_asked().is_none());
+    assert!(window.jobs.taken::<ladder::Makes>().is_none());
     assert!(!job.dropped.load(std::sync::atomic::Ordering::Relaxed));
 
     // A run of the same path over another stock keeps the playhead
@@ -1013,7 +1012,7 @@ fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     assert_eq!(head(&window), was);
     assert!(job.dropped.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!((window.ladders.len(), window.handed()), (1, 0));
-    assert!(window.take_asked().is_some());
+    assert!(window.jobs.taken::<ladder::Makes>().is_some());
 
     // A run whose path changed is looked at from its end, stopped.
     let mut other = unshared(playable("a.part", 2));
@@ -1167,7 +1166,7 @@ fn pressing_what_was_found_shows_its_run_its_step_and_its_place() {
     assert_eq!(window.marked, Some(place));
     // Its ladder is asked for, since the stock there is not the one
     // the run left.
-    assert!(window.take_asked().is_some());
+    assert!(window.jobs.taken::<ladder::Makes>().is_some());
 
     // A step alone moves the playhead and leaves what is marked, and
     // a step past the path's end is its end.
@@ -1274,21 +1273,89 @@ fn one_thing_is_asked_for_of_a_file_at_a_time_and_what_went_wrong_is_kept() {
     // While the person is asked, nothing more is.
     window.update(Message::File(file::Want::New));
     assert_eq!(window.take_want(), None);
-    window.update(Message::Filing(Some("opening a.part\u{2026}".to_string())));
+    let doing = file::Told::Doing("opening a.part\u{2026}".to_string());
+    <file::Files as jobs::Job>::take(&mut window, Ok(doing));
     assert_eq!(window.filing.as_deref(), Some("opening a.part\u{2026}"));
 
     let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
     let why = file::FileError::Write(PathBuf::from("a.part"), gone);
-    window.update(Message::Unopened(Arc::new(why)));
+    window.filed(Err(why));
     assert!(window.filing.is_none() && window.unopened.is_some());
     // What is asked for next takes what went wrong away, and a dialog
     // closed without a file leaves the window free to ask again.
     window.update(Message::File(file::Want::Model));
     assert!(window.unopened.is_none());
     assert_eq!(window.take_want(), Some(file::Want::Model));
-    window.update(Message::Filing(None));
+    window.filed(Ok(None));
     window.update(Message::File(file::Want::New));
     assert_eq!(window.take_want(), Some(file::Want::New));
+}
+
+/// Asks for a file job as the host does, and takes it with its serial.
+fn file_job(window: &mut Window, want: file::Want) -> (u64, file::Files) {
+    let dialogs = file::Dialogs {
+        over: None,
+        folder: None,
+    };
+    window.jobs.ask(file::Files { want, dialogs });
+    window.jobs.taken().expect("it is asked for")
+}
+
+/// The save of a program that fails, for its setup's name names no file.
+fn failing_save() -> file::Want {
+    file::Want::Program {
+        project: PathBuf::from("/work/a.part"),
+        programs: vec![("a b".to_string(), String::new())],
+    }
+}
+
+/// All that a file job gives.
+fn done(serial: u64, job: file::Files) -> Vec<jobs::Answer> {
+    jobs::tests::given_as::<file::Files>(serial, |to| jobs::Job::work(job, to))
+}
+
+#[test]
+fn a_save_that_fails_is_said_though_another_project_is_shown_and_more_is_asked_for() {
+    let mut window = opened(Show::Part(programmed("/work/a.part", 1)));
+    let (serial, save) = file_job(&mut window, failing_save());
+    let said: Arc<[String]> = Arc::new([]);
+    let path = PathBuf::from("/work/b.part");
+    window.update(Message::Opened(fake_part("/work/b.part", 1), path, said));
+    let nowhere = file::Want::Machines(PathBuf::from("/work"));
+    let _newer = file_job(&mut window, nowhere);
+    for answer in done(serial, save) {
+        window.answer(answer);
+    }
+    assert!(matches!(
+        window.unopened.as_deref(),
+        Some(file::FileError::Unnamed(setup)) if setup == "a b"
+    ));
+}
+
+#[test]
+fn nothing_but_what_came_of_a_file_job_lets_another_be_asked_for() {
+    let mut window = opened(Show::Part(programmed("/work/a.part", 1)));
+    window.update(Message::File(failing_save()));
+    let want = window.take_want().expect("it is asked for");
+    let (serial, save) = file_job(&mut window, want);
+    let refused = |window: &mut Window| {
+        window.update(Message::File(file::Want::New));
+        window.take_want().is_none()
+    };
+    // The watch says a finished part was not made.
+    let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let why = file::FileError::Read(PathBuf::from("a"), gone);
+    window.update(Message::Unopened(Arc::new(why)));
+    assert!(refused(&mut window));
+    let said: Arc<[String]> = Arc::new([]);
+    let path = PathBuf::from("/work/b.part");
+    window.update(Message::Opened(fake_part("/work/b.part", 1), path, said));
+    assert!(refused(&mut window));
+    for answer in done(serial, save) {
+        window.answer(answer);
+    }
+    assert!(window.unopened.is_some());
+    assert!(!refused(&mut window));
 }
 
 #[test]
@@ -1321,7 +1388,9 @@ fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
         window.take_want(),
         Some(file::Want::Program { .. })
     ));
-    window.update(Message::Wrote(vec![PathBuf::from("a.Top.nc")]));
+    window.filed(Ok(Some(crate::file::Came::Wrote(vec![PathBuf::from(
+        "a.Top.nc",
+    )]))));
     assert!(window.filing.is_none() && !window.wrote.is_empty());
 
     let text = "units mm\nstock Box(w=10, l=10, h=10, x=0, y=0, z=0)\n";
@@ -1429,7 +1498,7 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
             job,
             wrote: Ok(text.clone()),
         };
-        window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+        window.done(&done);
         text
     };
     // A tool too wide to go round inside the pocket is one the core
@@ -1460,7 +1529,7 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
         wrote: job.text(),
         job,
     };
-    window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+    window.done(&done);
     // The change that was refused is not one to go back from.
     assert!(!window.edits.can_undo());
     assert_eq!(window.chosen, Some(pocket));
@@ -1475,7 +1544,7 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
     let wrote = job.text();
     assert!(wrote.is_err());
     let done = edit::Done { job, wrote };
-    window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+    window.done(&done);
     let editing = window.edits.editing.as_ref().expect("still typed over");
     let why = editing.refused.as_deref().expect("why");
     assert!(why.starts_with("run Pocket Pit: "), "{why}");
@@ -1491,7 +1560,7 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
         job,
         wrote: Err(edit::Refused::Changed),
     };
-    window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+    window.done(&done);
     assert!(window.under_outline().contains(&Under::Fault));
 
     // A fault in a run the change was not typed in is the file's: the
@@ -1513,7 +1582,7 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
                 job,
                 wrote: Ok(text.clone()),
             };
-            window.update(Message::Edit(edit::Act::Done(Arc::new(done))));
+            window.done(&done);
             if let Err(why) = Project::read(&text).unwrap().plan() {
                 window.faulted(watch::Faulted {
                     why: Arc::new(LoadError::Plan(why)),
@@ -2057,7 +2126,9 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
         window.take_want(),
         Some(file::Want::Program { .. })
     ));
-    window.update(Message::Wrote(vec![PathBuf::from("a.Top.nc")]));
+    window.filed(Ok(Some(crate::file::Came::Wrote(vec![PathBuf::from(
+        "a.Top.nc",
+    )]))));
 
     // Check with findings -> SaveProgram raises guard; Cancel dismisses it.
     let dirty = Arc::new(Checked {
@@ -2250,9 +2321,9 @@ fn the_bar_of_the_timeline_chooses_the_run_under_it_and_the_step_within_it() {
     assert!((head.of.share(head.at) - 0.5).abs() < 1e-9);
     // The stock of a run the bar passes over is asked for when the bar
     // is let go of, and of the run it is already on at once.
-    assert!(window.take_asked().is_none());
+    assert!(window.jobs.taken::<ladder::Makes>().is_none());
     window.update(Message::Timeline(timeline::Act::Released));
-    assert!(window.take_asked().is_some());
+    assert!(window.jobs.taken::<ladder::Makes>().is_some());
     window.update(to(1, 0.25));
     assert_eq!((window.stage, window.chosen), (2, Some(3)));
     assert_eq!(window.head.as_ref().map(|h| h.of.share(h.at)), Some(0.25));
@@ -2334,7 +2405,7 @@ fn the_sheet_pane_waits_for_checking_and_then_shows_and_saves_the_sheet_of_the_s
     let names: Vec<&str> = sheets.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["Top", "Side"]);
     assert!(sheets[1].1.contains("name  Side"));
-    window.update(Message::Filing(None));
+    window.filed(Ok(None));
 
     // Why the core makes none is said in the sheets' place, and nothing
     // is written.
@@ -2406,7 +2477,7 @@ fn saving_writes_each_setups_program_as_the_project_writes_it_on_a_machine_with_
         assert_eq!(*file, dir.join(format!("side_slot_setups.{setup}.nc")));
         assert_eq!(std::fs::read(file).unwrap(), program.text.as_bytes());
     }
-    window.update(Message::Wrote(files));
+    window.filed(Ok(Some(crate::file::Came::Wrote(files))));
     assert_eq!(window.wrote.len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }

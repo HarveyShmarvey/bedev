@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bedev_import::{Allowance, ImportError, Setup, Sidecar};
 use bedev_project::NEW;
@@ -17,8 +17,11 @@ use iced::window::raw_window_handle::{
     RawWindowHandle, WindowHandle,
 };
 
+use crate::caught::Panicked;
+use crate::jobs::{Job, Order, To};
+use crate::library::Unshelved;
 use crate::watch::Source;
-use crate::ViewError;
+use crate::{Message, ViewError, Window};
 
 /// What the window asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +94,8 @@ pub enum FileError {
     Capitals(String, String),
     /// A file dropped on the window is neither a project nor a STEP file.
     Dropped(PathBuf),
+    /// The library's file was not written.
+    Library(Unshelved),
     /// What was doing it panicked.
     Panicked(crate::caught::Panicked),
 }
@@ -119,6 +124,7 @@ impl fmt::Display for FileError {
                 "{}: neither a project (.part) nor a STEP file (.step, .stp)",
                 path.display()
             ),
+            FileError::Library(e) => write!(f, "{e}"),
             FileError::Panicked(e) => write!(f, "{e}"),
         }
     }
@@ -315,6 +321,65 @@ fn open(path: &Path, unsaid: Vec<String>) -> Result<Option<Came>, FileError> {
 
 fn write(path: &Path, text: &str) -> Result<(), FileError> {
     std::fs::write(path, text).map_err(|e| FileError::Write(path.to_path_buf(), e))
+}
+
+/// Does what the window asked for of a file. It asks for one thing at a
+/// time, and waits until something comes of it.
+pub(crate) struct Files {
+    pub want: Want,
+    pub dialogs: Dialogs,
+}
+
+/// What is told of what the window asked for of a file.
+pub(crate) enum Told {
+    /// This is being done, and takes long enough to say so.
+    Doing(String),
+    /// This came of it, or nothing did.
+    Came(Result<Option<Came>, FileError>),
+}
+
+impl Job for Files {
+    const NAME: &'static str = "filing";
+    const ORDER: Order = Order::AtOnce;
+    type Made = Told;
+
+    fn work(mut self, to: &mut To<'_, Self>) {
+        let sidecar = to.sidecar().to_path_buf();
+        let mut doing = |doing| {
+            to.give(Told::Doing(doing));
+        };
+        let came = carry_out(self.want, &mut self.dialogs, &sidecar, &mut doing);
+        to.give(Told::Came(came));
+    }
+
+    fn take(window: &mut Window, made: Result<Told, Panicked>) {
+        match made.unwrap_or_else(|e| Told::Came(Err(FileError::Panicked(e)))) {
+            Told::Doing(doing) => window.filing = Some(doing),
+            Told::Came(came) => window.filed(came),
+        }
+    }
+}
+
+impl Window {
+    /// Takes in what came of what was asked for of a file. This alone lets
+    /// the next thing be asked for, so there is never more than one being
+    /// done.
+    pub(crate) fn filed(&mut self, came: Result<Option<Came>, FileError>) {
+        self.filing = None;
+        self.update(match came {
+            // It is shown once it is watched.
+            Ok(Some(Came::Opened(opened))) => {
+                self.opening = Some(opened);
+                return;
+            }
+            Ok(Some(Came::Picked(step))) => Message::Picked(step),
+            Ok(Some(Came::Wrote(files))) => Message::Wrote(files),
+            Ok(Some(Came::Machines(files))) => Message::Machines(files),
+            Ok(Some(Came::Machine(name))) => Message::Copied(name),
+            Ok(None) => return,
+            Err(why) => Message::Unopened(Arc::new(why)),
+        });
+    }
 }
 
 /// What came of what the window asked for.

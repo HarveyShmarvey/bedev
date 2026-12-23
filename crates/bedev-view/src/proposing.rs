@@ -11,7 +11,6 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,7 +22,9 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, opaque, row, scrollable, space, text};
 use iced::{Center, Element, Fill, Font};
 
+use crate::caught::Panicked;
 use crate::edit::Change;
+use crate::jobs::{Job, Order, To};
 use crate::library::{self, Kept};
 use crate::outline::{self, Entry};
 use crate::panes::Kind;
@@ -55,12 +56,6 @@ const LEAVES: &str = "leaves";
 /// What a run kept and one dropped are marked with.
 const KEEP: &str = "\u{2713}";
 const DROPPED: &str = " ";
-
-/// Each proposal asked for, so that only the last is taken.
-fn serial() -> u64 {
-    static SERIALS: AtomicU64 = AtomicU64::new(1);
-    SERIALS.fetch_add(1, Ordering::Relaxed)
-}
 
 /// Why nothing can be proposed yet, and what to do about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,10 +103,9 @@ impl fmt::Display for Cannot {
     }
 }
 
-/// What is handed to the thread that proposes.
+/// Proposes runs.
 #[derive(Debug, Clone)]
-pub struct Job {
-    pub serial: u64,
+pub struct Proposes {
     /// The project's text.
     pub text: String,
     /// The project's file, beside which its machine's file is.
@@ -167,7 +161,7 @@ pub type Came = Result<Arc<Drafted>, Arc<Unproposed>>;
 /// Proposes what a job asks, off the thread that draws: the machine is
 /// read from beside the project's file, and runs are proposed, with what
 /// each pocket and side of them leaves standing noted.
-pub fn draft(job: &Job) -> Came {
+pub fn draft(job: &Proposes) -> Came {
     let began = Instant::now();
     let project = Project::read(&job.text).map_err(|e| Arc::new(Unproposed::Read(e)))?;
     let machine =
@@ -181,6 +175,20 @@ pub fn draft(job: &Job) -> Came {
         uses,
         took: began.elapsed(),
     }))
+}
+
+impl Job for Proposes {
+    const NAME: &'static str = "proposed";
+    const ORDER: Order = Order::Newest;
+    type Made = Came;
+
+    fn work(self, to: &mut To<'_, Self>) {
+        to.give(draft(&self));
+    }
+
+    fn take(window: &mut Window, made: Result<Came, Panicked>) {
+        window.proposed(made.unwrap_or_else(|e| Err(Arc::new(Unproposed::Panicked(e)))));
+    }
 }
 
 /// For each run of a proposal, which of its tools it needs: the one that
@@ -277,7 +285,7 @@ pub enum State {
     /// Nothing can be proposed yet, as [`Window::cannot`] says.
     Cannot,
     /// It is being proposed, since then.
-    Asked { serial: u64, since: Instant },
+    Asked { since: Instant },
     /// It came, and is looked over.
     Came(Review),
     /// Nothing was proposed.
@@ -293,8 +301,6 @@ pub struct Proposing {
     /// The project's text it is proposed for.
     pub text: String,
     pub state: State,
-    /// A job that has yet to be handed over.
-    job: Option<Job>,
     /// Why `apply` was refused, if it was.
     pub refused: Option<String>,
     /// True from when `apply` is asked until it is done.
@@ -481,12 +487,10 @@ impl Window {
         };
         let file = self.part().map(|part| PathBuf::from(&part.name));
         let library = self.kept.as_deref().and_then(Kept::library).cloned();
-        let (state, job) = match (self.cannot(), file, library) {
-            (Some(_), ..) => (State::Cannot, None),
+        let state = match (self.cannot(), file, library) {
+            (Some(_), ..) => State::Cannot,
             (None, Some(file), Some(library)) => {
-                let serial = serial();
-                let job = Job {
-                    serial,
+                self.jobs.ask(Proposes {
                     text: text.clone(),
                     file,
                     library,
@@ -494,9 +498,10 @@ impl Window {
                         scope: scope.clone(),
                         material: material.clone(),
                     },
-                };
-                let since = self.last;
-                (State::Asked { serial, since }, Some(job))
+                });
+                State::Asked {
+                    since: self.frame.last,
+                }
             }
             _ => return,
         };
@@ -508,26 +513,18 @@ impl Window {
             material,
             text,
             state,
-            job,
             refused: None,
             applying: false,
         });
         self.update(Message::Front(Kind::Properties));
     }
 
-    /// Takes the proposal that has yet to be handed to a thread of its
-    /// own.
-    pub(crate) fn take_proposal(&mut self) -> Option<Job> {
-        self.proposing.as_mut()?.job.take()
-    }
-
-    /// Takes in a proposal that came. One that was not the last asked
-    /// for, or was dropped, is nothing.
-    pub(crate) fn proposed(&mut self, serial: u64, came: Came) {
+    /// Takes in a proposal that came. One that was dropped is nothing.
+    fn proposed(&mut self, came: Came) {
         let Some(proposing) = &mut self.proposing else {
             return;
         };
-        if !matches!(proposing.state, State::Asked { serial: asked, .. } if asked == serial) {
+        if !matches!(proposing.state, State::Asked { .. }) {
             return;
         }
         if let Ok(drafted) = &came {
@@ -628,7 +625,10 @@ impl Window {
                     proposing.refused = None;
                 }
             }
-            Act::Cancel => self.proposing = None,
+            Act::Cancel => {
+                self.proposing = None;
+                self.jobs.forget::<Proposes>();
+            }
             Act::Dismiss => self.landed = None,
         }
     }
@@ -826,7 +826,7 @@ impl Window {
                 None => rows = rows.push(does(AGAIN, Some(Act::Again))),
             },
             State::Asked { since, .. } => {
-                let seconds = self.last.saturating_duration_since(*since).as_secs();
+                let seconds = self.frame.last.saturating_duration_since(*since).as_secs();
                 rows = rows.push(
                     text(format!("proposing\u{2026} {seconds} s")).wrapping(Wrapping::WordOrGlyph),
                 );

@@ -10,10 +10,12 @@
 //! of no stated time is a mark of one fixed width that is drawn hollow
 //! and takes none of the program's time.
 //!
-//! What a run's time counts that is no step of it, the turn of the part
-//! before it and the turn that ends the program, is the lead and the tail
-//! of its block, which stand lower than the rest: the bar is at the run's
-//! first step where the lead ends and at its last where the tail begins.
+//! What a run's time counts that is no step of it is the lead and the tail
+//! of its block, which stand lower than the rest. The lead is the turn of
+//! the part before the run and the moves to its first step, those of them
+//! that are timed, and the tail is the turn that ends the program. The bar
+//! is at the run's first step where the lead ends and at its last where
+//! the tail begins.
 //!
 //! Where checking says a run's longest stretch of cutting that meets no
 //! material is, that part of the run's block is drawn washed out,
@@ -120,8 +122,8 @@ pub struct Span {
     pub from: f32,
     pub wide: f32,
     /// How wide the parts of its block are that are no step of it: the
-    /// turn of the part before its first step, and the turn that ends
-    /// the program after its last.
+    /// turn of the part and the timed moves before its first step, and the
+    /// turn that ends the program after its last.
     pub lead: f32,
     pub tail: f32,
     /// The minutes of the program gone where its block begins, and the

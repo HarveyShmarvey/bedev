@@ -15,10 +15,9 @@ use bedev_project::{Line, Project, RunReport};
 use bedev_session::{Followed, Held, Look, SETTLE};
 
 use crate::caught::{caught, joined, Panicked};
-use crate::edit::Done;
 use crate::facts;
-use crate::file::{FileError, Opened};
-use crate::ladder::Made;
+use crate::file::FileError;
+use crate::jobs::Answer;
 use crate::lines::Numbered;
 use crate::measure::{Measurer, Sheet};
 use crate::outline::{self, Entry};
@@ -63,41 +62,16 @@ pub(crate) enum Update {
     Checked(Arc<Checked>),
     /// The part last handed over, with the finished part put in.
     Finished(Arc<Part>),
-    /// A change the window asked for was tried on the file.
-    Done(Arc<Done>),
-    /// A rung of a ladder the window asked for was made, or could not be.
-    Made(Arc<Made>),
+    /// What a job the window asked for gave.
+    Answer(Answer),
     /// Something of the project that was being shown when it was sent:
     /// the count of the projects opened before it, and what of it. The
     /// window has no use for it once it shows another.
     Of(usize, Box<Update>),
-    /// What the window asked for of a file is being done, and takes long
-    /// enough to say so; or with nothing, came to nothing.
-    Filing(Option<String>),
-    /// A project was opened, to be shown and watched in the place of the
-    /// one that is.
-    Opened(Box<Opened>),
-    /// The person picked this STEP file to import.
-    Picked(PathBuf),
-    /// The programs the window asked to be written were written to these
-    /// files.
-    Wrote(Vec<PathBuf>),
-    /// The machines' files beside the project, by their names.
-    Machines(Vec<String>),
-    /// A machine's file stands beside the project under this name.
-    Copied(String),
-    /// What the window asked for of a file could not be done.
+    /// Something could not be done that leaves what is shown as it is.
     Unopened(Arc<FileError>),
-    /// A look at a STEP file being imported came, or why it did not, by
-    /// the serial it was asked for under.
-    Looked(u64, Result<Arc<crate::preview::Looked>, Arc<FileError>>),
     /// What the library's file keeps now.
     Kept(Arc<crate::library::Kept>),
-    /// The library's file was written, saying this, or why it was not.
-    Shelved(Result<String, Arc<crate::library::Unshelved>>),
-    /// Runs proposed came, by the serial they were asked for under, or
-    /// why none did.
-    Proposed(u64, crate::proposing::Came),
 }
 
 impl Update {
@@ -109,20 +83,10 @@ impl Update {
             Update::Planning(_) => "planning",
             Update::Checked(_) => "checked",
             Update::Finished(_) => "finished",
-            Update::Done(_) => "done",
-            Update::Made(_) => "made",
+            Update::Answer(answer) => answer.name(),
             Update::Of(_, update) => update.word(),
-            Update::Filing(_) => "filing",
-            Update::Opened(_) => "opened",
-            Update::Picked(_) => "picked",
-            Update::Wrote(_) => "wrote",
-            Update::Machines(_) => "machines",
-            Update::Copied(_) => "copied",
             Update::Unopened(_) => "unopened",
-            Update::Looked(..) => "looked",
             Update::Kept(_) => "kept",
-            Update::Shelved(_) => "shelved",
-            Update::Proposed(..) => "proposed",
         }
     }
 }

@@ -21,6 +21,7 @@ mod hint;
 mod host;
 mod import;
 mod invite;
+mod jobs;
 mod ladder;
 mod leftover;
 mod library;
@@ -126,6 +127,44 @@ struct Second {
     longest: f32,
 }
 
+/// How the frames come, and the edge the system puts round them: nothing
+/// of the project, nor of how it is looked at.
+struct Frame {
+    opened: Instant,
+    /// When the frame before this one came.
+    last: Instant,
+    /// When the second being counted began.
+    began: Instant,
+    counting: Second,
+    counted: Option<Second>,
+    glass: Option<Glass>,
+    /// True when custom borderless window chrome is active (Windows).
+    custom_chrome: bool,
+    /// True while the OS window is maximized (switches the maximize/restore icon).
+    maximized: bool,
+    /// True while the cursor hovers the maximize button under `HTMAXBUTTON`.
+    max_hovered: bool,
+    /// Pending window caption action to execute in the host.
+    chrome_act: Option<chrome::Act>,
+}
+
+impl Frame {
+    fn new(now: Instant) -> Self {
+        Self {
+            opened: now,
+            last: now,
+            began: now,
+            counting: Second::default(),
+            counted: None,
+            glass: None,
+            custom_chrome: false,
+            maximized: false,
+            max_hovered: false,
+            chrome_act: None,
+        }
+    }
+}
+
 /// What the window shows.
 #[derive(Clone)]
 enum Show {
@@ -150,6 +189,7 @@ enum Under {
 
 struct Window {
     show: Show,
+    frame: Frame,
     /// Which stage of the part the 3D view shows.
     stage: usize,
     /// Which statement of the part's outline is chosen, if one is.
@@ -223,14 +263,6 @@ struct Window {
     changed: bool,
     /// Why the latest save of the file could not be read or planned, if so.
     fault: Option<Arc<LoadError>>,
-    opened: Instant,
-    /// When the frame before this one came.
-    last: Instant,
-    /// When the second being counted began.
-    began: Instant,
-    counting: Second,
-    counted: Option<Second>,
-    glass: Option<Glass>,
     /// How many runs of the text the file holds are planned, and of how
     /// many, while they are being planned.
     planning: Option<(usize, usize)>,
@@ -270,8 +302,9 @@ struct Window {
     /// The finished part in that order that stands among `shapes`, when
     /// one does.
     painted: Option<Arc<todo::Faced>>,
-    /// A ladder that has yet to be asked for.
-    asked: Option<ladder::Job>,
+    /// What is to be done off the thread that draws, and what of it is
+    /// still wanted.
+    jobs: jobs::Jobs,
     /// The pane that was last pressed, if one has been.
     pressed: Option<pane_grid::Pane>,
     /// What checking says of the part, as far as it is known.
@@ -291,12 +324,15 @@ struct Window {
     unknown: (Vec<String>, u32),
     /// What has yet to be asked for of a file.
     want: Option<file::Want>,
+    /// A project that was opened and has yet to be watched and shown.
+    opening: Option<Box<file::Opened>>,
     /// How the STEP file that was picked is to be imported, until it is.
     importing: Option<import::Importing>,
     /// What is being done of what was asked for of a file, while it is:
     /// nothing said while the person is asked for a file.
     filing: Option<String>,
-    /// Why what was last asked for of a file was not done.
+    /// Why what was last asked for of a file was not done, or what else
+    /// failed that no card or pane says.
     unopened: Option<Arc<file::FileError>>,
     /// The files the setups' programs were last written to, while the
     /// programs are still the ones that were written.
@@ -306,20 +342,10 @@ struct Window {
     save_guard: Option<String>,
     /// Last active playhead G-code line revealed in the Program pane.
     last_program_line: Option<usize>,
-    /// True when custom borderless window chrome is active (Windows).
-    custom_chrome: bool,
-    /// True while the OS window is maximized (switches the maximize/restore icon).
-    maximized: bool,
-    /// True while the cursor hovers the maximize button under `HTMAXBUTTON`.
-    max_hovered: bool,
-    /// Pending window caption action to execute in the host.
-    chrome_act: Option<chrome::Act>,
     /// What the import the project came from could not say of the model.
     unsaid: Vec<String>,
     /// What the user's library keeps, once its file has been read.
     kept: Option<Arc<library::Kept>>,
-    /// A text that has yet to be written to the library's file.
-    shelving: Option<library::Shelving>,
     /// What is kept while something is saved to the library.
     shelf: library::Shelf,
     /// Runs asked to be proposed, while they are being proposed or looked
@@ -413,8 +439,6 @@ enum Message {
     Play(play::Act),
     /// Play at the next of the speeds.
     Faster,
-    /// A rung of a run's ladder was made, or could not be.
-    Made(Arc<ladder::Made>),
     /// The runs of the text the file holds are being planned.
     Planning(watch::Planning),
     /// The setups' programs were written to these files.
@@ -428,9 +452,6 @@ enum Message {
     /// Say how the STEP file that was picked is to be imported, or import
     /// it.
     Import(import::Act),
-    /// A look at the STEP file being imported came, the last asked for
-    /// if its serial is that one's, or why it did not.
-    Looked(u64, Result<Arc<preview::Looked>, Arc<file::FileError>>),
     /// A pane was pressed.
     Pressed(pane_grid::Pane),
     /// More of what checking says of a part is known.
@@ -456,8 +477,6 @@ enum Message {
     ConfirmSaveProgram,
     /// Dismiss the program save warning.
     CancelSaveProgram,
-    /// What was asked for of a file is being done, or came to nothing.
-    Filing(Option<String>),
     /// A project was opened: its part, its file, and what an import
     /// could not say of it.
     Opened(Arc<Part>, PathBuf, Arc<[String]>),
@@ -465,13 +484,10 @@ enum Message {
     Unopened(Arc<file::FileError>),
     /// What the library's file keeps now.
     Kept(Arc<library::Kept>),
-    /// Save something to the library, or take in what came of it.
+    /// Save something to the library.
     Shelf(library::Act),
     /// Ask for runs to be proposed, or do something with what came.
     Propose(proposing::Act),
-    /// Runs proposed came, under the serial they were asked for under, or
-    /// why none did.
-    Proposed(u64, proposing::Came),
     /// Open or close the timeline, move its bar, or take in what the
     /// cursor is over on it.
     Timeline(timeline::Act),
@@ -482,7 +498,6 @@ impl Window {
     /// opens with its last run chosen, and so with the stock as every run
     /// has left it.
     fn new(show: Show, remembered: Remembered) -> Self {
-        let now = Instant::now();
         let project = matches!(show, Show::Part(_));
         // The panes of a window on no project stand as they first do, for
         // most have nothing to show.
@@ -511,6 +526,7 @@ impl Window {
             .visible(eff_hidden)
             .unwrap_or_else(|| arrangement.clone());
         Self {
+            frame: Frame::new(Instant::now()),
             head,
             speed: play::FIRST_SPEED,
             ladders: Vec::new(),
@@ -520,7 +536,7 @@ impl Window {
             listed: None,
             painting: None,
             painted: None,
-            asked: None,
+            jobs: jobs::Jobs::default(),
             pressed: None,
             checked: None,
             marked: None,
@@ -530,19 +546,15 @@ impl Window {
             bounds: remembered.bounds,
             unknown: (remembered.unknown, remembered.version),
             want: None,
+            opening: None,
             importing: None,
             filing: None,
             unopened: None,
             wrote: Vec::new(),
             save_guard: None,
             last_program_line: None,
-            custom_chrome: false,
-            maximized: false,
-            max_hovered: false,
-            chrome_act: None,
             unsaid: Vec::new(),
             kept: None,
-            shelving: None,
             shelf: library::Shelf::default(),
             proposing: None,
             landing: None,
@@ -584,12 +596,6 @@ impl Window {
             typing: None,
             changed: false,
             fault: None,
-            opened: now,
-            last: now,
-            began: now,
-            counting: Second::default(),
-            counted: None,
-            glass: None,
             planning: None,
             unplanned: None,
             faulty: None,
@@ -600,8 +606,8 @@ impl Window {
 
     /// Counts the frames and the waits between them from `now` on.
     fn count_from(&mut self, now: Instant) {
-        (self.last, self.began) = (now, now);
-        self.counting = Second::default();
+        (self.frame.last, self.frame.began) = (now, now);
+        self.frame.counting = Second::default();
     }
 
     /// What the window is called by the system: the project's file by
@@ -646,19 +652,19 @@ impl Window {
     }
 
     pub(crate) fn set_custom_chrome(&mut self, on: bool) {
-        self.custom_chrome = on;
+        self.frame.custom_chrome = on;
     }
 
     pub(crate) fn set_maximized(&mut self, maximized: bool) {
-        self.maximized = maximized;
+        self.frame.maximized = maximized;
     }
 
     pub(crate) fn set_max_hovered(&mut self, hovered: bool) {
-        self.max_hovered = hovered;
+        self.frame.max_hovered = hovered;
     }
 
     pub(crate) fn take_chrome_act(&mut self) -> Option<chrome::Act> {
-        self.chrome_act.take()
+        self.frame.chrome_act.take()
     }
 
     /// The part shown, if a project is.
@@ -887,7 +893,7 @@ impl Window {
             Message::SaveSheet => self.save_sheets(),
             Message::ConfirmSaveProgram => self.save_program_now(),
             Message::CancelSaveProgram => self.save_guard = None,
-            Message::Chrome(act) => self.chrome_act = Some(act),
+            Message::Chrome(act) => self.frame.chrome_act = Some(act),
             Message::File(want) => {
                 // One thing is asked for of a file at a time.
                 if self.filing.is_none() && self.want.is_none() {
@@ -897,43 +903,32 @@ impl Window {
                 }
             }
             Message::Hovering(over) => self.hovering = over,
-            Message::Filing(doing) => self.filing = doing,
             Message::Opened(part, path, unsaid) => self.opened(part, path, &unsaid),
             Message::Picked(step) => {
-                self.filing = None;
-                self.importing = Some(import::Importing::of(step));
+                self.importing = Some(import::Importing::of(step, &mut self.jobs));
                 // The file is looked at in the 3D view.
                 if self.bring_front(Kind::View) {
                     self.changed = true;
                 }
             }
             Message::Import(act) => self.import(act),
-            Message::Looked(serial, looked) => self.looked(serial, looked),
             Message::Wrote(files) => {
                 for file in &files {
                     printed::print(format!("wrote: {}", file.display()));
                 }
-                self.filing = None;
                 self.wrote = files;
             }
-            Message::Machines(files) => {
-                self.filing = None;
-                match &mut self.adding {
-                    Some(adding) => adding.files(files),
-                    None => self.machines_listed(files),
-                }
-            }
-            Message::Copied(name) => {
-                self.filing = None;
-                match &mut self.adding {
-                    Some(adding) => adding.copied(name),
-                    None => self.machine_copied(&name),
-                }
-            }
+            Message::Machines(files) => match &mut self.adding {
+                Some(adding) => adding.files(files),
+                None => self.machines_listed(files),
+            },
+            Message::Copied(name) => match &mut self.adding {
+                Some(adding) => adding.copied(name),
+                None => self.machine_copied(&name),
+            },
             Message::Planning(planning) => self.planning_runs(planning),
             Message::Unopened(why) => {
                 printed::print(format!("not opened: {why}"));
-                self.filing = None;
                 // Why a model was not imported is said where it was asked
                 // for how.
                 if let (file::FileError::Import(..), Some(importing)) = (&*why, &mut self.importing)
@@ -954,7 +949,6 @@ impl Window {
             Message::Kept(kept) => self.kept(kept),
             Message::Shelf(act) => self.shelf_act(act),
             Message::Propose(act) => self.propose(act),
-            Message::Proposed(serial, came) => self.proposed(serial, came),
             Message::Timeline(act) => self.timeline_act(act),
             Message::Unplanned(unplanned) => {
                 self.faulty = None;
@@ -964,15 +958,6 @@ impl Window {
             Message::Add(act) => self.add(act),
             Message::Play(act) => self.play(act),
             Message::Faster => self.speed = (self.speed + 1) % play::SPEEDS.len(),
-            Message::Made(made) => {
-                if let Some(ladder) = self
-                    .ladders
-                    .iter_mut()
-                    .find(|l| Arc::ptr_eq(&l.of, &made.of))
-                {
-                    ladder.take(&made);
-                }
-            }
             Message::Pressed(pane) => self.pressed = Some(pane),
             Message::Checked(checked) => away(self.checked.replace(checked)),
             Message::Mark(mark) => self.mark(mark),
@@ -984,27 +969,27 @@ impl Window {
             }
             Message::Glass(glass) => {
                 printed::print(format!("glass: {glass}"));
-                self.glass = Some(glass);
+                self.frame.glass = Some(glass);
             }
             Message::Frame(now) => {
-                let waited = now.duration_since(self.last).as_secs_f32() * 1000.0;
-                self.last = now;
+                let waited = now.duration_since(self.frame.last).as_secs_f32() * 1000.0;
+                self.frame.last = now;
                 let seconds = f64::from(waited) / 1000.0;
                 self.played(seconds);
                 self.colour();
                 self.list();
                 self.glided(seconds.min(LONGEST) as f32);
                 self.followed(seconds.min(LONGEST) as f32);
-                self.counting.frames += 1;
-                self.counting.longest = self.counting.longest.max(waited);
-                if now.duration_since(self.began) >= Duration::from_secs(1) {
-                    let second = std::mem::take(&mut self.counting);
+                self.frame.counting.frames += 1;
+                self.frame.counting.longest = self.frame.counting.longest.max(waited);
+                if now.duration_since(self.frame.began) >= Duration::from_secs(1) {
+                    let second = std::mem::take(&mut self.frame.counting);
                     printed::print(format!(
                         "frames: {} in the last second, the longest wait {:.1} ms",
                         second.frames, second.longest
                     ));
-                    self.counted = Some(second);
-                    self.began = now;
+                    self.frame.counted = Some(second);
+                    self.frame.began = now;
                 }
             }
         }
@@ -1224,7 +1209,7 @@ impl Window {
         }
         strip = strip.push(space::horizontal());
         if !self.frames_hidden {
-            let frames = match self.counted {
+            let frames = match self.frame.counted {
                 Some(second) => format!(
                     "{} frames a second, the longest wait {:.1} ms",
                     second.frames, second.longest
@@ -1232,7 +1217,7 @@ impl Window {
                 None => "counting frames".to_string(),
             };
             strip = strip.push(small(frames));
-            let glass = match &self.glass {
+            let glass = match &self.frame.glass {
                 Some(Glass::NotHere) => None,
                 Some(glass) => Some(glass.to_string()),
                 None => Some("asking for the glass".to_string()),
@@ -1323,7 +1308,10 @@ impl Window {
             return None;
         }
         let drifted = if self.look.drifting {
-            self.last.duration_since(self.opened).as_secs_f32()
+            self.frame
+                .last
+                .duration_since(self.frame.opened)
+                .as_secs_f32()
         } else {
             0.0
         };
@@ -1345,7 +1333,7 @@ impl Window {
             .on_drag(Message::Dragged)
             .on_resize(GAP, Message::Resized)
             .style(move |_| palette.grid());
-        let over: Element<'_, Message> = if self.custom_chrome {
+        let over: Element<'_, Message> = if self.frame.custom_chrome {
             let under = column![grid].push(self.timeline()).push(self.status());
             let body = container(under.spacing(GAP)).padding(GAP);
             column![self.topbar(), body].into()
