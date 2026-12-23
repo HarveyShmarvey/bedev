@@ -17,6 +17,7 @@ bedev-verify = { path = "../bedev-verify" }
 bedev-machine = { path = "../bedev-machine" }
 bedev-import = { path = "../bedev-import" }
 bedev-project = { path = "../bedev-project" }
+bedev-session = { path = "../bedev-session" }
 bedev-view = { path = "../bedev-view", optional = true }
 
 [features]

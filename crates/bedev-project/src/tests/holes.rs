@@ -601,3 +601,136 @@ fn a_run_whose_speed_or_coolant_changes_is_kept_and_written_with_the_new_one() {
     let (was, is) = (&planned[5].path, &faster.plan().expect("planned")[5].path);
     assert_ne!(was, is);
 }
+
+const THREADED: &str = "curve Thread Circle(frame=Deck, centre=15 20, dia=5, thread=6 1)";
+
+#[test]
+fn a_circle_may_state_the_thread_of_its_hole() {
+    let plain = "curve Thread Circle(frame=Deck, centre=15 20, dia=5)";
+    let said = Project::read(HOLES).expect("read");
+    assert_eq!(said.curves[0].thread, None);
+    let project = Project::read(&HOLES.replacen(plain, THREADED, 1)).expect("read");
+    assert_eq!(
+        project.curves[0].thread,
+        Some(Thread {
+            dia: 6.0,
+            pitch: 1.0
+        })
+    );
+    // A thread says nothing of the path: the same poses with it as
+    // without.
+    let paths = |p: &Project| -> Vec<Path> {
+        let planned = p.plan().expect("plan");
+        planned.into_iter().map(|planned| planned.path).collect()
+    };
+    assert_eq!(paths(&project), paths(&said));
+    // Two numbers more than nothing, the first wider than the hole.
+    for bad in ["6", "6 1 2", "6 0", "6 -1", "5 1", "4 1", "M6 1"] {
+        let to = THREADED.replace("6 1", bad);
+        assert_eq!(
+            fault(plain, &to),
+            Some((11, Fault::Value("thread"))),
+            "{bad}"
+        );
+    }
+    // A loop that is no circle is no hole.
+    let looped = "frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)\ncurve Square Loop(frame=Deck, thread=6 1\n  0 0\n  5 0\n  5 5\n)";
+    assert!(matches!(
+        fault("frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)", looped),
+        Some((11, Fault::Field(_)))
+    ));
+    // The thread is a fact of the hole: holes are alike that state one
+    // thread, or none.
+    let two = format!(
+        "{}curve Other Circle(frame=Deck, centre=15 30, dia=5)\n\
+         surface Others Extrude(loop=Other, low=-12, high=0, side=inside)\n",
+        HOLES
+    );
+    let project = Project::read(&two).expect("read");
+    let other = project.curves.len() - 1;
+    assert_eq!(project.hole_facts(0, None).unwrap().alike, [other]);
+    let one = two.replacen(plain, THREADED, 1);
+    let project = Project::read(&one).expect("read");
+    assert!(project.hole_facts(0, None).unwrap().alike.is_empty());
+    let both = one.replace("centre=15 30, dia=5)", "centre=15 30, dia=5, thread=6 1)");
+    let project = Project::read(&both).expect("read");
+    assert_eq!(project.hole_facts(0, None).unwrap().alike, [other]);
+    let finer = one.replace(
+        "centre=15 30, dia=5)",
+        "centre=15 30, dia=5, thread=6 0.75)",
+    );
+    let project = Project::read(&finer).expect("read");
+    assert!(project.hole_facts(0, None).unwrap().alike.is_empty());
+}
+
+#[test]
+fn a_thread_in_inches_is_a_diameter_and_a_pitch_in_inches() {
+    // A quarter inch with twenty threads to the inch, in a hole drilled
+    // 0.201 across.
+    let text = "\
+units inch
+stock Box(w=2, l=2, h=0.5, x=0, y=0, z=0)
+tool T1 Tap(dia=0.25, pitch=0.05, hole_dia=0.201, flute_len=0.75)
+setup Top(offset=G54, sits=0 0 0)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Quarter Circle(frame=Deck, centre=1 1, dia=0.201, thread=0.25 0.05)
+run Tap(setup=Top, tool=T1, holes=Quarter, depth=0.4, lift=0.2, spindle=400,
+        coolant=on)
+";
+    let project = Project::read(text).expect("read");
+    let thread = project.curves[0].thread.expect("a thread");
+    assert!((thread.dia - 6.35).abs() < 1e-12 && (thread.pitch - 1.27).abs() < 1e-12);
+    assert!(thread.cut_by(&project.tools[0].tool));
+    assert_eq!(project.sound(None), Ok(()));
+}
+
+#[test]
+fn a_tap_run_cuts_the_thread_its_hole_states() {
+    let plain = "curve Thread Circle(frame=Deck, centre=15 20, dia=5)";
+    let stated = HOLES.replacen(plain, THREADED, 1);
+    // The tap of the hole's thread is taken, and offered.
+    let project = sound(&stated, None).expect("sound");
+    assert_eq!(project.tools_for("Tap", &[0]), Ok(vec![3]));
+    // A tap of another pitch or another diameter that goes into the
+    // same hole is refused on the run's line, before anything is planned
+    // and when it is planned.
+    for (to, tap) in [("thread=6 0.75", (6.0, 1.0)), ("thread=5.5 1", (6.0, 1.0))] {
+        let text = stated.replacen("thread=6 1", to, 1);
+        let why = match sound(&text, None) {
+            Err(Unsound::Plan(PlanError { line: 26, why })) => why,
+            other => panic!("{to}: {other:?}"),
+        };
+        let Why::Thread(differs) = &why else {
+            panic!("{to}: {why}");
+        };
+        let named = (differs.hole.as_str(), differs.tool.as_str());
+        assert_eq!(named, ("Thread", "T4"));
+        let cut = (differs.tap.dia, differs.tap.pitch);
+        assert_eq!((cut, differs.within), (tap, 0.001));
+        let planned = Project::read(&text).expect("read").plan();
+        assert_eq!(planned.expect_err("refused").why, why);
+        let project = Project::read(&text).expect("read");
+        assert_eq!(project.tools_for("Tap", &[0]), Ok(vec![]));
+        assert_eq!(
+            project.tool_fits("Tap", &[0], &project.tools[3]),
+            Err(Unfit::Refused(why))
+        );
+    }
+    let finer = stated.replacen("thread=6 1", "thread=6 0.75", 1);
+    assert_eq!(
+        sound(&finer, None).expect_err("refused").to_string(),
+        "line 26: `Thread` states a thread 6 mm across with a pitch of 0.75 mm, and `T4` cuts one 6 mm across with a pitch of 1 mm: a tap cuts the thread its hole states, to within 0.001 mm"
+    );
+    // The hole a thread is stated of is still the hole its tap goes
+    // into.
+    let wide = stated
+        .replacen("dia=5, thread=6 1", "dia=5.2, thread=6 1", 1)
+        .replacen("tool T2 Drill(dia=5,", "tool T2 Drill(dia=5.2,", 1);
+    assert!(matches!(
+        sound(&wide, None),
+        Err(Unsound::Plan(PlanError {
+            line: 26,
+            why: Why::Fits { .. }
+        }))
+    ));
+}

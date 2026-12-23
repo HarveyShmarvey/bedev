@@ -18,9 +18,10 @@ const WINDOWS_SENSITIVE: &[&str] = &["bedev-view", "bedev-import"];
 /// built from decide the bytes of that program.
 const WRITER: &str = "bedev-project";
 
-/// Crates that decide a program without the writer depending on them: the
-/// command that prints it, and the home of the cases.
-const BESIDE_THE_WRITER: &[&str] = &["bedev-cli", "bedev-oracle"];
+/// Crates that decide a program without the writer depending on them: what
+/// reads the project's files, the command that prints it, and the home of
+/// the cases.
+const BESIDE_THE_WRITER: &[&str] = &["bedev-session", "bedev-cli", "bedev-oracle"];
 
 /// The projects whose programs both platforms must agree on.
 const CASES: &str = "crates/bedev-oracle/cases";
@@ -30,6 +31,10 @@ const WRITTEN: &str = "target/xtask-programs";
 
 /// Crates nothing in the core may depend on, with who is allowed to.
 const TOP_LAYERS: &[(&str, &[&str])] = &[
+    (
+        "bedev-session",
+        &["bedev-session", "bedev-view", "bedev-cli"],
+    ),
     ("bedev-view", &["bedev-view", "bedev-cli"]),
     ("bedev-cli", &["bedev-cli"]),
     ("bedev-oracle", &["bedev-oracle"]),
@@ -48,8 +53,8 @@ usage: cargo xtask <command>
                         crates/bedev-oracle/cases, one for each setup. CI
                         compares what Windows and Linux print, byte for
                         byte.
-  layers                fail if a core crate depends on the view, the CLI
-                        or the oracle
+  layers                fail if a core crate depends on the session, the
+                        view, the CLI or the oracle
   oracle [name]         report what the previous engine did on every project
                         in oracle/, or on one, and how the new pipeline
                         compares. Differences are reported, never failed on.

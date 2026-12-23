@@ -243,6 +243,39 @@ pub struct Curve {
     /// The side that leaves each corner for the next, the last going
     /// back to the first: a line or an arc. One for each corner.
     pub edges: Vec<Edge>,
+    /// The thread of the hole a circle is, where the curve says one.
+    pub thread: Option<Thread>,
+}
+
+/// The thread a hole is cut with: its diameter, which is wider than the
+/// hole as it is drilled, and how far it goes along the hole's axis in
+/// one turn, both in millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Thread {
+    pub dia: f64,
+    pub pitch: f64,
+}
+
+/// The thread a hole states and the thread the tap pointed at it cuts,
+/// which is another: the curve's name and its thread, the tool's name
+/// and its diameter and pitch, and how far apart each two may be, all
+/// in millimetres.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadDiffers {
+    pub hole: String,
+    pub thread: Thread,
+    pub tool: String,
+    pub tap: Thread,
+    pub within: f64,
+}
+
+impl Thread {
+    /// Whether a tap cuts this thread: its diameter and its pitch are
+    /// the thread's, to within what a drill may differ from its hole by.
+    pub fn cut_by(&self, tap: &Tool) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() <= DRILL_WITHIN;
+        near(tap.dia, self.dia) && tap.pitch.is_some_and(|pitch| near(pitch, self.pitch))
+    }
 }
 
 impl Curve {
@@ -1359,6 +1392,9 @@ pub enum Why {
         needs: f64,
         within: f64,
     },
+    /// A hole states a thread that the tap of a `Tap` run pointed at it
+    /// does not cut.
+    Thread(Box<ThreadDiffers>),
     /// A hole is not opened where a tool that does not cut at its end
     /// goes down it. Holds the curve's name and how much stands on its
     /// axis above where the tool's end goes, in millimetres.
@@ -1434,6 +1470,17 @@ impl fmt::Display for Why {
             } => write!(
                 f,
                 "`{hole}` is {dia} mm across and `{tool}` goes into a hole of {needs} mm, to within {within} mm"
+            ),
+            Why::Thread(differs) => write!(
+                f,
+                "`{}` states a thread {} mm across with a pitch of {} mm, and `{}` cuts one {} mm across with a pitch of {} mm: a tap cuts the thread its hole states, to within {} mm",
+                differs.hole,
+                propose::written(differs.thread.dia),
+                propose::written(differs.thread.pitch),
+                differs.tool,
+                propose::written(differs.tap.dia),
+                propose::written(differs.tap.pitch),
+                propose::written(differs.within)
             ),
             Why::NotOpened { hole, stands } => write!(
                 f,
@@ -1750,6 +1797,7 @@ impl Project {
             }
             Cut::Tap { depth, .. } => {
                 let holes = self.holes(&run.cut).map_err(Why::WrongKind)?;
+                self.taps_its_threads(run, named)?;
                 let how = Tapping {
                     depth,
                     speed: run.spindle,
@@ -2081,6 +2129,35 @@ impl Project {
     fn ruled(&self, cut: &Cut) -> Result<&Ruled, WrongKind> {
         let surface = self.aimed(cut)?;
         surface.ruled().ok_or_else(|| wrong_kind(cut, surface))
+    }
+
+    /// Refuses a `Tap` run whose tap does not cut the thread a hole of
+    /// it states. A hole that states none takes any tap that goes into
+    /// it, and a tool that is no tap is refused where the path is made.
+    fn taps_its_threads(&self, run: &Run, named: &NamedTool) -> Result<(), Why> {
+        let tool = &named.tool;
+        let (Kind::Tap, Some(pitch)) = (tool.kind, tool.pitch) else {
+            return Ok(());
+        };
+        for &at in run.cut.holes() {
+            let curve = &self.curves[at];
+            match curve.thread {
+                Some(thread) if !thread.cut_by(tool) => {
+                    return Err(Why::Thread(Box::new(ThreadDiffers {
+                        hole: curve.name.clone(),
+                        thread,
+                        tool: named.name.clone(),
+                        tap: Thread {
+                            dia: tool.dia,
+                            pitch,
+                        },
+                        within: DRILL_WITHIN,
+                    })));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// The curves a run drills as holes: each circle's centre on its

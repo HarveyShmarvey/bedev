@@ -100,7 +100,8 @@ pub enum Holds {
     Number,
     /// A whole number, nought or more.
     Count,
-    /// Two numbers with a space between them: a point drawn in a frame.
+    /// Two numbers with a space between them: a point drawn in a frame,
+    /// or a thread's diameter and its pitch.
     Pair,
     /// Three numbers with spaces between them: a point or a direction.
     Triple,
@@ -277,7 +278,7 @@ pub const TAKES: [Takes; 31] = [
         Line::Curve,
         Some("Circle"),
         &["frame", "centre", "dia"],
-        &[],
+        &["thread"],
     ),
     takes(Line::Surface, Some("Region"), &["loop"], &["less"]),
     takes(
@@ -444,7 +445,7 @@ impl Takes {
             (Line::Setup, "skip") => Holds::Words(&SKIP_WORDS),
             (Line::Setup | Line::Frame, _) => Holds::Triple,
             (Line::Curve, "frame") => names(Line::Frame, &[], false),
-            (Line::Curve, "centre") => Holds::Pair,
+            (Line::Curve, "centre" | "thread") => Holds::Pair,
             (Line::Surface, "loop" | "within") => names(Line::Curve, &[], false),
             (Line::Surface, "low" | "high") if self.kind == Some("Ruled") => {
                 names(Line::Curve, &[], false)
@@ -549,6 +550,7 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
             (_, _, "offset") => "G54",
             (_, _, "frame") => "Deck",
             (_, _, "centre") => "20 20",
+            (_, _, "thread") => "12 1.75",
             (_, _, "loop") => "Outer",
             (_, _, "less" | "holes") => "Inner",
             (_, _, "within") => "Round",

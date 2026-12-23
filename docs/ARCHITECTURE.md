@@ -22,14 +22,16 @@ Each stage is a pure function of the stages before it.
 
 Supporting crates: `bedev-math` (portable math), `bedev-geom` (surfaces,
 curves, meshes), `bedev-path` (the path type), `bedev-project` (text files),
-`bedev-cli` (the binary), `bedev-view` (the window), `bedev-oracle` (reads
-the previous engine's programs and compares them with new paths).
+`bedev-session` (a project worked on from its files), `bedev-cli` (the
+binary), `bedev-view` (the window), `bedev-oracle` (reads the previous
+engine's programs and compares them with new paths).
 
 ## Layers
 
 Dependencies point one way: math, then geom / tool / path, then surface and
-stock, then ops and verify, then machine, import and project, then view,
-then cli. Nothing below the view depends on the view. `bedev-oracle` stands
+stock, then ops and verify, then machine, import and project, then
+session, then view, then cli. Nothing below the view depends on the view,
+and nothing but the view and the cli on session. `bedev-oracle` stands
 to one side: it may depend on any core crate and nothing depends on it.
 `cargo xtask layers` enforces the top of this. The window is the `window`
 feature of `bedev-cli`, which it has unless it is built with
@@ -130,6 +132,30 @@ none of the window's graphics.
   files. No kernel type crosses into Rust.
 - **The window holds no state.** It reads and writes the same project files
   the terminal does.
+- **A project's files are worked on in one place.** What the window and
+  the terminal both do with a project's files is `bedev-session`'s, which
+  draws and prints nothing. The machine a project names is found beside
+  the project's file (`machine_file`) and read (`machine_beside`), and
+  the two are read together (`open`). The file a setup's program is
+  written to is named by `program_name` and its sheet's by `sheet_name`.
+  A project's file is followed from one look at it to the next
+  (`Followed`), and its machine's by what it is stamped
+  (`machine_stamp`). `Held` holds the last project that read, with its
+  blank and its runs as they were planned: a text read anew is begun
+  (`Held::begin`), which refuses a run its setup does not reach, keeps
+  the runs `kept_runs` counts and plans the rest one at a time on a
+  thread of their own, each handed over as it is planned (`Begun::wait`)
+  and none planned once what was begun is let go; with every run planned
+  it is held in the place of the one before (`Begun::whole`,
+  `Held::hold`). `Checking` measures what checking says of planned runs
+  a piece at a time, for as many threads as ask it for the next piece:
+  each run's findings, what is left standing, where each run's tool
+  above its flutes went, how much of the tool each put in the cut, and
+  last how much of every run's cutting meets no material, with what is
+  known so far given after each (`SoFar`), and the report a setup's
+  sheet is made from once it is whole (`SoFar::report`). A panic in any
+  of it is caught where it happened and said as that work having failed
+  (`caught`, `Panicked`).
 - **Output is deterministic.** The same inputs give the same bytes on
   Windows and Linux. `cargo xtask programs` prints every program of every
   case in `crates/bedev-oracle/cases/`, one for each setup, and CI
@@ -210,7 +236,7 @@ neither reads what is remembered nor writes it.
   another build's, and is kept and written again as it was, with the
   version that build wrote.
 - **A thread that panics says so.** Whatever the window has done off the
-  thread that draws is done inside `caught` (`caught.rs`): reading and
+  thread that draws is done inside `caught` (of `bedev-session`): reading and
   planning the project, measuring what checking says, writing the
   project's file and the library's, reading the library, making a
   ladder, proposing, and what is asked of a file. A panic there is
@@ -551,7 +577,8 @@ neither reads what is remembered nor writes it.
   setup's to a file named as `emit --sheet` names it.
 - **What checking says comes after the picture.** A part is handed to the
   window as soon as it is planned. Threads of their own then ask for the
-  report a piece at a time (`measure.rs`): what each run did that it
+  report a piece at a time (`measure.rs`, by `Checking` of
+  `bedev-session`): what each run did that it
   should not have, what is left standing, where each run's tool above its
   flutes went into material, how much of the tool each run put in the
   cut, and last, for all the runs at once, how much of each run's
@@ -725,8 +752,11 @@ neither reads what is remembered nor writes it.
   `Project::program`, `Project::program_lines`,
   `Project::finished_surface`,
   `bedev_project::machine`, `bedev_project::through` and
-  `bedev_project::between`. The window calls nothing below `bedev-project` to
-  compute anything; it reads the types they return. Each of
+  `bedev_project::between`, and from `bedev-session` the project's files
+  read and followed, its runs planned one at a time and what checking
+  says of them measured in pieces, on the window's own threads. The
+  window calls nothing below `bedev-project` to compute anything; it
+  reads the types they return. Each of
   `Project::statements` says what its statement says, value by value, with
   the bytes of the text each value stands on, and `Project::statement`
   finds the statement of a run or of anything else declared. `Line::word`
@@ -858,7 +888,7 @@ owner's to give.
 | Extrude | The surface a loop makes when it is carried along its frame's normal between two heights: the walls of a pocket, with the tool inside the loop, or of a boss, with the tool outside it. The walls of a hole are those of its circle, with the tool inside. The space on the tool's side of walls may be bounded by other loops: those that stand in it, and for a boss the loop it stands inside. |
 | Ruled | The surface between two loops in parallel frames, the high one above the low one, with as many pieces of the same kinds in the same order: each point a share of the way along a piece of the low loop is joined by a straight line, a ruling, to the point the same share of the way along the same piece of the high loop. Walls that lean, and may lean differently round their loop, with the tool inside or outside them. |
 | Ruling | One of the straight lines of a ruled surface, from its low loop to its high loop. A tool laid along one cuts the surface with its side. |
-| Hole | A circle drilled down its frame's normal. Its mouth is the circle, on the frame's plane. A hole is as wide as it is drilled: one a narrower drill opens for a reamer or a boring bar is a circle of its own at the same centre, and a tapped hole is the circle its tap goes into. |
+| Hole | A circle drilled down its frame's normal. Its mouth is the circle, on the frame's plane. A hole is as wide as it is drilled: one a narrower drill opens for a reamer or a boring bar is a circle of its own at the same centre, and a tapped hole is the circle its tap goes into, which states its thread, the thread's own diameter and its pitch, with `thread=`. |
 | Thread | What a tap cuts into the walls of a hole. It is no shape of the part or of the stock: nothing draws it or checks it. |
 | Pitch | How far a tap goes along its axis in one turn of the spindle. |
 | Point | The cone at a drill's end, and the cone it leaves under a hole that does not go through; and that cone's angle, between the drill's lips. |
