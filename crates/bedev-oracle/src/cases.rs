@@ -107,6 +107,9 @@
 //! boss at one end of a block as wide as it is, in a setup that says
 //! `skip=stretches`. Material stands beside one of its walls only, and
 //! the pass round it leaves out most of the way along the other three.
+//! `profile_boss_fast_feed` is the same boss in a setup that says how its
+//! tool comes down and lifts as well: at a fast feed through air, and at
+//! the plunge feed from a stated height above material.
 //!
 //! `profile_wear` is no project of the previous engine's: a boss gone
 //! round outside its walls and a window in it inside them, on a machine
@@ -298,7 +301,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 24] = [
+pub const OWN: [&str; 25] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
@@ -311,6 +314,7 @@ pub const OWN: [&str; 24] = [
     "pocket_foot",
     "pocket_leaves",
     "profile_boss_arcs",
+    "profile_boss_fast_feed",
     "profile_boss_passes",
     "profile_boss_stretches",
     "profile_pocket_ramp",
@@ -431,6 +435,10 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         ),
         "profile_boss_lead" => (include_str!("../cases/profile_boss_lead.part"), machine()),
         "profile_boss_passes" => (include_str!("../cases/profile_boss_passes.part"), machine()),
+        "profile_boss_fast_feed" => (
+            include_str!("../cases/profile_boss_fast_feed.part"),
+            machine(),
+        ),
         "profile_boss_stretches" => (
             include_str!("../cases/profile_boss_stretches.part"),
             machine(),
@@ -1583,6 +1591,47 @@ mod tests {
         assert_eq!((lifts(case), lifts(&whole)), (4, 2));
         let text = case.program().expect("written");
         bedev_machine::read(&case.machine, &text).expect("read back");
+    }
+
+    #[test]
+    fn a_boss_is_come_down_to_and_left_at_a_fast_feed_and_nothing_is_found() {
+        let case = planned("profile_boss_fast_feed");
+        let bare = planned("profile_boss_stretches");
+        let all = bedev_project::Checks::ALL;
+        let checked = |case: &Case| {
+            let report = case.project.report(&case.planned, all, 0.01);
+            report.expect("checked")
+        };
+        let (now, then) = (checked(case), checked(bare));
+        for report in [&now, &then] {
+            let run = &report.runs[0];
+            assert_eq!(run.findings.as_deref(), Some(&[][..]));
+            assert!(run.body.as_ref().expect("the body").touches.is_empty());
+            assert_eq!(report.leftover.as_ref().expect("the leftover").cells, 0);
+        }
+        // Each of the four ways down is a fast feed and then the plunge
+        // feed for the last 2, or for more where material is met on the
+        // way, and each lift is a fast feed.
+        let steps = &case.planned[0].path.steps;
+        let feed = |i: usize| match steps[i].motion {
+            bedev_path::Motion::Cut { feed, .. } => Some(feed),
+            bedev_path::Motion::Reposition => None,
+        };
+        let rise = |i: usize| steps[i].pose.tip.z - steps[i - 1].pose.tip.z;
+        let downs: Vec<usize> = (1..steps.len()).filter(|&i| rise(i) < 0.0).collect();
+        let lifts: Vec<usize> = (1..steps.len()).filter(|&i| rise(i) > 0.0).collect();
+        assert_eq!((downs.len(), lifts.len()), (8, 4));
+        for down in downs.chunks(2) {
+            assert_eq!(down[0] + 1, down[1]);
+            assert_eq!([feed(down[0]), feed(down[1])], [Some(3000.0), Some(300.0)]);
+            assert!(rise(down[1]) <= -2.0 + 1e-6, "{}", rise(down[1]));
+        }
+        assert!(lifts.iter().all(|&i| feed(i) == Some(3000.0)));
+        let text = case.program().expect("written");
+        bedev_machine::read(&case.machine, &text).expect("read back");
+        // It takes less time at its feeds, though its lifts are fed.
+        let minutes = |report: &bedev_project::Report| report.air.as_ref().expect("air")[0].cuts;
+        assert!(minutes(&now).minutes < minutes(&then).minutes);
     }
 
     #[test]

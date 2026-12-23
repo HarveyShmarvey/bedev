@@ -6,6 +6,7 @@ use bedev_surface::Region;
 use bedev_tool::Tool;
 
 use crate::air::{less_air, trimmed, Rapid};
+use crate::approach::Approach;
 use crate::curved::spans_in_band;
 use crate::outline::{grid, off_edge, reach_in_band};
 use crate::{flat_radius, levels, stands, top, Cutting, End, OpsError, Steps, EPS};
@@ -131,7 +132,8 @@ pub fn face_less_air(
 /// divided where a stretch begins or ends, and a move put in
 /// that would meet material is not put in. The lift and the way over
 /// are counted with `rapid`, or with none at the fastest feed of the
-/// path.
+/// path, and the ways down and lifts as `approach` has them go once
+/// [`crate::approached`] has divided them.
 #[allow(clippy::too_many_arguments)]
 pub fn face_trimmed(
     flat: &Region,
@@ -142,6 +144,7 @@ pub fn face_trimmed(
     id: ToolId,
     tolerance: f64,
     rapid: Option<Rapid>,
+    approach: Option<Approach>,
 ) -> Result<Path, OpsError> {
     let (path, passes) = face_in_passes(flat, tool, stock, how, setup, id)?;
     Ok(trimmed(
@@ -153,6 +156,7 @@ pub fn face_trimmed(
         tolerance,
         how.plunge,
         rapid,
+        approach,
     ))
 }
 

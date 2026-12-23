@@ -17,9 +17,9 @@ use crate::takes::{
 use crate::text::Of;
 use crate::text::{number, numbers, swapped, versioned, Body, Declared, Old, Statement, Swaps};
 use crate::{
-    wrong_kind, Bounded, Curve, Cut, Fault, Field, Fixture, Frame, Islanded, Line, NamedTool,
-    Placed, Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Thread, Turned,
-    Value,
+    wrong_kind, Approach, Bounded, Curve, Cut, Fault, Field, Fixture, Frame, Islanded, Line,
+    NamedTool, Placed, Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Thread,
+    Turned, Value,
 };
 use crate::{Once, Unit};
 
@@ -459,6 +459,24 @@ impl Reading {
             },
             None => (false, false),
         };
+        // How its tools come down to material and leave it. A feed for
+        // the ways through air needs the height it ends at.
+        let approach = {
+            let mut positive = |name| match body.number(name)? {
+                Some(v) if v <= 0.0 => {
+                    fail(body.line_of(name).unwrap_or(s.line), Fault::Value(name))
+                }
+                v => Ok(v.map(|v| v * self.per())),
+            };
+            match (positive("feed_height")?, positive("fast_feed")?) {
+                (Some(feed_height), fast_feed) => Some(Approach {
+                    feed_height,
+                    fast_feed,
+                }),
+                (None, None) => None,
+                (None, Some(_)) => return body.missing(s.line, "feed_height"),
+            }
+        };
         body.done(false)?;
         self.setups.push(Setup {
             name,
@@ -467,6 +485,7 @@ impl Reading {
             turned,
             skips_air,
             trims_air,
+            approach,
             once,
             header,
             fixtures: Vec::new(),

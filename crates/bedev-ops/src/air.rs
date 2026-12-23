@@ -17,6 +17,8 @@ use bedev_path::{between, Contact, Motion, Path, Pose, Step};
 use bedev_stock::Stock;
 use bedev_tool::{Silhouette, Tool};
 
+use crate::approach::{is_down, is_lift, Approach};
+
 /// `path` without its passes that meet no material in `stock`, to within
 /// `tolerance`, in millimetres, as [`Stock::met_by`] says it.
 ///
@@ -158,6 +160,10 @@ impl Rapid {
 /// over the pass's start, with no lift, and one that ends it ends at
 /// the pose the pass lifts to, with no way down.
 ///
+/// The ways down and the lifts of the path given are at the plunge feed
+/// and without cutting whatever `approach` says: [`crate::approached`]
+/// divides them after. Here it says how long they will take.
+///
 /// A straight step is looked at in equal pieces no longer than a cell of
 /// the stock or a quarter of the tool's radius, whichever is more, and
 /// [`MOST_PIECES`] at most. Each piece is asked of the stock as the
@@ -201,6 +207,7 @@ pub(crate) fn trimmed(
     tolerance: f64,
     plunge: f64,
     rapid: Option<Rapid>,
+    approach: Option<Approach>,
 ) -> Path {
     let cutter = Silhouette::of(tool);
     let margin = cutter.cutting_radius();
@@ -237,6 +244,8 @@ pub(crate) fn trimmed(
             acceleration: None,
         }),
         margin,
+        approach: approach.map(|approach| approach.over(stock)),
+        least: tolerance,
     };
     let mut gaps: Vec<Gap> = passes
         .iter()
@@ -488,11 +497,42 @@ struct Rates {
     rapid: Rapid,
     /// How long a stretch in air is kept beside one that cuts.
     margin: f64,
+    /// How the tool comes down and lifts, where that is stated.
+    approach: Option<Approach>,
+    /// The least of a way down that is divided from the rest of it.
+    least: f64,
+}
+
+impl Rates {
+    /// The minutes a way down through air of `high` millimetres takes.
+    fn down(&self, high: f64) -> f64 {
+        match &self.approach {
+            Some(approach) => approach.down(high, self.plunge, &self.rapid, self.least),
+            None => high / self.plunge,
+        }
+    }
+
+    /// The feed of a lift, where it goes at one.
+    fn lift_feed(&self) -> Option<f64> {
+        self.approach.and_then(|approach| approach.fast_feed)
+    }
+
+    /// The minutes a lift of `up` millimetres and then a way over of
+    /// `over` take.
+    fn lift_and_over(&self, up: f64, over: f64) -> f64 {
+        match (self.lift_feed(), self.rapid.acceleration) {
+            (Some(feed), _) => up / feed + self.rapid.minutes(over),
+            // At one rate from end to end, the two are their lengths
+            // together at it.
+            (None, None) => (up + over) / self.rapid.rate,
+            (None, Some(_)) => self.rapid.minutes(up) + self.rapid.minutes(over),
+        }
+    }
 }
 
 /// A height along the axis no farther than this from the height a pass
 /// travels at is that height.
-const LEVEL: f64 = 1e-9;
+pub(crate) const LEVEL: f64 = 1e-9;
 
 /// Two times no farther apart than this share of them are one: a stretch
 /// in pieces is no longer than the way straight over it but for the
@@ -511,9 +551,13 @@ fn gaps_of(path: &Path, met: &[bool], from: usize, to: usize, rates: &Rates) -> 
     // How far below the height the pass travels at a step's pose is.
     let below = |i: usize| (first.tip - steps[i].pose.tip).dot(axis);
     let long = |i: usize| (steps[i].pose.tip - steps[i - 1].pose.tip).length();
-    let time = |i: usize| match steps[i].motion {
-        Motion::Cut { feed, .. } => long(i) / feed,
-        Motion::Reposition => rates.rapid.minutes(long(i)),
+    let time = |i: usize| match (steps[i].motion, rates.lift_feed()) {
+        (Motion::Cut { .. }, _) if rates.approach.is_some() && is_down(steps, i) => {
+            rates.down(long(i))
+        }
+        (Motion::Cut { feed, .. }, _) => long(i) / feed,
+        (Motion::Reposition, Some(feed)) if is_lift(steps, i) => long(i) / feed,
+        (Motion::Reposition, _) => rates.rapid.minutes(long(i)),
     };
     let mut gaps = Vec::new();
     let mut i = from + 1;
@@ -565,14 +609,7 @@ fn gaps_of(path: &Path, met: &[bool], from: usize, to: usize, rates: &Rates) -> 
         );
         let over = (steps[before].pose.tip + axis * down) - (steps[after].pose.tip + axis * up);
         let cut: f64 = (after + 1..=before).map(time).sum();
-        let gone_round = match rates.rapid.acceleration {
-            // At one rate from end to end, the lift and the way over are
-            // their lengths together at it.
-            None => (up + over.length()) / rates.rapid.rate + down / rates.plunge,
-            Some(_) => {
-                rates.rapid.minutes(up) + rates.rapid.minutes(over.length()) + down / rates.plunge
-            }
-        };
+        let gone_round = rates.lift_and_over(up, over.length()) + rates.down(down);
         if cut - gone_round > ROUNDING * cut {
             gaps.push(Gap {
                 after,
@@ -1050,7 +1087,17 @@ mod tests {
     fn trim(stock: &Stock, tool: &Tool, whole: &Path, starts: &[usize]) -> Path {
         let quick = Some(QUICK);
         let whole = whole.clone();
-        trimmed(stock, tool, whole, starts, &[], TOLERANCE, PLUNGE, quick)
+        trimmed(
+            stock,
+            tool,
+            whole,
+            starts,
+            &[],
+            TOLERANCE,
+            PLUNGE,
+            quick,
+            None,
+        )
     }
 
     #[test]
@@ -1089,6 +1136,7 @@ mod tests {
                 TOLERANCE,
                 PLUNGE,
                 Some(QUICK),
+                None,
             );
             assert_eq!(held, whole);
             assert_eq!(trim(&set.long_block(), &tool, &whole, &starts), whole);
@@ -1254,6 +1302,7 @@ mod tests {
                 TOLERANCE,
                 PLUNGE,
                 None,
+                None,
             );
             assert!(less.steps.len() < whole.steps.len() - 8, "{less:?}");
             // The same again gives the same steps.
@@ -1265,6 +1314,7 @@ mod tests {
                 &[],
                 TOLERANCE,
                 PLUNGE,
+                None,
                 None,
             );
             assert_eq!(less, again);
@@ -1307,6 +1357,7 @@ mod tests {
                 TOLERANCE,
                 PLUNGE,
                 None,
+                None,
             );
             assert_eq!(twice, less);
         }
@@ -1334,6 +1385,7 @@ mod tests {
             TOLERANCE,
             PLUNGE,
             None,
+            None,
         );
         let (n, m) = (whole.steps.len(), less.steps.len());
         assert!(m < n - 8, "{m} of {n}");
@@ -1352,6 +1404,7 @@ mod tests {
             &[],
             TOLERANCE,
             PLUNGE,
+            None,
             None,
         );
         let (n, m) = (whole.steps.len(), less.steps.len());
@@ -1385,6 +1438,7 @@ mod tests {
             TOLERANCE,
             PLUNGE,
             None,
+            None,
         );
         assert_eq!(less, whole);
         // A straight stretch is never quicker to go over than to cut.
@@ -1402,6 +1456,7 @@ mod tests {
             &[],
             TOLERANCE,
             PLUNGE,
+            None,
             None,
         );
         assert_eq!(less, whole);
@@ -1427,6 +1482,7 @@ mod tests {
                 TOLERANCE,
                 PLUNGE,
                 rapid,
+                None,
             )
         };
         let quick = Rapid {
@@ -1508,6 +1564,7 @@ mod tests {
                 TOLERANCE,
                 PLUNGE,
                 None,
+                None,
             );
             assert_eq!(less.steps.len() < whole.steps.len(), trims, "{travel}");
             if !trims {
@@ -1533,6 +1590,7 @@ mod tests {
                 &[],
                 TOLERANCE,
                 PLUNGE,
+                None,
                 None
             ),
             less_air(&stock, &tool, whole.clone(), &starts, TOLERANCE)
@@ -1549,6 +1607,7 @@ mod tests {
             TOLERANCE,
             PLUNGE,
             None,
+            None,
         );
         let kept = [(14, 17)];
         let held = trimmed(
@@ -1559,6 +1618,7 @@ mod tests {
             &kept,
             TOLERANCE,
             PLUNGE,
+            None,
             None,
         );
         for step in &whole.steps[14..17] {
@@ -1574,6 +1634,7 @@ mod tests {
             TOLERANCE,
             PLUNGE,
             None,
+            None,
         );
         assert_eq!(held, whole);
         // Two passes: the hook again, all in air, and the whole way
@@ -1584,8 +1645,28 @@ mod tests {
             alone.steps.clone(),
         ]);
         assert_eq!(
-            trimmed(&stock, &tool, both, &starts, &[], TOLERANCE, PLUNGE, None),
-            trimmed(&stock, &tool, alone, &one, &[], TOLERANCE, PLUNGE, None)
+            trimmed(
+                &stock,
+                &tool,
+                both,
+                &starts,
+                &[],
+                TOLERANCE,
+                PLUNGE,
+                None,
+                None
+            ),
+            trimmed(
+                &stock,
+                &tool,
+                alone,
+                &one,
+                &[],
+                TOLERANCE,
+                PLUNGE,
+                None,
+                None
+            )
         );
     }
 }

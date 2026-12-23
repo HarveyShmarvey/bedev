@@ -265,6 +265,10 @@ impl Takes {
                     }
                 }
             }
+            // A feed for the ways through air ends at a stated height.
+            (Line::Setup, _) if said("fast_feed").is_some() => {
+                rules.push(("feed_height", true));
+            }
             (Line::Surface, Some("Extrude")) => {
                 let side = said("side").and_then(|word| chosen(&SIDES, word));
                 let has = side.and_then(|side| within(side, said("less").is_some()));

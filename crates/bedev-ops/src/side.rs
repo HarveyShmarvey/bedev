@@ -8,6 +8,7 @@ use bedev_surface::{Extrude, Outline, Piece, ToolSide};
 use bedev_tool::{Kind, Tool};
 
 use crate::air::{kept_of, less_air, trimmed, Rapid};
+use crate::approach::Approach;
 use crate::curved::{clear_between, offset};
 use crate::entry::{in_air, Descent, Entry};
 use crate::outline::{deepest, from_nearest, grid, off_edge};
@@ -566,7 +567,8 @@ pub fn side_less_air(
 /// pass is gone round whole: it is there for what the tool left by
 /// bending, which the stock does not show. The lift and the way over
 /// are counted with `rapid`, or with none at the fastest feed of the
-/// path.
+/// path, and the ways down and lifts as `approach` has them go once
+/// [`crate::approached`] has divided them.
 #[allow(clippy::too_many_arguments)]
 pub fn side_trimmed(
     walls: &Extrude,
@@ -581,12 +583,13 @@ pub fn side_trimmed(
     id: ToolId,
     tolerance: f64,
     rapid: Option<Rapid>,
+    approach: Option<Approach>,
 ) -> Result<Path, OpsError> {
     let (path, levels, _, sprung) = side_in_levels(
         walls, tool, stock, how, more, chord, lead, direction, setup, id,
     )?;
     Ok(trimmed(
-        stock, tool, path, &levels, &sprung, tolerance, how.plunge, rapid,
+        stock, tool, path, &levels, &sprung, tolerance, how.plunge, rapid, approach,
     ))
 }
 

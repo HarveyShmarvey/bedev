@@ -463,8 +463,8 @@ of the lines has `inverse_time`, `per_minute` and `turn_within`, and a
   part.
 - **Not a move that does not cut.** A move that does not cut and turns
   the part is written as a cut is, line by line and in inverse time, at
-  the fastest feed its path cuts at, or where the path never cuts as
-  fast as the joints' `turn_rate` allow. A control takes the move that
+  the fastest feed its path has, a setup's `fast_feed` among them, or
+  where the path never cuts as fast as the joints' `turn_rate` allow. A control takes the move that
   does not cut its own way, which no program says and checking cannot
   follow; written so, the tool goes where checking sees it go. The only
   move that does not cut and turns the part is the one before each

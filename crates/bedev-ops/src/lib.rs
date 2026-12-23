@@ -32,6 +32,7 @@
 //! and never under the part.
 
 mod air;
+mod approach;
 mod curved;
 mod drill;
 mod edge;
@@ -61,6 +62,7 @@ use bedev_surface::{Extrude, Region, Ruled};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 
 pub use air::Rapid;
+pub use approach::{approached, Approach};
 pub use drill::{drill, Drilling, Hole, Peck, DRILL_WITHIN};
 pub use edge::{edge, Feeds, ANGLE_WITHIN, ROUND_WITHIN};
 pub use entry::Entry;
@@ -183,6 +185,9 @@ pub enum OpsError {
     Feed,
     /// The lift is not a positive length.
     Lift,
+    /// How far above material the plunge feed begins is not a positive
+    /// length.
+    FeedHeight,
     /// The stepdown is not a positive length.
     Stepdown,
     /// The stock to leave is not a length, or is less than nothing.
@@ -363,6 +368,10 @@ impl fmt::Display for OpsError {
             ),
             OpsError::Feed => write!(f, "a feed must be a positive speed"),
             OpsError::Lift => write!(f, "the lift must be a positive length"),
+            OpsError::FeedHeight => write!(
+                f,
+                "how far above material the plunge feed begins must be a positive length"
+            ),
             OpsError::Stepdown => write!(f, "the stepdown must be a positive length"),
             OpsError::Leave => write!(
                 f,
