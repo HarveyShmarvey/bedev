@@ -115,6 +115,7 @@ dependencies = [
  "bedev-ops",
  "bedev-path",
  "bedev-project",
+ "bedev-session",
  "bedev-stock",
  "bedev-surface",
  "bedev-tool",
@@ -205,6 +206,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bedev-session"
+version = "0.1.0"
+dependencies = [
+ "bedev-machine",
+ "bedev-project",
+ "bedev-stock",
+ "bedev-verify",
+]
+
+[[package]]
 name = "bedev-stock"
 version = "0.1.0"
 dependencies = [
@@ -249,6 +260,7 @@ dependencies = [
  "bedev-math",
  "bedev-path",
  "bedev-project",
+ "bedev-session",
  "bedev-stock",
  "bedev-surface",
  "bedev-tool",

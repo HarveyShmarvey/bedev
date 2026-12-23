@@ -13,6 +13,8 @@ use bedev_project::{
     Warning,
 };
 
+use bedev_session::NoMachine;
+
 use crate::lines::Numbered;
 
 /// A project's programs, one for each setup that has runs, in the order
@@ -145,12 +147,19 @@ impl NoProgram {
     }
 }
 
+impl From<NoMachine> for NoProgram {
+    fn from(why: NoMachine) -> NoProgram {
+        match why {
+            NoMachine::NotNamed => NoProgram::Machine,
+            NoMachine::File(path, e) => NoProgram::File(path, e),
+            NoMachine::Reads(path, e) => NoProgram::Reads(path, e),
+        }
+    }
+}
+
 /// Reads the machine's file that `project` names beside `file`.
 pub fn load_machine(file: &Path, project: &Project) -> Result<Machine, NoProgram> {
-    let name = project.machine.as_ref().ok_or(NoProgram::Machine)?;
-    let beside = file.with_file_name(name);
-    let text = std::fs::read_to_string(&beside).map_err(|e| NoProgram::File(beside.clone(), e))?;
-    bedev_project::machine(&text).map_err(|e| NoProgram::Reads(beside, e))
+    bedev_session::machine_beside(file, project).map_err(NoProgram::from)
 }
 
 /// How many letters the longest thing the core says of the joints that

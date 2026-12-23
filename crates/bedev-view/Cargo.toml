@@ -15,6 +15,7 @@ bedev-surface = { path = "../bedev-surface" }
 bedev-verify = { path = "../bedev-verify" }
 bedev-machine = { path = "../bedev-machine" }
 bedev-project = { path = "../bedev-project" }
+bedev-session = { path = "../bedev-session" }
 iced = { version = "0.14", default-features = false, features = ["wgpu", "advanced", "thread-pool", "x11", "wayland"] }
 iced_wgpu = "0.14"
 iced_winit = "0.14"

@@ -11,6 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 use bedev_import::{Allowance, ImportError, Setup, Sidecar};
 use bedev_project::NEW;
+use bedev_session::{NoFileName, PROGRAM};
 use iced::window::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WindowHandle,
@@ -132,12 +133,7 @@ pub struct Opened {
     pub unsaid: Vec<String>,
 }
 
-/// What the name of a program's file first ends in.
-const PROGRAM: &str = "nc";
-
-/// What a sheet's file ends in, in the place of its program's ending,
-/// and the last of that.
-const SHEET: &str = "sheet.txt";
+/// The last of what a sheet's file ends in.
 const SHEET_ENDING: &str = "txt";
 
 /// What the name of a machine's file ends in.
@@ -350,23 +346,15 @@ fn machines(folder: &Path) -> Result<Vec<String>, FileError> {
 /// the project's file less its ending, then the setup's name, then the
 /// program's ending, as `cargo bedev emit --out` names them.
 fn program_name(project: &Path, setup: &str) -> Result<String, FileError> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    if setup.is_empty() || !setup.chars().all(plain) {
-        return Err(FileError::Unnamed(setup.to_string()));
-    }
-    let stem = project
-        .file_stem()
-        .map_or_else(|| "program".into(), |s| s.to_string_lossy());
-    Ok(format!("{stem}.{setup}.{PROGRAM}"))
+    bedev_session::program_name(project, setup)
+        .map_err(|NoFileName(setup)| FileError::Unnamed(setup))
 }
 
 /// The name of the file a setup's sheet is written to: its program's
 /// file's name with `.sheet.txt` in the place of the program's ending,
 /// as `cargo bedev emit --sheet --out` names it.
 fn sheet_name(project: &Path, setup: &str) -> Result<String, FileError> {
-    let program = program_name(project, setup)?;
-    let stem = program.strip_suffix(PROGRAM).unwrap_or(&program);
-    Ok(format!("{stem}{SHEET}"))
+    Ok(bedev_session::sheet_name(&program_name(project, setup)?))
 }
 
 /// What a folder is asked for under, to write several setups' programs

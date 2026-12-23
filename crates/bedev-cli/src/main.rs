@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bedev_import::{Allowance, AllowanceError, Asking, OptionError, Options};
-use bedev_machine::Machine;
 use bedev_project::{Checks, Library, Line, Project, Scope};
+use bedev_session::Opened;
 
 use check::Checked;
 
@@ -147,24 +147,16 @@ fn chosen<'a>(setups: &'a [String], asked: &EmitAsked) -> Result<Vec<&'a String>
 /// The file a setup's program is written to in a folder: the project's
 /// file's name less its extension, then the setup's name, then `.nc`.
 fn program_file(dir: &Path, project: &Path, setup: &str) -> Result<PathBuf, String> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    if setup.is_empty() || !setup.chars().all(plain) {
-        return Err(format!(
-            "setup `{setup}` is not written with letters, digits, `_` and `-` alone, so it does not name a file; `--setup {setup}` without `--out` prints its program"
-        ));
-    }
-    let stem = project
-        .file_stem()
-        .map_or_else(|| "program".into(), |s| s.to_string_lossy());
-    Ok(dir.join(format!("{stem}.{setup}.nc")))
+    let name = bedev_session::program_name(project, setup)
+        .map_err(|e| format!("{e}; `--setup {setup}` without `--out` prints its program"))?;
+    Ok(dir.join(name))
 }
 
 /// The file a setup's sheet is written to, beside its program's: the
 /// program's file's name with `.sheet.txt` in the place of `.nc`.
 fn sheet_file(program: &Path) -> PathBuf {
-    let mut name = program.file_stem().unwrap_or_default().to_os_string();
-    name.push(".sheet.txt");
-    program.with_file_name(name)
+    let name = program.file_name().unwrap_or_default().to_string_lossy();
+    program.with_file_name(bedev_session::sheet_name(&name))
 }
 
 /// The files the programs of these setups are written to in a folder,
@@ -287,36 +279,9 @@ fn listed(words: &[String]) -> String {
     }
 }
 
-/// A project and the machine it names, as their files say them.
-struct Opened {
-    project: Project,
-    machine: Machine,
-    /// The machine's file, which is looked for beside the project's.
-    machine_file: PathBuf,
-}
-
 /// Reads a project's file and the file of the machine it names.
 fn opened(path: &Path) -> Result<Opened, String> {
-    let at = path.display();
-    let read =
-        |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
-    let project = Project::read(&read(path)?).map_err(|e| format!("{at}: {e}"))?;
-    // A program says the name of the file it was written from.
-    let project = match path.file_name().and_then(|name| name.to_str()) {
-        Some(name) => project.from_file(name),
-        None => project,
-    };
-    let Some(name) = &project.machine else {
-        return Err(format!("{at}: the project has no `machine` line"));
-    };
-    let machine_file = path.with_file_name(name);
-    let machine = bedev_project::machine(&read(&machine_file)?)
-        .map_err(|e| format!("{}: {e}", machine_file.display()))?;
-    Ok(Opened {
-        project,
-        machine,
-        machine_file,
-    })
+    bedev_session::open(path).map_err(|e| e.to_string())
 }
 
 /// Reads a project and the machine it names, plans and checks every run,
@@ -581,8 +546,8 @@ fn propose(asked: &ProposeAsked) -> Result<Proposed, String> {
     let mut text = was.clone();
     let project = Project::read(&text).map_err(|e| format!("{at}: {e}"))?;
     let mut given = String::new();
-    let machine_file = match &project.machine {
-        Some(name) => asked.file.with_file_name(name),
+    let machine_file = match bedev_session::machine_file(&asked.file, &project) {
+        Some(beside) => beside,
         None => {
             let names: Vec<String> = library
                 .machines

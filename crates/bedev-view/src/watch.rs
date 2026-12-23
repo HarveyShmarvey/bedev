@@ -5,19 +5,14 @@
 //! no longer holds is not planned to its end. What checking says is
 //! measured after the part is handed over, and handed over as it is known.
 
-use std::fmt;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use bedev_project::{
-    kept_findings, kept_runs, Line, PlanError, Planned, Project, ProjectError, RunReport,
-};
-use bedev_stock::{Stock, StockError};
+use bedev_project::{Line, Project, RunReport};
+use bedev_session::{Followed, Held, Look, SETTLE};
 
 use crate::caught::{caught, joined, Panicked};
 use crate::edit::Done;
@@ -36,56 +31,24 @@ use crate::ViewError;
 /// How often the watcher checks the file's modification time and size.
 const POLL: Duration = Duration::from_millis(100);
 
-/// Pause before reading again when an editor is mid-save.
-const SETTLE: Duration = Duration::from_millis(25);
-
 /// How long the runs may take to plan before the window is told that they
 /// are being planned.
 const SOON: Duration = Duration::from_millis(150);
 
-/// Attempts to read a changed file before reporting an I/O fault or empty file.
-const RETRIES: usize = 3;
-
 /// Why a project's file could not be read or planned.
-#[derive(Debug)]
-pub enum LoadError {
-    /// The file could not be opened or read.
-    File(std::io::Error),
-    /// The project's text does not read.
-    Project(ProjectError),
-    /// The project's stock could not be made.
-    Stock(StockError),
-    /// A run of the project could not be planned.
-    Plan(PlanError),
-    /// What reads and plans the project panicked.
-    Panicked(Panicked),
-}
+pub use bedev_session::LoadError;
 
-impl LoadError {
-    pub(crate) fn into_view(self, path: PathBuf) -> ViewError {
-        match self {
-            LoadError::File(e) => ViewError::File(path, e),
-            LoadError::Project(e) => ViewError::Project(path, e),
-            LoadError::Stock(e) => ViewError::Stock(path, e),
-            LoadError::Plan(e) => ViewError::Plan(path, e),
-            LoadError::Panicked(e) => ViewError::Panicked(path, e),
-        }
+/// Why a project's file `path` could not be opened, as the window's own
+/// fault.
+fn unopened(why: LoadError, path: PathBuf) -> ViewError {
+    match why {
+        LoadError::File(e) => ViewError::File(path, e),
+        LoadError::Project(e) => ViewError::Project(path, e),
+        LoadError::Stock(e) => ViewError::Stock(path, e),
+        LoadError::Plan(e) => ViewError::Plan(path, e),
+        LoadError::Panicked(e) => ViewError::Panicked(path, e),
     }
 }
-
-impl fmt::Display for LoadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            LoadError::File(e) => write!(f, "the project's file could not be read: {e}"),
-            LoadError::Project(e) => write!(f, "{e}"),
-            LoadError::Stock(e) => write!(f, "{e}"),
-            LoadError::Plan(e) => write!(f, "{e}"),
-            LoadError::Panicked(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for LoadError {}
 
 /// What the watcher sends the event loop when the file changes.
 #[derive(Debug)]
@@ -232,78 +195,6 @@ impl Unplanned {
     }
 }
 
-/// The file's modification time and byte length, polled to detect saves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    modified: Option<SystemTime>,
-    len: u64,
-}
-
-/// The machine's file a project names, beside the project's file `name`,
-/// and what it is stamped: what tells when either changes.
-type Machine = (Option<PathBuf>, Option<Stamp>);
-
-fn machine_stamp(name: &str, project: &Project) -> Machine {
-    let machine = project
-        .machine
-        .as_ref()
-        .map(|machine| Path::new(name).with_file_name(machine));
-    let stamped = machine.as_deref().and_then(stamp);
-    (machine, stamped)
-}
-
-fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some(Stamp {
-        modified: meta.modified().ok(),
-        len: meta.len(),
-    })
-}
-
-/// One run planned, and the stock it left as a shape, which is being made.
-type Next = Result<(Planned, JoinHandle<Arc<Shape>>), LoadError>;
-
-/// Plans the runs of a project that come after the ones in `kept`, on a
-/// thread of its own, and hands each over as it is planned. The stock each
-/// leaves is made a shape while the run after it is planned. Once what is
-/// returned is let go, no further run is planned. A run that panics while
-/// it is planned is handed over as that, and none is planned after it.
-fn plan_each(project: Arc<Project>, mut kept: Vec<Planned>) -> mpsc::Receiver<Next> {
-    let (hand, taken) = mpsc::channel();
-    thread::spawn(move || {
-        for run in kept.len()..project.runs.len() {
-            let mut upto = Project::clone(&project);
-            upto.runs.truncate(run + 1);
-            let before = std::mem::take(&mut kept);
-            let planned = caught(move || {
-                #[cfg(test)]
-                tests::trip(&upto);
-                upto.plan_from(before)
-            });
-            kept = match planned {
-                Ok(Ok(planned)) => planned,
-                Ok(Err(why)) => {
-                    let _ = hand.send(Err(LoadError::Plan(why)));
-                    return;
-                }
-                Err(panicked) => {
-                    let _ = hand.send(Err(LoadError::Panicked(panicked)));
-                    return;
-                }
-            };
-            let Some(last) = kept.last().cloned() else {
-                return;
-            };
-            let after = last.after.clone();
-            let shape = thread::spawn(move || Arc::new(part::surface(&after)));
-            if hand.send(Ok((last, shape))).is_err() {
-                return;
-            }
-        }
-    });
-    taken
-}
-
 /// The text of the statements the finished part is made from: the units,
 /// the stock, and the frames, curves and surfaces.
 fn finishing(project: &Project, text: &str) -> String {
@@ -367,23 +258,9 @@ struct Finishing {
 /// The last valid project, its planned runs and the view's meshes, held off
 /// the drawing thread so reloads reuse everything above the first change.
 pub(crate) struct Loaded {
-    name: String,
-    project: Arc<Project>,
-    /// The project's blank. Nothing when it could not be made, which is
-    /// only so while nothing is planned.
-    blank: Option<Stock>,
-    /// True while no text of the project has been planned: the project
-    /// held is the one last read, and the part is bare.
-    unplanned: bool,
-    /// The machine's file as it was just before the program of the part
-    /// was written from it, so that no change to it since goes unseen.
-    machine: Machine,
-    /// The project of the text last read, when it was refused because a
-    /// run of it is in a setup that does not reach what it is pointed at,
-    /// and the machine's file as it was just before it was asked: when
-    /// that changes the text is asked again.
-    unreached: Option<(Arc<Project>, Machine)>,
-    planned: Arc<Vec<Planned>>,
+    /// The project last read or planned, with its blank and its runs as
+    /// they were planned.
+    held: Held,
     part: Arc<Part>,
     /// What checking says of the part, as far as it is known.
     sheet: Arc<Sheet>,
@@ -408,29 +285,24 @@ impl Loaded {
     /// A text read, with none of its runs planned yet. A text that does
     /// not read is refused.
     pub(crate) fn read(name: String, text: &str) -> Result<Self, LoadError> {
-        // The project is its file's, by name: a program says the name.
-        let project = Project::read(text).map_err(LoadError::Project)?;
-        let project = Arc::new(project.from_file(&name));
-        let machine = machine_stamp(&name, &project);
-        let blank = project.stock().ok();
-        let part = Arc::new(Part::bare(name.clone(), text, &project, blank.as_ref()));
-        let planned = Arc::new(Vec::new());
+        let held = Held::read(name, text)?;
+        let project = held.project().clone();
+        let part = Arc::new(Part::bare(
+            held.name().to_string(),
+            text,
+            &project,
+            held.blank(),
+        ));
         let key = finishing(&project, text);
         let mut loaded = Self {
             sheet: Sheet::of(
                 part.clone(),
-                project.clone(),
-                planned.clone(),
+                project,
+                held.planned().clone(),
                 Vec::new(),
                 Vec::new(),
             ),
-            name,
-            project,
-            blank,
-            unplanned: true,
-            machine,
-            unreached: None,
-            planned,
+            held,
             part,
             key,
             finishing: Finishing::default(),
@@ -445,10 +317,10 @@ impl Loaded {
     /// none is made or being made from the statements it is made from as
     /// they are, it is begun.
     fn finish(&mut self) -> Option<Arc<Part>> {
-        let runs = !self.project.runs.is_empty();
+        let runs = !self.held.project().runs.is_empty();
         if self.finishing.of.as_ref() != Some(&self.key) && self.wanted.shown(runs) {
-            let making = self.blank.clone().map(|blank| {
-                let project = self.project.clone();
+            let making = self.held.blank().cloned().map(|blank| {
+                let project = self.held.project().clone();
                 thread::spawn(move || part::shape(project.finished_surface(&blank)))
             });
             self.finishing = Finishing {
@@ -491,16 +363,13 @@ impl Loaded {
     /// once a text has been planned, whose picture stays, or when the text
     /// does not read.
     pub(crate) fn rebare(&mut self, text: &str) -> Option<Arc<Part>> {
-        if !self.unplanned {
+        if !self.held.rebare(text) {
             return None;
         }
-        let project = Project::read(text).ok()?.from_file(&self.name);
-        let blank = project.stock().ok();
-        let part = Part::bare(self.name.clone(), text, &project, blank.as_ref());
-        self.project = Arc::new(project);
-        self.blank = blank;
+        let held = &self.held;
+        let part = Part::bare(held.name().to_string(), text, held.project(), held.blank());
         self.part = Arc::new(part);
-        self.key = finishing(&self.project, text);
+        self.key = finishing(self.held.project(), text);
         self.finish();
         Some(self.part.clone())
     }
@@ -514,7 +383,7 @@ impl Loaded {
     /// What checking has yet to say of the part, to be measured. Nothing
     /// while no run is planned.
     fn sheet(&self) -> Option<Arc<Sheet>> {
-        (!self.unplanned).then(|| self.sheet.clone())
+        (!self.held.unplanned()).then(|| self.sheet.clone())
     }
 
     /// Measures one more thing checking has yet to say of the part. True
@@ -532,46 +401,30 @@ impl Loaded {
     /// True when the machine's file is no longer what it was when the
     /// program was written from it: it changed, was made or went.
     pub(crate) fn machine_changed(&self) -> bool {
-        match &self.unreached {
-            Some((project, machine)) => machine_stamp(&self.name, project) != *machine,
-            None => machine_stamp(&self.name, &self.project) != self.machine,
-        }
+        self.held.machine_changed()
     }
 
     /// Whether the machine's file, as it now is, changes whether the text
-    /// last read is refused for a run its setup does not reach: a text
-    /// that was refused for one is to be asked again, and so is one that
-    /// was planned and has such a run now.
+    /// last read is refused for a run its setup does not reach.
     fn reach_changed(&mut self) -> bool {
-        if self.unreached.take().is_some() {
-            return true;
-        }
-        if self.unplanned {
-            return false;
-        }
-        let machine = crate::program::load_machine(Path::new(&self.name), &self.project);
-        machine.is_ok_and(|machine| self.project.reached(&machine).is_err())
+        self.held.reach_changed()
     }
 
     /// Writes the program again from the machine's file as it now is,
     /// and gives the part with it: the same stages and paths, so nothing
     /// played or found is lost. Nothing while no run is planned.
     pub(crate) fn reprogram(&mut self) -> Option<Arc<Part>> {
-        self.machine = machine_stamp(&self.name, &self.project);
-        if self.unplanned {
-            return None;
-        }
-        let loaded = crate::program::load_machine(Path::new(&self.name), &self.project);
-        let (machine, program) = match loaded {
+        let (machine, program) = match self.held.machine_again()? {
             Ok(machine) => {
-                let program = Program::emit(&machine, &self.project, &self.planned);
+                let program = Program::emit(&machine, self.held.project(), self.held.planned());
                 (Some(Arc::new(machine)), program)
             }
-            Err(why) => (None, Err(why)),
+            Err(why) => (None, Err(why.into())),
         };
         let mut part = self.part.with_program(program, machine);
         // Which setups reach what is told by the machine.
-        facts::tell(&mut part.outline, &self.project, part.machine.as_deref());
+        let project = self.held.project();
+        facts::tell(&mut part.outline, project, part.machine.as_deref());
         self.part = Arc::new(part);
         self.sheet.now_of(self.part.clone());
         Some(self.part.clone())
@@ -580,7 +433,7 @@ impl Loaded {
     /// The fault of a text that was read from the file and refused by
     /// [`Loaded::reload`], with what of the text there is to show.
     pub(crate) fn faulted(&mut self, why: LoadError, text: &str) -> Faulted {
-        let read = Unplanned::named(&self.name, text).map(Arc::new);
+        let read = Unplanned::named(self.held.name(), text).map(Arc::new);
         let unread = match read {
             Some(_) => None,
             None => Some(Arc::new(Numbered::of(text.to_string()))),
@@ -613,40 +466,23 @@ impl Loaded {
         text: &str,
         on: &mut dyn FnMut(Option<Update>) -> bool,
     ) -> Result<Option<(Arc<Part>, usize)>, LoadError> {
-        let project = Project::read(text).map_err(LoadError::Project)?;
-        let project = Arc::new(project.from_file(&self.name));
-        // A run in a setup that does not reach what it is pointed at
-        // cannot be written, and planning, which knows no machine, would
-        // take what it cuts from the stock: the core refuses the project
-        // before anything of it is planned.
-        self.unreached = None;
-        let stamped = machine_stamp(&self.name, &project);
-        if let Ok(machine) = crate::program::load_machine(Path::new(&self.name), &project) {
-            if let Err(why) = project.reached(&machine) {
-                self.unreached = Some((project, stamped));
-                return Err(LoadError::Plan(why));
-            }
-        }
-        let same_stock = self.blank.is_some() && self.project.stock == project.stock;
-        let blank = match &self.blank {
-            Some(blank) if same_stock => blank.clone(),
-            _ => project.stock().map_err(LoadError::Stock)?,
-        };
-        // Nothing of a project that was never planned is kept but its
-        // blank.
-        let (kept, checked) = if self.unplanned {
-            (0, 0)
-        } else {
-            let kept = kept_runs(&self.project, &project).min(self.planned.len());
-            (kept, kept_findings(&self.project, &project))
-        };
-        let mut planned = self.planned[..kept].to_vec();
+        #[cfg(not(test))]
+        let mut begun = self.held.begin(text)?;
+        #[cfg(test)]
+        let mut begun = self.held.begin_by(text, |upto: Project, before| {
+            tests::trip(&upto);
+            upto.plan_from(before)
+        })?;
+        let project = begun.project().clone();
         let mut shapes = Vec::new();
-        let next = plan_each(project.clone(), planned.clone());
-        let read = Arc::new(Unplanned::read(project.clone(), text, Some(&self.name)));
+        let read = Arc::new(Unplanned::read(
+            project.clone(),
+            text,
+            Some(self.held.name()),
+        ));
         let (began, mut told) = (Instant::now(), None);
-        while planned.len() < project.runs.len() {
-            let done = planned.len();
+        while begun.left() {
+            let done = begun.done();
             let tell = began.elapsed() >= SOON && told != Some(done);
             let tell = tell.then(|| Planning {
                 read: read.clone(),
@@ -658,7 +494,7 @@ impl Loaded {
             }
             // The part shown while a text is first planned is that text's,
             // and its finished part may be made meanwhile.
-            let landed = if self.unplanned {
+            let landed = if self.held.unplanned() {
                 self.finish()
             } else {
                 self.land()
@@ -671,29 +507,28 @@ impl Loaded {
             if !on(tell.map(Update::Planning)) {
                 return Ok(None);
             }
-            match next.recv_timeout(SETTLE) {
-                Ok(Ok((run, shape))) => {
-                    planned.push(run);
-                    shapes.push(shape);
-                }
-                Ok(Err(why)) => return Err(why),
-                Err(RecvTimeoutError::Timeout) => {}
-                // The thread that plans hands over every run or why not.
-                Err(RecvTimeoutError::Disconnected) => {
-                    let ended = Panicked("the runs were not all planned".to_string());
-                    return Err(LoadError::Panicked(ended));
-                }
+            // The stock a run leaves is made a shape while the run after
+            // it is planned.
+            if let Some(run) = begun.wait(SETTLE)? {
+                let after = run.after.clone();
+                shapes.push(thread::spawn(move || Arc::new(part::surface(&after))));
             }
         }
         let shapes = shapes.into_iter().map(joined);
         let shapes: Vec<Arc<Shape>> = shapes
             .collect::<Result<_, _>>()
             .map_err(LoadError::Panicked)?;
+        // Every run is planned: nothing is left to wait for.
+        let Ok(whole) = begun.whole() else {
+            let ended = Panicked("the runs were not all planned".to_string());
+            return Err(LoadError::Panicked(ended));
+        };
+        let kept = whole.kept;
         // What was said of the runs that are what they were is kept, how
         // much of the tool was in the cut with the rest.
         let mut reports = self.sheet.checked().runs;
-        reports.truncate(checked.min(planned.len()));
-        reports.resize_with(planned.len(), RunReport::default);
+        reports.truncate(whole.checked.min(whole.planned.len()));
+        reports.resize_with(whole.planned.len(), RunReport::default);
         // How much of their cutting meets no material is kept for the
         // runs that start from the stock they did.
         let mut air = self
@@ -702,30 +537,25 @@ impl Loaded {
             .air
             .map_or_else(Vec::new, |air| air.to_vec());
         air.truncate(kept);
-        let machine = machine_stamp(&self.name, &project);
         let prior = Prior {
             part: &self.part,
-            same_stock,
+            same_stock: whole.same_stock,
             kept_runs: kept,
         };
         let part = Arc::new(Part::update(
-            self.name.clone(),
+            self.held.name().to_string(),
             text,
-            &project,
-            &blank,
-            &planned,
+            &whole.project,
+            &whole.blank,
+            &whole.planned,
             &shapes,
             Some(prior),
         ));
-        let planned = Arc::new(planned);
-        self.sheet = Sheet::of(part.clone(), project.clone(), planned.clone(), reports, air);
-        self.project = project;
-        self.blank = Some(blank);
-        self.machine = machine;
-        self.unplanned = false;
-        self.planned = planned;
+        let (project, planned) = (whole.project.clone(), whole.planned.clone());
+        self.sheet = Sheet::of(part.clone(), project, planned, reports, air);
+        self.held.hold(whole);
         self.part = part;
-        self.key = finishing(&self.project, text);
+        self.key = finishing(self.held.project(), text);
         self.finish();
         Ok(Some((self.part.clone(), kept)))
     }
@@ -733,9 +563,8 @@ impl Loaded {
 
 /// A project file already read once, ready to be watched for saves.
 pub(crate) struct Source {
-    path: PathBuf,
+    file: Followed,
     text: String,
-    stamp: Option<Stamp>,
     loaded: Loaded,
 }
 
@@ -747,16 +576,11 @@ impl Source {
     /// read, are refused.
     pub(crate) fn open(path: &Path) -> Result<Self, ViewError> {
         let at = || path.to_path_buf();
-        let stamp = stamp(path);
-        let text = std::fs::read_to_string(path).map_err(|e| ViewError::File(at(), e))?;
+        let file = Followed::open(path).map_err(|e| ViewError::File(at(), e))?;
+        let text = file.text().unwrap_or_default().to_string();
         let loaded =
-            Loaded::read(path.display().to_string(), &text).map_err(|e| e.into_view(at()))?;
-        Ok(Self {
-            path: at(),
-            text,
-            stamp,
-            loaded,
-        })
+            Loaded::read(path.display().to_string(), &text).map_err(|e| unopened(e, at()))?;
+        Ok(Self { file, text, loaded })
     }
 
     /// The project's part, with none of its runs planned.
@@ -766,7 +590,7 @@ impl Source {
 
     /// The project's file.
     pub(crate) fn path(&self) -> &Path {
-        &self.path
+        self.file.path()
     }
 
     /// Starts the background thread that polls the file and hands each
@@ -795,12 +619,9 @@ impl Source {
             let measurer =
                 Measurer::spawn(move |update| !told.load(Ordering::Relaxed) && send(update));
             let mut turns = Turns {
-                seen_stamp: self.stamp,
-                seen_text: Some(self.text.clone()),
+                file: self.file,
                 owed: Some(self.text),
-                io_faulted: false,
                 current: false,
-                path: self.path,
                 loaded: self.loaded,
                 poll,
             };
@@ -810,7 +631,7 @@ impl Source {
                     // What it was reading is given up, and whatever the
                     // file is next saved as is read.
                     turns.current = false;
-                    turns.seen_text = None;
+                    turns.file.forget();
                     let fault = Faulted {
                         why: Arc::new(LoadError::Panicked(panicked)),
                         unread: None,
@@ -834,13 +655,11 @@ impl Source {
 /// What the thread that watches a project's file keeps from one look at
 /// the file to the next.
 struct Turns {
-    path: PathBuf,
+    /// The project's file, followed from one look at it to the next.
+    file: Followed,
     loaded: Loaded,
-    seen_stamp: Option<Stamp>,
-    seen_text: Option<String>,
     /// The text whose runs have yet to be planned.
     owed: Option<String>,
-    io_faulted: bool,
     /// True while the part handed over is of the text the file holds.
     current: bool,
     poll: Duration,
@@ -855,10 +674,10 @@ impl Turns {
         S: FnMut(Update) -> bool + Send + 'static,
     {
         if let Some(text) = self.owed.take() {
-            let (path, seen_stamp) = (&self.path, self.seen_stamp);
+            let file = &self.file;
             let reloaded = self.loaded.reload_while(&text, &mut |told| {
                 let wanted = told.is_none_or(|told| measurer.send(told));
-                wanted && !flag.load(Ordering::Relaxed) && stamp(path) == seen_stamp
+                wanted && !flag.load(Ordering::Relaxed) && file.unchanged()
             });
             self.current = matches!(reloaded, Ok(Some(_)));
             let sent = match reloaded {
@@ -866,7 +685,7 @@ impl Turns {
                 // is read below: planned in the place of this, or
                 // this again when it is the same.
                 Ok(None) => {
-                    self.seen_text = None;
+                    self.file.forget();
                     true
                 }
                 // What is known of the runs that are what they were
@@ -905,76 +724,31 @@ impl Turns {
         // it refuses or refuses no longer is read again.
         if self.loaded.machine_changed() {
             if self.loaded.reach_changed() {
-                self.owed = self.seen_text.clone();
+                self.owed = self.file.text().map(str::to_string);
             } else if let Some(part) = self.loaded.reprogram().filter(|_| self.current) {
                 if !measurer.measure(part, self.loaded.sheet()) {
                     return false;
                 }
             }
         }
-        if stamp(&self.path) == self.seen_stamp && !self.io_faulted {
-            return true;
-        }
-        match read_settled(&self.path, flag) {
-            Ok((read_stamp, text)) => {
-                self.seen_stamp = read_stamp;
-                let recovered = self.io_faulted;
-                self.io_faulted = false;
-                if self.seen_text.as_deref() == Some(text.as_str()) && !recovered {
-                    return true;
-                }
-                self.seen_text = Some(text.clone());
-                self.owed = Some(text);
-            }
-            Err((read_stamp, err)) => {
-                self.seen_stamp = read_stamp;
-                if !self.io_faulted {
-                    self.io_faulted = true;
-                    self.current = false;
-                    self.seen_text = None;
-                    let gone = Faulted {
-                        why: Arc::new(LoadError::File(err)),
-                        unread: None,
-                        read: None,
-                        bare: None,
-                    };
-                    if !measurer.send(Update::Fault(gone)) {
-                        return false;
-                    }
+        match self.file.look(flag) {
+            Look::Same => {}
+            Look::Text(text) => self.owed = Some(text),
+            Look::Gone(why) => {
+                self.current = false;
+                let gone = Faulted {
+                    why: Arc::new(LoadError::File(why)),
+                    unread: None,
+                    read: None,
+                    bare: None,
+                };
+                if !measurer.send(Update::Fault(gone)) {
+                    return false;
                 }
             }
         }
         true
     }
-}
-
-/// Reads `path`, retrying briefly when an editor is replacing or truncating
-/// the file mid-save.
-fn read_settled(
-    path: &Path,
-    stop: &AtomicBool,
-) -> Result<(Option<Stamp>, String), (Option<Stamp>, std::io::Error)> {
-    for attempt in 0..RETRIES {
-        let before = stamp(path);
-        match std::fs::read_to_string(path) {
-            Ok(text) if !text.is_empty() || attempt + 1 == RETRIES => return Ok((before, text)),
-            Ok(_) => {}
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    ErrorKind::NotFound | ErrorKind::PermissionDenied
-                ) && attempt + 1 < RETRIES => {}
-            Err(err) => return Err((before, err)),
-        }
-        if stop.load(Ordering::Relaxed) {
-            return match std::fs::read_to_string(path) {
-                Ok(text) => Ok((before, text)),
-                Err(err) => Err((before, err)),
-            };
-        }
-        thread::park_timeout(SETTLE);
-    }
-    unreachable!()
 }
 
 /// Stops the watcher thread when dropped.
@@ -1040,6 +814,7 @@ mod tests {
     use crate::measure::TOLERANCE;
     use crate::program::NoProgram;
     use bedev_project::Checks;
+    use std::io::ErrorKind;
 
     /// How long a test waits for what must come. A stock is made a shape
     /// in seconds, and in many more on a machine that is busy, so this is
@@ -1467,8 +1242,9 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         assert!(!loaded.measure());
         // It is what a report of everything says.
         let all = loaded
-            .project
-            .report(&loaded.planned, Checks::ALL, TOLERANCE)
+            .held
+            .project()
+            .report(loaded.held.planned(), Checks::ALL, TOLERANCE)
             .unwrap();
         assert_eq!(all.leftover, whole.leftover);
         assert_eq!(all.runs, whole.runs);
@@ -1484,8 +1260,9 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         assert!(again.leftover.is_none());
         while loaded.measure() {}
         let all = loaded
-            .project
-            .report(&loaded.planned, Checks::ALL, TOLERANCE)
+            .held
+            .project()
+            .report(loaded.held.planned(), Checks::ALL, TOLERANCE)
             .unwrap();
         assert_eq!(all.runs, loaded.checked().runs);
         assert_eq!(all.leftover, loaded.checked().leftover);
@@ -1529,7 +1306,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
     fn how_much_cuts_air_is_kept_for_the_runs_that_are_what_they_were() {
         use bedev_verify::{BodyChecked, Engagement};
         let loaded = Loaded::open("two.part".to_string(), TWO_RUNS).unwrap();
-        let (project, planned) = (loaded.project.clone(), loaded.planned.clone());
+        let (project, planned) = (loaded.held.project().clone(), loaded.held.planned().clone());
         let fresh = project.air_from(&planned, Vec::new(), TOLERANCE).unwrap();
         assert_eq!(fresh.len(), 2);
         // What it is told for the first run is not measured again: it is
@@ -1577,7 +1354,7 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover=4.0, direction=climb, entry=p
         let text = std::fs::read_to_string(&file).unwrap();
         let name = file.to_string_lossy().into_owned();
         let mut loaded = Loaded::open(name.clone(), &text).unwrap();
-        let runs = loaded.project.runs.len();
+        let runs = loaded.held.project().runs.len();
         // Until how much cuts air is known there is no sheet, though
         // everything else is.
         for _ in 0..3 * runs + 1 {

@@ -1,0 +1,12 @@
+[package]
+name = "bedev-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bedev-stock = { path = "../bedev-stock" }
+bedev-verify = { path = "../bedev-verify" }
+bedev-machine = { path = "../bedev-machine" }
+bedev-project = { path = "../bedev-project" }
