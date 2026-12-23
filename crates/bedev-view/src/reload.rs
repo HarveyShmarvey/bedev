@@ -12,7 +12,9 @@ use crate::ladder::Ladder;
 use crate::panes::{Arrangement, Kind};
 use crate::part::Part;
 use crate::play::Playhead;
+use crate::proposing::Proposes;
 use crate::watch::{Faulted, LoadError};
+use crate::write::Writes;
 use crate::{edit, lines, outline, remembered, watch, Message, Show, Window};
 
 impl Window {
@@ -103,7 +105,6 @@ impl Window {
         away(self.leftover.take());
         self.painted = None;
         away(self.painting.take());
-        self.asked = None;
         away(self.checked.take());
         self.marked = None;
         self.fault = None;
@@ -114,15 +115,17 @@ impl Window {
         self.unplanned = None;
         self.faulty = None;
         self.edits = edit::Edits::default();
+        // What was written of the project before is nothing to this one.
+        self.jobs.forget::<Writes>();
         self.adding = None;
         self.proposing = None;
+        self.jobs.forget::<Proposes>();
         self.landing = None;
         self.landed = None;
         self.timeline_over = None;
         self.unrevealed = Kind::LIT.to_vec();
         self.places = lines::Places::default();
         self.replaced = true;
-        self.filing = None;
         self.end_import();
         self.unopened = None;
         self.hovered = None;
@@ -150,7 +153,6 @@ impl Window {
             away(self.leftover.take());
             self.painted = None;
             away(self.painting.take());
-            self.asked = None;
             away(self.checked.take());
             self.marked = None;
         }

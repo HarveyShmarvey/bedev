@@ -665,7 +665,9 @@ fn a_machine_is_offered_the_files_beside_the_project_and_one_picked() {
     let value = Part::Value;
     assert!(offered(&bench, value).is_empty());
     let files = ["arc.machine", "mill.machine"].map(String::from).to_vec();
-    bench.window.update(Message::Machines(files));
+    bench
+        .window
+        .filed(Ok(Some(crate::file::Came::Machines(files))));
     assert_eq!(offered(&bench, value), ["arc.machine", "mill.machine"]);
     act(&mut bench, Act::Take(value, "mill.machine".to_string()));
     assert_eq!(form(&bench).typed(value), Some("mill.machine"));
@@ -674,9 +676,9 @@ fn a_machine_is_offered_the_files_beside_the_project_and_one_picked() {
     // One picked is copied beside the project, and is the machine.
     act(&mut bench, Act::Choose);
     assert_eq!(bench.window.take_want(), Some(Want::Machine(folder)));
-    bench
-        .window
-        .update(Message::Copied("bench.machine".to_string()));
+    bench.window.filed(Ok(Some(crate::file::Came::Machine(
+        "bench.machine".to_string(),
+    ))));
     assert_eq!(form(&bench).typed(value), Some("bench.machine"));
     assert_eq!(
         offered(&bench, value),

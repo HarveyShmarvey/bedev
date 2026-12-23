@@ -8,7 +8,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, slider, stack, text};
 use iced::{Center, Element, Fill, Font};
 
-use crate::ladder::{self, Ladder};
+use crate::ladder::Ladder;
 use crate::part::Part;
 use crate::play::{self, Playhead};
 use crate::scene::Shapes;
@@ -105,13 +105,8 @@ impl Window {
             self.ladders.remove(0).let_go();
         }
         let ladder = Ladder::of(of);
-        self.asked = Some(ladder.job());
+        self.jobs.ask(ladder.job());
         self.ladders.push(ladder);
-    }
-
-    /// The ladder that has been asked for since this was last taken.
-    pub(crate) fn take_asked(&mut self) -> Option<ladder::Job> {
-        self.asked.take()
     }
 
     /// A frame has come `waited` seconds after the one before: what is

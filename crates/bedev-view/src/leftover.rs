@@ -12,7 +12,6 @@
 //! millimetres.
 
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use bedev_math::P3;
 use bedev_project::Project;
@@ -21,8 +20,9 @@ use iced::widget::{column, container, opaque, row, text, Space};
 use iced::{Center, Element, Fill};
 
 use crate::away::away;
-use crate::caught::{caught, joined, Panicked};
+use crate::caught::Panicked;
 use crate::facts::length;
+use crate::jobs::{Job, Order, To};
 use crate::palette::Palette;
 use crate::part::Paint;
 use crate::scene::Shape;
@@ -196,47 +196,53 @@ pub type Of = (u64, usize);
 #[derive(Debug)]
 pub struct Colouring {
     pub of: Of,
-    /// The thread colouring it, until it has.
-    making: Option<JoinHandle<Result<Coloured, Panicked>>>,
     /// The stock coloured, once it is, or why it was not.
     pub made: Option<Result<Arc<Coloured>, Panicked>>,
 }
 
-impl Colouring {
-    /// Begins colouring `stock`, a stage's stock of `project`, on a thread
-    /// of its own. Nothing where the project's blank has no cells to say
-    /// how finely the stock is drawn.
-    pub fn begin(of: Of, project: Arc<Project>, stock: Arc<Shape>) -> Option<Colouring> {
+/// Colours a stage's stock.
+pub(crate) struct Colours {
+    project: Arc<Project>,
+    stock: Arc<Shape>,
+    limits: Limits,
+}
+
+impl Colours {
+    /// Colours `stock`, a stage's stock of `project`. Nothing where the
+    /// project's blank has no cells to say how finely the stock is drawn.
+    fn of(project: Arc<Project>, stock: Arc<Shape>) -> Option<Colours> {
         let limits = Limits::of(project.fineness(0.0).ok()?.cell);
-        let making = std::thread::Builder::new()
-            .name("bedev colours".to_string())
-            .spawn(move || {
-                caught(|| {
-                    let off = |vertices: &[[f32; 6]]| project.finished_each(vertices, point);
-                    coloured(&stock, limits, &off)
-                })
-            });
-        Some(Colouring {
-            of,
-            making: making.ok(),
-            made: None,
+        Some(Colours {
+            project,
+            stock,
+            limits,
         })
     }
+}
 
-    /// True while the stock is still being coloured.
-    pub fn making(&self) -> bool {
-        self.making.is_some()
+impl Job for Colours {
+    const NAME: &'static str = "colours";
+    const ORDER: Order = Order::Newest;
+    type Made = Coloured;
+
+    fn work(self, to: &mut To<'_, Self>) {
+        let off = |vertices: &[[f32; 6]]| self.project.finished_each(vertices, point);
+        to.give(coloured(&self.stock, self.limits, &off));
     }
 
-    /// Takes in the stock coloured once its thread has ended. True when
-    /// it just has.
-    pub fn land(&mut self) -> bool {
-        if !self.making.as_ref().is_some_and(JoinHandle::is_finished) {
-            return false;
+    fn take(window: &mut Window, made: Result<Coloured, Panicked>) {
+        match &mut window.leftover {
+            Some(colouring) => colouring.made = Some(made.map(Arc::new)),
+            // The leftover is no longer shown.
+            None => away(made),
         }
-        let made = self.making.take().map(|making| joined(making).flatten());
-        self.made = made.map(|made| made.map(Arc::new));
-        true
+    }
+}
+
+impl Colouring {
+    /// True while the stock is still being coloured.
+    fn making(&self) -> bool {
+        self.made.is_none()
     }
 
     /// The stock coloured, once it is.
@@ -325,20 +331,20 @@ impl Window {
     /// stages gone through quickly do not each take every core.
     pub(crate) fn colour(&mut self) {
         let wanted = self.colouring_of();
-        let landed = self.leftover.as_mut().is_some_and(Colouring::land);
         let has = self.leftover.as_ref().map(|colouring| colouring.of);
         let making = self.leftover.as_ref().is_some_and(Colouring::making);
         if has != wanted && !making {
             away(self.leftover.take());
             self.leftover = wanted.and_then(|of| {
                 let project = self.part()?.project.clone();
-                Colouring::begin(of, project, self.stage_stock()?)
+                self.jobs.ask(Colours::of(project, self.stage_stock()?)?);
+                Some(Colouring { of, made: None })
             });
         }
         // What stands among the shapes is the stock of the stage shown,
         // coloured, or nothing.
         let shown = self.coloured().map(Arc::as_ptr);
-        if landed || shown != self.tinted.as_ref().map(Arc::as_ptr) {
+        if shown != self.tinted.as_ref().map(Arc::as_ptr) {
             self.hand(self.handed());
         }
     }
