@@ -36,7 +36,10 @@ pub enum WhyLeft {
     /// the surface or on what it meets, and air is no farther from the
     /// place than that. `run` is its place among the project's runs and
     /// `leave` what it states, the least of what it states that is no
-    /// less than that, in millimetres.
+    /// less than that, in millimetres. In the corner of a floor and its
+    /// walls, where it leaves stock on both, air is as far as the two
+    /// together put it, and `leave` is what it leaves on the one the
+    /// place is beside.
     Leave { run: usize, leave: f64 },
     /// The tool of the last run pointed at the surface, `dia` across,
     /// cannot stand where it would cut the place without cutting the
@@ -45,10 +48,11 @@ pub enum WhyLeft {
     Corner { run: usize, dia: f64 },
     /// Every run pointed at the walls is a `Side` run that goes round
     /// them and clears nothing between them, and the place is farther
-    /// from the walls than any of them cuts. `run` is the last of them
-    /// and `reach` the farthest from the walls that one may cut, in
-    /// millimetres.
-    Beyond { run: usize, reach: f64 },
+    /// from the walls than any of them cuts going round. `run` is the
+    /// last of them and `reach` the farthest from the walls that any of
+    /// them may cut so, in millimetres. `led` is whether that run has a
+    /// `lead`, along which alone it cuts farther out.
+    Beyond { run: usize, reach: f64, led: bool },
     /// A run is pointed at the surface, and the text does not say why
     /// it left this.
     NotKnown,
@@ -72,13 +76,23 @@ impl fmt::Display for WhyLeft {
                 "the tool of the last run pointed at it is {:.3} mm across and does not fit the corner",
                 Said(*dia)
             ),
-            WhyLeft::Beyond { reach, .. } => write!(
+            WhyLeft::Beyond { reach, led, .. } => write!(
                 f,
-                "the last run pointed at it goes round the walls and clears nothing farther than {:.3} mm from them",
-                Said(*reach)
+                "the last run pointed at it goes round the walls and clears nothing farther than {:.3} mm from them{}",
+                Said(*reach),
+                but_the_lead(*led)
             ),
             WhyLeft::NotKnown => write!(f, "why is not known"),
         }
+    }
+}
+
+/// What is said after how far from its walls a run clears, where it
+/// leads in and out and so cuts farther along its lead.
+fn but_the_lead(led: bool) -> &'static str {
+    match led {
+        true => " but where it leads in and out",
+        false => "",
     }
 }
 
@@ -317,6 +331,9 @@ impl Project {
         if let Some(leave) = says {
             return WhyLeft::Leave { run: at_run, leave };
         }
+        if let Some(leave) = self.left_beside(surface, run, at, least, tolerance) {
+            return WhyLeft::Leave { run: at_run, leave };
+        }
         // Only a tool that goes round the surface with its axis along
         // the surface's is asked whether it fits: one that faces it goes
         // out over its edges.
@@ -332,21 +349,75 @@ impl Project {
                 .map_or(WhyLeft::NotKnown, |reach| WhyLeft::Beyond {
                     run: at_run,
                     reach,
+                    led: matches!(run.cut, Cut::Side { lead: Some(_), .. }),
                 }),
         }
     }
 
-    /// The farthest from its walls a `Side` run may cut, in millimetres,
-    /// where the text says it: the stock it leaves on them, the tool's
-    /// width, the width of stock it is stated to take and how far off it
-    /// leads in. None for any other run, for ruled walls, for a cutter on
+    /// What a run leaves on what stands beside a surface, where a place
+    /// on the surface lies in that and what the run leaves on the two
+    /// together puts air as far from it: a place on a pocket's floor at
+    /// the foot of its walls, or low on walls whose pass leaves stock on
+    /// the floor. The nearest air is over the one and beside the other,
+    /// so farther than either. None where the part does not stand beside
+    /// the floor there, as at an edge the tool may run past.
+    fn left_beside(
+        &self,
+        surface: usize,
+        run: &Run,
+        at: P3,
+        least: f64,
+        tolerance: f64,
+    ) -> Option<f64> {
+        let s = &self.surfaces[surface];
+        let own = run.how.leave.map_or(0.0, |leave| leave.max(0.0));
+        let (leave, off) = match (&run.cut, &s.kind) {
+            (Cut::Pocket { leave_wall, .. }, SurfaceKind::Region(region)) => {
+                let (uv, _) = region.locate(at);
+                let off = self.walls_beside(s, uv, own + tolerance, tolerance)?;
+                ((*leave_wall)?, off)
+            }
+            (Cut::Side { leave_floor, .. }, SurfaceKind::Extrude(walls)) => {
+                ((*leave_floor)?, walls.locate(at).1 - walls.low())
+            }
+            _ => return None,
+        };
+        let far = own.phypot(leave - off.max(0.0));
+        (off < leave && least <= far + LEAVE_SLACK * tolerance).then_some(leave)
+    }
+
+    /// How far a point of a floor's plane is from the nearest edge of the
+    /// floor, where the finished part stands just past that edge, `up`
+    /// over the floor. None where it does not.
+    fn walls_beside(&self, floor: &Surface, uv: [f64; 2], up: f64, slack: f64) -> Option<f64> {
+        let off = floor.inside(uv)?;
+        let h = 1e-6;
+        let along = |du: f64, dv: f64| -> Option<f64> {
+            Some(floor.inside([uv[0] + du, uv[1] + dv])? - floor.inside([uv[0] - du, uv[1] - dv])?)
+        };
+        let (gu, gv) = (along(h, 0.0)?, along(0.0, h)?);
+        let steep = gu.phypot(gv);
+        if steep.is_nan() || steep <= 0.0 {
+            return None;
+        }
+        let past = (off + slack) / steep;
+        let SurfaceKind::Region(region) = &floor.kind else {
+            return None;
+        };
+        let beside = region.at([uv[0] - gu * past, uv[1] - gv * past], up);
+        (self.finished(beside) < 0.0).then_some(off)
+    }
+
+    /// The farthest from its walls a `Side` run may cut going round them,
+    /// in millimetres, where the text says it: the stock it leaves on
+    /// them, the tool's width and the width of stock it is stated to
+    /// take. A `lead` cuts farther, along itself alone. None for any other run, for ruled walls, for a cutter on
     /// a neck, for a run that reads the width to take from the stock, and
     /// for one that comes down a helix, which stands where the text does
     /// not say.
     fn side_reach(&self, run: &Run) -> Option<f64> {
         let Cut::Side {
             walls,
-            lead,
             stepover,
             width,
             entry,
@@ -363,10 +434,10 @@ impl Project {
             return None;
         }
         let leave = run.how.leave.map_or(0.0, |leave| leave.max(0.0));
-        Some(leave + tool.dia + width.unwrap_or(0.0) + lead.unwrap_or(0.0))
+        Some(leave + tool.dia + width.unwrap_or(0.0))
     }
 
-    /// How far from its walls the runs pointed at a surface may cut, when
+    /// How far from its walls the runs going round a surface may cut, when
     /// a place on it is farther from the walls than that and every run
     /// pointed at it is a `Side` run whose reach the text says: the
     /// greatest of their reaches. None otherwise.
@@ -421,10 +492,11 @@ impl Project {
                 ),
                 None => why.to_string(),
             },
-            WhyLeft::Beyond { run, reach } => match line(run) {
+            WhyLeft::Beyond { run, reach, led } => match line(run) {
                 Some(line) => format!(
-                    "the run at line {line} goes round the walls and clears nothing farther than {:.3} mm from them",
-                    Said(reach)
+                    "the run at line {line} goes round the walls and clears nothing farther than {:.3} mm from them{}",
+                    Said(reach),
+                    but_the_lead(led)
                 ),
                 None => why.to_string(),
             },
