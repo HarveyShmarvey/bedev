@@ -14,7 +14,6 @@ use crate::part::Part;
 use crate::play::Playhead;
 use crate::proposing::Proposes;
 use crate::watch::{Faulted, LoadError};
-use crate::write::Writes;
 use crate::{edit, lines, outline, remembered, watch, Message, Show, Window};
 
 impl Window {
@@ -115,8 +114,8 @@ impl Window {
         self.unplanned = None;
         self.faulty = None;
         self.edits = edit::Edits::default();
-        // What was written of the project before is nothing to this one.
-        self.jobs.forget::<Writes>();
+        // What comes of a change of the project before is nothing to this.
+        self.shown_nth += 1;
         self.adding = None;
         self.proposing = None;
         self.jobs.forget::<Proposes>();

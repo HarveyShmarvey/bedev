@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use bedev_import::{Allowance, AllowanceError, Asking, OptionError, Options};
 use bedev_project::{Checks, Library, Line, Project, Scope};
-use bedev_session::Opened;
+use bedev_session::{replace, write_whole, NotWritten, Opened};
 
 use check::Checked;
 
@@ -164,110 +164,12 @@ fn sheet_file(program: &Path) -> PathBuf {
 /// refused: where a file's name is found whatever its capitals, they name
 /// one file.
 fn program_files(dir: &Path, project: &Path, setups: &[&String]) -> Result<Vec<PathBuf>, String> {
-    for (i, setup) in setups.iter().enumerate() {
-        if let Some(other) = setups[..i].iter().find(|o| o.eq_ignore_ascii_case(setup)) {
-            return Err(format!(
-                "setups `{other}` and `{setup}` differ only in their capitals, so their programs name one file; print each with `--setup`"
-            ));
-        }
-    }
+    bedev_session::one_file_each(setups.iter().copied())
+        .map_err(|e| format!("{e}; print each with `--setup`"))?;
     setups
         .iter()
         .map(|setup| program_file(dir, project, setup))
         .collect()
-}
-
-/// Why files were not written.
-#[derive(Debug)]
-enum NotWritten {
-    /// The file no longer holds the text the new one was made from.
-    Changed(PathBuf),
-    /// The file could not be read, written or put in its place.
-    Io(PathBuf, std::io::Error),
-}
-
-impl std::fmt::Display for NotWritten {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            NotWritten::Changed(file) => write!(
-                f,
-                "{}: the file was changed after it was read, so nothing is written to it",
-                file.display()
-            ),
-            NotWritten::Io(file, why) => write!(f, "{}: {why}", file.display()),
-        }
-    }
-}
-
-/// A file's name with an ending after it, in the file's folder.
-fn beside(file: &Path, ending: &str) -> PathBuf {
-    let mut name = file.file_name().unwrap_or_default().to_os_string();
-    name.push(ending);
-    file.with_file_name(name)
-}
-
-/// Writes every file or none. Each text is first written beside its
-/// file, and only when all are does each take its file's place, the file
-/// that was there kept beside it until the last has. When one cannot,
-/// those that did are taken away again and the files that were there put
-/// back, so the folder holds what it held.
-fn write_whole(files: &[(&Path, &str)]) -> Result<(), NotWritten> {
-    let new = |file: &Path| beside(file, ".new");
-    let old = |file: &Path| beside(file, ".old");
-    for (i, (file, text)) in files.iter().enumerate() {
-        if let Err(why) = std::fs::write(new(file), text) {
-            for (file, _) in &files[..=i] {
-                let _ = std::fs::remove_file(new(file));
-            }
-            return Err(NotWritten::Io(file.to_path_buf(), why));
-        }
-    }
-    // Which files stood in their places before, for each put in place.
-    let mut stood: Vec<bool> = Vec::new();
-    for (i, (file, _)) in files.iter().enumerate() {
-        // Only a file is moved aside: what else stands there refuses the
-        // new file itself.
-        let was = file.is_file();
-        let aside = if was {
-            std::fs::rename(file, old(file))
-        } else {
-            Ok(())
-        };
-        let put = aside.and_then(|()| std::fs::rename(new(file), file));
-        let Err(why) = put else {
-            stood.push(was);
-            continue;
-        };
-        if was && !file.exists() {
-            let _ = std::fs::rename(old(file), file);
-        }
-        for ((file, _), was) in files.iter().zip(&stood).rev() {
-            let _ = std::fs::remove_file(file);
-            if *was {
-                let _ = std::fs::rename(old(file), file);
-            }
-        }
-        for (file, _) in &files[i..] {
-            let _ = std::fs::remove_file(new(file));
-        }
-        return Err(NotWritten::Io(file.to_path_buf(), why));
-    }
-    for ((file, _), was) in files.iter().zip(&stood) {
-        if *was {
-            let _ = std::fs::remove_file(old(file));
-        }
-    }
-    Ok(())
-}
-
-/// Gives a file new text, whole, only while it holds the text the new
-/// one was made from.
-fn rewrite(file: &Path, was: &str, text: &str) -> Result<(), NotWritten> {
-    let now = std::fs::read_to_string(file).map_err(|e| NotWritten::Io(file.to_path_buf(), e))?;
-    if now != was {
-        return Err(NotWritten::Changed(file.to_path_buf()));
-    }
-    write_whole(&[(file, text)])
 }
 
 /// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
@@ -741,7 +643,7 @@ fn main() -> ExitCode {
             let dir = files.first().and_then(|file| file.parent());
             let made = match dir {
                 Some(dir) => {
-                    std::fs::create_dir_all(dir).map_err(|e| NotWritten::Io(dir.to_path_buf(), e))
+                    std::fs::create_dir_all(dir).map_err(|e| NotWritten::File(dir.to_path_buf(), e))
                 }
                 None => Ok(()),
             };
@@ -852,7 +754,7 @@ fn main() -> ExitCode {
             };
             print!("{}", proposed.shown);
             if asked.write {
-                if let Err(why) = rewrite(&asked.file, &proposed.read, &proposed.written) {
+                if let Err(why) = replace(&asked.file, &proposed.read, &proposed.written) {
                     eprintln!("bedev propose: {why}");
                     return ExitCode::FAILURE;
                 }
@@ -1018,29 +920,6 @@ mod tests {
         assert_eq!(files(&["Top", "Side"]).map(|f| f.len()), Ok(2));
         let refused = files(&["Top", "Side", "top"]).unwrap_err();
         assert!(refused.contains("`Top` and `top`"), "{refused}");
-    }
-
-    #[test]
-    fn a_file_is_given_new_text_only_while_it_holds_what_was_read() {
-        let dir = std::env::temp_dir().join(format!("bedev-cli-rewrite-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a.part");
-        std::fs::write(&file, "read\n").unwrap();
-        rewrite(&file, "read\n", "proposed\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "proposed\n");
-        // Changed since it was read, it keeps what it holds.
-        std::fs::write(&file, "typed since\n").unwrap();
-        let refused = rewrite(&file, "read\n", "proposed\n").unwrap_err();
-        assert!(matches!(&refused, NotWritten::Changed(f) if f == &file));
-        assert!(refused
-            .to_string()
-            .contains("was changed after it was read"));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "typed since\n");
-        // Nothing else is left in its folder.
-        let held: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
-        assert_eq!(held.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
