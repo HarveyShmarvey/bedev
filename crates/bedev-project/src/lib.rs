@@ -48,6 +48,7 @@ pub use bedev_machine::{
     StepTimes, Time, ToolChange, Unit,
 };
 use bedev_math::{Portable as _, Said, P3, V3};
+pub use bedev_ops::Rapid;
 use bedev_ops::{
     bore, bore_sound, drill, drill_sound, edge, edge_sound, face, face_less_air, face_sound,
     face_trimmed, pocket_entered, pocket_less_air, pocket_sound, pocket_trimmed, side_less_air,
@@ -760,6 +761,12 @@ pub struct Project {
     /// The file the project names for its machine, if it names one.
     /// Nothing opens it yet.
     pub machine: Option<String>,
+    /// How fast the machine the project is planned for goes where it
+    /// does not cut, as [`Project::planned_for`] takes it from the
+    /// machine. `None` for a project just read, which knows no machine,
+    /// and for a machine that does not say. Only the runs of a setup
+    /// that says `skip=stretches` are planned with it.
+    pub rapid: Option<Rapid>,
     /// The blank the stock starts as.
     pub stock: Blank,
     pub tools: Vec<NamedTool>,
@@ -1672,6 +1679,27 @@ impl Project {
         self
     }
 
+    /// The same project, to be planned for this machine: with the rate
+    /// and the acceleration no straight move of the machine without
+    /// cutting is slower than, where its file states them. The runs of a
+    /// setup that says `skip=stretches` are then planned with them, and
+    /// with nothing else of the machine; every other run's path is what
+    /// it is with no machine known.
+    pub fn planned_for(mut self, machine: &Machine) -> Project {
+        self.rapid = machine.slowest_slide().map(|slowest| Rapid {
+            rate: slowest.rate,
+            acceleration: slowest.acceleration,
+        });
+        self
+    }
+
+    /// Whether the paths of a setup are planned with the machine's
+    /// rates: it leaves out stretches of a pass that meet no material,
+    /// and the project is planned for a machine that states its rates.
+    pub fn planned_at_rates(&self, setup: usize) -> bool {
+        self.rapid.is_some() && self.setups[setup].trims_air
+    }
+
     /// Writes these runs, as the machine is told them, as one program
     /// that says of itself what [`Project::said`] gives for them.
     fn emit(
@@ -1708,7 +1736,8 @@ impl Project {
     }
 
     /// Plans the runs that come after the ones already planned. It knows
-    /// no machine, so a run in a setup that does not reach what it is
+    /// of the machine only what [`Project::planned_for`] took from it,
+    /// so a run in a setup that does not reach what it is
     /// pointed at is planned and cut from the stock like any other:
     /// [`Project::reached`] refuses such a project, and is asked first
     /// wherever the machine is known. `kept`
@@ -1851,7 +1880,8 @@ impl Project {
                 let how = several(stepover);
                 match through {
                     Some((stock, _)) if trims => {
-                        face_trimmed(flat, tool, stock, &how, setup, id, TOLERANCE).map(Some)
+                        face_trimmed(flat, tool, stock, &how, setup, id, TOLERANCE, self.rapid)
+                            .map(Some)
                     }
                     Some((stock, _)) if skips => {
                         face_less_air(flat, tool, stock, &how, setup, id, TOLERANCE).map(Some)
@@ -1872,6 +1902,7 @@ impl Project {
                 match through {
                     Some((stock, _)) if trims => pocket_trimmed(
                         flat, tool, stock, &how, direction, chord, entry, setup, id, TOLERANCE,
+                        self.rapid,
                     )
                     .map(Some),
                     Some((stock, _)) if skips => pocket_less_air(
@@ -1993,7 +2024,7 @@ impl Project {
                     }),
                     Some((stock, _)) if trims => side_trimmed(
                         walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
-                        TOLERANCE,
+                        TOLERANCE, self.rapid,
                     )
                     .map(Some),
                     Some((stock, _)) if skips => side_less_air(

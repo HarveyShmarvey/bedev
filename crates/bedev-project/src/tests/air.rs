@@ -466,3 +466,212 @@ fn a_pocket_is_trimmed_inside_its_passes_and_what_stands_is_what_stood() {
     let (now, then) = (said.air.expect("air")[3], was.air.expect("air")[3]);
     assert!(now.cuts.minutes < then.cuts.minutes, "{now:?} {then:?}");
 }
+
+/// A boss 6 high with a wall that bows out past the side of its blank,
+/// and material beside its other three: a pass round it goes along the
+/// bow in air, little farther than the way straight over it.
+const SIDED: &str = "\
+units mm
+stock Box(w=80, l=140, h=12, x=0, y=-20, z=0)
+tool T1 Endmill(dia=8.0)
+setup Top(offset=G54, sits=0 0 0, skip=stretches)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck
+    40 0
+    40 100
+    0 100
+    -4.3 90
+    -8.2 80
+    -11.3 70
+    -13.3 60
+    -14 50
+    -13.3 40
+    -11.3 30
+    -8.2 20
+    -4.3 10
+    0 0
+)
+surface Walls Extrude(loop=Rim, low=-6, high=0, side=outside)
+run Side(setup=Top, tool=T1, walls=Walls, direction=climb, stepdown=3,
+         chord=0.01, feed=800, plunge=300, lift=5, spindle=3000,
+         coolant=on)
+";
+
+/// The mill, stating how fast its slides go where they do not cut and
+/// how fast they come to that.
+fn rated_mill() -> Machine {
+    let mut mill = mill();
+    let each = |value: f64| {
+        ["X", "Y", "Z"]
+            .map(|word| (word.to_string(), value))
+            .to_vec()
+    };
+    mill.words.rapid_rates = each(60000.0);
+    mill.words.rapid_accelerations = each(19613.3);
+    mill
+}
+
+/// How far a path goes cutting.
+fn cut_length(path: &Path) -> f64 {
+    let moves = path.steps.windows(2);
+    moves
+        .filter(|pair| matches!(pair[1].motion, Motion::Cut { .. }))
+        .map(|pair| (pair[1].pose.tip - pair[0].pose.tip).length())
+        .sum()
+}
+
+#[test]
+fn a_project_planned_for_a_machine_that_states_its_rates_leaves_out_more_stretches() {
+    let read = Project::read(SIDED).expect("read");
+    assert_eq!(read.rapid, None);
+    let unrated = read.clone().planned_for(&mill());
+    assert_eq!(unrated.rapid, None);
+    let rated = read.clone().planned_for(&rated_mill());
+    assert_eq!(
+        rated.rapid,
+        Some(Rapid {
+            rate: 60000.0,
+            acceleration: Some(19613.3)
+        })
+    );
+    let whole = read.plan().expect("planned");
+    // A machine that states no rates plans as no machine does.
+    let same = unrated.plan().expect("planned");
+    for (a, b) in whole.iter().zip(&same) {
+        assert_eq!(a.path, b.path);
+    }
+    // With no rate known the pass goes along the bow in air: the way
+    // over is little shorter, and the way down is slow. With the
+    // machine's, the tool lifts over it.
+    let less = rated.plan().expect("planned");
+    let (short, long) = (&less[0].path, &whole[0].path);
+    assert!(
+        cut_length(short) < 0.9 * cut_length(long),
+        "{} of {}",
+        cut_length(short),
+        cut_length(long)
+    );
+    // What stands is what stood, to the tolerance, and checking finds
+    // nothing either way.
+    let blank = read.stock().expect("stock");
+    let mut seen = 0;
+    whole[0]
+        .after
+        .rebuilt_since(&blank, &mut |centre, _, held| {
+            let other = less[0].after.value(centre);
+            if held < 0.0 || other < 0.0 {
+                seen += 1;
+                assert!(
+                    f64::from((held - other).abs()) <= TOLERANCE,
+                    "{centre:?}: {held} and {other}"
+                );
+            }
+        });
+    assert!(seen > 0);
+    let found = |project: &Project, planned: &[Planned]| {
+        let found = project.check(planned, TOLERANCE).expect("checked");
+        found.iter().map(Vec::len).sum::<usize>()
+    };
+    assert_eq!((found(&read, &whole), found(&rated, &less)), (0, 0));
+    // The same project planned for the same machine again is planned the
+    // same.
+    let again = read
+        .clone()
+        .planned_for(&rated_mill())
+        .plan()
+        .expect("planned");
+    assert_eq!(again[0].path, less[0].path);
+}
+
+#[test]
+fn only_a_setup_that_skips_stretches_is_planned_with_the_machines_rates() {
+    for skip in ["", ", skip=air"] {
+        let text = SIDED.replace(", skip=stretches", skip);
+        assert_ne!(text, SIDED);
+        let read = Project::read(&text).expect("read");
+        let rated = read.clone().planned_for(&rated_mill());
+        assert!(!rated.planned_at_rates(0));
+        let (a, b) = (
+            read.plan().expect("planned"),
+            rated.plan().expect("planned"),
+        );
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!(a.path, b.path, "{skip}");
+        }
+        // Its program says nothing of the rates, and its runs are kept
+        // whatever they are.
+        let said = rated.said(&rated_mill(), 0..1);
+        assert!(!said
+            .first
+            .iter()
+            .any(|line| line == crate::header::AT_RATES));
+        assert_eq!(crate::kept_runs(&read, &rated), 1);
+    }
+}
+
+#[test]
+fn a_program_and_its_sheet_say_that_paths_were_planned_with_the_machines_rates() {
+    let machine = rated_mill();
+    let read = Project::read(SIDED).expect("read");
+    let rated = read.clone().planned_for(&machine);
+    assert!(rated.planned_at_rates(0) && !read.planned_at_rates(0));
+    for (project, says) in [(&read, false), (&rated, true)] {
+        let said = project.said(&machine, 0..1);
+        let line = said
+            .first
+            .iter()
+            .any(|line| line == crate::header::AT_RATES);
+        assert_eq!(line, says);
+        let planned = project.plan().expect("planned");
+        let programs = project.programs(&machine, &planned).expect("written");
+        let report = project
+            .report(&planned, Checks::ALL, TOLERANCE)
+            .expect("report");
+        let sheets = project
+            .sheets(&machine, &programs, &report)
+            .expect("sheets");
+        assert_eq!(sheets[0].setup.at_rates, says);
+        let text = sheets[0].text();
+        assert_eq!(
+            text.contains("\nplanned    with the machine's rapid rates\n"),
+            says,
+            "{text}"
+        );
+    }
+    // It is said with the header off too: it is of what the program was
+    // written from.
+    let off = SIDED.replace("skip=stretches", "skip=stretches, header=off");
+    let off = Project::read(&off).expect("read").planned_for(&machine);
+    let said = off.said(&machine, 0..1);
+    assert!(said
+        .first
+        .iter()
+        .any(|line| line == crate::header::AT_RATES));
+}
+
+#[test]
+fn runs_planned_with_a_machines_rates_are_kept_only_while_the_rates_are_what_they_were() {
+    let read = Project::read(SIDED).expect("read");
+    let rated = read.clone().planned_for(&rated_mill());
+    assert_eq!(crate::kept_runs(&rated, &rated), 1);
+    // Rates come, go or change: no run of the setup is kept.
+    assert_eq!(crate::kept_runs(&read, &rated), 0);
+    assert_eq!(crate::kept_runs(&rated, &read), 0);
+    let mut slower = rated_mill();
+    slower.words.rapid_rates[2].1 = 20000.0;
+    let slower = read.clone().planned_for(&slower);
+    assert_eq!(crate::kept_runs(&rated, &slower), 0);
+    // A rate that is not the slowest slide's changes nothing planned.
+    let mut other = rated_mill();
+    other.words.rapid_rates[0].1 = 90000.0;
+    let other = read.clone().planned_for(&other);
+    assert_eq!(crate::kept_runs(&rated, &other), 1);
+    // What is kept plans as the whole project does.
+    let planned = rated.plan().expect("planned");
+    let resumed = slower.plan_from(Vec::new()).expect("planned");
+    let whole = slower.plan().expect("planned");
+    assert_eq!(planned.len(), resumed.len());
+    for (a, b) in resumed.iter().zip(&whole) {
+        assert_eq!(a.path, b.path);
+    }
+}

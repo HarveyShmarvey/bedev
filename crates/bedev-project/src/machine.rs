@@ -17,7 +17,9 @@
 //!
 //! A machine whose programs can be timed whole says how fast each joint
 //! moves when the tool does not cut, in lines that begin `rapid_rate`, and
-//! how long a tool change takes, in the line `tool_change_time`.
+//! how long a tool change takes, in the line `tool_change_time`. It may
+//! say how fast a joint gains and loses speed in such a move, in lines
+//! that begin `rapid_acceleration`.
 //!
 //! A machine whose programs may hold comments says how one is written in
 //! the lines that begin `comment`.
@@ -328,6 +330,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let (mut inverse_time, mut per_minute, mut turn_within) = (None, None, None);
     let mut rates: Vec<(usize, (String, f64))> = Vec::new();
     let mut rapid_rates: Vec<(usize, (String, f64))> = Vec::new();
+    let mut rapid_accelerations: Vec<(usize, (String, f64))> = Vec::new();
     let mut tool_change_time = None;
     let mut comment: Option<(usize, [String; 2])> = None;
     let (mut longest, mut capitals, mut marks) = (None, None, None);
@@ -413,6 +416,10 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             "turn_rate" => rates.push((s.line, word_number(&s, "turn_rate Word 3600")?)),
             "rapid_rate" => {
                 rapid_rates.push((s.line, word_number(&s, "rapid_rate Word 30000")?));
+            }
+            "rapid_acceleration" => {
+                let gain = word_number(&s, "rapid_acceleration Word 5000")?;
+                rapid_accelerations.push((s.line, gain));
             }
             "tool_change_time" => once_number(&mut tool_change_time, &s, "tool_change_time 6")?,
             "dwell" => once_line(&mut dwell, &s, "dwell \"G04 P{seconds}\"")?,
@@ -628,6 +635,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
         None
     };
     let rapid_lines: Vec<usize> = rapid_rates.iter().map(|(line, _)| *line).collect();
+    let gain_lines: Vec<usize> = rapid_accelerations.iter().map(|(line, _)| *line).collect();
     let tool_change_line = tool_change_time.map_or(last, |(line, _)| line);
     // A file that says anything of comments says how one is written.
     let comment_line = comment.as_ref().map_or(last, |(line, _)| *line);
@@ -724,6 +732,10 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             arcs,
             turning,
             rapid_rates: rapid_rates.into_iter().map(|(_, rate)| rate).collect(),
+            rapid_accelerations: rapid_accelerations
+                .into_iter()
+                .map(|(_, gain)| gain)
+                .collect(),
             tool_change_time: tool_change_time.map(|(_, seconds)| seconds),
             comment,
             dwell: line_of(dwell),
@@ -775,6 +787,12 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 .iter()
                 .rposition(|(w, _)| w == word)
                 .map_or(last, |at| rapid_lines[at]),
+            MachineError::RapidAcceleration(word) => machine
+                .words
+                .rapid_accelerations
+                .iter()
+                .rposition(|(w, _)| w == word)
+                .map_or(last, |at| gain_lines[at]),
             MachineError::ToolChangeTime => tool_change_line,
             MachineError::Dwell => dwell_line,
             MachineError::Cycle(text) => cycle_lines
@@ -1354,6 +1372,51 @@ tool_change_time 6.5
             timed_fault("tool_change_time 6.5", "tool_change_time soon"),
             Some((line, Fault::Written(_))) if line == first + 4
         ));
+    }
+
+    #[test]
+    fn a_machine_that_says_how_fast_joints_gain_speed_is_read_with_that() {
+        let gains = "rapid_acceleration X 19613.3\nrapid_acceleration Z 9806.65\n";
+        let m = machine(&format!("{MILL}{TIMED}{gains}")).expect("read");
+        assert_eq!(
+            m.words.rapid_accelerations,
+            [("X".to_string(), 19613.3), ("Z".to_string(), 9806.65)]
+        );
+        // A machine that says none has none.
+        let plain = machine(&format!("{MILL}{TIMED}")).expect("read");
+        assert!(plain.words.rapid_accelerations.is_empty());
+        // One that is not written as one, is of no joint, is said twice,
+        // is not above nothing or stands with no rates is refused with
+        // its line.
+        let first = MILL.lines().count() + TIMED.lines().count() + 1;
+        let fault = |gains: &str| {
+            machine(&format!("{MILL}{TIMED}{gains}"))
+                .err()
+                .map(|e| (e.line, e.fault))
+        };
+        let no = |word: &str| Fault::Machine(MachineError::RapidAcceleration(word.to_string()));
+        assert!(matches!(
+            fault("rapid_acceleration X\n"),
+            Some((line, Fault::Written(_))) if line == first
+        ));
+        assert!(matches!(
+            fault("rapid_acceleration X quick\n"),
+            Some((line, Fault::Written(_))) if line == first
+        ));
+        assert_eq!(fault("rapid_acceleration B 100\n"), Some((first, no("B"))));
+        assert_eq!(
+            fault("rapid_acceleration X 100\nrapid_acceleration Y 0\n"),
+            Some((first + 1, no("Y")))
+        );
+        assert_eq!(
+            fault("rapid_acceleration X 100\nrapid_acceleration X 100\n"),
+            Some((first + 1, no("X")))
+        );
+        let bare = machine(&format!("{MILL}rapid_acceleration X 100\n")).err();
+        assert_eq!(
+            bare.map(|e| (e.line, e.fault)),
+            Some((MILL.lines().count() + 1, no("X")))
+        );
     }
 
     #[test]

@@ -5,11 +5,15 @@
 //! takes as long as its slowest joint, each at the rate the machine's
 //! file states for it, and a tool change the time the file states. A
 //! file that states neither leaves both not known: no rate is assumed.
-//! A wait takes the time the path says, and is counted with the moves
-//! that cut, as the tool is in the cut while it waits.
+//! A joint the file states an acceleration for starts such a move at
+//! rest, gains speed to its rate, and loses it to end at rest; one it
+//! states none for is at its rate from end to end. A wait takes the time
+//! the path says, and is counted with the moves that cut, as the tool is
+//! in the cut while it waits.
 //!
-//! Not counted, since no file says them: how long a joint takes to come
-//! to its rate and to rest, and the machine's own lines, which start the
+//! Not counted: how long a joint takes to come to its feed and to rest
+//! in a move that cuts or is fed, and to its rate where the file states
+//! no acceleration for it, and the machine's own lines, which start the
 //! spindle and take the tool clear. Where those lines leave the tool is
 //! not known either, so the moves that bring it from there to a path's
 //! first pose are counted and not timed. An arc is timed as the chords
@@ -18,6 +22,7 @@
 
 use std::fmt;
 
+use bedev_math::rest_to_rest;
 use bedev_path::Motion;
 
 use super::{turning_feed, turns_between, Run, Solved};
@@ -336,13 +341,37 @@ impl StepTimes {
     }
 }
 
+/// How one joint moves in a move that does not cut.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rapid {
+    /// How fast it goes: for a slide the unit of the machine's lengths a
+    /// minute, and for a joint that turns degrees a minute.
+    pub rate: f64,
+    /// How fast it gains and loses speed, in the same lengths or degrees
+    /// a second squared. `None` where the machine's file does not say,
+    /// and the joint is then counted at its rate from end to end.
+    pub acceleration: Option<f64>,
+}
+
+impl Rapid {
+    /// The minutes the joint takes to go `far`, from rest to rest where
+    /// its acceleration is known.
+    pub fn minutes(&self, far: f64) -> f64 {
+        match self.acceleration {
+            // A second squared is a 3600th of a minute squared.
+            Some(gain) => rest_to_rest(far, self.rate, gain * 3600.0),
+            None => far / self.rate,
+        }
+    }
+}
+
 /// The minutes a move that does not cut takes from one set of joint
-/// values to another: as long as the joint that takes longest at its
-/// rate. Only the joints `which` picks are counted.
-fn rapid(rates: &[f64], from: &[f64], to: &[f64], which: &dyn Fn(usize) -> bool) -> f64 {
-    let joints = (0..rates.len()).filter(|j| which(*j));
+/// values to another: as long as the joint that takes longest. Only the
+/// joints `which` picks are counted.
+fn rapid(rapids: &[Rapid], from: &[f64], to: &[f64], which: &dyn Fn(usize) -> bool) -> f64 {
+    let joints = (0..rapids.len()).filter(|j| which(*j));
     joints.fold(0.0, |most: f64, j| {
-        most.max((to[j] - from[j]).abs() / rates[j])
+        most.max(rapids[j].minutes((to[j] - from[j]).abs()))
     })
 }
 
@@ -386,7 +415,7 @@ pub(super) fn times(machine: &Machine, runs: &[Run], steps: &[StepTimes]) -> Vec
 /// them.
 pub(super) fn step_times(machine: &Machine, runs: &[Run], solved: &[Solved]) -> Vec<StepTimes> {
     let words = &machine.words;
-    let rates = machine.rapid_rates();
+    let rates = machine.rapids();
     let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
     let turning = |j: usize| turns[j];
     let any_turns = turns.iter().any(|t| *t);
@@ -427,7 +456,7 @@ pub(super) fn step_times(machine: &Machine, runs: &[Run], solved: &[Solved]) -> 
                 let far = (steps[step].pose.tip - steps[step - 1].pose.tip).length();
                 Moved::Cut(far / feed)
             } else {
-                let rapid = |rates: &Vec<f64>| rapid(rates, from, &values[step], &|_| true);
+                let rapid = |rates: &Vec<Rapid>| rapid(rates, from, &values[step], &|_| true);
                 Moved::Reposition(rates.as_ref().map(rapid))
             });
         }

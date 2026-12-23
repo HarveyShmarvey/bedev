@@ -471,3 +471,191 @@ fn a_time_says_its_three_pieces_and_their_join_is_the_whole_sentence() {
         "1 move from where the machine's own lines leave the tool not timed"
     );
 }
+
+/// The same machine with these accelerations for its first joints, in
+/// their order.
+fn gaining(mut machine: Machine, gains: &[f64]) -> Machine {
+    let words = machine.joints.iter().map(|j| j.word().to_string());
+    machine.words.rapid_accelerations = words.zip(gains.iter().copied()).collect();
+    machine
+}
+
+#[test]
+fn a_joint_that_states_its_acceleration_goes_from_rest_to_rest() {
+    let path = slot(&upright(), 7, [300.0, 700.0]);
+    let rates = [20000.0, 20000.0, 11000.0];
+    let of = |gains: &[f64]| {
+        let machine = gaining(rated(upright(), &rates), gains);
+        times(&machine, &[&path])[0].repositioning.expect("rated")
+    };
+    // Up 5.5 along Z, then across 40 along X. At 2000 a second squared X
+    // comes to its rate in 27.8 and Z in 8.4, so neither move does: each
+    // gains speed for half its way and loses it for the rest.
+    let short = |far: f64| 2.0 * (far / (2000.0 * 3600.0)).sqrt();
+    assert!(close(
+        of(&[2000.0, 2000.0, 2000.0]),
+        short(5.5) + short(40.0)
+    ));
+    // At 20000 X comes to its rate in 2.8, and takes one ramp more than
+    // its way at the rate; Z, in 0.84, as much more than its own.
+    let long = |far: f64, rate: f64| far / rate + rate / (20000.0 * 3600.0);
+    assert!(close(
+        of(&[20000.0, 20000.0, 20000.0]),
+        long(5.5, 11000.0) + long(40.0, 20000.0)
+    ));
+    // A joint with none stated is at its rate from end to end, and with
+    // none stated at all every time is what it was to the last bit.
+    assert!(close(of(&[2000.0, 2000.0]), 5.5 / 11000.0 + short(40.0)));
+    assert_eq!(of(&[]), 5.5 / 11000.0 + 40.0 / 20000.0);
+    // The acceleration of a joint that does not move changes nothing.
+    assert_eq!(of(&[2000.0, 1.0, 2000.0]), of(&[2000.0, 2000.0, 2000.0]));
+    // It never makes a move quicker.
+    assert!(of(&[2000.0, 2000.0, 2000.0]) > of(&[20000.0, 20000.0, 20000.0]));
+    assert!(of(&[20000.0, 20000.0, 20000.0]) > of(&[]));
+    // A move of two joints takes the longer of their times: X goes 30
+    // at a rate it comes to at once, and Z 4 that it never comes to.
+    let machine = gaining(
+        rated(upright(), &[1000.0, 1000.0, 1000.0]),
+        &[1e9, 1e9, 1.0],
+    );
+    let both = path_of_one_move(&machine, [30.0, 0.0, 4.0]);
+    let took = times(&machine, &[&both])[0].repositioning.expect("rated");
+    assert!(close(took, 2.0 * (4.0f64 / 3600.0).sqrt()));
+}
+
+#[test]
+fn the_turns_before_and_after_a_path_gain_and_lose_speed_too() {
+    let rates = [20000.0, 20000.0, 11000.0, 9000.0];
+    let turned = |machine: &Machine| {
+        let at = |a: f64| -> Path {
+            path(
+                machine,
+                7,
+                &[
+                    (&[0.0, 1.0, 5.0, a], None),
+                    (&[0.0, 1.0, 0.0, a], Some(100.0)),
+                ],
+            )
+        };
+        let (first, second) = (at(0.0), at(90.0));
+        times(machine, &[&first, &second])[1]
+            .repositioning
+            .expect("rated")
+    };
+    let mut plain = rated(tilting(), &rates);
+    plain.words.end_at = vec![("A".to_string(), 0.0)];
+    assert!(close(turned(&plain), 2.0 * 90.0 / 9000.0));
+    // At 100 degrees a second squared A comes to its rate in 225
+    // degrees, so a quarter turn never does, there or back.
+    let mut slow = plain.clone();
+    slow.words.rapid_accelerations = vec![("A".to_string(), 100.0)];
+    assert!(close(
+        turned(&slow),
+        2.0 * 2.0 * (90.0f64 / (100.0 * 3600.0)).sqrt()
+    ));
+}
+
+#[test]
+fn accelerations_change_no_byte_of_the_program_and_no_cutting_time() {
+    let rates = [20000.0, 20000.0, 11000.0, 9000.0];
+    let plain = rated(turning(), &rates);
+    let gains = gaining(plain.clone(), &[2000.0, 2000.0, 2000.0, 100.0]);
+    let path = slot(&plain, 7, [300.0, 700.0]);
+    let of = |machine: &Machine| {
+        emit_reached_in(machine, &[run(&path), run(&path)], Unit::Mm).expect("written")
+    };
+    let (a, b) = (of(&plain), of(&gains));
+    assert_eq!(a.text, b.text);
+    for (a, b) in a.times.iter().zip(&b.times) {
+        assert_eq!(a.cutting, b.cutting);
+        assert!(b.repositioning > a.repositioning);
+    }
+}
+
+#[test]
+fn a_program_in_inches_takes_as_long_with_accelerations_as_in_millimetres() {
+    let rates = [20000.0, 20000.0, 11000.0, 9000.0];
+    let mut machine = gaining(rated(tilting(), &rates), &[2000.0, 2000.0, 2000.0, 100.0]);
+    let unit = |unit: Unit, word: &str, decimals: usize| Writes {
+        unit,
+        word: word.to_string(),
+        decimals,
+        speed_decimals: None,
+        feed_decimals: None,
+    };
+    machine.words.writes = vec![unit(Unit::Mm, "G21", 3), unit(Unit::Inch, "G20", 4)];
+    machine.words.start[1] = "{units}".to_string();
+    let path = slot(&machine, 7, [300.0, 700.0]);
+    let of = |unit: Unit| {
+        let emitted = emit_reached_in(&machine, &[run(&path)], unit).expect("written");
+        Time::of(&emitted.times).repositioning.expect("rated")
+    };
+    let (mm, inch) = (of(Unit::Mm), of(Unit::Inch));
+    assert!((mm - inch).abs() < 1e-9 * mm, "{mm} {inch}");
+    assert!(mm > 5.5 / 11000.0 + 40.0 / 20000.0);
+}
+
+#[test]
+fn an_acceleration_is_stated_once_for_a_joint_above_nothing_and_with_the_rates() {
+    let all = [20000.0, 20000.0, 11000.0, 9000.0];
+    let with = |rates: &[f64], gains: &[(&str, f64)]| {
+        let mut machine = rated(tilting(), rates);
+        machine.words.rapid_accelerations =
+            gains.iter().map(|(w, g)| (w.to_string(), *g)).collect();
+        machine.check()
+    };
+    let refused = |word: &str| Err(MachineError::RapidAcceleration(word.to_string()));
+    assert_eq!(with(&all, &[]), Ok(()));
+    // For any of the joints, in any order.
+    assert_eq!(with(&all, &[("Z", 5000.0)]), Ok(()));
+    assert_eq!(with(&all, &[("A", 500.0), ("X", 5000.0)]), Ok(()));
+    assert_eq!(with(&all, &[("B", 500.0)]), refused("B"));
+    assert_eq!(with(&all, &[("X", 5000.0), ("X", 5000.0)]), refused("X"));
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(with(&all, &[("Y", bad)]), refused("Y"));
+    }
+    // Not on a machine that states no rates.
+    assert_eq!(with(&[], &[("X", 5000.0)]), refused("X"));
+}
+
+#[test]
+fn the_slowest_slide_is_one_no_straight_move_is_slower_than() {
+    let rates = [30000.0, 24000.0, 20000.0, 9000.0];
+    assert_eq!(tilting().slowest_slide(), None);
+    let plain = rated(tilting(), &rates);
+    let slowest = plain.slowest_slide().expect("rated");
+    // A joint that turns is no slide.
+    assert_eq!((slowest.rate, slowest.acceleration), (20000.0, None));
+    let gains = gaining(plain.clone(), &[9000.0, 4000.0]);
+    let slowest = gains.slowest_slide().expect("rated");
+    assert_eq!(
+        (slowest.rate, slowest.acceleration),
+        (20000.0, Some(4000.0))
+    );
+    // A straight move of any way takes no longer than its length does
+    // on that slide.
+    for by in [
+        [30.0f64, 0.0, 0.0],
+        [3.0, -4.0, 12.0],
+        [0.2, 0.1, -0.3],
+        [-80.0, 60.0, 1.0],
+    ] {
+        let far = (by[0] * by[0] + by[1] * by[1] + by[2] * by[2]).sqrt();
+        let turn = &[0.0][..gains.joints.len() - 3];
+        let at = |v: [f64; 3]| [&v[..], turn].concat();
+        let (from, down, to) = (at([0.0, 0.0, 5.0]), at([0.0, 0.0, 0.0]), at(by));
+        let moved = path(
+            &gains,
+            7,
+            &[(&from, None), (&down, Some(100.0)), (&to, None)],
+        );
+        let took = times(&gains, &[&moved])[0].repositioning.expect("rated");
+        assert!(took <= slowest.minutes(far) * (1.0 + 1e-12), "{by:?}");
+    }
+    // Slides that do not stand square to one another give none.
+    let mut skew = gains.clone();
+    if let crate::Joint::Linear { direction, .. } = &mut skew.joints[1] {
+        *direction = bedev_math::V3::new(0.6, 0.8, 0.0);
+    }
+    assert_eq!(skew.slowest_slide(), None);
+}

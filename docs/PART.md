@@ -1203,7 +1203,9 @@ A program begins with the machine's `start` lines, and then says in
 comments what it was written from and what it holds.
 
 The first three comments are what it was written from, and no project
-turns them off: the version of what wrote it, then the project's file
+turns them off, nor the one that follows them where paths were planned
+with the machine's rates, which "Stretches of a pass that meet no
+material" tells of: the version of what wrote it, then the project's file
 and the machine's, each by its name and the fingerprint of its text.
 Only a file's name is said, without the folders it is in. A fingerprint
 is sixteen digits of base sixteen. It is the same for the same text on
@@ -1306,12 +1308,26 @@ pass's start, and one that ends it ends where the pass lifts.
   would meet any is cut as it was.
 - **A stretch is left out only where that is quicker**: its steps at
   their feeds, against the lift, the way over and the way down at the
-  plunge feed. A project knows no machine where it is planned, so a
-  move that does not cut is counted no faster than the fastest feed of
-  the run, which every machine is. So a straight stretch is never left
-  out, since the way over it is as long, and a stretch round a corner
-  or along rows is where it is longer than the way straight over by
-  more than the lift and the way down cost.
+  plunge feed.
+  - Where the project names a machine whose file states `rapid_rate`,
+    the lift and the way over are counted with the machine's rates:
+    each a move from rest to rest at the least `rapid_rate` of its
+    slides and the least `rapid_acceleration` any of them states, which
+    no straight move of the machine is slower than, whichever way the
+    part is held. A machine whose slides do not stand square to one
+    another is counted as one that states no rates. Then the lift and
+    the way over cost little, and a stretch is left out wherever it
+    takes longer to cut than the way down takes at the plunge feed.
+  - Where it names none, or one that states no rates, no rate is
+    known, and a move that does not cut is counted no faster than the
+    fastest feed of the run, which every machine is. So a straight
+    stretch is never left out, since the way over it is as long, and a
+    stretch round a corner or along rows is left out where it is longer
+    than the way straight over by more than the lift and the way down
+    cost.
+
+  Either way a straight wall or row is one step, and is cut whole or
+  left out whole.
 - **A spring pass is gone round whole.** It is there for what the tool
   left by bending, which the stock does not show.
 - **A `Side` run with `wear=on` is not trimmed inside a pass**, and
@@ -1320,6 +1336,15 @@ pass's start, and one that ends it ends where the pass lifts.
 What stands after the run is what stood with every step cut, to the
 tolerance, and checking finds what it found. The sheet of such a setup
 has `skips air, and stretches of a pass` among the setup's lines.
+
+So the paths of a setup that says `skip=stretches` are of the machine's
+file as well as the project's: a change to its `rapid_rate` or
+`rapid_acceleration` lines may change them, and the program written
+from them. No other setup's paths are. A program that holds such paths
+says so after what it was written from, header or no header, in the
+comment `paths planned with the machine's rapid rates`, and its sheet
+has `planned with the machine's rapid rates` among the setup's lines.
+`cargo bedev emit` and `cargo bedev check` plan so.
 
 How a comment is written, with which letters and how long, is the
 machine's, and `docs/MACHINE.md` says how its file states it and what

@@ -11,7 +11,7 @@ spindle 0 0 1
 joint X Linear(carries=tool, direction=1 0 0, min=-300, max=300)
 joint Y Linear(carries=tool, direction=0 1 0, min=-250, max=250)
 joint Z Linear(carries=tool, direction=0 0 1, min=-400, max=0)
-joint A Rotary(carries=part, axis=1 0 0, through=0 0 -350, min=-90, max=120)
+joint A Rotary(carries=part, axis=1 0 0, through=0 0 -350, min=-100, max=120)
 joint C Rotary(carries=part, axis=0 0 1, through=0 0 -350, min=-3600, max=3600)
 
 decimals 3
@@ -49,3 +49,18 @@ stop "G53 G00 Z0"
 
 end "M30"
 end "%"
+
+# How fast each joint moves when the tool does not cut: the slides 60
+# metres a minute, in millimetres a minute, A 50 turns a minute and C
+# 100, in degrees a minute. And how fast each slide gains and loses that
+# speed: 2 g, in millimetres a second squared. None is stated for A or C,
+# which are timed at their rates from end to end. These are the machine's
+# own.
+rapid_rate X 60000
+rapid_rate Y 60000
+rapid_rate Z 60000
+rapid_rate A 18000
+rapid_rate C 36000
+rapid_acceleration X 19613.3
+rapid_acceleration Y 19613.3
+rapid_acceleration Z 19613.3

@@ -138,6 +138,12 @@ pub struct Words {
     /// machine whose file does not say, and then how long such a move
     /// takes is not known.
     pub rapid_rates: Vec<(String, f64)>,
+    /// How fast each joint gains and loses speed in a move that does not
+    /// cut, each with the joint's word: millimetres a second squared for
+    /// a slide and degrees a second squared for a joint that turns. One
+    /// for any of the joints, on a machine that states its rapid rates:
+    /// a joint with none is timed as coming to its rate at once.
+    pub rapid_accelerations: Vec<(String, f64)>,
     /// The seconds a tool change takes. `None` on a machine whose file
     /// does not say, and then how long one takes is not known.
     pub tool_change_time: Option<f64>,

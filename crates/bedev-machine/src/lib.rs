@@ -68,8 +68,8 @@ pub use cycles::Cycles;
 pub use program::{
     clock, emit, emit_lines, emit_lines_in, emit_reached_in, emit_said_in, read, read_lines,
     Differs, EmitError, Emitted, Fault, JointValue, LeftOut, Lines, Move, Moved, Once, PathTime,
-    Reached, ReadError, Run, Says, Section, SectionLines, Shift, StepJoints, StepTime, StepTimes,
-    Time, ToolChange,
+    Rapid, Reached, ReadError, Run, Says, Section, SectionLines, Shift, StepJoints, StepTime,
+    StepTimes, Time, ToolChange,
 };
 pub use words::{
     ArcPlane, Arcs, Brake, Centre, Comment, Held, Turning, Unit, Wearing, Words, Writes,
@@ -265,6 +265,10 @@ pub enum MachineError {
     /// stated twice or is not above nothing; or rates are stated and the
     /// joint of this word has none.
     RapidRate(String),
+    /// A rapid acceleration is stated for this word, and it is no joint,
+    /// is stated twice or is not above nothing; or one is stated on a
+    /// machine that states no rapid rates.
+    RapidAcceleration(String),
     /// The time a tool change takes is not a number of seconds, nothing
     /// or more.
     ToolChangeTime,
@@ -396,6 +400,10 @@ impl fmt::Display for MachineError {
             MachineError::RapidRate(word) => write!(
                 f,
                 "a rapid rate is stated once for each joint, above nothing, or for none, and {word} is not so"
+            ),
+            MachineError::RapidAcceleration(word) => write!(
+                f,
+                "a rapid acceleration is stated once for a joint, above nothing, on a machine that states its rapid rates, and {word} is not so"
             ),
             MachineError::ToolChangeTime => write!(
                 f,
@@ -579,6 +587,14 @@ impl Machine {
                 return Err(MachineError::RapidRate(without.word().to_string()));
             }
         }
+        let gains = &self.words.rapid_accelerations;
+        for (i, (word, gain)) in gains.iter().enumerate() {
+            let joint = self.joints.iter().any(|j| j.word() == word);
+            let twice = gains[..i].iter().any(|(w, _)| w == word);
+            if !joint || twice || rapids.is_empty() || !(gain.is_finite() && *gain > 0.0) {
+                return Err(MachineError::RapidAcceleration(word.clone()));
+            }
+        }
         if let Some(seconds) = self.words.tool_change_time {
             if !(seconds.is_finite() && seconds >= 0.0) {
                 return Err(MachineError::ToolChangeTime);
@@ -647,7 +663,8 @@ impl Machine {
         if let Some(lead) = words.wear.as_mut().and_then(|w| w.lead.as_mut()) {
             *lead /= per;
         }
-        for (word, rate) in &mut words.rapid_rates {
+        let rapids = words.rapid_rates.iter_mut();
+        for (word, rate) in rapids.chain(&mut words.rapid_accelerations) {
             if self.joints.iter().any(|j| !j.turns() && j.word() == word) {
                 *rate /= per;
             }
@@ -690,6 +707,42 @@ impl Machine {
             stated.clone().find(|(w, _)| w == joint.word()).map(|r| r.1)
         };
         self.joints.iter().map(rate).collect()
+    }
+
+    /// How each joint moves in a move that does not cut, in the joints'
+    /// order: what [`Machine::rapid_rates`] gives for it, with how fast
+    /// it gains and loses speed where the machine says. `None` on a
+    /// machine that states no rapid rates.
+    pub(crate) fn rapids(&self) -> Option<Vec<Rapid>> {
+        let rates = self.rapid_rates()?;
+        let gain = |joint: &Joint| {
+            let stated = self.words.rapid_accelerations.iter();
+            stated.clone().find(|(w, _)| w == joint.word()).map(|a| a.1)
+        };
+        let rapid = |(joint, rate)| Rapid {
+            rate,
+            acceleration: gain(joint),
+        };
+        Some(self.joints.iter().zip(rates).map(rapid).collect())
+    }
+
+    /// A rate and an acceleration that no straight move without cutting
+    /// is slower than, whichever way it goes while no joint turns: the
+    /// least rapid rate of the slides, and the least acceleration of
+    /// those that state one. A move of some length takes no longer than
+    /// one slide would going that length so. `None` on a machine that
+    /// states no rapid rates, that has no slide, or whose slides do not
+    /// stand square to one another, where a slide may go farther than
+    /// the tool does.
+    pub fn slowest_slide(&self) -> Option<Rapid> {
+        let rapids = self.rapids()?;
+        let slides = || self.joints.iter().zip(&rapids).filter(|(j, _)| !j.turns());
+        let ways: Vec<V3> = slides().map(|(j, _)| j.tip_moves()).collect();
+        let square = (0..ways.len()).all(|i| (0..i).all(|j| ways[i].dot(ways[j]).abs() <= DIR_EPS));
+        let least = |a: f64, b: f64| a.min(b);
+        let rate = slides().map(|(_, r)| r.rate).reduce(least)?;
+        let acceleration = slides().filter_map(|(_, r)| r.acceleration).reduce(least);
+        square.then_some(Rapid { rate, acceleration })
     }
 
     /// The brakes the machine states, each with which of its joints it
@@ -1048,6 +1101,7 @@ pub(crate) mod tests {
             arcs: None,
             turning: None,
             rapid_rates: Vec::new(),
+            rapid_accelerations: Vec::new(),
             tool_change_time: None,
             comment: None,
             dwell: None,
