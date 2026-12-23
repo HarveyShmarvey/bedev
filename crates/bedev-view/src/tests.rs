@@ -358,6 +358,7 @@ fn programmed(name: &str, runs: usize) -> Arc<Part> {
                 step_times: Vec::new(),
                 joints: Vec::new(),
                 turned_room: Vec::new(),
+                travels: Vec::new(),
                 tools: vec![0; runs],
             }],
         }),
@@ -2310,6 +2311,7 @@ fn two_setups() -> Arc<Part> {
             step_times: Vec::new(),
             joints: Vec::new(),
             turned_room: Vec::new(),
+            travels: Vec::new(),
             tools: held.clone().map(|run| run % 2).collect(),
             held,
         }

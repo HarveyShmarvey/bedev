@@ -669,8 +669,11 @@ neither reads what is remembered nor writes it.
   that cancels immediately on pointer input. Hovering a drawing item
   shows a tooltip naming it, and the transport bar shows the playhead's
   live tip coordinates and tool axis, and on a machine with joints that
-  turn, what the program takes them to at the step last passed
-  (`StepJoints::turned_at`).
+  turn, what the program takes each to at the step last passed
+  (`StepJoints::at`) and, on a bar from the joint's `min` to its `max`
+  (`travel.rs`), where that is and how far the whole program takes it
+  (`Program::reached`). A slide has no bar: its limits are counted as
+  the machine counts them and a step's value from the work offset.
 - **What holds the part is drawn where the core says it stands.**
   `fixtures.rs` makes each fixture's faces and edges of the solid
   `Setup::solids` gives, in the part's frame, and `part.rs` gives each

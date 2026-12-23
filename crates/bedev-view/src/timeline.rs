@@ -901,6 +901,7 @@ mod tests {
             step_times: Vec::new(),
             joints: Vec::new(),
             turned_room: Vec::new(),
+            travels: Vec::new(),
             tools: (0..times.len()).collect(),
             versions: true,
             times,
