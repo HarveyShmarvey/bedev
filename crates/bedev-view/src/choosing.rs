@@ -130,8 +130,9 @@ impl Window {
     }
 
     /// Shows where something was found: its run is chosen and looked at
-    /// from the step it happened on, and its place is marked. A place
-    /// marked already is marked no longer.
+    /// from the step it happened on, and its place is marked
+    /// and seen. A place marked already is marked no longer, and the eye
+    /// goes back to where it was.
     pub(crate) fn mark(&mut self, mark: Mark) {
         if let Some(statement) = mark.statement {
             if self.chosen != Some(statement) {
@@ -148,19 +149,34 @@ impl Window {
         }
         if let Some(at) = mark.at {
             self.marked = Some(at).filter(|at| self.marked != Some(*at));
+            match self.marked {
+                Some(at) => self.see(at),
+                None => self.unsee(),
+            }
         }
     }
 
     /// Looks at a surface or a hole the report says something of: it is
     /// chosen, which lights it, the eye turns to look down on it, and the
-    /// place found on it is marked, or nothing where none was.
+    /// place found on it is marked and seen, or nothing where none was.
+    /// A place marked on it already is marked no longer, and the eye goes
+    /// back to where it was.
     pub(crate) fn look_at(&mut self, statement: usize, at: Option<bedev_math::P3>) {
         // It is looked at, and no run is pointed at it by this.
         self.retarget = None;
+        if at.is_some() && self.marked == at && self.chosen == Some(statement) {
+            self.marked = None;
+            self.unsee();
+            return;
+        }
         self.choose(statement);
         self.marked = at;
         if let Some(aim) = self.normal_direction().and_then(crate::views::Aim::along) {
-            self.glide_to(aim, crate::views::VIEW_GLIDE);
+            self.go(aim);
+        }
+        match at {
+            Some(at) => self.see(at),
+            None => self.went = None,
         }
     }
 

@@ -452,8 +452,21 @@ fn moves_that_cannot_be_followed_are_warned_of_once_for_each_reason() {
         between_runs(&program.warnings),
         ["the move that begins the program is made from where the slides then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged"]
     );
+    // One that does not say where its slides stand is said not to, once
+    // for all the moves, and of no turn.
+    let (project, program) = written(&one_run(&arm, false), &mill());
+    let unstated = Warning::Moves {
+        setup: "Top".to_string(),
+        tools: Vec::new(),
+    };
+    assert_eq!(program.warnings, std::slice::from_ref(&unstated));
+    assert_eq!(
+        unstated.to_string(),
+        "the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while it moves between runs is not judged"
+    );
+    assert_eq!(project.turn_touches(&program, TOLERANCE), Ok(Vec::new()));
     // Nothing holds the part: nothing to judge.
-    for machine in [stating(LOW), stating(TOP), flat] {
+    for machine in [stating(LOW), stating(TOP), flat, mill()] {
         let (_, program) = written(&one_run("", false), &machine);
         assert_eq!(between_runs(&program.warnings), [] as [String; 0]);
     }

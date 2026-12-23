@@ -824,7 +824,7 @@ fn a_surface_of_the_report_pressed_is_chosen_looked_down_on_and_marked() {
     let mut part = unshared(fake_part("a.part", 2));
     part.normals[1] = Some([0.0, -0.5, 0.8660254]);
     let mut window = opened(Show::Part(Arc::new(part)));
-    let (stage, at) = (window.stage, P3::new(1.0, 2.0, 3.0));
+    let (stage, at) = (window.stage, P3::new(0.1, 0.2, 0.3));
     window.update(Message::Surface(1, Some(at)));
     // It is chosen, the stock stays the one that was shown, the place
     // found on it is marked, and the eye turns to look down on it.

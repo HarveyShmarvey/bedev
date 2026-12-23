@@ -1232,11 +1232,9 @@ turn:
 warning: plate.part: the turn that begins the program and the move to its first run are made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during them is not judged
 warning: plate.part: the move that begins the program is made from where the slides then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged
 warning: plate.part: `T1` does not state `gauge_len`, so whether a tool touches a fixture of setup `Top` while it moves between runs is not judged
+warning: mill.machine: the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while it moves between runs is not judged
 warning: mill.machine: the machine states `orbit_at` for X and Z and not which goes first, so whether a tool touches a fixture of setup `Top` as it is taken clear of a run is not judged
 ```
-
-On a machine with no joint that turns and no `orbit_at` these moves are
-not judged, and no warning says so.
 
 ## What a program says once
 

@@ -100,12 +100,14 @@ impl Window {
             .into_iter()
             .for_each(Ladder::let_go);
         away(self.shapes.take());
+        self.stood = None;
         self.tinted = None;
         away(self.leftover.take());
         self.painted = None;
         away(self.painting.take());
         away(self.checked.take());
         self.marked = None;
+        self.went = None;
         self.fault = None;
         self.planning = None;
         self.wrote.clear();
@@ -148,12 +150,14 @@ impl Window {
                 .into_iter()
                 .for_each(Ladder::let_go);
             away(self.shapes.take());
+            self.stood = None;
             self.tinted = None;
             away(self.leftover.take());
             self.painted = None;
             away(self.painting.take());
             away(self.checked.take());
             self.marked = None;
+            self.went = None;
         }
     }
 
@@ -174,6 +178,7 @@ impl Window {
             self.stage = self.stage.min(part.stages.len().saturating_sub(1));
             // What was marked was found on the part that is gone.
             self.marked = None;
+            self.went = None;
             self.read_again(part.text.text(), &part.outline);
             // A run chosen while nothing was planned is looked at
             // now that it is.

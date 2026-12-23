@@ -246,8 +246,7 @@ first path of a program or the first after `setup_change`, where it moves
 a slide `orbit_at` does not name, since nothing says where that slide
 stands. With `orbit_at Z 0` the first move across is such a move, and the
 move down after it is not. A setup with fixtures is warned once of each
-of these reasons, but for one: of a machine with no joint that turns and
-no `orbit_at`, nothing is warned.
+of these reasons.
 
 Only fixtures are looked at, not the stock.
 
