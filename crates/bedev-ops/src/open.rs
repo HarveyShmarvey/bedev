@@ -71,7 +71,8 @@ fn middles(length: f64, gap: f64) -> impl Iterator<Item = f64> {
 }
 
 /// The open edges of a floor cut down to `leave` above its plane by a
-/// tool of radius `r` that keeps its side `aside` from the walls, and the
+/// tool of radius `r` that keeps its side `aside` from the walls, by the
+/// stock to leave on them and what a round at their foot needs, and the
 /// outline its loops are set in from. `None`
 /// when no edge is open: then every edge is a wall and the outline is the
 /// floor's own.

@@ -51,7 +51,12 @@ fn spare(placed: &Placed) -> Option<(&'static str, &'static str)> {
         Line::Run if placed.kind.as_ref().is_some_and(|k| k.text == "Edge") => {
             lacks("lead").then_some(("lead", "0.5"))
         }
-        Line::Run if lacks("leave") => Some(("leave", "0.25")),
+        // A run over a floor may leave stock on it, and one round walls
+        // may be led in.
+        Line::Run if kind(placed, &["Face", "Pocket"]) => {
+            lacks("leave_floor").then_some(("leave_floor", "0.25"))
+        }
+        Line::Run if lacks("lead") => Some(("lead", "0.5")),
         _ => None,
     }
 }
@@ -209,25 +214,31 @@ fn a_field_that_cannot_be_put_in_or_taken_out_is_refused() {
     let run = project.statement(Line::Run, 0).expect("a run");
     let tool = project.statement(Line::Tool, 0).expect("a tool");
     assert_eq!(
-        insert_field(POCKET, 99, "leave", "1"),
+        insert_field(POCKET, 99, "leave_floor", "1"),
         Err(EditError::NoStatement(99))
     );
     assert_eq!(
-        remove_field(POCKET, 99, "leave"),
+        remove_field(POCKET, 99, "leave_floor"),
         Err(EditError::NoStatement(99))
     );
     // `units` has no bracket.
     assert_eq!(
-        insert_field(POCKET, 0, "leave", "1"),
+        insert_field(POCKET, 0, "leave_floor", "1"),
         Err(EditError::NoBracket)
     );
-    assert_eq!(remove_field(POCKET, 0, "leave"), Err(EditError::NoBracket));
-    assert_eq!(remove_field(POCKET, run, "leave"), Err(EditError::NoSpot));
+    assert_eq!(
+        remove_field(POCKET, 0, "leave_floor"),
+        Err(EditError::NoBracket)
+    );
+    assert_eq!(
+        remove_field(POCKET, run, "leave_floor"),
+        Err(EditError::NoSpot)
+    );
     for (name, value) in [
-        ("leave", "1, chord=2"),
-        ("leave", "1\nx=2"),
+        ("leave_floor", "1, chord=2"),
+        ("leave_floor", "1\nx=2"),
         ("lea,ve", "1"),
-        ("leave", " 1"),
+        ("leave_floor", " 1"),
     ] {
         assert_eq!(
             insert_field(POCKET, run, name, value),
@@ -239,7 +250,7 @@ fn a_field_that_cannot_be_put_in_or_taken_out_is_refused() {
     // unclosed or closed twice.
     for value in ["1)", "1 # one", "(1"] {
         assert!(matches!(
-            insert_field(POCKET, run, "leave", value),
+            insert_field(POCKET, run, "leave_floor", value),
             Err(EditError::Read(ProjectError {
                 fault: Fault::Bracket | Fault::Open { .. },
                 ..
@@ -257,8 +268,8 @@ fn a_field_that_cannot_be_put_in_or_taken_out_is_refused() {
         Fault::Field("depth".to_string())
     );
     assert_eq!(
-        refused(insert_field(POCKET, run, "leave", "much")),
-        Fault::Value("leave")
+        refused(insert_field(POCKET, run, "leave_floor", "much")),
+        Fault::Value("leave_floor")
     );
     assert_eq!(
         refused(insert_field(POCKET, run, "chord", "0.01")),

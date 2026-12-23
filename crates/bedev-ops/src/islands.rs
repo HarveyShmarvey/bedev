@@ -124,7 +124,11 @@ fn the_tools_centre_never_comes_nearer_a_wall_or_an_island_than_its_radius() {
             (Direction::Conventional, None),
             (Direction::Climb, Some(0.5)),
         ] {
-            let how = Cutting { leave, ..HOW };
+            let how = Cutting {
+                leave,
+                leave_wall: leave,
+                ..HOW
+            };
             let path = cut(&flat, &stock, &how, direction);
             assert!(path.steps.iter().all(|s| s.pose.axis == flat.axis()));
             let clear = 3.0 + leave.unwrap_or(0.0);

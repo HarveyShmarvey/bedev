@@ -1,0 +1,52 @@
+# pocket_leaves: a pocket 60 by 50 and 6 deep whose corners are rounded to
+# 8, in a 100 by 80 block, with a round boss 22 across left standing in it
+# from the floor to the block's top. A round of 1 goes all the way round
+# the foot of the pocket's walls and of the boss's. A 10 mm end mill with
+# a corner of 0.5 clears the floor and leaves 0.4 on it and 0.3 on the
+# walls, each said apart: its side stays a little farther off the walls
+# than that, so that its corner leaves no less than 0.3 on the rounds. An
+# end mill 8 across with a corner of 1 then goes round the pocket's walls
+# and round the boss's, which cuts the rounds to their form, and takes
+# what is left on the floor. No project of the previous engine's.
+units mm
+machine "mill.machine"
+
+stock Box(w=100, l=80, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0, corner_radius=0.5)
+tool T2 Endmill(dia=8.0, corner_radius=1)
+
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deep(origin=0 0 -6, normal=0 0 1, u=1 0 0)
+curve Pocket Loop(frame=Deep
+    28 15
+    72 15
+    arc 72 23 ccw
+    80 23
+    80 57
+    arc 72 57 ccw
+    72 65
+    28 65
+    arc 28 57 ccw
+    20 57
+    20 23
+    arc 28 23 ccw
+)
+curve Boss Circle(frame=Deep, centre=52 40, dia=22)
+surface Floor Region(loop=Pocket, less=Boss)
+surface PocketWalls Extrude(loop=Pocket, less=Boss, low=0, high=6, side=inside,
+                            foot_round=1)
+surface BossWalls Extrude(loop=Boss, within=Pocket, low=0, high=6, side=outside,
+                          foot_round=1)
+
+run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4, stepdown=3,
+           leave_floor=0.4, leave_wall=0.3, chord=0.01, direction=climb,
+           entry=helix, ramp=3, helix=2, feed=800, plunge=300, lift=5,
+           spindle=3000, coolant=on)
+run Side(setup=Top, tool=T2, walls=PocketWalls, stepdown=6, direction=climb,
+         chord=0.001, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+run Side(setup=Top, tool=T2, walls=BossWalls, stepdown=6, direction=climb,
+         chord=0.001, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+run Pocket(setup=Top, tool=T2, floor=Floor, stepover=6, stepdown=6,
+           chord=0.01, direction=climb, entry=plunge, feed=600,
+           plunge=300, lift=5, spindle=3000, coolant=on)

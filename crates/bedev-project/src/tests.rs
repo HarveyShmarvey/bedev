@@ -11,6 +11,7 @@ mod foot;
 mod header;
 mod holes;
 mod islands;
+mod leaves;
 mod orbit;
 mod passes;
 mod round;
@@ -159,6 +160,7 @@ fn a_project_is_read_into_what_it_says() {
                 direction: Direction::Climb,
                 chord: None,
                 entry: Entry::Plunge,
+                leave_wall: None,
             },
             how: Pass {
                 feed: 800.0,
@@ -493,7 +495,8 @@ surface Floor Region(loop=Rim)
            stepdown=5, feed=800, plunge=300, lift=5, spindle=3000, coolant=off)   # the last";
 
 /// Every case's text, each also with the other line end, and the texts
-/// above.
+/// above: each as a change writes it, its old words written as the
+/// words that took their place.
 pub(crate) fn texts() -> Vec<String> {
     let cases = concat!(env!("CARGO_MANIFEST_DIR"), "/../bedev-oracle/cases");
     let mut found: Vec<String> = std::fs::read_dir(cases)
@@ -527,7 +530,8 @@ pub(crate) fn texts() -> Vec<String> {
         ruled::CUP.to_string(),
         fixtures::jawed(),
     ]);
-    let unix: Vec<String> = found.iter().map(|t| t.replace("\r\n", "\n")).collect();
+    let unix = found.iter().map(|t| t.replace("\r\n", "\n"));
+    let unix: Vec<String> = unix.map(|t| crate::read::modern(&t).into_owned()).collect();
     let dos = unix.iter().map(|t| t.replace('\n', "\r\n")).collect();
     [unix, dos].concat()
 }
@@ -1459,13 +1463,33 @@ fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_
         fault("stepdown=5", "stepdown=deep"),
         Some((20, Fault::Value("stepdown")))
     );
+    for leave in ["leave_floor", "leave_wall"] {
+        assert_eq!(
+            fault("stepdown=5,", &format!("stepdown=5, {leave}=thin,")),
+            Some((20, Fault::Value(leave)))
+        );
+    }
+    // A pocket says what it leaves on its floor and on its walls apart,
+    // and either without the other.
+    let rough = POCKET.replace("stepdown=5,", "stepdown=2.5, leave_floor=0.5,");
+    let run = &Project::read(&rough).expect("read").runs[0];
+    assert_eq!((run.how.stepdown, run.how.leave), (2.5, Some(0.5)));
+    assert!(matches!(
+        run.cut,
+        Cut::Pocket {
+            leave_wall: None,
+            ..
+        }
+    ));
+    let rough = POCKET.replace("stepdown=5,", "stepdown=5, leave_wall=0.3,");
+    let run = &Project::read(&rough).expect("read").runs[0];
+    assert_eq!(run.how.leave, None);
+    assert!(matches!(run.cut, Cut::Pocket { leave_wall: Some(w), .. } if w == 0.3));
+    // Said under its old word and a new one, it is said twice.
     assert_eq!(
-        fault("stepdown=5,", "stepdown=5, leave=thin,"),
-        Some((20, Fault::Value("leave")))
+        fault("stepdown=5,", "stepdown=5, leave_floor=0.5, leave=0.5,"),
+        Some((20, Fault::Twice("leave_floor".to_string())))
     );
-    let rough = POCKET.replace("stepdown=5,", "stepdown=2.5, leave=0.5,");
-    let how = Project::read(&rough).expect("read").runs[0].how;
-    assert_eq!((how.stepdown, how.leave), (2.5, Some(0.5)));
     for kind in ["Face", "Side"] {
         let text = match kind {
             "Face" => WALLS.replace(
@@ -1486,10 +1510,25 @@ fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_
             Some((27, Fault::Missing("stepdown"))),
             "{kind}"
         );
-        assert_eq!(fault("feed=600", "leave=0.25, feed=600"), None, "{kind}");
+        // A face leaves stock on its plane and has no walls, and a pass
+        // round walls leaves it on them, and on the floor under them.
+        let (leave, other) = match kind {
+            "Face" => ("leave_floor", "leave_wall"),
+            _ => ("leave_wall", "leave_floor"),
+        };
+        let with = |said: &str| format!("{said}, feed=600");
+        assert_eq!(fault("feed=600", &with(&format!("{leave}=0.25"))), None);
         assert_eq!(
-            fault("feed=600", "leave=, feed=600"),
-            Some((28, Fault::Value("leave"))),
+            fault("feed=600", &with(&format!("{leave}="))),
+            Some((28, Fault::Value(leave))),
+            "{kind}"
+        );
+        assert_eq!(
+            fault("feed=600", &with(&format!("{other}=0.25"))),
+            match kind {
+                "Face" => Some((28, Fault::Field(other.to_string()))),
+                _ => None,
+            },
             "{kind}"
         );
     }
@@ -1518,6 +1557,7 @@ fn a_stepdown_stock_to_leave_and_a_chord_are_read_where_they_belong_and_refused_
             direction: Direction::Climb,
             chord: Some(0.01),
             entry: Entry::Plunge,
+            leave_wall: None,
         }
     );
     let planned = project.plan().expect("planned");
@@ -1658,6 +1698,7 @@ fn pair(frame: &str, kind: &str) -> String {
             "run Side(setup=Top, tool=T1, walls=Cut, direction=climb, chord=0.01,",
         ),
     };
+    let leave = rough_leaves(kind);
     format!(
         "\
 units mm
@@ -1671,11 +1712,22 @@ curve Rim Loop(frame=Base
 )
 surface Cut {surface}
 {run}
-    stepdown=4, leave=0.5, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
+    stepdown=4, {leave}=0.5, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
 {run}
     stepdown=20, feed=600, plunge=300, lift=5, spindle=3000, coolant=on)
 "
     )
+}
+
+/// The field the rough run of a pair says its stock to leave with: on
+/// the floor for a run over one, where a pocket leaves as much on the
+/// walls with the same number, and on the walls for a pass round them.
+fn rough_leaves(kind: &str) -> &'static str {
+    match kind {
+        "Face" => "leave_floor",
+        "Pocket" => "leave_wall=0.5, leave_floor",
+        _ => "leave_wall",
+    }
 }
 
 #[test]
@@ -1701,7 +1753,12 @@ fn rough_and_finish(frame: &str) {
             let (rough, finish) = (&project.runs[0], &project.runs[1]);
             assert_eq!((rough.how.stepdown, rough.how.leave), (4.0, Some(0.5)));
             assert_eq!((finish.how.stepdown, finish.how.leave), (20.0, None));
-            assert_eq!(rough.cut, finish.cut);
+            // But for what a pocket leaves on its walls, they cut alike.
+            let mut cut = rough.cut.clone();
+            if let Cut::Pocket { leave_wall, .. } = &mut cut {
+                assert_eq!(leave_wall.take(), Some(0.5));
+            }
+            assert_eq!(cut, finish.cut);
             let planned = project.plan().expect("planned");
             assert_eq!(planned.len(), 2);
             let found = project.check(&planned, 0.01).expect("checked");
@@ -1812,10 +1869,11 @@ fn a_stepdown_set_anew_changes_only_its_own_bytes_and_the_runs_from_that_one_on(
     for kind in ["Face", "Pocket", "Inside", "Outside"] {
         let text = pair(LEANING, kind);
         let project = Project::read(&text).expect("read");
+        let leave = rough_leaves(kind).rsplit(' ').next().expect("a field");
         for (run, field, new) in [
             (0, "stepdown", "2.5"),
             (1, "stepdown", "7"),
-            (0, "leave", "0.25"),
+            (0, leave, "0.25"),
         ] {
             let at = project.statement(Line::Run, run).expect("a run");
             let value = &project.statements[at]
@@ -1846,7 +1904,7 @@ fn a_stepdown_set_anew_changes_only_its_own_bytes_and_the_runs_from_that_one_on(
         // The finish has no stock to leave to set.
         let finish = project.statement(Line::Run, 1).expect("a run");
         assert_eq!(
-            set(&text, finish, Spot::Field("leave"), "0.1"),
+            set(&text, finish, Spot::Field(leave), "0.1"),
             Err(EditError::NoSpot)
         );
         // Either run may be moved, and the text still reads.

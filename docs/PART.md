@@ -29,16 +29,16 @@ curve Rim Loop(frame=Deep
 surface Floor Region(loop=Rim)
 
 run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=2.5,
-           leave=0.3, direction=climb, entry=ramp, ramp=3, feed=800,
-           plunge=300, lift=5, spindle=3000, coolant=on)
+           leave_floor=0.3, leave_wall=0.3, direction=climb, entry=ramp,
+           ramp=3, feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 run Pocket(setup=Top, tool=T5, floor=Floor, stepover=4.0, stepdown=5,
            direction=climb, entry=plunge, feed=600, plunge=300, lift=5,
            spindle=3000, coolant=on)
 ```
 
 The first run clears the pocket in two levels, coming down each by a ramp
-of 3 degrees, and leaves 0.3 on its floor and its walls. The second takes
-that, in one level.
+of 3 degrees, and leaves 0.3 on its floor and 0.3 on its walls. The second
+takes that, in one level.
 
 ## How it is written
 
@@ -76,9 +76,9 @@ that, in one level.
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
 | `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. Walls with no `point` may have `chamfer=` or `round=`, which break the edge at their high end, and `foot_round=`, the radius of the round between them and the floor at their low end. Walls may have `less=` as well, the loops that stand in the space on the tool's side and are kept, and walls with the tool outside them `within=`, the loop they stand inside. |
 | `surface Name Ruled(low=, high=, side=)` | Walls ruled between two loops: a straight line joins each point of the `low` loop to the point of the `high` loop in the same place. `side` is the side of the walls the tool is on, as on `Extrude`. A `Side` run cuts them with the tool's side along the straight lines. |
-| `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave=` as well. |
-| `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
-| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave=` and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. It may have `stepover=`, and with it `width=`, to walk in to the walls in several times round; `spring=`, to go round the last pass again; `entry=`, as a `Pocket` has it, with `ramp=` and `helix=`; `leave_floor=`; and `wear=`, with `lead=`, to have the pass at the walls brought to size at the machine. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and of these it may have `stepover=` alone. |
+| `run Face(setup=, tool=, on=, stepover=, stepdown=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts a region down to its plane, running past its edges. It may have `leave_floor=` as well. |
+| `run Pocket(setup=, tool=, floor=, stepover=, stepdown=, direction=, entry=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that clears a region whose edges are walls, or open where nothing stands beyond them. `entry` is `plunge`, `ramp` or `helix`, and with it go `ramp=` and `helix=`. It may have `leave_floor=` and `leave_wall=` as well, and where the floor's outline turns inward or has an arc, the floor has an island or the tool comes down a helix it has `chord=`. |
+| `run Side(setup=, tool=, walls=, stepdown=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that cuts walls with the tool's flank, in a pass round them at each level, the last with the tool's tip at their low end. It may have `leave_wall=`, or round ruled walls `leave=`, and `lead=` as well, and where the tool goes round a corner or along an arc it has `chord=`. It may have `stepover=`, and with it `width=`, to walk in to the walls in several times round; `spring=`, to go round the last pass again; `entry=`, as a `Pocket` has it, with `ramp=` and `helix=`; `leave_floor=`; and `wear=`, with `lead=`, to have the pass at the walls brought to size at the machine. With a `TSlotCutter` it comes to the walls from beside the stock, under what the part has over them, and of these it may have `stepover=` alone. |
 | `run Edge(setup=, tool=, walls=, direction=, feed=, plunge=, lift=, spindle=, coolant=)` | A path that breaks the edge at the high end of walls, as the walls state it, in one pass along it with a `ChamferMill` or a `CornerRounder`. It may have `lead=` as well, and it has `chord=` where a `Side` run round the same walls has it. It has no `stepdown` and no `leave`. |
 | `run Drill(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that drills round holes, each down its own axis. `holes` names one or more `Circle` curves, with spaces between them. It may have `peck=` as well, and with it `back=`. |
 | `run Spot(setup=, tool=, holes=, depth=, feed=, lift=, spindle=, coolant=)` | A path that takes the cone of a `Drill` or a `ChamferMill` a little way down each hole's axis: a spot before drilling, or the chamfer of a hole's mouth. In place of `depth=` it may have `mouth=` or `chamfer=`, and it may have `dwell=` as well. |
@@ -93,9 +93,9 @@ along its own axis. `direction` is `climb` or `conventional`. `coolant` is
 A `Face` or a `Pocket` run is pointed at a `Region`, a `Side` run at an
 `Extrude` or a `Ruled`, and an `Edge` run at an `Extrude`. A run pointed
 at another kind is refused. A
-`Drill` run is pointed at curves, each a `Circle`, and has no `plunge`,
-`stepdown` or `leave`. So are a `Spot`, a `Tap`, a `Ream` and a `Bore`
-run.
+`Drill` run is pointed at curves, each a `Circle`, and has no `plunge`
+or `stepdown` and leaves no stock. So are a `Spot`, a `Tap`, a `Ream` and
+a `Bore` run.
 
 `stepdown` is the most a run takes along the tool's axis in one level.
 What stands where the tool goes, over a region or above the
@@ -111,14 +111,37 @@ A run is refused when one level is deeper than the tool's flutes are
 long. It is not refused because all that stands is: whether the tool
 above its flutes then touches anything is found when the run is checked.
 
-`leave` is the stock to leave: how far short of its
-surface a run stops. A `Face` stops that far above its plane. A `Pocket`
-stops that far above its floor and that far off its walls. A `Side` stays
-that far off its walls, and its tip still goes to their low end unless it
-states `leave_floor`, which stops it that far above. A run
-with no `leave` cuts its surface to itself. So a run that roughs and a run
-that finishes are two runs pointed at one surface, the first with `leave`
-and the second without.
+The stock to leave is how far short of a surface a run stops, and a run
+says it with the word for what it leaves it on, and has only the words
+for what it cuts:
+
+- `leave_floor` is the stock to leave on a floor: a flat region the tool
+  stands square to. A `Face` stops that far above its plane, and a
+  `Pocket` that far above its floor. A `Side` round walls that stand
+  square, an `Extrude`, stops its tip that far above their low end,
+  where without it the tip goes to the low end.
+- `leave_wall` is the stock to leave on walls that stand square to a
+  floor. A `Pocket` stays that far off the walls its floor ends at, and
+  off its islands, and a `Side` that far off its `Extrude`.
+- `leave` is the stock to leave on what is neither: a `Side` along
+  `Ruled` walls, whose tool leans with them, stays that far off them.
+
+So a `Face` has `leave_floor`; a `Pocket` and a `Side` round an `Extrude`
+have `leave_floor` and `leave_wall`, each without the other or both, with
+the same number or not; and a `Side` along `Ruled` walls has `leave`. One
+a run has no place for is refused by its name, as a field no run has is.
+A run that states none cuts its surface to itself. So a run that roughs
+and a run that finishes are two runs pointed at one surface, the first
+leaving stock and the second none.
+
+A `Pocket` whose `leave_floor` and `leave_wall` differ leaves each where
+it is said: every level and the last height are the floor's, and the
+loops along the walls are set in by the walls'. Beside an open edge
+there are no walls, and the tool goes a radius clear of the material
+there whatever is left on walls.
+
+A run once said all of this with the one word `leave`. A file that does
+still reads, as [Old words](#old-words) says.
 
 A tool goes round a corner that points at it on an arc, and beside an arc
 of a loop on an arc about the same centre. An arc in a path is written as
@@ -295,7 +318,7 @@ comes down onto the pass's start.
 
 ```
 run Side(setup=Top, tool=T5, walls=Outline, stepdown=2, direction=climb,
-         stepover=4, width=12, spring=1, entry=ramp, ramp=3, leave=0.3,
+         stepover=4, width=12, spring=1, entry=ramp, ramp=3, leave_wall=0.3,
          leave_floor=0.2, chord=0.001, feed=800, plunge=300, lift=5,
          spindle=3000, coolant=on)
 ```
@@ -347,9 +370,9 @@ down into material when another way was stated. With `lead` and
 feeds out a lead off the last, where it lifts.
 
 `leave_floor` is the stock to leave on the floor: how far above the
-walls' low end the tip stops. `leave` is the stock to leave on the walls
-alone, and a run with no `leave_floor` takes its tip to the low end. A
-`Pocket`'s `leave` is both, and it has no `leave_floor`.
+walls' low end the tip stops. `leave_wall` is the stock to leave on the
+walls alone, and a run with no `leave_floor` takes its tip to the low
+end.
 
 ## Walls brought to size at the machine
 
@@ -368,7 +391,7 @@ number, and the program is not written again.
 
 Nothing of the path changes. It is planned, checked and written where
 the tool's axis goes with nothing in the register, a radius and the
-`leave` off the walls, and what the program gains is the machine's words
+`leave_wall` off the walls, and what the program gains is the machine's words
 that turn the shift on and off, on two lines it already had. So the
 register holds what the walls are to move by, a small length either way,
 and never the tool's radius.
@@ -999,10 +1022,16 @@ is kept off:
 
 - A `Pocket` keeps its tool farther from every wall of its floor, by the
   largest round less the tool's corner and less the stock to leave. A run with a flat tool then clears the floor, and a run
-  with a tool of the right corner cuts the rounds after it.
+  with a tool of the right corner cuts the rounds after it. Where what
+  it leaves on the floor and on the walls differ, the tool's side stays
+  off the walls by what is left on them, or by more where the round
+  asks it: as far as keeps its corner from the round by the lesser of
+  the two, with its tip as high as the floor's stock. A tip no lower
+  than the round is high, and a corner whose middle is no lower than
+  the round's, need no more than the walls' stock.
 - A `Side` goes along its walls to their low end, where there is no
   keeping off that still cuts the walls, so it is refused with both radii
-  unless its `leave` makes up the difference. Walls cut as far as the
+  unless its `leave_wall` makes up the difference. Walls cut as far as the
   round begins are walls of their own, with `low` that much higher and no
   `foot_round`.
 - A `Face` runs past the edges of its region, so a region whose own loop
@@ -1025,7 +1054,7 @@ tool T5 Endmill(dia=0.25)
 With `units inch` every length written in the file is inches: the stock,
 the tools, where a setup sits, a fixture's sizes and its place, a frame's origin, a curve's corners, a
 surface's heights and its `chamfer`, `round` or `foot_round`, and a run's `stepover`,
-`width`, `stepdown`, `leave`, `leave_floor`, `chord`, `lead`, `helix`, `lift`, `depth`,
+`width`, `stepdown`, `leave`, `leave_floor`, `leave_wall`, `chord`, `lead`, `helix`, `lift`, `depth`,
 `peck`, `back`, `mouth` and `chamfer`, a tap's `pitch` and `hole_dia`, and both numbers of a circle's `thread`. `feed`,
 `plunge` and `out` are inches a minute. Directions, `ramp`,
 `spring`, `point`, `spindle`, `dwell` and a tool's `angle`, `angle_error`, `trail_wall` and
@@ -1421,6 +1450,7 @@ much is left standing that the finished part does not keep, and one for
 each place found says how thick it stands there, which surface it stands
 on, and why it was left where the text says: no run is pointed at the
 surface, the last run pointed at it states that much stock to leave,
+on it or on what it meets, as a pocket beside its walls,
 that run's tool does not fit the corner, or every run pointed at the
 walls is a `Side` run that goes round them and the place is farther from
 them than any of those cuts. How thick is measured along
@@ -1514,7 +1544,7 @@ bytes, on any system.
 | `findings` | Each finding, in the runs' order: `line`, the run's; `kind`, one of `gouge`, `reposition_in_material`, `stock_grew`, `touch` and `turn_touch`; `step`; `depth`; `at`; for a `touch`, `part`, the tool's `flutes`, `neck`, `shank` or `holder`, `into`, one of `stock`, `finished_part` and `fixture`, and `fixture`, its name; for a `turn_touch`, a touch made while the part turns between two runs, the same with no `step`; and `said`. |
 | `touch_stretches` | The touches of fixtures as the lines say them, in the runs' order: one part of the tool in one fixture on steps that follow one another is one. `line`, the run's; `first` and `last`, its steps; `count`, how many findings it stands for; `part`; `fixture`, its name; `deepest`, the deepest of them, by its `step`, `depth` and `at`; and `said`. |
 | `warnings` | Each warning, in the order the lines say them: `kind`, one of `tool_not_judged`, `leftover`, `sits`, `past_limit`, `slide_not_judged`, `turns_not_judged`, `first_turn_not_judged` and `no_comment`; `line`, where it is said of one; `setup`, where it is of one setup's program; and `said`. |
-| `leftover` | What is left standing that the finished part does not keep, whether or not anything is: `cells`, `volume` in cubic millimetres, `thickest` and `places`, each a `thickness` and where it is `at`, the thickest first, `unprobed`, the cells not looked at closely, and `said`. Then `stands`, each of `places` in their order with the surface it stands on: `at`; `surface`, its name, `null` on a face of the blank that no surface cuts; `thickness`, how thick it stands along that surface's normal; `least`, its least distance to air; `why`, why it was left; and `said`. `why` holds `kind`, one of `no_run`, `leave`, `corner`, `beyond` and `not_known`; `line`, the line of the run it is said of; `leave`, the stock that run leaves; `dia`, how far across that run's tool is; and `reach`, how far from the walls that run clears; each is `null` where the kind is another. |
+| `leftover` | What is left standing that the finished part does not keep, whether or not anything is: `cells`, `volume` in cubic millimetres, `thickest` and `places`, each a `thickness` and where it is `at`, the thickest first, `unprobed`, the cells not looked at closely, and `said`. Then `stands`, each of `places` in their order with the surface it stands on: `at`; `surface`, its name, `null` on a face of the blank that no surface cuts; `thickness`, how thick it stands along that surface's normal; `least`, its least distance to air; `why`, why it was left; and `said`. `why` holds `kind`, one of `no_run`, `leave`, `corner`, `beyond` and `not_known`; `line`, the line of the run it is said of; `leave`, the stock that run leaves, whichever of its words says it; `dia`, how far across that run's tool is; and `reach`, how far from the walls that run clears; each is `null` where the kind is another. |
 | `air_held_to` | The sentence that says what a cut that meets no material is held to. |
 | `runs` | Each run, in the project's order: `line`, `kind`, `cuts`, the names of what it is pointed at, `setup`, `tool`, `engagement`, `air` and `time`. `engagement` holds `axial` and `radial`, each an `amount` and the `step` it happened on, `flute_len` and `said`. `air` holds `cuts`, every cut of the run, and `air`, those that meet no material, each a `length` and its `minutes` at the run's feeds; `longest`, the longest stretch of them, by the steps it is `first` and `last` on with its `length` and `minutes`; `said`; and `stretches`, every stretch of them in the path's order, each as `longest` is. `time` is the run's part of its setup's program, `null` for a run no program holds: `known`, what of it is known, `cutting`, `rapid`, `turn_before` and `turn_after`, the turns of the part before the run and at the program's end that `rapid` counts, `tool_change`, `kept` or `changed`, `tool_changing`, the minutes that change takes, nothing where the tool is kept, and `untimed`, how many of its moves are not timed. |
 | `setups` | Each setup that has a program, in the programs' order: `setup`, its name, and `time`: `known`, what of it is known, `cutting`, `rapid`, `tool_changes`, how many, `tool_changing`, `untimed`, how many moves are not timed, and `said`. |
@@ -1744,11 +1774,28 @@ read: a file written with it says what it said. `bedev-project` keeps
 the old words of a `.part` in one table (`OLD` in `read.rs`), each with
 the word that took its place and what it is: the word a line begins
 with, the kind word before a bracket of one kind of line, or a field of
-one kind of line, of every kind of it or of one. The table is empty: no
-word has been renamed yet.
+one kind of line, of every kind of it or of one, or of one kind only
+where the statement names something of a kind. A field the table holds
+twice, with two words in its place, is read as both, each with its
+value.
+
+The old words are these. A run once said the stock it leaves as `leave`
+whatever it cut, and is read so:
+
+| Old | Where | Now |
+|---|---|---|
+| `leave` | `run Face` | `leave_floor` |
+| `leave` | `run Pocket` | `leave_floor` and `leave_wall`, each with its value |
+| `leave` | `run Side` whose `walls` are an `Extrude` | `leave_wall` |
+
+Round `Ruled` walls `leave` is no old word: it is the word. So every
+file written before reads as it did and plans the same paths.
 
 Whatever says something of the file says it in the new words, a fault
-too. A field said under its old name and its new one is given twice.
+too. A field said under its old name and its new one is given twice. A
+pocket's old `leave` is said as its two fields, which stand on the one
+number the file holds until a change writes them apart:
+`leave=0.3` is written `leave_floor=0.3, leave_wall=0.3`.
 Any change made to the file through `bedev-project`, from the window or
 by `cargo bedev propose --write`, writes every old word the file holds
 as the word that took its place, and no other byte but the change's.

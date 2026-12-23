@@ -22,6 +22,9 @@ surface Flat Region(loop=Square)
 surface Bent Region(loop=Notch)
 surface Pit Extrude(loop=Square, low=-5, high=0, side=inside)
 surface Boss Extrude(loop=Square, low=-5, high=0, side=outside)
+frame Lid(origin=0 0 5, normal=0 0 1, u=1 0 0)
+curve Wide Loop(frame=Lid, 9 9, 51 9, 51 51, 9 51)
+surface Lean Ruled(low=Square, high=Wide, side=inside)
 ";
 
 /// What reads after the base and the pass it is cut with.
@@ -80,6 +83,16 @@ fn refused() -> Vec<(String, Fault)> {
         (
             side("T1", "Pit", ", entry=helix, ramp=3, helix=4"),
             Fault::Missing("chord"),
+        ),
+        // Walls that lean are no walls a floor ends at, and stand on
+        // none.
+        (
+            side("T1", "Lean", ", leave_wall=0.2"),
+            Fault::Field("leave_wall".to_string()),
+        ),
+        (
+            side("T1", "Lean", ", leave_floor=0.2"),
+            Fault::Field("leave_floor".to_string()),
         ),
         (drill(", peck=2"), Fault::Missing("back")),
         (drill(", back=0.5"), Fault::Missing("peck")),
@@ -456,4 +469,44 @@ fn several_fields_are_refused_as_one_does_not_stand() {
         set_fields(&text, at + 1, &[]),
         Err(EditError::NoStatement(at + 1))
     );
+}
+
+#[test]
+fn a_pass_round_walls_has_the_words_for_stock_to_leave_that_its_walls_have() {
+    let project = Project::read(BASE).expect("the base reads");
+    let side = TAKES
+        .iter()
+        .find(|t| t.line == Line::Run && t.kind == Some("Side"))
+        .expect("a kind of run");
+    let refuses = |walls: &'static str| {
+        let mut refuses = side.refuses_given(&project, &[("walls", walls)]);
+        refuses.retain(|field| field.starts_with("leave"));
+        refuses
+    };
+    // Walls that stand square are a floor's, and stand on one.
+    assert_eq!(refuses("Pit"), ["leave"]);
+    assert_eq!(refuses("Boss"), ["leave"]);
+    // Walls that lean are neither.
+    assert_eq!(refuses("Lean"), ["leave_wall", "leave_floor"]);
+    // Before the walls are said, nothing is known of them.
+    assert!(refuses("").is_empty());
+    // Each reads where it has a place, and what a pass round walls that
+    // stand square says as `leave` is read as what it leaves on them.
+    let reads = |walls: &str, extra: &str| {
+        Project::read(&format!(
+            "{BASE}{}\n",
+            super::tests::side("T1", walls, extra)
+        ))
+        .map(|p| p.runs[0].clone())
+        .map_err(|e| e.fault)
+    };
+    let on_walls = reads("Pit", ", leave_wall=0.2, leave_floor=0.1").expect("reads");
+    assert_eq!(on_walls.how.leave, Some(0.2));
+    assert_eq!(reads("Pit", ", leave=0.2, leave_floor=0.1"), Ok(on_walls));
+    assert_eq!(
+        reads("Pit", ", leave=0.2, leave_wall=0.2"),
+        Err(Fault::Twice("leave_wall".to_string()))
+    );
+    let leaning = reads("Lean", ", leave=0.2").expect("reads");
+    assert_eq!(leaning.how.leave, Some(0.2));
 }

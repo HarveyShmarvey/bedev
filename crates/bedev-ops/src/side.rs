@@ -1080,6 +1080,7 @@ mod tests {
             lift: PASS.lift,
             stepdown: PASS.stepdown,
             leave: None,
+            leave_wall: None,
         };
         let path = pocket(&rough, &tool, &blank, &how, Direction::Climb, setup, id).expect("rough");
         let stock = blank.cut(&Silhouette::of(&tool), &path).expect("cut");
@@ -1635,6 +1636,7 @@ mod tests {
             lift: PASS.lift,
             stepdown: PASS.stepdown,
             leave: Some(0.3),
+            leave_wall: Some(0.3),
         };
         let whole = blank.blank().clone();
         // Each surface says the whole of the same space, and the part is
@@ -2305,6 +2307,7 @@ mod tests {
             lift: PASS.lift,
             stepdown: PASS.stepdown,
             leave: None,
+            leave_wall: None,
         };
         let path = pocket(&top, &tool, &blank, &how, Direction::Climb, setup, id).expect("top");
         let stock = blank.cut(&Silhouette::of(&tool), &path).expect("cut");

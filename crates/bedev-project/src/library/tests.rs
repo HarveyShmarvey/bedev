@@ -421,6 +421,45 @@ fn a_library_with_its_version_says_what_it_says_without() {
 }
 
 #[test]
+fn what_a_preset_once_left_as_leave_is_read_as_its_kind_of_run_reads_it() {
+    let old = "\
+units mm
+preset Facing Face(stepover=6, leave=0.1)
+preset Clearing Pocket(stepover=3, leave = 0.2, feed=800)  # kept
+preset Rough Side(stepdown=4, leave=0.3)
+";
+    let new = "\
+units mm
+preset Facing Face(stepover=6, leave_floor=0.1)
+preset Clearing Pocket(stepover=3, leave_floor = 0.2, leave_wall=0.2, feed=800)  # kept
+preset Rough Side(stepdown=4, leave=0.3)
+";
+    let (read, now) = (
+        Library::read(old).expect("reads"),
+        Library::read(new).expect("reads"),
+    );
+    assert!(read.unread.is_empty(), "{:?}", read.unread);
+    assert_eq!(read.presets, now.presets);
+    let fields = |at: usize| -> Vec<&str> {
+        let fields = read.presets[at].fields.iter().map(|(f, _)| *f);
+        fields.filter(|f| f.starts_with("leave")).collect()
+    };
+    // A face's on its plane, a pocket's on its floor and its walls
+    // both, and a pass round walls names none: what it leaves on them
+    // is said as it was.
+    assert_eq!(fields(0), ["leave_floor"]);
+    assert_eq!(fields(1), ["leave_floor", "leave_wall"]);
+    assert_eq!(fields(2), ["leave"]);
+    // Added to, its text holds the new words and is else what it was.
+    let added = read.add_machine("Mill", "vmc.machine").expect("added");
+    assert_eq!(
+        added,
+        now.add_machine("Mill", "vmc.machine").expect("added")
+    );
+    assert!(added.starts_with(new), "{added}");
+}
+
+#[test]
 fn a_librarys_old_words_are_read_as_new_and_written_new_when_it_is_added_to() {
     // Its own, a line word and a field, and a project's: a tool's line
     // word, kind word and field, and a field of a `Face` run.
@@ -505,7 +544,8 @@ fn a_preset_may_give_every_field_of_its_run_that_names_nothing() {
             "ramp",
             "helix",
             "chord",
-            "leave"
+            "leave_floor",
+            "leave_wall"
         ]
     );
     let drill = Preset::may("Drill").expect("a kind of run");

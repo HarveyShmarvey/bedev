@@ -176,7 +176,11 @@ fn a_pockets_tool_never_comes_nearer_a_true_wall_than_its_radius() {
             (Direction::Climb, None),
             (Direction::Conventional, Some(0.5)),
         ] {
-            let how = Cutting { leave, ..HOW };
+            let how = Cutting {
+                leave,
+                leave_wall: leave,
+                ..HOW
+            };
             let path = pocketed(&flat, &stock, &how, direction);
             assert!(path.steps.iter().all(|s| s.pose.axis == flat.axis()));
             assert!(flat.axis().z.abs() < 0.95, "the frame really leans");

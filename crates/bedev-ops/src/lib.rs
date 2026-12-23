@@ -96,9 +96,14 @@ pub struct Cutting {
     /// The most the tool takes along its axis in one level, in
     /// millimetres.
     pub stepdown: f64,
-    /// The stock to leave: how far short of the surface the path stops,
-    /// in millimetres. With none the surface is cut to itself.
+    /// The stock to leave on the surface: how far above its plane the
+    /// path stops, in millimetres. With none the surface is cut to
+    /// itself.
     pub leave: Option<f64>,
+    /// The stock to leave on the walls a pocket's floor ends at: how far
+    /// off them the tool's side stays, in millimetres. With none they
+    /// are cut to themselves. A face states none.
+    pub leave_wall: Option<f64>,
 }
 
 /// The choices a pass round walls is cut with. None has a default.
@@ -182,6 +187,9 @@ pub enum OpsError {
     Stepdown,
     /// The stock to leave is not a length, or is less than nothing.
     Leave,
+    /// Stock to leave on walls is stated for a face, which goes out over
+    /// its edges and has no walls to leave it on.
+    LeaveWall,
     /// The chord tolerance is not a positive length, or the path goes
     /// round a corner, along an arc or down a helix and none was stated.
     Chord,
@@ -359,6 +367,10 @@ impl fmt::Display for OpsError {
             OpsError::Leave => write!(
                 f,
                 "the stock to leave must be a length, and no less than nothing"
+            ),
+            OpsError::LeaveWall => write!(
+                f,
+                "a face goes out over its edges, and has no walls to leave stock on"
             ),
             OpsError::Chord => write!(
                 f,
@@ -611,6 +623,30 @@ impl End {
     fn clears(self, foot: f64, leave: f64) -> f64 {
         (foot - leave - self.corner).max(0.0)
     }
+
+    /// How far from walls the tool's side must stay to cut nothing of
+    /// the stock to leave on them, `wall`, nor of a round of radius
+    /// `foot` at their foot, when its tip goes `floor` above the plane
+    /// the round stands on: the stock to leave on the floor.
+    ///
+    /// On the round it leaves no less than the lesser of the two. Grown
+    /// by that, the round is one of as much less about the same middle.
+    /// A corner whose own middle is no lower than the round's cuts
+    /// nothing of it wherever the tool's side is. One whose middle is
+    /// lower lies in the grown round while its middle is no farther from
+    /// the round's than the grown round's radius less its own. With the
+    /// two the same that is [`End::clears`] farther than the stock to
+    /// leave.
+    fn aside(self, foot: f64, wall: f64, floor: f64) -> f64 {
+        // How far the corner's middle is under the round's.
+        let under = foot - floor - self.corner;
+        if under <= 0.0 {
+            return wall;
+        }
+        let least = wall.min(floor);
+        let reach = foot - least - self.corner;
+        wall.max(least + reach - (reach * reach - under * under).max(0.0).sqrt())
+    }
 }
 
 /// The end of the flat-ended tool these paths are planned for, once the
@@ -649,6 +685,12 @@ fn moves(
     if !positive(stepdown) {
         return Err(OpsError::Stepdown);
     }
+    left(leave)
+}
+
+/// Stock to leave as a length, which is nothing when none is stated.
+/// Refused when it is no length, or less than nothing.
+fn left(leave: Option<f64>) -> Result<f64, OpsError> {
     match leave {
         None => Ok(0.0),
         Some(leave) if leave.is_finite() && leave >= 0.0 => Ok(leave),
@@ -790,6 +832,7 @@ pub(crate) mod tests {
         lift: 5.0,
         stepdown: 10.0,
         leave: None,
+        leave_wall: None,
     };
 
     /// A frame that stands along nothing in particular.
@@ -1052,6 +1095,77 @@ pub(crate) mod tests {
             OpsError::Tool(Kind::Drill).to_string(),
             "this path is not planned for a Drill"
         );
+    }
+
+    #[test]
+    fn a_tools_side_stays_as_far_off_walls_as_their_stock_and_the_round_at_their_foot_need() {
+        use bedev_math::Portable;
+        // Across the walls and up from the floor: the walls' plane at
+        // nothing across, the floor's at nothing up, and the round about
+        // the point `foot` from both. What the tool takes nearest them
+        // is its side, its corner and its flat end.
+        let outline = |end: End, aside: f64, tip: f64| {
+            let c = end.corner;
+            let up = (0..=40).map(move |k| [aside, tip + c + 0.1 * k as f64]);
+            let round = (0..=90).map(move |k| {
+                let (sin, cos) = (k as f64).to_radians().psin_cos();
+                [aside + c - c * cos, tip + c - c * sin]
+            });
+            let along = (0..=40).map(move |k| [aside + c + 0.1 * k as f64, tip]);
+            up.chain(round).chain(along)
+        };
+        // How much the least of the round a tool there leaves standing
+        // is, measured from the round, or no number where it comes
+        // nowhere under it.
+        let on_round = |end: End, foot: f64, aside: f64, tip: f64| {
+            outline(end, aside, tip)
+                .filter(|p| p[0] < foot && p[1] < foot)
+                .map(|p| foot - (foot - p[0]).phypot(foot - p[1]))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let lengths = [0.0, 0.2, 0.5, 1.0, 1.5, 3.0];
+        let mut tight = 0;
+        for foot in lengths {
+            for corner in lengths {
+                for wall in lengths {
+                    for floor in lengths {
+                        let end = End { r: 5.0, corner };
+                        let aside = end.aside(foot, wall, floor);
+                        let said = format!("{foot} {corner} {wall} {floor}: {aside}");
+                        assert!(aside >= wall, "{said}");
+                        let least = wall.min(floor);
+                        let left = on_round(end, foot, aside, floor);
+                        assert!(left >= least - 1e-9, "{said} leaves {left}");
+                        // No farther than that needs: a little nearer,
+                        // the tool is in the walls' stock or the round's.
+                        if aside > wall {
+                            let left = on_round(end, foot, aside - 1e-3, floor);
+                            assert!(left < least, "{said} could be nearer");
+                            tight += 1;
+                        }
+                        // With the same stock on both it is what one
+                        // length for both gave, to the last bit.
+                        if wall == floor {
+                            assert_eq!(aside, wall + end.clears(foot, wall), "{said}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(tight > 100, "{tight}");
+        // A tip no lower than the round is high leaves the side at the
+        // walls' stock, whatever the corner.
+        let sharp = End {
+            r: 5.0,
+            corner: 0.0,
+        };
+        assert_eq!(sharp.aside(1.0, 0.0, 1.0), 0.0);
+        assert_eq!(sharp.aside(1.0, 0.25, 2.0), 0.25);
+        // A sharp corner under the round stands off by what keeps its
+        // point on the round grown by the lesser stock.
+        assert_eq!(sharp.aside(1.0, 0.0, 0.0), 1.0);
+        assert_eq!(sharp.aside(1.0, 0.5, 0.0), 1.0);
+        assert!((sharp.aside(1.0, 0.0, 0.4) - 0.2).abs() < 1e-12);
     }
 
     #[test]

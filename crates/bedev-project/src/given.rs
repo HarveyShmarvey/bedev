@@ -232,6 +232,23 @@ impl Takes {
                     let helix = said("entry") == Some("helix");
                     rules.extend(has_arc(run, &surface.kind, helix).map(|has| ("chord", has)));
                 }
+                // Walls that lean stand on no floor, and what is cut of
+                // them is no walls a floor ends at: the stock left on
+                // them is said by another word than that on walls that
+                // stand square. There that word is an old one, read as
+                // the one that took its place and offered to no one.
+                if let (Some(surface), "Side") = (surface, run) {
+                    let ruled = matches!(surface.kind, SurfaceKind::Ruled(_));
+                    rules.extend(
+                        [
+                            ("leave_wall", !ruled),
+                            ("leave_floor", !ruled),
+                            ("leave", ruled),
+                        ]
+                        .into_iter()
+                        .filter(|(_, has)| !has),
+                    );
+                }
                 // Wear compensation comes on and goes off during a lead.
                 if said("wear").and_then(|word| chosen(&WEARS, word)) == Some(true) {
                     rules.push(("lead", true));

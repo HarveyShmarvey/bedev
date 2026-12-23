@@ -131,6 +131,8 @@ fn every_length_and_feed_written_in_inches_is_read_into_millimetres() {
                 angle: 3.0,
                 diameter: mm(0.1875)
             },
+            // The one old `leave` is the floor's and the walls' both.
+            leave_wall: Some(mm(0.015625)),
         }
     );
     assert_eq!(

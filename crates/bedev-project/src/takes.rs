@@ -61,6 +61,10 @@ pub(crate) enum Skips {
 pub(crate) const SKIPS: [(&str, Skips); 2] =
     [("air", Skips::Passes), ("stretches", Skips::Stretches)];
 
+/// The fields a run says stock to leave with: on what is neither a
+/// floor nor walls a floor ends at, on a floor, and on such walls.
+pub(crate) const LEAVES: [&str; 3] = ["leave", "leave_floor", "leave_wall"];
+
 /// The words a run's `wear` holds, and whether each says the run is cut
 /// with wear compensation.
 pub(crate) const WEARS: [(&str, bool); 2] = [("on", true), ("off", false)];
@@ -295,7 +299,7 @@ pub const TAKES: [Takes; 31] = [
             "setup", "tool", "on", "stepover", "stepdown", "feed", "plunge", "lift", "spindle",
             "coolant",
         ],
-        &["leave"],
+        &["leave_floor"],
     ),
     takes(
         Line::Run,
@@ -314,7 +318,7 @@ pub const TAKES: [Takes; 31] = [
             "spindle",
             "coolant",
         ],
-        &["ramp", "helix", "chord", "leave"],
+        &["ramp", "helix", "chord", "leave_floor", "leave_wall"],
     ),
     takes(
         Line::Run,
@@ -334,6 +338,7 @@ pub const TAKES: [Takes; 31] = [
         &[
             "chord",
             "lead",
+            "leave_wall",
             "leave",
             "stepover",
             "width",
@@ -523,6 +528,7 @@ frame Lid(origin=0 0 5, normal=0 0 1, u=1 0 0)
 curve Upper Loop(frame=Lid, 6 6, 34 6, 34 34, 6 34)
 surface Floor Region(loop=Outer)
 surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
+surface Lean Ruled(low=Outer, high=Upper, side=inside)
 ";
 
     /// A value a field of a statement may have.
@@ -672,6 +678,17 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
                     assert!(!takes.may.contains(field), "{takes:?} {field}");
                     continue;
                 }
+                // An old word of it is read, as the word that took its
+                // place, and is none of its fields.
+                let old = crate::read::OLD.iter().any(|old| {
+                    old.was == *field
+                        && matches!(old.of, crate::text::Of::Field { line, kind }
+                            if line == takes.line.word() && kind.is_none_or(|k| Some(k) == takes.kind))
+                });
+                if old {
+                    assert!(!takes.may.contains(field), "{takes:?} {field}");
+                    continue;
+                }
                 let mut fields = takes.needs.to_vec();
                 fields.push(field);
                 // A field no such statement has, or a tool's that tools of
@@ -749,6 +766,8 @@ surface Walls Extrude(loop=Outer, low=-5, high=0, side=inside, chamfer=1)
     /// with, and what it goes only with what others say.
     fn beside(takes: &Takes, field: &str) -> Vec<(&'static str, &'static str)> {
         let mut beside: Vec<(&str, &str)> = match (takes.line, field) {
+            // What is left on walls is said so only of walls that lean.
+            (Line::Run, "leave") => vec![("walls", "Lean")],
             (Line::Run, "ramp") => vec![("entry", "ramp")],
             (Line::Run, "helix") => vec![("entry", "helix"), ("ramp", "5")],
             (Line::Surface, "within") => vec![("side", "outside")],

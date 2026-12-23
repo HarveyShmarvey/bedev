@@ -143,6 +143,7 @@ fn a_pocket_is_cut_as_near_the_rounds_at_its_foot_as_the_corner_goes_and_its_flo
             let stepover = if corner > 1.0 { 5.0 } else { 2.5 };
             let how = Cutting {
                 leave,
+                leave_wall: leave,
                 stepover,
                 ..HOW
             };
@@ -161,6 +162,93 @@ fn a_pocket_is_cut_as_near_the_rounds_at_its_foot_as_the_corner_goes_and_its_flo
             let tip = leave.unwrap_or(0.0);
             let (taken, kept) = as_far_as_the_tool_reaches(&flat, &tool, &after, aside, tip);
             assert!(taken > 300 && kept > 100, "{n} {k}: {taken} {kept}");
+        }
+    }
+}
+
+#[test]
+fn a_pocket_with_stock_to_leave_on_its_floor_and_other_on_its_walls_keeps_both_off_the_rounds() {
+    let square = floor(
+        Outline::polygon(vec![[-9.0, -7.0], [9.0, -7.0], [9.0, 7.0], [-9.0, 7.0]]),
+        vec![],
+    );
+    let all: Vec<_> = floors().into_iter().chain([square]).collect();
+    // The foot of the walls, the corner, the stock to leave on the floor
+    // and on the walls, with how far off the walls the tool's side goes.
+    let cases = [
+        // The tip stops as high as the round: the walls' stock alone.
+        (1.0, 0.0, Some(1.0), None, 0.0),
+        (1.0, 0.0, Some(1.5), Some(0.25), 0.25),
+        // A corner whose middle is no lower than the round's.
+        (1.0, 0.5, Some(0.5), Some(0.1), 0.1),
+        // A sharp corner under the round, on the round grown by the
+        // lesser stock: 1 less the root of 1 less 0.6 squared.
+        (1.0, 0.0, Some(0.4), None, 0.2),
+        (1.0, 0.0, None, Some(0.5), 1.0),
+        // More on the walls than the round asks.
+        (1.0, 0.0, Some(0.4), Some(1.2), 1.2),
+        (1.0, 0.4, Some(0.1), Some(0.8), 0.8),
+    ];
+    for (n, (flat, stock)) in all.into_iter().enumerate() {
+        for (k, &(foot, corner, leave, leave_wall, aside)) in cases.iter().enumerate() {
+            if (n + k) % 2 == 1 {
+                continue;
+            }
+            let flat = footed(&flat, foot, foot);
+            let tool = mill(corner);
+            let how = Cutting {
+                leave,
+                leave_wall,
+                stepover: 2.5,
+                ..HOW
+            };
+            let path = cleared(&flat, &tool, &stock, &how, Entry::Plunge).expect("path");
+            let blank = stock.blank().clone();
+            let part = |p: P3| blank.distance(p).max(-flat.distance_above(p));
+            assert_eq!(findings(&part, &tool, &stock, &path), vec![], "{n} {k}");
+            let (floor, wall) = (leave.unwrap_or(0.0), leave_wall.unwrap_or(0.0));
+            let mut nearest = f64::INFINITY;
+            for (a, b, _) in cuts(&flat, &path) {
+                for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let uv = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    let off = depth_within(flat.true_outline(), flat.true_islands(), uv);
+                    assert!(off >= 3.0 + aside - 1e-9, "{n} {k}: {uv:?} is {off} off");
+                    nearest = nearest.min(off);
+                }
+            }
+            assert!((nearest - 3.0 - aside).abs() < 1e-6, "{n} {k}: {nearest}");
+            for step in &path.steps {
+                let up = flat.locate(step.pose.tip).1;
+                assert!(up >= floor - 1e-9, "{n} {k}: the tip is {up} up");
+            }
+            // What stands after is no nearer the part than the lesser
+            // stock anywhere, the floor's stock over the floor and the
+            // walls' on the walls: nowhere is the stock's own surface
+            // nearer the part than that, but where the blank's was.
+            let after = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+            let least = wall.min(floor);
+            let fine = 0.5 * stock.cell();
+            let (lo, hi) = flat.true_outline().bounds();
+            let mut looked = 0;
+            for uv in grid(lo, hi, 0.35) {
+                let inside = depth_within(flat.true_outline(), flat.true_islands(), uv);
+                if inside < 0.05 {
+                    continue;
+                }
+                for up in [0.05, 0.15, 0.3, 0.5, 0.8, 1.2, 1.8, 2.6] {
+                    let p = flat.at(uv, up);
+                    if after.distance_at(p) <= 1e-6 {
+                        continue;
+                    }
+                    // In air: the part is no nearer than its stock.
+                    let off = part(p);
+                    assert!(off >= least - fine, "{n} {k}: {uv:?} {up}: {off}");
+                    assert!(up >= floor - fine, "{n} {k}: air {up} over the floor");
+                    assert!(inside >= wall - fine, "{n} {k}: air {inside} off the walls");
+                    looked += 1;
+                }
+            }
+            assert!(looked > 300, "{n} {k}: {looked}");
         }
     }
 }

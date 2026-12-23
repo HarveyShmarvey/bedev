@@ -961,7 +961,7 @@ owner's to give.
 | Lead | A straight cut that brings the tool to a pass's start from off the walls, and takes it away again; and its length. |
 | Lift | How far above the stock's top, along the tool axis, the tool travels between cuts. A drill comes out to it between pecks. |
 | Climb, conventional | Which way the cutting edge meets the material: entering at full chip and leaving at none, or the reverse. |
-| Stock to leave | Material deliberately left on a surface for a later path: how far short of the surface a run stops. A pass round walls leaves it on the walls, and may state what it leaves on the floor apart. |
+| Stock to leave | Material deliberately left on a surface for a later path: how far short of the surface a run stops. A run states it apart for each thing it cuts: on a floor, a flat region the tool stands square to; on walls that stand square to a floor; and on what is neither, as walls that lean. A run has only the words for what it cuts. |
 | Wear compensation | A shift of the tool to one side of the way it goes, made by the machine, by the length the operator enters in a register of the tool's: nothing until they enter one. The poses are where the tool's axis goes with nothing entered. It brings walls to size without the program being written again. |
 
 ### Checking

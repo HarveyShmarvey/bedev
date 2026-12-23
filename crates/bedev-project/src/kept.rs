@@ -61,6 +61,7 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                 direction: da,
                 chord: ca,
                 entry: ea,
+                leave_wall: wa,
                 ..
             },
             Cut::Pocket {
@@ -68,9 +69,10 @@ fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
                 direction: db,
                 chord: cb,
                 entry: eb,
+                leave_wall: wb,
                 ..
             },
-        ) => sa == sb && da == db && ca == cb && ea == eb,
+        ) => sa == sb && da == db && ca == cb && ea == eb && wa == wb,
         (
             Cut::Side {
                 direction: da,
@@ -298,6 +300,14 @@ run Side(setup=Top, tool=T1, walls=Wall, stepdown=3, direction=climb,
         assert_eq!(
             kept("stepdown=3, direction", "stepdown=3, leave=0.2, direction"),
             (2, 2)
+        );
+        // So is what a pocket leaves on its walls alone.
+        assert_eq!(
+            kept(
+                "stepdown=3, feed=800",
+                "stepdown=3, leave_wall=0.2, feed=800"
+            ),
+            (1, 1)
         );
     }
 
