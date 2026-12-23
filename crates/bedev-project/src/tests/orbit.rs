@@ -209,22 +209,68 @@ fn turns_that_cannot_be_followed_are_warned_of_once_for_a_setup_with_fixtures() 
     assert_eq!(turns(&program.warnings), [] as [&Warning; 0]);
 }
 
-#[test]
-fn a_program_whose_only_turn_is_its_first_has_none_to_judge() {
-    // Where the table stands when a program begins is not known, with
-    // `orbit_at` or without.
-    let text = faced_and_bevelled(LONG, &in_the_way());
+/// The project with one of its two runs: the bevel, or the face.
+fn one_run(fixtures: &str, bevel: bool) -> String {
+    let text = faced_and_bevelled(LONG, fixtures);
     let (first, rest) = text
         .split_once("run Face(setup=Top, tool=T1, on=Deck")
         .expect("two runs");
-    let bevel = rest.split_once("run Face").expect("the second").1;
-    let one = format!("{first}run Face{bevel}");
-    for machine in [stating(""), stating(LOW)] {
-        let (project, program) = written(&one, &machine);
-        assert_eq!(program.orbits, [Orbit::FromUnknown]);
-        assert_eq!(program.orbit_ends, Orbit::Still);
+    let (face, second) = rest.split_once("run Face").expect("the second");
+    match bevel {
+        true => format!("{first}run Face{second}"),
+        false => format!("{first}run Face(setup=Top, tool=T1, on=Deck{face}"),
+    }
+}
+
+#[test]
+fn the_turn_that_begins_a_program_is_said_not_to_be_judged_once() {
+    // Where the table stands when a program begins is not known, so
+    // the turn to the first run's angle cannot be followed.
+    let arm = in_the_way();
+    let begins = Warning::FirstTurn {
+        setup: "Top".to_string(),
+    };
+    let firsts = |warnings: &[Warning]| -> Vec<Warning> {
+        let first = |w: &&Warning| matches!(w, Warning::FirstTurn { .. });
+        warnings.iter().filter(first).cloned().collect()
+    };
+    let (project, program) = written(&one_run(&arm, true), &stating(LOW));
+    assert_eq!(program.orbits, [Orbit::FromUnknown]);
+    assert_eq!(program.orbit_ends, Orbit::Still);
+    assert_eq!(firsts(&program.warnings), [begins.clone()]);
+    assert_eq!(turns(&program.warnings), [] as [&Warning; 0]);
+    assert_eq!(project.turn_touches(&program, TOLERANCE), Ok(Vec::new()));
+    assert_eq!(
+        begins.to_string(),
+        "the turn that begins the program is made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged"
+    );
+    // It is said once, with the turns after it followed, and of a run
+    // cut with the table at nothing as well, since the table may stand
+    // anywhere before it.
+    let (_, program) = written(&faced_and_bevelled(LONG, &arm), &stating(LOW));
+    assert_eq!(firsts(&program.warnings), [begins.clone()]);
+    let (_, program) = written(&one_run(&arm, false), &stating(LOW));
+    assert_eq!(firsts(&program.warnings), [begins.clone()]);
+    // A machine that states no `orbit_at` is said to state none, once,
+    // and that says it of this turn too.
+    let (_, program) = written(&one_run(&arm, true), &stating(""));
+    assert_eq!(firsts(&program.warnings), []);
+    assert_eq!(
+        turns(&program.warnings),
+        [&Warning::Turns {
+            setup: "Top".to_string(),
+            tools: Vec::new(),
+        }]
+    );
+    // Nothing holds the part, or nothing turns it: nothing to say.
+    let (_, program) = written(&one_run("", true), &stating(LOW));
+    assert_eq!(firsts(&program.warnings), []);
+    let mut flat = mill();
+    flat.words.orbit_at = vec![("Z".to_string(), 0.0)];
+    for machine in [mill(), flat] {
+        let (_, program) = written(&one_run(&arm, false), &machine);
+        assert_eq!(firsts(&program.warnings), []);
         assert_eq!(turns(&program.warnings), [] as [&Warning; 0]);
-        assert_eq!(project.turn_touches(&program, TOLERANCE), Ok(Vec::new()));
     }
 }
 

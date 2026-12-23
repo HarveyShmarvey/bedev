@@ -63,6 +63,10 @@ pub enum Warning {
         /// that does not say.
         tools: Vec<String>,
     },
+    /// Whether a tool touches a fixture of the setup during the turn
+    /// that begins its program is not judged: where the joints that
+    /// turn stand before it is not known.
+    FirstTurn { setup: String },
 }
 
 /// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
@@ -112,6 +116,10 @@ impl fmt::Display for Warning {
                     listed(&names)
                 )
             }
+            Warning::FirstTurn { setup } => write!(
+                f,
+                "the turn that begins the program is made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `{setup}` during it is not judged"
+            ),
             Warning::Turns { setup, tools } => {
                 let names: Vec<String> = tools.iter().map(|t| format!("`{t}`")).collect();
                 match tools.len() {
@@ -241,7 +249,18 @@ impl Project {
                 }
             }
             tools.sort_unstable();
-            let unstated = turns.iter().any(|turn| **turn == Orbit::Unstated);
+            // A turn made from where the joints are not known to stand
+            // cannot be followed, wherever the slides stand for it.
+            let unknown = machine.joints.iter().any(Joint::turns)
+                && turns.iter().any(|turn| **turn == Orbit::FromUnknown);
+            let no_word = machine.words.orbit_at.is_empty();
+            if unknown && !no_word {
+                warnings.push(Warning::FirstTurn {
+                    setup: setup.name.clone(),
+                });
+            }
+            let unstated =
+                (unknown && no_word) || turns.iter().any(|turn| **turn == Orbit::Unstated);
             if unstated || !tools.is_empty() {
                 let named = tools.iter().map(|t| self.tools[*t].name.clone());
                 warnings.push(Warning::Turns {

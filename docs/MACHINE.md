@@ -206,12 +206,16 @@ finding.
 Some turns are not followed:
 
 - **The first turn of a program**, and the first after `setup_change`:
-  where the joints stand when a program begins is not known. This is so
-  with `orbit_at` or without, and nothing is warned of it.
+  where the joints stand when a program begins is not known, with
+  `orbit_at` or without. A setup with fixtures is warned of it once,
+  whatever angle its first path is cut at, since the joints may stand
+  anywhere before it.
 - **Every turn of a machine that states no `orbit_at`**, and a turn
   whose tool states no `gauge_len`, or whose slide along the spindle is
   not named and was left by a tool that states none. A setup with
   fixtures is warned of these once, and the warning says which it is.
+  On a machine that states no `orbit_at` that one warning is of the
+  first turn too.
 - **A turn that moves nothing**, where each joint that turns is written
   at the number it already stands at.
 

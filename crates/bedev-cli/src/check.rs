@@ -310,6 +310,7 @@ impl Checked {
                     Warning::Past { line, setup, .. } => ("past_limit", Some(*line), setup),
                     Warning::Unjudged { setup, .. } => ("slide_not_judged", None, setup),
                     Warning::Turns { setup, .. } => ("turns_not_judged", None, setup),
+                    Warning::FirstTurn { setup } => ("first_turn_not_judged", None, setup),
                 };
                 let whole = warning.to_string();
                 // A warning of a run says the run's line first.

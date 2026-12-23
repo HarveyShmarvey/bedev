@@ -629,3 +629,48 @@ fn turns_a_machine_does_not_say_enough_to_follow_are_warned_of_once() {
     assert!(turns[0]["line"].is_null());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What `check` warns of the turn that begins a program.
+fn first_turn_warnings(dir: &Path) -> Vec<String> {
+    let checked = bedev("check", dir, &[]);
+    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
+    let said = text(&checked.stdout);
+    let first = |line: &&str| line.contains("the turn that begins the program");
+    said.lines().filter(first).map(str::to_string).collect()
+}
+
+#[test]
+fn the_turn_that_begins_a_program_is_warned_of_as_not_judged_and_stops_nothing() {
+    // The bevel alone: the only turn of the program is its first.
+    let (first, rest) = TURNED
+        .split_once("run Face(setup=Top, tool=T1, on=Deck")
+        .expect("two runs");
+    let (face, bevel) = rest.split_once("run Face").expect("the second");
+    let dir = turned("turn-first", LOW);
+    std::fs::write(dir.join("plate.part"), format!("{first}run Face{bevel}")).expect("the project");
+    let warned = first_turn_warnings(&dir);
+    let [warning] = &warned[..] else {
+        panic!("{warned:?}");
+    };
+    assert!(
+        warning.starts_with("warning: ")
+            && warning.ends_with("plate.part: the turn that begins the program is made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged"),
+        "{warning}"
+    );
+    let doc = json(&bedev("check", &dir, &["--json"]));
+    let warnings = doc["warnings"].as_array().expect("warnings");
+    let first_turn: Vec<_> = warnings
+        .iter()
+        .filter(|warning| warning["kind"] == "first_turn_not_judged")
+        .collect();
+    assert_eq!(first_turn.len(), 1, "{warnings:?}");
+    assert_eq!(first_turn[0]["setup"], "Top");
+    assert_eq!(doc["findings"].as_array().expect("findings").len(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+    // A machine with no joint that turns has no such turn.
+    let flat = format!("{first}run Face(setup=Top, tool=T1, on=Deck{face}")
+        .replace("tilting_mill.machine", "mill.machine");
+    let dir = folder("turn-none", &flat);
+    assert_eq!(first_turn_warnings(&dir), [] as [String; 0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
