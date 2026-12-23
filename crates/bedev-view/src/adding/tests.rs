@@ -534,7 +534,14 @@ fn the_form_of_each_kind_has_the_fields_the_project_says_and_what_they_hold() {
         for field in every_field(takes) {
             let given = form.field(field).expect("brought in");
             assert_eq!(Some(given.holds), takes.holds(field), "{takes:?} {field}");
-            assert_eq!(given.hint, hint(given.holds), "{takes:?} {field}");
+            assert_eq!(given.hint, hint(field, given.holds), "{takes:?} {field}");
+        }
+        // A circle's centre is a place on its frame's plane, and its
+        // thread is not: each says how it is written.
+        if takes.kind == Some("Circle") {
+            let hint = |field| form.field(field).map(|given| given.hint.as_str());
+            assert_eq!(hint("centre"), Some("u v"));
+            assert_eq!(hint("thread"), Some("dia pitch"));
         }
     }
 }

@@ -345,6 +345,7 @@ fn programmed(name: &str, runs: usize) -> Arc<Part> {
     Arc::new(Part {
         program: Ok(Program {
             written: Arc::default(),
+            turns: Vec::new(),
             setups: vec![SetupProgram {
                 setup: 0,
                 name: "Top".to_string(),
@@ -2090,6 +2091,61 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
     assert!(window.save_guard.is_none());
 }
 
+#[test]
+fn a_turn_that_takes_a_tool_into_a_fixture_is_a_touch_of_its_run_and_guards_saving() {
+    let mut part = unshared(programmed("a.part", 2));
+    let touch = bedev_project::TurnTouch {
+        run: 1,
+        ends: false,
+        part: bedev_verify::BodyPart::Flutes,
+        fixture: 0,
+        depth: 1.0,
+        at: P3::ORIGIN,
+    };
+    part.program.as_mut().unwrap().turns = vec![touch];
+    let part = Arc::new(part);
+    let mut window = opened(Show::Part(part.clone()));
+    assert_eq!(window.turns(), [touch]);
+    // Checking finds nothing along either run's path.
+    let clean = bedev_project::RunReport {
+        findings: Some(Vec::new()),
+        engagement: None,
+        body: Some(bedev_verify::BodyChecked {
+            touches: Vec::new(),
+            unjudged: Vec::new(),
+        }),
+    };
+    window.update(Message::Checked(Arc::new(Checked {
+        of: part,
+        runs: vec![clean.clone(), clean],
+        leftover: Some(bedev_verify::Leftover {
+            cells: 0,
+            volume: 0.0,
+            deepest: None,
+            places: Vec::new(),
+            unprobed: 0,
+        }),
+        failed: None,
+        fineness: None,
+        air: None,
+        stands: None,
+        sheets: None,
+    })));
+    // The touch is counted all the same, where the badge counts and
+    // where saving the program asks first.
+    let badge = window.verify_badge().map(|(said, fault, _)| (said, fault));
+    assert_eq!(badge, Some(("1 touch".to_string(), true)));
+    window.update(Message::SaveProgram);
+    assert_eq!(window.save_guard.as_deref(), Some("1 touch"));
+    assert_eq!(window.take_want(), None);
+    // It is said on the card of the run the turn is written before,
+    // and on no other's.
+    window.choose(2);
+    assert_eq!(window.turns_of(), []);
+    window.choose(3);
+    assert_eq!(window.turns_of(), [touch]);
+}
+
 /// A part like [`fake_part`]'s with three runs, the first two in a setup
 /// `Top` and the third in `Side`, and a program for each setup: `Top`'s
 /// with two lines of the machine's own, then ten lines for each run,
@@ -2123,6 +2179,7 @@ fn two_setups() -> Arc<Part> {
     let mut part = unshared(fake_part("a.part", 3));
     part.program = Ok(Program {
         written: Arc::default(),
+        turns: Vec::new(),
         setups: vec![program(0, "Top", 0..2, 2), program(1, "Side", 2..3, 4)],
     });
     for stage in &mut part.stages[1..] {
@@ -2681,6 +2738,48 @@ fn several_holes_are_offered_each_kind_of_run_one_tool_of_the_projects_fits_them
     window.update(Message::ChooseAll(vec![h1, middle]));
     let (_, runs) = offered(&window).unwrap();
     assert!(!runs.contains(&"+ ream these".to_string()), "{runs:?}");
+}
+
+#[test]
+fn holes_that_state_a_thread_are_offered_a_tap_only_where_one_cuts_that_thread() {
+    // The plate with its corner holes threaded 4 across at a pitch of
+    // 0.7, and these taps.
+    let threaded = |taps: &str| {
+        let part = plate(|text| {
+            let text = text.replace("dia=3.4)", "dia=3.4, thread=4 0.7)");
+            text.replace("\nsetup Top", &format!("{taps}\nsetup Top"))
+        });
+        let mut window = Window::new(Show::Part(part), Remembered::default());
+        let (h1, h2) = (named(&window, "H1"), named(&window, "H2"));
+        window.update(Message::ChooseAll(vec![h1, h2]));
+        window
+    };
+    let fine = "tool T8 Tap(dia=4, pitch=0.5, hole_dia=3.4, flute_len=15)\n";
+    let coarse = "tool T9 Tap(dia=4, pitch=0.7, hole_dia=3.4, flute_len=15)\n";
+    let taps = |window: &Window| {
+        let project = window.project().unwrap();
+        let hole = |name: &str| project.curves.iter().position(|c| c.name == name).unwrap();
+        // The thread a hole states is on its card as it is written.
+        let h1 = &window.entries()[named(window, "H1")];
+        let thread = h1.placed.fields.iter().find(|f| f.name == "thread");
+        assert_eq!(thread.map(|f| f.value.text.as_str()), Some("4 0.7"));
+        let fit = project.tools_for("Tap", &[hole("H1"), hole("H2")]).unwrap();
+        let names = fit.iter().map(|&tool| project.tools[tool].name.clone());
+        names.collect::<Vec<String>>()
+    };
+    let tap_these = |window: &Window| {
+        let (_, runs) = offered(window).unwrap();
+        runs.contains(&"+ tap these".to_string())
+    };
+    // A tap of another pitch alone: the core says none fits, and no
+    // `Tap` is offered.
+    let window = threaded(fine);
+    assert_eq!(taps(&window), [] as [&str; 0]);
+    assert!(!tap_these(&window));
+    // With one of the holes' thread among them, it alone fits.
+    let window = threaded(&format!("{fine}{coarse}"));
+    assert_eq!(taps(&window), ["T9"]);
+    assert!(tap_these(&window));
 }
 
 #[test]

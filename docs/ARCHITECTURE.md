@@ -807,7 +807,9 @@ neither reads what is remembered nor writes it.
   machine states `orbit_at`, or why there are none. A report knows no
   machine, so `Project::turn_touches` follows them against the setup's
   fixtures for one program, and `Project::turn_touch_said` says each
-  touch. What could not be followed is a `Warning::Turns` of the
+  touch. The window asks for them where it writes a part's programs,
+  off the thread that draws, and counts each with the touches of the
+  run it is of. What could not be followed is a `Warning::Turns` of the
   program, and the turn that begins it, made from where the joints are
   not known to stand, a `Warning::FirstTurn`.
 - **A report is asked for in parts.** `Project::report` gives, for each

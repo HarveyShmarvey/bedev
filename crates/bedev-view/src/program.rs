@@ -10,8 +10,9 @@ use std::sync::Arc;
 use bedev_machine::Machine;
 use bedev_project::{
     Lines, PathTime, Planned, ProgramError, Project, ProjectError, StepJoints, StepTimes, Time,
-    Warning,
+    TurnTouch, Warning,
 };
+use bedev_verify::VerifyError;
 
 use bedev_session::NoMachine;
 
@@ -25,6 +26,10 @@ pub struct Program {
     /// The programs as the core wrote them, in the same order: what a
     /// setup's sheet is made from.
     pub written: Arc<Vec<bedev_project::Program>>,
+    /// Where a turn of the part that is no step of a path takes a tool
+    /// into a fixture, as the core finds it ([`Project::turn_touches`])
+    /// at the tolerance checking looks with, in the programs' order.
+    pub turns: Vec<TurnTouch>,
 }
 
 /// The program of one setup: the runs it holds and the lines each wrote.
@@ -107,6 +112,9 @@ pub enum NoProgram {
     File(PathBuf, std::io::Error),
     /// The machine's text does not read.
     Reads(PathBuf, ProjectError),
+    /// The turns of the part between the runs could not be followed
+    /// against the fixtures.
+    Turns(VerifyError),
     /// The paths could not be written for the machine.
     Written(ProgramError),
     /// The project's runs are not planned.
@@ -120,6 +128,7 @@ impl fmt::Display for NoProgram {
             NoProgram::File(path, e) => write!(f, "{}: {e}", path.display()),
             NoProgram::Reads(path, e) => write!(f, "{}: {e}", path.display()),
             NoProgram::Written(e) => write!(f, "{e}"),
+            NoProgram::Turns(e) => write!(f, "{e}"),
             NoProgram::Unplanned => write!(f, "the project's runs are not planned"),
         }
     }
@@ -144,6 +153,7 @@ impl NoProgram {
             }
             NoProgram::Reads(path, e) => NoProgram::Reads(path.clone(), e.clone()),
             NoProgram::Written(e) => NoProgram::Written(e.clone()),
+            NoProgram::Turns(e) => NoProgram::Turns(e.clone()),
             NoProgram::Unplanned => NoProgram::Unplanned,
         }
     }
@@ -182,6 +192,11 @@ impl Program {
         let programs = project
             .programs(machine, planned)
             .map_err(NoProgram::Written)?;
+        let mut turns = Vec::new();
+        for program in &programs {
+            let found = project.turn_touches(program, bedev_project::TOLERANCE);
+            turns.extend(found.map_err(NoProgram::Turns)?);
+        }
         let written = Arc::new(programs.clone());
         let setups = programs.into_iter().map(|program| {
             // What is not judged is said after what is warned of, so that
@@ -209,7 +224,15 @@ impl Program {
         Ok(Program {
             setups: setups.collect(),
             written,
+            turns,
         })
+    }
+
+    /// Where the turns of a run take a tool into a fixture: the turn
+    /// written before the run, and for the last run of a program the
+    /// turn that ends it.
+    pub fn turns_of(&self, run: usize) -> impl Iterator<Item = &TurnTouch> {
+        self.turns.iter().filter(move |touch| touch.run == run)
     }
 
     /// The program that holds a run.
@@ -335,6 +358,97 @@ surface Chamfer Region(loop=Edge)
 run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
          feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
 ";
+
+    /// A block faced from above and then bevelled with the table of
+    /// `tilting_mill.machine` turned 30 degrees, with a block held half
+    /// way through the turn between the two runs where the tool's tip
+    /// is if the slides stand as [`LOW`] says.
+    pub(crate) const TURNED: &str = "\
+units mm
+machine \"tilting_mill.machine\"
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0, gauge_len=120)
+setup Top(offset=G54, sits=100 170 -220)
+fixture Arm Box(setup=Top, w=20, l=20, h=20, x=290, y=5.3, z=81.4)
+frame Skim(origin=0 0 -1, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Skim
+    0 0
+    60 0
+    60 60
+    0 60
+)
+surface Deck Region(loop=Rim)
+frame Bevel(origin=0 0 -3.4641016151, normal=0 -1 1.7320508076, u=1 0 0)
+curve Edge Loop(frame=Bevel
+    0 0
+    60 0
+    60 6.9282032303
+    0 6.9282032303
+)
+surface Chamfer Region(loop=Edge)
+run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=1,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+";
+
+    /// The table turns with the spindle well along the first slide from
+    /// where the runs cut and 30 under the top of the third.
+    pub(crate) const LOW: &str = "orbit_at X 400\norbit_at Z -30\n";
+
+    /// The text of the tilting mill, which says of where its slides
+    /// stand while its table turns only these lines.
+    pub(crate) fn tilting(orbit_at: &str) -> String {
+        let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
+        let own = std::fs::read_to_string(cases.join("tilting_mill.machine")).unwrap();
+        let own = own.lines().filter(|line| !line.starts_with("orbit_at"));
+        own.map(|line| format!("{line}\n")).collect::<String>() + orbit_at
+    }
+
+    #[test]
+    fn a_program_holds_what_its_turns_touch_as_the_core_finds_it() {
+        let project = Project::read(TURNED).unwrap();
+        let planned = project.plan().unwrap();
+        let machine = bedev_project::machine(&tilting(LOW)).unwrap();
+        let core = project.programs(&machine, &planned).unwrap();
+        let found = project
+            .turn_touches(&core[0], bedev_project::TOLERANCE)
+            .unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        let program = Program::emit(&machine, &project, &planned).unwrap();
+        assert_eq!(program.turns, found);
+        // It is of the run the turn is written before, and of no other.
+        assert_eq!(program.turns_of(1).count(), 1);
+        assert_eq!(program.turns_of(0).count(), 0);
+        // With the spindle at the top of its slide the turn passes over.
+        let high = bedev_project::machine(&tilting("orbit_at X 400\norbit_at Z 0\n")).unwrap();
+        let program = Program::emit(&high, &project, &planned).unwrap();
+        assert_eq!(program.turns, []);
+    }
+
+    #[test]
+    fn turns_that_are_not_judged_are_said_as_what_else_is_not() {
+        let project = Project::read(TURNED).unwrap();
+        let planned = project.plan().unwrap();
+        // The machine does not say where its slides stand for a turn.
+        let unsaid = bedev_project::machine(&tilting("")).unwrap();
+        let program = Program::emit(&unsaid, &project, &planned).unwrap();
+        let warnings = &program.setups[0].warnings;
+        let turns = warnings.iter().find(|w| matches!(w, Warning::Turns { .. }));
+        let turns = turns.unwrap_or_else(|| panic!("{warnings:?}"));
+        assert_eq!((voice(turns), run_line(turns)), (Voice::Quiet, None));
+        // It says where they stand, and not where the joints that turn
+        // stand before the first turn.
+        let low = bedev_project::machine(&tilting(LOW)).unwrap();
+        let program = Program::emit(&low, &project, &planned).unwrap();
+        let warnings = &program.setups[0].warnings;
+        let first = warnings
+            .iter()
+            .find(|w| matches!(w, Warning::FirstTurn { .. }));
+        let first = first.unwrap_or_else(|| panic!("{warnings:?}"));
+        assert_eq!((voice(first), run_line(first)), (Voice::Quiet, None));
+        assert!(program.setups[0].warned());
+    }
 
     #[test]
     fn a_program_keeps_what_the_core_warns_of_it_and_says_the_loudest_first() {
@@ -512,6 +626,7 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
 
         let programs = Program {
             written: Arc::default(),
+            turns: Vec::new(),
             setups: vec![
                 SetupProgram {
                     setup: 0,
