@@ -14,9 +14,8 @@ use crate::given::{has_arc, may_point, within, APART, PECKED, SPOT_DEEP, TURNED}
 use crate::takes::{
     chosen, Said, Skips, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES, SKIPS, WEARS,
 };
-#[cfg(test)]
 use crate::text::Of;
-use crate::text::{number, numbers, swapped, versioned, Body, Old, Statement, Swaps};
+use crate::text::{number, numbers, swapped, versioned, Body, Declared, Old, Statement, Swaps};
 use crate::{
     wrong_kind, Bounded, Curve, Cut, Fault, Field, Fixture, Frame, Islanded, Line, NamedTool,
     Placed, Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Thread, Turned,
@@ -982,6 +981,9 @@ impl Reading {
         let surface = named(&mut body, line, field, "surface", &self.surfaces, |t| {
             &t.name
         })?;
+        // Walls that lean are no floor's walls, and what is cut of them
+        // is no floor and no walls a floor ends at.
+        let ruled = matches!(self.surfaces[surface].kind, SurfaceKind::Ruled(_));
         let direction = |body: &mut Body| {
             let (at, said) = body.need(line, "direction")?;
             match chosen(&DIRECTIONS, said) {
@@ -1032,6 +1034,7 @@ impl Reading {
                 direction: direction(&mut body)?,
                 chord: scaled(body.number("chord")?),
                 entry: entry(&mut body, true)?.unwrap_or(Entry::Plunge),
+                leave_wall: scaled(body.number("leave_wall")?),
             },
             "Edge" => Cut::Edge {
                 walls: surface,
@@ -1054,7 +1057,12 @@ impl Reading {
                     },
                 },
                 entry: entry(&mut body, false)?,
-                leave_floor: scaled(body.number("leave_floor")?),
+                // Ruled walls stand on no floor: the field is not read
+                // for them, and so is refused by its name.
+                leave_floor: match ruled {
+                    true => None,
+                    false => scaled(body.number("leave_floor")?),
+                },
                 wear: match body.take("wear") {
                     None => false,
                     Some((at, said)) => match chosen(&WEARS, said) {
@@ -1076,6 +1084,13 @@ impl Reading {
         // An edge is broken in one pass at one height: it has no
         // stepdown and leaves no stock, and neither is read for it.
         let levelled = !matches!(cut, Cut::Edge { .. });
+        // The stock a run leaves on what it is pointed at is said by
+        // what that is: a floor, walls a floor ends at, or neither.
+        let leave = match cut {
+            Cut::Face { .. } | Cut::Pocket { .. } => "leave_floor",
+            Cut::Side { .. } if !ruled => "leave_wall",
+            _ => "leave",
+        };
         let how = Pass {
             feed: body.need_number(line, "feed")? * per,
             plunge: body.need_number(line, "plunge")? * per,
@@ -1086,7 +1101,7 @@ impl Reading {
                 f64::INFINITY
             },
             leave: if levelled {
-                scaled(body.number("leave")?)
+                scaled(body.number(leave)?)
             } else {
                 None
             },
@@ -1388,25 +1403,65 @@ fn place(kind: Line, index: usize, s: &Statement) -> Placed {
 /// reads. A text that says none is of the first.
 pub(crate) const VERSION: u32 = 1;
 
-/// The old words of a project's text: none yet.
-#[cfg(not(test))]
-pub(crate) const OLD: &[Old] = &[];
-
-/// Old words made up for the tests, which no project was ever written
-/// with: a line word, a kind word, a field of every kind of its line and
-/// a field of one kind.
-#[cfg(test)]
+/// The old words of a project's text. A run once said the stock it
+/// leaves as `leave` whatever it cut: a `Face` on its plane, which is
+/// `leave_floor`; a `Pocket` on its floor and its walls alike, which is
+/// `leave_floor` and `leave_wall` both; and a `Side` on its walls, which
+/// is `leave_wall` where they are an `Extrude`. Round ruled walls
+/// `leave` is the word still.
+///
+/// With them, under test alone, old words made up for the tests, which
+/// no project was ever written with: a line word, a kind word, a field
+/// of every kind of its line and a field of one kind.
 pub(crate) const OLD: &[Old] = &[
+    Old {
+        was: "leave",
+        now: "leave_floor",
+        of: Of::Field {
+            line: "run",
+            kind: Some("Face"),
+        },
+    },
+    Old {
+        was: "leave",
+        now: "leave_floor",
+        of: Of::Field {
+            line: "run",
+            kind: Some("Pocket"),
+        },
+    },
+    Old {
+        was: "leave",
+        now: "leave_wall",
+        of: Of::Field {
+            line: "run",
+            kind: Some("Pocket"),
+        },
+    },
+    Old {
+        was: "leave",
+        now: "leave_wall",
+        of: Of::FieldWhere {
+            line: "run",
+            kind: "Side",
+            names: "walls",
+            declared: "surface",
+            is: "Extrude",
+        },
+    },
+    #[cfg(test)]
     Old {
         was: "was_tool",
         now: "tool",
         of: Of::Line,
     },
+    #[cfg(test)]
     Old {
         was: "WasEndmill",
         now: "Endmill",
         of: Of::Kind { line: "tool" },
     },
+    #[cfg(test)]
     Old {
         was: "was_dia",
         now: "dia",
@@ -1415,6 +1470,7 @@ pub(crate) const OLD: &[Old] = &[
             kind: None,
         },
     },
+    #[cfg(test)]
     Old {
         was: "was_feed",
         now: "feed",
@@ -1435,6 +1491,12 @@ fn cut(text: &str) -> Result<(Vec<Statement>, Swaps), ProjectError> {
         s.new_line(OLD, None, &mut swaps);
         let line = s.word.clone();
         s.new_words(OLD, &line, &mut swaps)?;
+    }
+    // A word that is old only beside what the statement names is read
+    // once every statement's own words are the new ones.
+    let declared: Vec<Declared> = found.iter().filter_map(Statement::declares).collect();
+    for s in &mut found {
+        s.new_words_where(OLD, &declared, &mut swaps)?;
     }
     Ok((found, swaps))
 }

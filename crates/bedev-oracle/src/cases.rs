@@ -126,6 +126,11 @@
 //! walls of both, kept out of by a tool with a sharp corner and cut to
 //! its form by one whose corner is as large.
 //!
+//! `pocket_leaves` is no project of the previous engine's: that pocket
+//! with a round of 1 at the foot of its walls, cleared by a tool with a
+//! corner of 0.5 that leaves 0.4 on the floor and 0.3 on the walls, each
+//! said apart, and then finished.
+//!
 //! `cad_demo_three` is no project of the previous engine's either: the
 //! owner's tube, from its STEP file through import, on the trunnion. It
 //! is cut through each open end with the table tilted a quarter turn, its
@@ -279,7 +284,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 21] = [
+pub const OWN: [&str; 22] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
@@ -289,6 +294,7 @@ pub const OWN: [&str; 21] = [
     "drilled_plate",
     "pocket_boss",
     "pocket_foot",
+    "pocket_leaves",
     "profile_boss_arcs",
     "profile_boss_passes",
     "profile_boss_stretches",
@@ -384,6 +390,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "floor_derive" => (include_str!("../cases/floor_derive.part"), machine()),
         "floor_work_offset" => (include_str!("../cases/floor_work_offset.part"), machine()),
         "pocket_foot" => (include_str!("../cases/pocket_foot.part"), machine()),
+        "pocket_leaves" => (include_str!("../cases/pocket_leaves.part"), machine()),
         "pocket_levels" => (include_str!("../cases/pocket_levels.part"), machine()),
         "pocket_levels_helix" => (include_str!("../cases/pocket_levels_helix.part"), machine()),
         "pocket_levels_inch" => (
@@ -1356,6 +1363,51 @@ mod tests {
             .runs
             .iter()
             .all(|r| r.findings.as_deref() == Some(&[][..])));
+        let text = case.program().expect("written");
+        bedev_machine::read(&case.machine, &text).expect("read back");
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn a_pocket_leaves_what_it_says_on_its_floor_and_on_its_walls_and_the_finish_takes_both() {
+        let case = planned("pocket_leaves");
+        let report = reported(&case.project, &case.planned);
+        for run in &report.runs {
+            assert_eq!(run.findings.as_deref(), Some(&[][..]));
+        }
+        assert_eq!(report.leftover.expect("the leftover").cells, 0);
+        // After the clearing, the floor's stock stands over the floor:
+        // its surface is 0.4 over the floor's plane. On the walls,
+        // beside the pocket's and beside the boss's and above their
+        // rounds, stands 0.3 and what keeps the tool's corner of 0.5 on
+        // the round of 1 grown by 0.3 with its tip 0.4 up: the root of
+        // 0.2 squared less 0.1 squared short of 0.5.
+        let rough = &case.planned[0].after;
+        for (x, y) in [(35.0, 30.0), (65.0, 55.0), (30.0, 50.0)] {
+            let under = rough.distance_at(P3::new(x, y, -6.0));
+            assert!((under + 0.4).abs() < 1e-6, "{x} {y}: {under}");
+        }
+        let aside = 0.5 - (0.2f64 * 0.2 - 0.1 * 0.1).sqrt();
+        assert!(aside > 0.3 && aside < 0.33);
+        for at in [
+            P3::new(50.0, 15.0, -3.0),
+            P3::new(80.0, 40.0, -3.0),
+            P3::new(20.0, 40.0, -3.0),
+            P3::new(52.0, 51.0, -3.0),
+            P3::new(41.0, 40.0, -3.0),
+        ] {
+            let inside = rough.distance_at(at);
+            assert!((inside + aside).abs() < 0.011, "{at:?}: {inside}");
+        }
+        // Said as one old `leave`, the same pocket leaves that on both,
+        // and is the pocket the two new words say with one number.
+        let text = include_str!("../cases/pocket_leaves.part");
+        let both = "leave_floor=0.4, leave_wall=0.3,";
+        assert!(text.contains(both));
+        let old = Project::read(&text.replace(both, "leave=0.4,")).expect("read");
+        let new = text.replace(both, "leave_floor=0.4, leave_wall=0.4,");
+        let new = Project::read(&new).expect("read");
+        assert_eq!(old.runs, new.runs);
         let text = case.program().expect("written");
         bedev_machine::read(&case.machine, &text).expect("read back");
     }

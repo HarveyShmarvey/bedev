@@ -123,9 +123,11 @@ pub fn pocket(
 /// is: in a pocket deeper than the flutes a shank as wide as the cutter
 /// rubs the walls, and that is for checking to find.
 ///
-/// With stock to leave the path stops that far above the floor and that
-/// far off the walls: the last level is that high, and the loops along
-/// the walls run a radius and the stock to leave inside them.
+/// With stock to leave on the floor the path stops that far above it:
+/// the last level is that high. With stock to leave on the walls it
+/// stops that far off them: the loops along the walls run a radius and
+/// that stock inside them. Each is stated apart, and either without the
+/// other.
 ///
 /// In an outline with straight edges that never turns inward nothing
 /// the tool can reach is left standing, whatever the stepover: where two loops a stepover
@@ -176,14 +178,17 @@ pub fn pocket(
 /// does not reach.
 ///
 /// Where walls that stand on the floor have a round at their foot, the
-/// tool never cuts into it. With a corner as large as the round, or no
-/// smaller than it by more than the stock to leave, the loops along the
-/// walls run where they would without the round. With a smaller one they
-/// run as much farther from the walls as the round is larger than the
-/// corner and the stock to leave together, and what that leaves beside
-/// the walls is for another tool. They do so all round the floor, by what
-/// the largest round of its walls needs. A floor the tool fits on only
-/// nearer the walls than that is refused.
+/// tool never cuts into it, and leaves on it no less than the lesser of
+/// the stock to leave on the floor and on the walls. With a corner as
+/// large as the round, or no smaller than it by more than the stock to
+/// leave on the floor, the loops along the walls run where they would
+/// without the round. With a smaller one they run as much farther from
+/// the walls as keeps the corner inside the round, and what that leaves
+/// beside the walls is for another tool: with the same stock to leave on
+/// both, as much farther as the round is larger than the corner and that
+/// stock together. They do so all round the floor, by what the largest
+/// round of its walls needs. A floor the tool fits on only nearer the
+/// walls than that is refused.
 #[allow(clippy::too_many_arguments)]
 pub fn pocket_round(
     flat: &Region,
@@ -357,19 +362,19 @@ fn pocket_in_passes(
     setup: SetupId,
     id: ToolId,
 ) -> Result<(Path, Vec<usize>), OpsError> {
-    let (end, leave) = sound(tool, how, chord, entry)?;
+    let (end, leave, leave_wall) = sound(tool, how, chord, entry)?;
     let r = end.r;
-    // How far off the walls the tool's side stays: the stock to leave,
-    // and as much more as the rounds at their foot need.
+    // How far off the walls the tool's side stays: the stock to leave on
+    // them, and as much more as the rounds at their foot need.
     let foot = flat
         .island_feet()
         .iter()
         .copied()
         .fold(flat.foot(), f64::max);
-    let aside = leave + end.clears(foot, leave);
+    let aside = end.aside(foot, leave_wall, leave);
     // What is said of a floor the tool does not fit on.
     let no_room = || {
-        if aside > leave {
+        if aside > leave_wall {
             let corner = end.corner;
             OpsError::Foot { corner, foot }
         } else {
@@ -546,21 +551,23 @@ fn pocket_in_passes(
 /// stock: a tool that is not sound or has no flat end, choices a tool
 /// cannot move with, a chord tolerance that is none, and a way down
 /// whose own numbers are not ones a tool can come down by. Gives the
-/// tool's end and the stock to leave as a length.
+/// tool's end and the stock to leave, on the floor and on the walls, as
+/// lengths.
 pub(crate) fn sound(
     tool: &Tool,
     how: &Cutting,
     chord: Option<f64>,
     entry: Entry,
-) -> Result<(End, f64), OpsError> {
+) -> Result<(End, f64, f64), OpsError> {
     let (end, leave) = flat_radius(tool, how)?;
+    let leave_wall = crate::left(how.leave_wall)?;
     let r = end.r;
     // A tolerance too small to change the radius it is added to is none.
     if chord.is_some_and(|c| !(positive(c) && r + c > r)) {
         return Err(OpsError::Chord);
     }
     entry.check(chord)?;
-    Ok((end, leave))
+    Ok((end, leave, leave_wall))
 }
 
 #[cfg(test)]
@@ -1241,6 +1248,7 @@ mod tests {
             let rough = Cutting {
                 stepdown: 1.5,
                 leave: Some(0.5),
+                leave_wall: Some(0.5),
                 ..HOW
             };
             let path = plan(&flat, &tool, &stock, &rough, chord).expect("rough");
@@ -1319,12 +1327,95 @@ mod tests {
     }
 
     #[test]
+    fn stock_to_leave_on_a_pockets_floor_and_on_its_walls_is_each_its_own() {
+        let tool = endmill(6.0);
+        let (flat, stock) = leaning_case();
+        let (l, l_stock) = leaning_floor(l_shape());
+        let cases = [(flat, stock, None), (l, l_stock, Some(CHORD))];
+        for (flat, stock, chord) in cases {
+            let axis = flat.axis();
+            let outline = flat.outline();
+            for (leave, leave_wall) in [
+                (Some(0.2), Some(0.6)),
+                (Some(0.6), Some(0.2)),
+                (None, Some(0.5)),
+                (Some(0.5), None),
+            ] {
+                let (floor, wall) = (leave.unwrap_or(0.0), leave_wall.unwrap_or(0.0));
+                let how = Cutting {
+                    stepdown: 1.5,
+                    leave,
+                    leave_wall,
+                    ..HOW
+                };
+                let path = plan(&flat, &tool, &stock, &how, chord).expect("path");
+                // The last level is the floor's stock above the floor.
+                let levels = by_level(&path, |p| flat.locate(p).1);
+                let last = levels[levels.len() - 1].0;
+                assert!((last - floor).abs() < 1e-9, "{last}");
+                let at: Vec<([f64; 2], f64)> =
+                    path.steps.iter().map(|s| flat.locate(s.pose.tip)).collect();
+                // The tool's side comes to the walls' stock and no
+                // nearer, along each cut.
+                let mut nearest = f64::INFINITY;
+                for (i, w) in at.windows(2).enumerate() {
+                    assert!(w[1].1 >= floor - 1e-9, "never into the floor's stock");
+                    if path.steps[i + 1].motion == Motion::Reposition {
+                        continue;
+                    }
+                    for k in 0..=8 {
+                        let t = k as f64 / 8.0;
+                        let uv = [
+                            w[0].0[0] + (w[1].0[0] - w[0].0[0]) * t,
+                            w[0].0[1] + (w[1].0[1] - w[0].0[1]) * t,
+                        ];
+                        let off = depth_inside(outline, uv);
+                        assert!(off >= 3.0 + wall - 1e-9, "{uv:?} is {off} off");
+                        nearest = nearest.min(off);
+                    }
+                }
+                assert!((nearest - 3.0 - wall).abs() < 1e-6, "{nearest}");
+                let blank = stock.blank().clone();
+                let part = |p: P3| blank.distance(p).max(-flat.distance_above(p));
+                assert_eq!(findings(&part, &tool, &stock, &path), vec![]);
+
+                // No less than the floor's stock stands anywhere over
+                // the floor, and just that where the tool could reach;
+                // and the walls' stock stands on the walls as high as
+                // they stood.
+                let left = stock.cut(&Silhouette::of(&tool), &path).expect("cut");
+                let may = offset(outline, 3.0 + wall, ToolSide::Inside, chord).expect("loops");
+                let (mut carries, mut skin) = (0, 0);
+                for uv in grid([-26.0, -14.0], [26.0, 16.0], 0.25) {
+                    let base = flat.at(uv, -3.0);
+                    if stock.top_above(base, axis) < 7.0 - 1e-6 {
+                        continue;
+                    }
+                    let top = left.top_above(base, axis);
+                    assert!(top >= 3.0 + floor - 1e-6, "{uv:?} stands {top}");
+                    let inside = depth_inside(outline, uv);
+                    if away(&may, uv) <= 3.0 - 0.05 {
+                        assert!((top - 3.0 - floor).abs() < 1e-6, "{uv:?} stands {top}");
+                        carries += 1;
+                    } else if inside <= wall - 0.05 {
+                        assert!((top - 7.0).abs() < 1e-6, "the wall at {uv:?} stands {top}");
+                        skin += usize::from(inside >= 0.05);
+                    }
+                }
+                assert!(carries > 800, "{carries}");
+                assert!(skin > 100 || wall < 0.5, "{skin}");
+            }
+        }
+    }
+
+    #[test]
     fn stock_to_leave_that_fills_a_pocket_or_is_no_length_is_refused() {
         let (flat, stock) = leaning_case();
         let tool = endmill(6.0);
         let with = |leave: f64| {
             let how = Cutting {
                 leave: Some(leave),
+                leave_wall: Some(leave),
                 ..HOW
             };
             plan(&flat, &tool, &stock, &how, None)
@@ -1337,6 +1428,22 @@ mod tests {
         assert_eq!(with(4.0).err(), Some(OpsError::NothingStands));
         assert!(with(3.9).is_ok());
         assert_eq!(with(0.0), plan(&flat, &tool, &stock, &HOW, None));
+        // Each is refused alone, and each alone fills the pocket its
+        // own way.
+        let apart = |leave: Option<f64>, leave_wall: Option<f64>| {
+            let how = Cutting {
+                leave,
+                leave_wall,
+                ..HOW
+            };
+            plan(&flat, &tool, &stock, &how, None).err()
+        };
+        assert_eq!(apart(None, Some(-0.5)), Some(OpsError::Leave));
+        assert_eq!(apart(None, Some(f64::NAN)), Some(OpsError::Leave));
+        assert_eq!(apart(Some(-0.5), None), Some(OpsError::Leave));
+        assert_eq!(apart(None, Some(5.0)), Some(OpsError::NoRoom));
+        assert_eq!(apart(Some(5.0), None), Some(OpsError::NothingStands));
+        assert_eq!(apart(Some(3.9), Some(4.9)), None);
     }
 
     /// Outlines that never turn inward: a square of 30, an oblong, a
@@ -1420,6 +1527,7 @@ mod tests {
                 let how = Cutting {
                     stepover,
                     leave,
+                    leave_wall: leave,
                     ..HOW
                 };
                 let path = plan(&flat, &tool, &stock, &how, None).expect("path");

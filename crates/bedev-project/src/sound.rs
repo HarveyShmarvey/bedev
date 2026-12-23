@@ -298,6 +298,7 @@ impl Project {
                 direction,
                 chord: None,
                 entry: Entry::Plunge,
+                leave_wall: None,
             },
             "Side" => Cut::Side {
                 walls: surface()?,

@@ -87,9 +87,14 @@ When a word of this format is given a new name, the old one is still
 read. `bedev-project` keeps the library's own old words in one table
 (`OLD` in `library.rs`); a `tool` line is read with the old words of a
 project's `tool` as well, and a preset's fields with those of a
-project's `run` (`docs/PART.md`). The tables are empty: no word has been
-renamed yet. Adding to a library writes every old word it holds as the
-word that took its place, and no other byte but what is added.
+project's `run` (`docs/PART.md`). The library's own table is empty: no
+word of its own has been renamed yet. A preset's old `leave` is read as
+a run's is: a `Face` preset's as `leave_floor`, and a `Pocket` preset's
+as `leave_floor` and `leave_wall` both. A `Side` preset names no walls,
+so its `leave` is no old word: it is what the run leaves on its walls,
+whichever kind they are. Adding to a library writes every old word it
+holds as the word that took its place, and no other byte but what is
+added.
 
 ## Presets
 
@@ -102,7 +107,8 @@ A preset's bracket holds what it is for and the values it gives:
   for any tool. A `Drill` preset is for a drill.
 - Any field its kind of run has that names nothing in a project, with a
   value that field may hold: `stepover`, `stepdown`, `direction`,
-  `entry`, `ramp`, `helix`, `chord`, `lead`, `leave`, `feed`, `plunge`,
+  `entry`, `ramp`, `helix`, `chord`, `lead`, `leave`, `leave_floor`,
+  `leave_wall`, `feed`, `plunge`,
   `lift`, `spindle`, `coolant`, `depth`, `peck` and `back`, as each kind
   of run has them. `setup`, `tool`, `on`, `floor`, `walls` and `holes`
   are the project's to say, and a field the run does not have is
@@ -253,7 +259,9 @@ fact of the project or a value of a preset. None is made up.
   first that fits. Presets for the material come before those for none,
   and of each those for the tool by its name, then its kind, then any. A
   field the run has no place for, given its others, is left out of it: a
-  `chord` round a loop with no corner to go round. A drill's `depth` is
+  `chord` round a loop with no corner to go round. What a `Side` preset
+  leaves on walls, said as `leave` or as `leave_wall`, is written as the
+  walls it is given say it: `leave_wall` on an `Extrude`. A drill's `depth` is
   the hole's, whatever the preset says, and so are a reamer's and a
   boring bar's, and a spot's `mouth` or `chamfer`: what a `Spot` preset
   says of `depth`, `mouth` or `chamfer` is not used. Where the roughing preset or

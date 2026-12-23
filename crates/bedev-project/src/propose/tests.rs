@@ -504,6 +504,65 @@ fn a_roughing_preset_that_lacks_a_field_leaves_the_finishing_run_out_with_it() {
 }
 
 #[test]
+fn a_preset_that_leaves_stock_roughs_whichever_word_it_says_it_with() {
+    let leaves = |proposal: &Proposal, preset: &str| -> String {
+        let run = proposal.runs.iter().find(|r| r.preset == preset);
+        let text = &run.expect("proposed").text;
+        let fields = text.split([',', '(', ')']).map(str::trim);
+        let said: Vec<&str> = fields.filter(|f| f.starts_with("leave")).collect();
+        said.join(", ")
+    };
+    // The library's old `leave` on a pocket is its floor's and its
+    // walls' both, and is written so.
+    let whole = proposed(PART, LIBRARY);
+    assert_eq!(
+        leaves(&whole, "Clearing"),
+        "leave_floor=0.2, leave_wall=0.2"
+    );
+    // Each alone roughs too, and is written as it is said.
+    for said in [
+        "leave_wall=0.3",
+        "leave_floor=0.1",
+        "leave_floor=0.1, leave_wall=0.3",
+    ] {
+        let library = LIBRARY.replace("leave=0.2", said);
+        let proposal = proposed(PART, &library);
+        let runs = |p: &Proposal| -> Vec<(&'static str, String)> {
+            p.runs.iter().map(|r| (r.kind, r.preset.clone())).collect()
+        };
+        assert_eq!(runs(&proposal), runs(&whole), "{said}");
+        assert_eq!(leaves(&proposal, "Clearing"), said);
+        assert_eq!(leaves(&proposal, "Floor"), "");
+        let written = proposal.applied(PART).unwrap();
+        let project = Project::read(&written).unwrap();
+        project.plan().unwrap();
+    }
+    // A preset for a pass round walls says what it leaves on them as
+    // `leave`, which is the word for walls that lean, or as
+    // `leave_wall`: either roughs walls that stand square, and is
+    // written there as what is left on them.
+    for said in ["leave=0.25", "leave_wall=0.25"] {
+        let rough = format!(
+            "preset Rough Side(tool=Endmill, stepdown=4, {said}, direction=climb, chord=0.005, \
+             feed=600, plunge=300, lift=5, spindle=8000, coolant=on)\n"
+        );
+        let library = LIBRARY.replace("preset Walls Side", &format!("{rough}preset Walls Side"));
+        // Round the walls alone, with no pocket cleared between them
+        // first.
+        let named = asked(Scope::Named(vec!["Walls".to_string()]));
+        let proposal = proposed_with(PART, &library, &named).unwrap();
+        assert_eq!(leaves(&proposal, "Rough"), "leave_wall=0.25", "{said}");
+        assert_eq!(leaves(&proposal, "Walls"), "");
+        let written = proposal.applied(PART).unwrap();
+        assert_eq!(crate::read::modern(&written), written);
+        let project = Project::read(&written).unwrap();
+        let rough = project.runs.iter().find(|r| r.how.leave == Some(0.25));
+        assert!(matches!(rough.expect("a run").cut, crate::Cut::Side { .. }));
+        project.plan().unwrap();
+    }
+}
+
+#[test]
 fn flutes_need_be_as_long_as_a_level_is_deep_and_no_longer() {
     // The floor is 6 below the blank's top, and no run that cuts it or
     // its walls has a level deeper than 4.

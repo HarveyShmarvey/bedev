@@ -32,9 +32,11 @@ const FIT_MOVES: usize = 4;
 pub enum WhyLeft {
     /// No run is pointed at the surface.
     NoRun,
-    /// The last run pointed at the surface states stock to leave, and
-    /// air is no farther from the place than that. `run` is its place among the project's
-    /// runs and `leave` what it states, in millimetres.
+    /// The last run pointed at the surface states stock to leave, on
+    /// the surface or on what it meets, and air is no farther from the
+    /// place than that. `run` is its place among the project's runs and
+    /// `leave` what it states, the least of what it states that is no
+    /// less than that, in millimetres.
     Leave { run: usize, leave: f64 },
     /// The tool of the last run pointed at the surface, `dia` across,
     /// cannot stand where it would cut the place without cutting the
@@ -291,15 +293,29 @@ impl Project {
     }
 
     /// Why something stands at a place on a surface, `least` from air.
-    fn why_left(&self, surface: usize, at: P3, least: f64, tolerance: f64) -> WhyLeft {
+    pub(crate) fn why_left(&self, surface: usize, at: P3, least: f64, tolerance: f64) -> WhyLeft {
         let Some(at_run) = self.last_run_at(surface) else {
             return WhyLeft::NoRun;
         };
         let run = &self.runs[at_run];
-        if let Some(leave) = run.how.leave.filter(|&leave| leave > 0.0) {
-            if least <= leave + LEAVE_SLACK * tolerance {
-                return WhyLeft::Leave { run: at_run, leave };
-            }
+        // What it leaves on the surface, and what a pocket leaves on the
+        // walls its floor ends at or a pass round walls on the floor
+        // under them, which stands over the surface too: the least of
+        // them that says it.
+        let beside = match run.cut {
+            Cut::Pocket { leave_wall, .. } => leave_wall,
+            Cut::Side { leave_floor, .. } => leave_floor,
+            _ => None,
+        };
+        let says = [run.how.leave, beside]
+            .into_iter()
+            .flatten()
+            .filter(|&leave| leave > 0.0 && least <= leave + LEAVE_SLACK * tolerance)
+            .fold(None, |says: Option<f64>, leave| {
+                Some(says.map_or(leave, |says| says.min(leave)))
+            });
+        if let Some(leave) = says {
+            return WhyLeft::Leave { run: at_run, leave };
         }
         // Only a tool that goes round the surface with its axis along
         // the surface's is asked whether it fits: one that faces it goes

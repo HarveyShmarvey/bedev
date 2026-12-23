@@ -138,12 +138,23 @@ fn ruled_walls_and_a_cutter_on_a_neck_refuse_what_they_have_no_place_for_and_say
         ("stepover=2", "a stepover"),
         ("spring=1", "a spring pass"),
         ("entry=plunge", "an entry"),
-        ("leave_floor=0.5", "stock to leave on the floor"),
         ("lead=2, wear=on", "wear compensation"),
     ] {
         let said = refused(&cup(more));
         let ends = format!("{what} is stated, and a pass along ruled walls has no place for it");
         assert!(said.ends_with(&ends), "{said}");
+    }
+    // Ruled walls are no walls a floor ends at and stand on none: what
+    // is left on them is `leave`, and the other two are no fields of
+    // such a run.
+    assert!(Project::read(&cup("leave=0.5")).is_ok());
+    for field in ["leave_floor", "leave_wall"] {
+        assert_eq!(
+            Project::read(&cup(&format!("{field}=0.5")))
+                .err()
+                .map(|e| e.fault),
+            Some(Fault::Field(field.to_string()))
+        );
     }
     let groove = |more: &str| GROOVED.replace(" stepover=3,", &format!(" stepover=3, {more},"));
     for (more, what) in [

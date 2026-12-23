@@ -287,11 +287,14 @@ fn face_in_passes(
 }
 
 /// What [`face`] refuses before it looks at the stock: a tool that is
-/// not sound or has no flat end, choices a tool cannot move with, and a
-/// region with a round at its foot. Gives the tool's end and the stock
-/// to leave as a length.
+/// not sound or has no flat end, choices a tool cannot move with, stock
+/// to leave on walls, and a region with a round at its foot. Gives the
+/// tool's end and the stock to leave as a length.
 pub(crate) fn sound(flat: &Region, tool: &Tool, how: &Cutting) -> Result<(End, f64), OpsError> {
     let found = flat_radius(tool, how)?;
+    if how.leave_wall.is_some() {
+        return Err(OpsError::LeaveWall);
+    }
     if flat.foot() > 0.0 {
         return Err(OpsError::FacedFoot { foot: flat.foot() });
     }
@@ -854,6 +857,15 @@ mod tests {
         assert_eq!(with(7.5).err(), Some(OpsError::NothingStands));
         // None and nothing are the same path.
         assert_eq!(with(0.0), plan(&flat, &tool, &stock, &HOW));
+        // A face has no walls to leave stock on.
+        let walled = Cutting {
+            leave_wall: Some(0.2),
+            ..HOW
+        };
+        assert_eq!(
+            plan(&flat, &tool, &stock, &walled).err(),
+            Some(OpsError::LeaveWall)
+        );
     }
 
     #[test]

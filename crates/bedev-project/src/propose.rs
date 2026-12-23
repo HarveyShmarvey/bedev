@@ -28,6 +28,7 @@ use bedev_verify::{leftover, BodyChecked, BodyPart, Leftover, Touch, Touched, Ve
 
 use crate::report::{Checks, RunReport};
 use crate::sound::{as_wide, drill_reaches, fits_loops, spot_fits, SAME};
+use crate::takes::LEAVES;
 use crate::{
     article, insert_after, Bottom, EditError, Fault, Library, Line, PlanError, Planned, Preset,
     PresetTool, Project, ProjectError, Run, SurfaceFacts, SurfaceKind, Takes, Thread, Unfit,
@@ -1267,7 +1268,7 @@ impl Ask<'_> {
         let mut why = None;
         for &tool in tools {
             let presets = self.presets(kind, &self.kept[tool].tool);
-            let leaves = |p: &Preset| p.fields.iter().any(|(f, _)| *f == "leave");
+            let leaves = |p: &Preset| p.fields.iter().any(|(f, _)| LEAVES.contains(f));
             let finish = presets.iter().find(|p| one || !leaves(p));
             let Some(finish) = finish else {
                 why.get_or_insert(Skip::NoPreset {
@@ -2150,6 +2151,20 @@ fn given_fields(with: &Project, kept: &[Kept], draft: &Draft) -> Vec<(&'static s
     for (field, value) in &draft.fields {
         if !given.iter().any(|(g, _)| g == field) {
             given.push((field, value.clone()));
+        }
+    }
+    // A preset for a pass round walls is for walls of either kind, and
+    // what it leaves on them is said as the walls it is given say it.
+    if draft.kind == "Side" {
+        let walls = with.surfaces.iter().find(|s| s.name == draft.target.1);
+        let (other, said) = match walls.map(|s| &s.kind) {
+            Some(SurfaceKind::Ruled(_)) => ("leave_wall", "leave"),
+            _ => ("leave", "leave_wall"),
+        };
+        if !given.iter().any(|(f, _)| *f == said) {
+            for (field, _) in given.iter_mut().filter(|(f, _)| *f == other) {
+                *field = said;
+            }
         }
     }
     let takes = run_takes(draft.kind);

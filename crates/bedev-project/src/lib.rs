@@ -467,6 +467,11 @@ pub enum Cut {
         chord: Option<f64>,
         /// How the tool comes down into material.
         entry: Entry,
+        /// The stock to leave on the walls the floor ends at: how far
+        /// off them the tool's side stays, in millimetres. With none
+        /// they are cut to themselves. What the run leaves on the floor
+        /// is its `how`'s.
+        leave_wall: Option<f64>,
     },
     /// Walls cut with the tool's flank, in a pass round them at each
     /// level. A cutter on a neck, a `TSlotCutter`, comes to them from
@@ -1765,13 +1770,14 @@ impl Project {
         let skips = self.setups[run.setup].skips_air;
         let trims = self.setups[run.setup].trims_air;
         let (tool, id) = (&named.tool, named.id);
-        let several = |stepover| Cutting {
+        let several = |stepover, leave_wall| Cutting {
             stepover,
             feed: run.how.feed,
             plunge: run.how.plunge,
             lift: run.how.lift,
             stepdown: run.how.stepdown,
             leave: run.how.leave,
+            leave_wall,
         };
         // Where a tool waits is said only by the paths down a hole, and
         // where it is shifted only by a pass round walls.
@@ -1848,7 +1854,7 @@ impl Project {
             }
             Cut::Face { stepover, .. } => {
                 let flat = self.region(&run.cut).map_err(Why::WrongKind)?;
-                let how = several(stepover);
+                let how = several(stepover, None);
                 match through {
                     Some((stock, _)) if trims => {
                         face_trimmed(flat, tool, stock, &how, setup, id, TOLERANCE).map(Some)
@@ -1865,10 +1871,11 @@ impl Project {
                 direction,
                 chord,
                 entry,
+                leave_wall,
                 ..
             } => {
                 let flat = self.region(&run.cut).map_err(Why::WrongKind)?;
-                let how = several(stepover);
+                let how = several(stepover, leave_wall);
                 match through {
                     Some((stock, _)) if trims => pocket_trimmed(
                         flat, tool, stock, &how, direction, chord, entry, setup, id, TOLERANCE,

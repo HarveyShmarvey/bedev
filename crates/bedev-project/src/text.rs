@@ -9,6 +9,7 @@
 //! of and reads as the words that took their place, keeping the bytes of
 //! the text each stands on.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::{Fault, ProjectError};
@@ -81,7 +82,9 @@ fn fail<T>(line: usize, fault: Fault) -> Result<T, ProjectError> {
 }
 
 /// A word a text was once written with and the word that took its
-/// place. A text is read with either, and written with the new one.
+/// place. A text is read with either, and written with the new one. A
+/// field a table holds twice as old, of the same statements, with two
+/// words in its place, is read as both: each has its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Old {
     pub was: &'static str,
@@ -91,7 +94,7 @@ pub(crate) struct Old {
 }
 
 /// What an old word is, and so where it is looked for. A build whose
-/// tables hold no old word yet makes none of these.
+/// tables hold no old word of one of these yet does not make it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Of {
@@ -106,11 +109,27 @@ pub(crate) enum Of {
         line: &'static str,
         kind: Option<&'static str>,
     },
+    /// A field of the statements of one kind that begin with `line`, in
+    /// those alone whose field `names` names a statement of the text
+    /// that begins with `declared` and is of the kind `is`. In the
+    /// others the word is not old.
+    FieldWhere {
+        line: &'static str,
+        kind: &'static str,
+        names: &'static str,
+        declared: &'static str,
+        is: &'static str,
+    },
 }
 
-/// The bytes of a text that hold old words, each with the word that
-/// took its place.
-pub(crate) type Swaps = Vec<(Range<usize>, &'static str)>;
+/// The bytes of a text that hold old words, each with what is written
+/// in their place: the word that took the old one's, or after a field
+/// read as two, where no byte is taken out, the second of them.
+pub(crate) type Swaps = Vec<(Range<usize>, Cow<'static, str>)>;
+
+/// One statement a text declares: the word its line begins with, its
+/// name and its kind word.
+pub(crate) type Declared = (String, String, String);
 
 /// A text with its old words written as the words that took their place,
 /// and every other byte as it was.
@@ -120,7 +139,7 @@ pub(crate) fn swapped(text: &str, mut swaps: Swaps) -> String {
     let mut from = 0;
     for (at, now) in swaps {
         out.push_str(&text[from..at.start]);
-        out.push_str(now);
+        out.push_str(&now);
         from = at.end;
     }
     out.push_str(&text[from..]);
@@ -416,15 +435,17 @@ impl Statement {
             .find(|old| old.of == Of::Line && old.was == self.word);
         if let Some(old) = old {
             self.word = old.now.to_string();
-            swaps.push((self.word_at.clone(), old.now));
+            swaps.push((self.word_at.clone(), old.now.into()));
         }
     }
 
     /// Reads the statement's kind word and its fields' names as the
     /// words that took their place, where a table holds them as old
     /// words of the statements that begin with `line`. `swaps` is given
-    /// where each old word stands. Refused where a field stands under
-    /// its old name and its new one both.
+    /// where each old word stands. A field the table holds twice is read
+    /// as both words, the second a field put in after the first with the
+    /// same value, standing on the same bytes. Refused where a field
+    /// stands under its old name and a new one both.
     pub fn new_words(
         &mut self,
         table: &[Old],
@@ -441,32 +462,128 @@ impl Statement {
         if let Some(old) = old {
             let start = self.rest.len() - kind.len();
             let from = self.rest_at.start + start;
-            swaps.push((from..from + kind.len(), old.now));
+            swaps.push((from..from + kind.len(), old.now.into()));
             self.kind_was = Some(kind.len());
             self.rest.truncate(start);
             self.rest.push_str(old.now);
         }
         let kind = self.rest.split_whitespace().next_back().unwrap_or("");
-        for at in 0..body.fields.len() {
-            let old = table.iter().find(|old| {
-                old.was == body.fields[at].name
-                    && matches!(old.of, Of::Field { line: l, kind: k }
+        let mut at = 0;
+        while at < body.fields.len() {
+            let was = body.fields[at].name.clone();
+            let now: Vec<&'static str> = table
+                .iter()
+                .filter(|old| {
+                    old.was == was
+                        && matches!(old.of, Of::Field { line: l, kind: k }
                         if l == line && k.is_none_or(|k| k == kind))
-            });
-            let Some(old) = old else { continue };
-            if body.fields.iter().any(|f| f.name == old.now) {
-                return fail(body.fields[at].line, Fault::Twice(old.now.to_string()));
-            }
-            let field = &mut body.fields[at];
-            let from = field.whole.start;
-            swaps.push((from..from + field.name.len(), old.now));
-            field.name = old.now.to_string();
+                })
+                .map(|old| old.now)
+                .collect();
+            at += body.renamed(at, &now, swaps)?;
         }
         Ok(())
+    }
+
+    /// Reads the statement's fields' names as the words that took their
+    /// place where a table holds them as old only in the statements
+    /// that name something of one kind ([`Of::FieldWhere`]), and this
+    /// statement names such a thing. `declared` is every statement the
+    /// text declares, with the old words of their lines and kinds
+    /// already read as the new.
+    pub fn new_words_where(
+        &mut self,
+        table: &[Old],
+        declared: &[Declared],
+        swaps: &mut Swaps,
+    ) -> Result<(), ProjectError> {
+        let Some(body) = self.body.as_mut() else {
+            return Ok(());
+        };
+        let own = self.rest.split_whitespace().next_back().unwrap_or("");
+        for old in table {
+            let Of::FieldWhere {
+                line,
+                kind,
+                names,
+                declared: by,
+                is,
+            } = old.of
+            else {
+                continue;
+            };
+            if line != self.word || kind != own {
+                continue;
+            }
+            let named = body.fields.iter().find(|f| f.name == names);
+            let such = named.is_some_and(|named| {
+                declared
+                    .iter()
+                    .any(|(word, name, kind)| word == by && *name == named.value && kind == is)
+            });
+            let at = body.fields.iter().position(|f| f.name == old.was);
+            if let (true, Some(at)) = (such, at) {
+                body.renamed(at, &[old.now], swaps)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the statement declares, if it has a name and a kind word.
+    pub fn declares(&self) -> Option<Declared> {
+        let mut words = self.rest.split_whitespace();
+        let (name, kind) = (words.next()?, words.next_back()?);
+        Some((self.word.clone(), name.to_string(), kind.to_string()))
     }
 }
 
 impl Body {
+    /// Reads the field at this place under the words that took its
+    /// name's place: under one, or under each of several, the others
+    /// fields put in after it with its value, standing on its bytes.
+    /// With no word it is left as it is. Gives how many fields stand
+    /// there now, and `swaps` what is written for them. Refused where
+    /// the bracket holds one of the words already.
+    fn renamed(
+        &mut self,
+        at: usize,
+        now: &[&'static str],
+        swaps: &mut Swaps,
+    ) -> Result<usize, ProjectError> {
+        let Some((first, more)) = now.split_first() else {
+            return Ok(1);
+        };
+        if let Some(twice) = now
+            .iter()
+            .find(|now| self.fields.iter().any(|f| f.name == **now))
+        {
+            return fail(self.fields[at].line, Fault::Twice(twice.to_string()));
+        }
+        let field = &mut self.fields[at];
+        let from = field.whole.start;
+        swaps.push((from..from + field.name.len(), (*first).into()));
+        field.name = first.to_string();
+        let field = field.clone();
+        let end = field.whole.end;
+        // Written after the first, each in the order the table holds it.
+        let mut written = String::new();
+        for (k, word) in more.iter().enumerate() {
+            written.push_str(&format!(", {word}={}", field.value));
+            let name = word.to_string();
+            self.fields.insert(
+                at + 1 + k,
+                Field {
+                    name,
+                    ..field.clone()
+                },
+            );
+        }
+        if !more.is_empty() {
+            swaps.push((end..end, written.into()));
+        }
+        Ok(now.len())
+    }
+
     /// Every field in the order it is written: its name, its value and
     /// the bytes of the text the value stands on.
     pub fn fields(&self) -> impl Iterator<Item = (&str, &str, Range<usize>)> {
@@ -843,6 +960,124 @@ tool T6 Endmill(dia=6,
         assert_eq!(cutter[0].word, "cutter");
         cutter[0].new_line(TABLE, Some("tool"), &mut swaps);
         assert_eq!(cutter[0].word, "tool");
+    }
+
+    #[test]
+    fn a_field_old_for_two_words_is_read_as_both_and_one_old_beside_what_it_names_only_there() {
+        const TABLE: &[Old] = &[
+            Old {
+                was: "leave",
+                now: "leave_floor",
+                of: Of::Field {
+                    line: "run",
+                    kind: Some("Pocket"),
+                },
+            },
+            Old {
+                was: "leave",
+                now: "leave_wall",
+                of: Of::Field {
+                    line: "run",
+                    kind: Some("Pocket"),
+                },
+            },
+            Old {
+                was: "leave",
+                now: "leave_wall",
+                of: Of::FieldWhere {
+                    line: "run",
+                    kind: "Side",
+                    names: "walls",
+                    declared: "surface",
+                    is: "Extrude",
+                },
+            },
+        ];
+        let text = "\
+surface Square Extrude(loop=Rim)
+surface Lean Ruled(low=Rim, high=Top)
+run Pocket(floor=Floor, leave = 0.3 ,feed=800)  # kept
+run Side(walls=Square,
+    leave=0.2)
+run Side(walls=Lean, leave=0.2)
+run Side(walls=Gone, leave=0.2)
+run Face(on=Floor, leave=0.1)
+";
+        let renamed = |text: &str| {
+            let mut found = statements(text).expect("cut");
+            let mut swaps = Swaps::new();
+            for s in &mut found {
+                let line = s.word.clone();
+                s.new_words(TABLE, &line, &mut swaps)?;
+            }
+            let declared: Vec<Declared> = found.iter().filter_map(Statement::declares).collect();
+            for s in &mut found {
+                s.new_words_where(TABLE, &declared, &mut swaps)?;
+            }
+            Ok::<_, ProjectError>((found, swaps))
+        };
+        let (found, swaps) = renamed(text).expect("renamed");
+        let fields = |at: usize| -> Vec<(&str, &str)> {
+            let body = found[at].body.as_ref().expect("a bracket");
+            body.fields().map(|(n, _, at)| (n, &text[at])).collect()
+        };
+        // Both words, each with the value, standing on the one's bytes,
+        // in the place the one stood.
+        assert_eq!(
+            fields(2),
+            [
+                ("floor", "Floor"),
+                ("leave_floor", "0.3"),
+                ("leave_wall", "0.3"),
+                ("feed", "800")
+            ]
+        );
+        let body = found[2].body.as_ref().expect("a bracket");
+        assert_eq!(body.field_at("leave_floor"), body.field_at("leave_wall"));
+        // Old beside walls that are an `Extrude`, and nowhere else: not
+        // beside ruled walls, walls the text does not declare, or in a
+        // statement of a kind the table does not say.
+        assert_eq!(fields(3), [("walls", "Square"), ("leave_wall", "0.2")]);
+        assert_eq!(fields(4), [("walls", "Lean"), ("leave", "0.2")]);
+        assert_eq!(fields(5), [("walls", "Gone"), ("leave", "0.2")]);
+        assert_eq!(fields(6), [("on", "Floor"), ("leave", "0.1")]);
+        // Written anew, the second word is a field after the first, and
+        // every other byte stays.
+        let written = swapped(text, swaps);
+        assert_eq!(
+            written,
+            text.replacen("leave = 0.3 ,", "leave_floor = 0.3, leave_wall=0.3 ,", 1)
+                .replacen("    leave=0.2)", "    leave_wall=0.2)", 1)
+        );
+        // Which reads as the same, with nothing old in it.
+        let (again, none) = renamed(&written).expect("renamed");
+        assert!(none.is_empty());
+        let said = |found: &[Statement]| -> Vec<Vec<(String, String)>> {
+            found
+                .iter()
+                .map(|s| {
+                    let body = s.body.as_ref().expect("a bracket");
+                    let fields = body.fields();
+                    fields
+                        .map(|(n, v, _)| (n.to_string(), v.to_string()))
+                        .collect()
+                })
+                .collect()
+        };
+        assert_eq!(said(&again), said(&found));
+        // Under the old word and either new one, it is said twice.
+        for (new, twice) in [("leave_wall", "leave_wall"), ("leave_floor", "leave_floor")] {
+            let both = format!("run Pocket(leave=1, {new}=2)");
+            assert_eq!(
+                renamed(&both).err().map(|e| e.fault),
+                Some(Fault::Twice(twice.to_string()))
+            );
+        }
+        let both = "surface W Extrude(loop=R)\nrun Side(walls=W, leave_wall=1, leave=2)";
+        assert_eq!(
+            renamed(both).err().map(|e| (e.line, e.fault)),
+            Some((2, Fault::Twice("leave_wall".to_string())))
+        );
     }
 
     #[test]

@@ -172,7 +172,7 @@ fn a_value_is_offered_and_never_filled_in() {
     assert_eq!(offered(&bench, Part::Field("floor")), ["Floor"]);
     assert_eq!(
         offered(&bench, Part::More),
-        ["ramp", "helix", "chord", "leave"]
+        ["ramp", "helix", "chord", "leave_floor", "leave_wall"]
     );
     act(
         &mut bench,
@@ -730,7 +730,7 @@ fn what_an_entry_needs_comes_in_under_it_as_it_is_chosen() {
     assert!(form(&bench).droppable("ramp"));
     // Nor is what has no place offered to be brought in.
     assert!(!offered(&bench, Part::More).contains(&"helix".to_string()));
-    assert!(offered(&bench, Part::More).contains(&"leave".to_string()));
+    assert!(offered(&bench, Part::More).contains(&"leave_wall".to_string()));
 }
 
 #[test]
