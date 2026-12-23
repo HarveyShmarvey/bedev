@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use bedev_machine::{Joint, Machine, Orbit, Reached};
+use bedev_machine::{Joint, Machine, Orbit, Reached, Reposition, Repositions};
 
 use crate::Project;
 
@@ -54,8 +54,8 @@ pub enum Warning {
         tools: Vec<String>,
     },
     /// Whether a tool touches a fixture of the setup while the part
-    /// turns between its runs, or to where its program ends, is not
-    /// judged: the machine does not state `orbit_at`, or these tools
+    /// turns between its runs, or to where its program ends, or on its
+    /// way to and from where it stands for that, is not judged: the machine does not state `orbit_at`, or these tools
     /// state no `gauge_len`.
     Turns {
         setup: String,
@@ -63,10 +63,34 @@ pub enum Warning {
         /// that does not say.
         tools: Vec<String>,
     },
+    /// The same, where no turn goes unjudged, only the moves of the tool
+    /// to and from its runs: these tools state no `gauge_len`.
+    Moves {
+        setup: String,
+        /// The names of the tools.
+        tools: Vec<String>,
+    },
+    /// Whether a tool touches a fixture of the setup as it is taken
+    /// clear of a run is not judged: more than one slide goes to where
+    /// the machine states it stands, and which goes first is not known.
+    MoveOrder {
+        setup: String,
+        /// The words of the slides the machine states it for.
+        slides: Vec<String>,
+    },
     /// Whether a tool touches a fixture of the setup during the turn
     /// that begins its program is not judged: where the joints that
     /// turn stand before it is not known.
-    FirstTurn { setup: String },
+    FirstTurn {
+        setup: String,
+        /// Whether the same is so of the move to the first run after
+        /// it, since a slide it moves is not named in `orbit_at`.
+        and_move: bool,
+    },
+    /// Whether a tool touches a fixture of the setup on its way to the
+    /// first run of its program is not judged, on a machine with no
+    /// joint that turns: a slide that moves is not named in `orbit_at`.
+    FirstMove { setup: String },
 }
 
 /// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
@@ -116,20 +140,43 @@ impl fmt::Display for Warning {
                     listed(&names)
                 )
             }
-            Warning::FirstTurn { setup } => write!(
+            Warning::FirstTurn {
+                setup,
+                and_move: false,
+            } => write!(
                 f,
                 "the turn that begins the program is made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `{setup}` during it is not judged"
             ),
-            Warning::Turns { setup, tools } => {
+            Warning::FirstTurn {
+                setup,
+                and_move: true,
+            } => write!(
+                f,
+                "the turn that begins the program and the move to its first run are made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `{setup}` during them is not judged"
+            ),
+            Warning::FirstMove { setup } => write!(
+                f,
+                "the move that begins the program is made from where the slides then stand, which the program does not know, so whether a tool touches a fixture of setup `{setup}` during it is not judged"
+            ),
+            Warning::MoveOrder { setup, slides } => write!(
+                f,
+                "the machine states `orbit_at` for {} and not which goes first, so whether a tool touches a fixture of setup `{setup}` as it is taken clear of a run is not judged",
+                listed(slides)
+            ),
+            Warning::Turns { setup, tools } | Warning::Moves { setup, tools } => {
                 let names: Vec<String> = tools.iter().map(|t| format!("`{t}`")).collect();
                 match tools.len() {
                     0 => write!(f, "the machine does not state `orbit_at`")?,
                     1 => write!(f, "{} does not state `gauge_len`", listed(&names))?,
                     _ => write!(f, "{} do not state `gauge_len`", listed(&names))?,
                 }
+                let made = match self {
+                    Warning::Turns { .. } => "the part turns or the tool moves",
+                    _ => "it moves",
+                };
                 write!(
                     f,
-                    ", so whether a tool touches a fixture of setup `{setup}` while the part turns between runs is not judged"
+                    ", so whether a tool touches a fixture of setup `{setup}` while {made} between runs is not judged"
                 )
             }
         }
@@ -139,14 +186,16 @@ impl fmt::Display for Warning {
 impl Project {
     /// What the program of one setup is warned of: `runs` are the runs
     /// it holds, in their order, `reached` where each takes each of
-    /// the machine's joints, and `turns` the turn written before each
-    /// and then the one that ends the program.
+    /// the machine's joints, `turns` the turn written before each and
+    /// then the one that ends the program, and `moves` the moves of the
+    /// tool to and from each.
     pub(crate) fn warned(
         &self,
         machine: &Machine,
         runs: std::ops::Range<usize>,
         reached: &[Vec<Reached>],
         turns: &[&Orbit],
+        moves: &[Repositions],
     ) -> Vec<Warning> {
         let Some(first) = self.runs.get(runs.start) else {
             return Vec::new();
@@ -226,7 +275,7 @@ impl Project {
                 });
             }
         }
-        // A turn between runs that could not be followed, where
+        // A turn or a move between runs that could not be followed, where
         // something holds the part that a tool could touch.
         if !setup.fixtures.is_empty() {
             let count = runs.len();
@@ -248,24 +297,57 @@ impl Project {
                     }
                 }
             }
+            // A move's own tool as well, and for one to a run's first pose
+            // the one before it.
+            for (at, of) in moves.iter().enumerate() {
+                let comes = [&of.across, &of.to_first].contains(&&Reposition::NoGauge);
+                let left = at.checked_sub(1).filter(|_| comes);
+                let own = (comes || of.clear == Reposition::NoGauge).then_some(at);
+                for run in [left, own].into_iter().flatten() {
+                    let tool = self.runs[runs.start + run].tool;
+                    if self.tools[tool].tool.gauge_len.is_none() && !tools.contains(&tool) {
+                        tools.push(tool);
+                    }
+                }
+            }
             tools.sort_unstable();
             // A turn made from where the joints are not known to stand
             // cannot be followed, wherever the slides stand for it.
-            let unknown = machine.joints.iter().any(Joint::turns)
-                && turns.iter().any(|turn| **turn == Orbit::FromUnknown);
+            let any_turns = machine.joints.iter().any(Joint::turns);
+            let unknown = any_turns && turns.iter().any(|turn| **turn == Orbit::FromUnknown);
             let no_word = machine.words.orbit_at.is_empty();
+            // Nor can a move from where a slide is not known to stand.
+            let and_move = moves
+                .iter()
+                .any(|of| [&of.across, &of.to_first].contains(&&Reposition::FromUnknown));
             if unknown && !no_word {
                 warnings.push(Warning::FirstTurn {
                     setup: setup.name.clone(),
+                    and_move,
+                });
+            } else if and_move {
+                warnings.push(Warning::FirstMove {
+                    setup: setup.name.clone(),
+                });
+            }
+            if moves.iter().any(|of| of.clear == Reposition::NoOrder) {
+                let slides = machine.words.orbit_at.iter();
+                warnings.push(Warning::MoveOrder {
+                    setup: setup.name.clone(),
+                    slides: slides.map(|(word, _)| word.clone()).collect(),
                 });
             }
             let unstated =
                 (unknown && no_word) || turns.iter().any(|turn| **turn == Orbit::Unstated);
             if unstated || !tools.is_empty() {
                 let named = tools.iter().map(|t| self.tools[*t].name.clone());
-                warnings.push(Warning::Turns {
-                    setup: setup.name.clone(),
-                    tools: named.filter(|_| !unstated).collect(),
+                let tools: Vec<String> = named.filter(|_| !unstated).collect();
+                let setup = setup.name.clone();
+                let turn = unstated || turns.iter().any(|turn| **turn == Orbit::NoGauge);
+                warnings.push(if turn {
+                    Warning::Turns { setup, tools }
+                } else {
+                    Warning::Moves { setup, tools }
                 });
             }
         }

@@ -186,7 +186,7 @@ fn turns_that_cannot_be_followed_are_warned_of_once_for_a_setup_with_fixtures() 
     assert_eq!(turns(&program.warnings), [&unstated]);
     assert_eq!(
         unstated.to_string(),
-        "the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while the part turns between runs is not judged"
+        "the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while the part turns or the tool moves between runs is not judged"
     );
     assert_eq!(project.turn_touches(&program, TOLERANCE), Ok(Vec::new()));
     // Nothing holds the part: nothing to judge.
@@ -201,7 +201,7 @@ fn turns_that_cannot_be_followed_are_warned_of_once_for_a_setup_with_fixtures() 
     assert_eq!(turns(&program.warnings), [&no_length]);
     assert_eq!(
         no_length.to_string(),
-        "`T1` does not state `gauge_len`, so whether a tool touches a fixture of setup `Top` while the part turns between runs is not judged"
+        "`T1` does not state `gauge_len`, so whether a tool touches a fixture of setup `Top` while the part turns or the tool moves between runs is not judged"
     );
     // Both said, nothing is warned of.
     let stated = stating(LOW);
@@ -225,10 +225,13 @@ fn one_run(fixtures: &str, bevel: bool) -> String {
 #[test]
 fn the_turn_that_begins_a_program_is_said_not_to_be_judged_once() {
     // Where the table stands when a program begins is not known, so
-    // the turn to the first run's angle cannot be followed.
     let arm = in_the_way();
+    // the turn to the first run's angle cannot be followed; nor can the
+    // move across after it, since nothing says where the second slide
+    // stands.
     let begins = Warning::FirstTurn {
         setup: "Top".to_string(),
+        and_move: true,
     };
     let firsts = |warnings: &[Warning]| -> Vec<Warning> {
         let first = |w: &&Warning| matches!(w, Warning::FirstTurn { .. });
@@ -242,6 +245,18 @@ fn the_turn_that_begins_a_program_is_said_not_to_be_judged_once() {
     assert_eq!(project.turn_touches(&program, TOLERANCE), Ok(Vec::new()));
     assert_eq!(
         begins.to_string(),
+        "the turn that begins the program and the move to its first run are made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during them is not judged"
+    );
+    // With every slide named only the turn is made from nowhere known.
+    let named = stating(&format!("{LOW}\norbit_at Y 200"));
+    let (_, program) = written(&one_run(&arm, true), &named);
+    let turn = Warning::FirstTurn {
+        setup: "Top".to_string(),
+        and_move: false,
+    };
+    assert_eq!(firsts(&program.warnings), std::slice::from_ref(&turn));
+    assert_eq!(
+        turn.to_string(),
         "the turn that begins the program is made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged"
     );
     // It is said once, with the turns after it followed, and of a run
@@ -285,4 +300,161 @@ fn saying_where_the_slides_stand_changes_no_line_of_a_program_but_its_fingerprin
     };
     assert_eq!(lines(&plain.text), lines(&stated.text));
     assert_ne!(plain.text, stated.text);
+}
+
+/// The tilting mill as its file has it: the spindle at the top of the
+/// third slide while the table turns, and the other two slides where the
+/// run before left them.
+const TOP: &str = "orbit_at Z 0";
+
+/// The poses a move is followed between.
+fn followed(made: &Reposition) -> [Pose; 2] {
+    match made {
+        Reposition::Followed(poses) => *poses,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A block 8 on a side, in setup `Top`, about a point.
+fn block(at: P3) -> String {
+    format!(
+        "fixture Clamp Box(setup=Top, w=8, l=8, h=8, x={}, y={}, z={})",
+        at.x - 4.0,
+        at.y - 4.0,
+        at.z + 4.0
+    )
+}
+
+#[test]
+fn a_fixture_in_the_way_of_a_move_to_or_from_a_run_is_found_and_one_beside_it_is_not() {
+    let machine = stating(TOP);
+    let (_, bare) = written(&faced_and_bevelled(LONG, ""), &machine);
+    let [first, second] = &bare.repositions[..] else {
+        panic!("{:?}", bare.repositions);
+    };
+    for (made, of) in [
+        (&first.clear, (0, true, During::Clear)),
+        (&second.across, (1, false, During::Across)),
+        (&second.to_first, (1, false, During::ToFirst)),
+        (&second.clear, (1, true, During::Clear)),
+    ] {
+        let [from, to] = followed(made);
+        let middle = from.tip + (to.tip - from.tip) * 0.5;
+        let text = faced_and_bevelled(LONG, &block(middle));
+        let (project, found) = touches(&text, &machine);
+        let is = |touch: &&TurnTouch| (touch.run, touch.ends, touch.during) == of;
+        let touch = found.iter().find(is);
+        let touch = touch.unwrap_or_else(|| panic!("{of:?}: {found:?}"));
+        // The tip goes through the middle of a block, whose sides are 4
+        // from it.
+        assert_eq!((touch.part, touch.fixture), (BodyPart::Flutes, 0));
+        assert!((touch.depth - 4.0).abs() < 0.05, "{touch:?}");
+        let said = project.turn_touch_said(touch);
+        let begins = match of.2 {
+            During::Clear => "the move clear of the run takes the tool's flutes ",
+            During::Across => "the move across before the run takes the tool's flutes ",
+            During::ToFirst => "the move to the run's first pose takes the tool's flutes ",
+            During::Turn => unreachable!(),
+        };
+        assert!(said.starts_with(begins), "{said}");
+        // Beside the block by more than its half and the tool's radius
+        // the move is clear of it.
+        let beside = from.axis.cross(to.tip - from.tip);
+        let across = beside.unit().unwrap_or(V3::X);
+        let text = faced_and_bevelled(LONG, &block(middle + across * 15.0));
+        let (_, found) = touches(&text, &machine);
+        assert_eq!(found.iter().find(is), None, "{of:?}");
+    }
+}
+
+#[test]
+fn a_part_gripped_low_is_turned_and_come_to_with_nothing_found() {
+    let jaws = "\
+fixture Front Box(setup=Top, w=60, l=20, h=20, x=0, y=-20, z=-12)
+fixture Behind Box(setup=Top, w=60, l=20, h=20, x=0, y=60, z=-12)";
+    let (_, found) = touches(&faced_and_bevelled(LONG, jaws), &stating(TOP));
+    assert_eq!(found, []);
+}
+
+#[test]
+fn a_case_with_fixtures_in_two_setups_has_no_touch_between_its_runs() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../bedev-oracle/cases");
+    let read = |name: &str| std::fs::read_to_string(format!("{dir}/{name}")).expect("a case");
+    let text = read("side_slot_fixtures.part")
+        .replace("dia=6.0)", "dia=6.0, gauge_len=100)")
+        .replace("dia=3.0)", "dia=3.0, gauge_len=80)")
+        .replace("sits=0 0 0", "sits=300 200 -300");
+    let project = Project::read(&text).expect("read");
+    let planned = project.plan().expect("planned");
+    let mut flat = mill();
+    flat.words.orbit_at = vec![("Z".to_string(), 0.0)];
+    for machine in [
+        flat,
+        machine(&read("vmc_a.machine")).expect("a machine"),
+        stating(TOP),
+    ] {
+        let programs = project.programs(&machine, &planned).expect("written");
+        assert_eq!(programs.len(), 2);
+        for program in &programs {
+            for of in &program.repositions {
+                assert!(matches!(of.to_first, Reposition::Followed(_)), "{of:?}");
+                assert!(matches!(of.clear, Reposition::Followed(_)), "{of:?}");
+            }
+            let found = project.turn_touches(program, TOLERANCE).expect("followed");
+            assert_eq!(found, []);
+        }
+    }
+}
+
+/// What a program is warned of its moves and turns between runs.
+fn between_runs(warnings: &[Warning]) -> Vec<String> {
+    let between = |w: &&Warning| !matches!(w, Warning::Past { .. } | Warning::Unjudged { .. });
+    let said = warnings.iter().filter(between);
+    said.map(ToString::to_string).collect()
+}
+
+#[test]
+fn moves_that_cannot_be_followed_are_warned_of_once_for_each_reason() {
+    let arm = in_the_way();
+    let both = faced_and_bevelled(LONG, &arm);
+    // Two slides go to where they stand, in an order nothing says.
+    let (_, program) = written(&both, &stating(LOW));
+    for of in &program.repositions {
+        assert_eq!(of.clear, Reposition::NoOrder);
+    }
+    let order = |said: &String| said.contains("which goes first");
+    let warned = between_runs(&program.warnings);
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert_eq!(
+        warned.iter().filter(|said| order(said)).collect::<Vec<_>>(),
+        ["the machine states `orbit_at` for X and Z and not which goes first, so whether a tool touches a fixture of setup `Top` as it is taken clear of a run is not judged"]
+    );
+    // One slide does: only what begins the program is not judged.
+    let (_, program) = written(&both, &stating(TOP));
+    let warned = between_runs(&program.warnings);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].starts_with("the turn that begins the program and the move"));
+    // A tool of no stated length, on a table that turns between no runs.
+    let short = one_run(&arm, false).replace(LONG, "");
+    let (_, program) = written(&short, &stating(TOP));
+    let warned = between_runs(&program.warnings);
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert_eq!(
+        warned[1],
+        "`T1` does not state `gauge_len`, so whether a tool touches a fixture of setup `Top` while it moves between runs is not judged"
+    );
+    // With nothing that turns there is no first turn, and still a first
+    // move, from where the first two slides are not known to stand.
+    let mut flat = mill();
+    flat.words.orbit_at = vec![("Z".to_string(), 0.0)];
+    let (_, program) = written(&one_run(&arm, false), &flat);
+    assert_eq!(
+        between_runs(&program.warnings),
+        ["the move that begins the program is made from where the slides then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged"]
+    );
+    // Nothing holds the part: nothing to judge.
+    for machine in [stating(LOW), stating(TOP), flat] {
+        let (_, program) = written(&one_run("", false), &machine);
+        assert_eq!(between_runs(&program.warnings), [] as [String; 0]);
+    }
 }

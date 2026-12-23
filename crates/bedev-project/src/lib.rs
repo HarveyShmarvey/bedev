@@ -45,8 +45,8 @@ use std::ops::Range;
 use bedev_machine::{emit_said_in, EmitError, Emitted, Machine, MachineError, Says};
 
 pub use bedev_machine::{
-    clock, JointValue, LeftOut, Lines, Moved, Once, Orbit, PathTime, Reached, StepJoints, StepTime,
-    StepTimes, Time, ToolChange, Unit,
+    clock, JointValue, LeftOut, Lines, Moved, Once, Orbit, PathTime, Reached, Reposition,
+    Repositions, StepJoints, StepTime, StepTimes, Time, ToolChange, Unit,
 };
 use bedev_math::{Portable as _, Said, P3, V3};
 pub use bedev_ops::Rapid;
@@ -89,7 +89,7 @@ pub use library::{
 };
 pub use machine::machine;
 use nearby::Nearby;
-pub use orbit::TurnTouch;
+pub use orbit::{During, TurnTouch};
 pub use propose::{
     propose, propose_noted, Asked, Left, Noted, Proposal, ProposeError, ProposedRun, Refusal,
     Scope, Skip, Skipped, Touches, Tried,
@@ -1605,6 +1605,10 @@ pub struct Program {
     pub orbits: Vec<Orbit>,
     /// The turn that ends it, after its last run.
     pub orbit_ends: Orbit,
+    /// The moves of the tool to each of its runs' first pose and from
+    /// its last, one for each in `runs`, as the tool is seen from the
+    /// part, in the setup's frame.
+    pub repositions: Vec<Repositions>,
     /// Where each of its runs takes each of the machine's joints, one
     /// list for each in `runs`, each in the joints' order.
     pub reached: Vec<Vec<Reached>>,
@@ -2425,7 +2429,13 @@ impl Project {
             first = runs.end;
             let turns = emitted.orbits.iter().chain([&emitted.orbit_ends]);
             let turns: Vec<&Orbit> = turns.collect();
-            let warnings = self.warned(machine, runs.clone(), &emitted.reached, &turns);
+            let warnings = self.warned(
+                machine,
+                runs.clone(),
+                &emitted.reached,
+                &turns,
+                &emitted.repositions,
+            );
             programs.push(Program {
                 setup,
                 runs,
@@ -2437,6 +2447,7 @@ impl Project {
                 joints: emitted.joints,
                 orbits: emitted.orbits,
                 orbit_ends: emitted.orbit_ends,
+                repositions: emitted.repositions,
                 reached: emitted.reached,
                 left_out: emitted.left_out,
                 worn: emitted.worn,

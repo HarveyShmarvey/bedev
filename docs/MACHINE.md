@@ -220,10 +220,36 @@ Some turns are not followed:
 - **A turn that moves nothing**, where each joint that turns is written
   at the number it already stands at.
 
-How the tool comes from the end of a path to where `orbit_at` says, and
-from there to the first pose of the next, is not followed either: those
-are the machine's own lines and the path's first move. Only fixtures are
-looked at, not the stock.
+The moves of the tool to there and from there are followed the same way,
+on a machine with no joint that turns as well:
+
+- **The move clear of a path**, from its last pose to where `orbit_at`
+  says, with that path's tool. The machine's own lines make it, and which
+  slide they move first is not read from them: it is followed where one
+  slide alone goes to its stated place, and where more than one does it
+  is not.
+- **The move across** to the next path's first pose, once the part has
+  turned: the line that names the slides that do not move the tool along
+  the spindle, with the next path's tool.
+- **The move to the first pose**, the line after it, which arrives there.
+
+Each is taken as one straight move of the tool, every slide it names
+going its whole way at one share of it. A real control may send each
+slide at a rate of its own, so that a move of two slides bends, and what
+stands beside the straight line is then met or missed otherwise than is
+said. The slides are taken to go from a path to where `orbit_at` says and
+no farther: a tool change made at another place is not seen.
+
+A move is not followed where the machine states no `orbit_at`, where it
+rests on the length of a tool that states no `gauge_len`, or, before the
+first path of a program or the first after `setup_change`, where it moves
+a slide `orbit_at` does not name, since nothing says where that slide
+stands. With `orbit_at Z 0` the first move across is such a move, and the
+move down after it is not. A setup with fixtures is warned once of each
+of these reasons, but for one: of a machine with no joint that turns and
+no `orbit_at`, nothing is warned.
+
+Only fixtures are looked at, not the stock.
 
 ## A brake
 
@@ -552,13 +578,17 @@ What is never in the time, since no line of the file says it:
   cut is timed from rest to rest by itself, each joint by itself.
 - **The machine's own lines**: those that start the spindle, turn the
   coolant on, clamp a brake and take the tool clear.
-- **The moves from where those lines leave the tool.** The lines are
-  written as they stand, so where the tool is after them is not known.
-  The moves that bring it from there to a run's first pose are counted
-  and not timed: the move across, the move to the pose, and before the
-  first run of a program the turn of the part. A turn before a later
-  run starts where the run before left the joint, and is timed, and so
-  is the turn `end_at` writes.
+- **The moves from where those lines leave the tool**, where that is not
+  known. The lines are written as they stand, and only `orbit_at` says
+  where they leave a slide. With it, and with `rapid_rate`, the move
+  across to a run's first pose and the move to the pose are each timed
+  where every slide the move names starts from somewhere known: from its
+  stated value, or, where it is not named, from where the run before left
+  it. A slide along the spindle needs the tool's `gauge_len` as well. The
+  moves that are left, and all of them without `orbit_at`, are counted
+  and not timed, and so is the turn of the part before the first run of a
+  program. A turn before a later run starts where the run before left the
+  joint, and is timed, and so is the turn `end_at` writes.
 
 An arc is timed as the chords it is written for, which are within
 `arc_within` of it, and every move by its numbers before they are rounded

@@ -615,7 +615,7 @@ fn turns_a_machine_does_not_say_enough_to_follow_are_warned_of_once() {
     // It is said of the machine's file, which is what does not say.
     assert!(warning.starts_with("warning: "), "{warning}");
     assert!(
-        warning.ends_with("tilting_mill.machine: the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while the part turns between runs is not judged"),
+        warning.ends_with("tilting_mill.machine: the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while the part turns or the tool moves between runs is not judged"),
         "{warning}"
     );
     let doc = json(&bedev("check", &dir, &["--json"]));
@@ -627,6 +627,40 @@ fn turns_a_machine_does_not_say_enough_to_follow_are_warned_of_once() {
     assert_eq!(turns.len(), 1, "{warnings:?}");
     assert_eq!(turns[0]["setup"], "Top");
     assert!(turns[0]["line"].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_fixture_in_the_way_of_a_move_clear_of_a_run_is_a_finding_of_its_own_kind() {
+    // An arm over where the first run ends, higher than the run goes.
+    let dir = turned("move-clear", "orbit_at Z 0\n");
+    let text_of = TURNED
+        .lines()
+        .map(|line| match line.starts_with("fixture Arm") {
+            true => {
+                "fixture Arm Box(setup=Top, w=300, l=300, h=8, x=-120, y=-120, z=60)\n".to_string()
+            }
+            false => format!("{line}\n"),
+        });
+    std::fs::write(dir.join("plate.part"), text_of.collect::<String>()).expect("the project");
+    let doc = json(&bedev("check", &dir, &["--json"]));
+    let found = doc["findings"].as_array().expect("findings");
+    let clear: Vec<_> = found
+        .iter()
+        .filter(|found| found["kind"] == "move_touch")
+        .filter(|found| {
+            found["said"]
+                .as_str()
+                .is_some_and(|said| said.starts_with("the move clear of the run takes the tool's "))
+        })
+        .collect();
+    assert!(!clear.is_empty(), "{found:?}");
+    assert_eq!(clear[0]["fixture"], "Arm");
+    assert_eq!(clear[0]["into"], "fixture");
+    assert!(clear[0]["step"].is_null());
+    assert!(clear[0]["depth"].as_f64().expect("a depth") > 3.0);
+    let emitted = bedev("emit", &dir, &[]);
+    assert_eq!(emitted.status.code(), Some(3), "{}", text(&emitted.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -654,7 +688,7 @@ fn the_turn_that_begins_a_program_is_warned_of_as_not_judged_and_stops_nothing()
     };
     assert!(
         warning.starts_with("warning: ")
-            && warning.ends_with("plate.part: the turn that begins the program is made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged"),
+            && warning.ends_with("plate.part: the turn that begins the program and the move to its first run are made from where the joints then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during them is not judged"),
         "{warning}"
     );
     let doc = json(&bedev("check", &dir, &["--json"]));

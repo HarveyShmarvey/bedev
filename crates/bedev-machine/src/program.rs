@@ -10,7 +10,7 @@ use crate::cycles::{Hole, Said};
 use crate::turning::{follow, minutes, sweep};
 use crate::words::{pieces, Blank, Piece};
 use crate::words::{with_places, Held, Unit, Writes, EDGE};
-use crate::{scaled, Machine, MachineError, Orbit, DIR_EPS};
+use crate::{scaled, Machine, MachineError, Orbit, Reposition, Repositions, DIR_EPS};
 
 #[path = "time.rs"]
 mod time;
@@ -165,6 +165,9 @@ pub struct Emitted {
     pub orbits: Vec<Orbit>,
     /// The turn that ends the program, after its last path.
     pub orbit_ends: Orbit,
+    /// The moves of the tool to each path's first pose and from its last,
+    /// one for each path in their order.
+    pub repositions: Vec<Repositions>,
     /// What each path's lines leave out, one for each path in their
     /// order.
     pub left_out: Vec<LeftOut>,
@@ -1222,7 +1225,6 @@ fn write(
     says: &Says,
 ) -> Written {
     let words = &machine.words;
-    let along = machine.along_spindle();
     let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
     let mut out = String::new();
     let mut written = 0;
@@ -1341,9 +1343,8 @@ fn write(
                 turned_to[j] = values.last().map(|v| words.number(v[j]));
             }
         }
-        let across = |j: usize| !along[j] && !turns[j];
-        if along.iter().any(|a| *a) && (0..along.len()).any(across) {
-            let across = joints_at(&values[0], &across);
+        if let Some(across) = machine.goes_across() {
+            let across = joints_at(&values[0], &|j| across[j]);
             line(&format!("{}{across}", words.rapid));
         }
         let steps = &run.path.steps;
@@ -2704,6 +2705,16 @@ pub fn emit_said_in(
                 }
             }
         }
+        // And so are the poses of the moves round it.
+        for of in &mut emitted.repositions {
+            for made in [&mut of.across, &mut of.to_first, &mut of.clear] {
+                if let Reposition::Followed(poses) = made {
+                    for pose in poses {
+                        pose.tip = scaled(pose.tip, 1.0 / per);
+                    }
+                }
+            }
+        }
         emitted
     });
     emitted.map_err(|e| match e {
@@ -2764,7 +2775,7 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
     check_travel(machine, runs, &values)?;
     let reached = reached(machine, runs, &values);
     let step_times = time::step_times(machine, runs, &values);
-    let times = time::times(machine, runs, &step_times);
+    let times = time::times(machine, runs, &values, &step_times);
     let joints = values
         .iter()
         .map(|solved| StepJoints::of(machine, &solved.values))
@@ -2774,6 +2785,7 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         .filter_map(|solved| Some((&**solved.values.first()?, &**solved.values.last()?)))
         .collect();
     let (orbits, orbit_ends) = machine.orbits(runs, &path_ends, &|path| moved(runs, path));
+    let repositions = machine.repositions(runs, &path_ends, &|path| moved(runs, path));
     let shifts = runs
         .iter()
         .zip(&values)
@@ -2817,6 +2829,7 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
         joints,
         orbits,
         orbit_ends,
+        repositions,
         left_out,
         worn,
     })
@@ -2841,7 +2854,12 @@ pub(crate) fn stands(machine: &Machine, runs: &[Run]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 pub(crate) fn times_of(machine: &Machine, runs: &[Run]) -> Vec<PathTime> {
     let solved = solve(machine, runs).expect("solved");
-    time::times(machine, runs, &time::step_times(machine, runs, &solved))
+    time::times(
+        machine,
+        runs,
+        &solved,
+        &time::step_times(machine, runs, &solved),
+    )
 }
 
 /// How a program, read, differs from the paths it is held against, its

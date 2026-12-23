@@ -2097,6 +2097,7 @@ fn a_turn_that_takes_a_tool_into_a_fixture_is_a_touch_of_its_run_and_guards_savi
     let touch = bedev_project::TurnTouch {
         run: 1,
         ends: false,
+        during: bedev_project::During::Turn,
         part: bedev_verify::BodyPart::Flutes,
         fixture: 0,
         depth: 1.0,

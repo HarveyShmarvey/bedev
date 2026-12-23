@@ -80,10 +80,11 @@ fn place(all: &[f64], seconds: f64) -> f64 {
 
 /// The minutes the core's time of a run counts before the run's first
 /// step is left: the turn of the part before it, where the machine's file
-/// rates it, and a wait at the first step.
+/// rates it, those of the moves to the first step that it times, and a
+/// wait there.
 pub fn lead(time: &StepTimes) -> f64 {
     let turn = time.turn_before.filter(|_| time.rated).unwrap_or(0.0);
-    turn + time.steps.first().map_or(0.0, |step| step.waited)
+    turn + time.to_first.unwrap_or(0.0) + time.steps.first().map_or(0.0, |step| step.waited)
 }
 
 /// The minutes the core's time of a run counts after the run's last
@@ -601,6 +602,7 @@ pub(crate) mod tests {
         StepTimes {
             rated,
             turn_before: rated.then_some(3.0 / 60.0),
+            to_first: None,
             steps: vec![
                 step(Moved::First, 0.0),
                 step(Moved::Cut(4.0 / 60.0), 0.0),
