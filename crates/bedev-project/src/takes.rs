@@ -259,7 +259,15 @@ pub const TAKES: [Takes; 31] = [
         Line::Setup,
         None,
         &["offset", "sits"],
-        &["x", "z", "once", "header", "skip"],
+        &[
+            "x",
+            "z",
+            "once",
+            "header",
+            "skip",
+            "feed_height",
+            "fast_feed",
+        ],
     ),
     takes(
         Line::Fixture,
@@ -448,6 +456,7 @@ impl Takes {
             (Line::Setup, "once") => Holds::Words(&ONCE_WORDS),
             (Line::Setup, "header") => Holds::Words(&HEADER_WORDS),
             (Line::Setup, "skip") => Holds::Words(&SKIP_WORDS),
+            (Line::Setup, "feed_height" | "fast_feed") => Holds::Number,
             (Line::Setup | Line::Frame, _) => Holds::Triple,
             (Line::Curve, "frame") => names(Line::Frame, &[], false),
             (Line::Curve, "centre" | "thread") => Holds::Pair,
@@ -768,6 +777,7 @@ surface Lean Ruled(low=Outer, high=Upper, side=inside)
         let mut beside: Vec<(&str, &str)> = match (takes.line, field) {
             // What is left on walls is said so only of walls that lean.
             (Line::Run, "leave") => vec![("walls", "Lean")],
+            (Line::Setup, "fast_feed") => vec![("feed_height", "2")],
             (Line::Run, "ramp") => vec![("entry", "ramp")],
             (Line::Run, "helix") => vec![("entry", "helix"), ("ramp", "5")],
             (Line::Surface, "within") => vec![("side", "outside")],

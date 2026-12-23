@@ -49,15 +49,15 @@ pub use bedev_machine::{
     Repositions, StepJoints, StepTime, StepTimes, Time, ToolChange, Unit,
 };
 use bedev_math::{Portable as _, Said, P3, V3};
-pub use bedev_ops::Rapid;
 use bedev_ops::{
-    bore, bore_sound, drill, drill_sound, edge, edge_sound, face, face_less_air, face_sound,
-    face_trimmed, pocket_entered, pocket_less_air, pocket_sound, pocket_trimmed, side_less_air,
-    side_passes, side_ruled, side_ruled_sound, side_sound, side_trimmed, side_under,
+    approached, bore, bore_sound, drill, drill_sound, edge, edge_sound, face, face_less_air,
+    face_sound, face_trimmed, pocket_entered, pocket_less_air, pocket_sound, pocket_trimmed,
+    side_less_air, side_passes, side_ruled, side_ruled_sound, side_sound, side_trimmed, side_under,
     side_under_sound, side_worn, side_worn_less_air, side_worn_sound, Cutting, Direction, Drilling,
     Entry, Feeds, Hole, OpsError, Pass, Peck, Siding, DRILL_WITHIN,
 };
 use bedev_ops::{spot, spot_sound, tap, tap_sound, Boring, SpotTo, Spotting, Tapping};
+pub use bedev_ops::{Approach, Rapid};
 pub use bedev_path::between;
 use bedev_path::{Dwell, Path, Pose, SetupId, ToolId, Wear};
 use bedev_stock::{Blank, Stock, StockError};
@@ -144,6 +144,12 @@ pub struct Setup {
     /// `skips_air`. A `Side` run cut with wear compensation is not
     /// trimmed inside a pass.
     pub trims_air: bool,
+    /// How the tools of the setup's `Face`, `Pocket`, `Side` and `Edge`
+    /// runs come down to material and leave it. With none a way down is
+    /// at the plunge feed from the height the run travels at, and a lift
+    /// is made without cutting. Runs that make holes come down by their
+    /// own `lift` and are what they are without it.
+    pub approach: Option<Approach>,
     /// What holds the part while the setup's runs are cut, in the order
     /// it is written.
     pub fixtures: Vec<Fixture>,
@@ -1830,6 +1836,7 @@ impl Project {
         let setup = SetupId(run.setup as u32);
         let skips = self.setups[run.setup].skips_air;
         let trims = self.setups[run.setup].trims_air;
+        let approach = self.setups[run.setup].approach;
         let (tool, id) = (&named.tool, named.id);
         let several = |stepover, leave_wall| Cutting {
             stepover,
@@ -1917,10 +1924,10 @@ impl Project {
                 let flat = self.region(&run.cut).map_err(Why::WrongKind)?;
                 let how = several(stepover, None);
                 match through {
-                    Some((stock, _)) if trims => {
-                        face_trimmed(flat, tool, stock, &how, setup, id, TOLERANCE, self.rapid)
-                            .map(Some)
-                    }
+                    Some((stock, _)) if trims => face_trimmed(
+                        flat, tool, stock, &how, setup, id, TOLERANCE, self.rapid, approach,
+                    )
+                    .map(Some),
                     Some((stock, _)) if skips => {
                         face_less_air(flat, tool, stock, &how, setup, id, TOLERANCE).map(Some)
                     }
@@ -1941,7 +1948,7 @@ impl Project {
                 match through {
                     Some((stock, _)) if trims => pocket_trimmed(
                         flat, tool, stock, &how, direction, chord, entry, setup, id, TOLERANCE,
-                        self.rapid,
+                        self.rapid, approach,
                     )
                     .map(Some),
                     Some((stock, _)) if skips => pocket_less_air(
@@ -2063,7 +2070,7 @@ impl Project {
                     }),
                     Some((stock, _)) if trims => side_trimmed(
                         walls, tool, stock, &run.how, &more, chord, lead, direction, setup, id,
-                        TOLERANCE, self.rapid,
+                        TOLERANCE, self.rapid, approach,
                     )
                     .map(Some),
                     Some((stock, _)) if skips => side_less_air(
@@ -2110,6 +2117,21 @@ impl Project {
                     None => edge_sound(walls, tool, &how, lead).map(|()| None),
                 }
             }
+        };
+        // Once a path's steps are settled, its ways down and its lifts
+        // are made as the setup says.
+        let comes_down = matches!(
+            run.cut,
+            Cut::Face { .. } | Cut::Pocket { .. } | Cut::Side { .. } | Cut::Edge { .. }
+        );
+        let made = match (made, through, approach) {
+            (Ok(Some(path)), Some((stock, _)), Some(how)) if comes_down => {
+                approached(stock, tool, path, &worn, &how, TOLERANCE).map(|(path, said)| {
+                    worn = said;
+                    Some(path)
+                })
+            }
+            (made, _, _) => made,
         };
         made.map(|path| path.map(|path| (path, Vec::new(), worn)))
             .map_err(|e| self.unmade(run, named, e))

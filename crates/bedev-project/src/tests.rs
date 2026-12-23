@@ -1,4 +1,5 @@
 mod air;
+mod approach;
 mod arcs;
 mod bounded;
 mod compare;
@@ -138,6 +139,7 @@ fn a_project_is_read_into_what_it_says() {
             header: true,
             skips_air: false,
             trims_air: false,
+            approach: None,
             fixtures: Vec::new(),
         }]
     );

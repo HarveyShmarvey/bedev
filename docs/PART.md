@@ -67,7 +67,7 @@ takes that, in one level.
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `Tap`, `Reamer` and `BoringBar` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. An `Endmill` may have `corner_radius` as well, the radius of the round between its flat end and its side, which leaves some of the end flat. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. A `Tap` has `pitch` and `hole_dia` as well, how far it goes along its axis in one turn and the diameter of the hole it goes into, which is less than its `dia`. A `Reamer` and a `BoringBar` leave a hole of their `dia`; a boring bar's `flute_len` is how high its cutting edge is, and the bar above it is its neck. |
 | `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the cone, from where the cone stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the arc, from where the arc stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
-| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `once=`, which says what its program does not say again for each run, `header=off`, which leaves its program without a header, and `skip=air`, which leaves out of its runs the passes that meet no material, or `skip=stretches`, which leaves out the stretches inside a pass that meet none as well. |
+| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `once=`, which says what its program does not say again for each run, `header=off`, which leaves its program without a header, and `skip=air`, which leaves out of its runs the passes that meet no material, or `skip=stretches`, which leaves out the stretches inside a pass that meet none as well. `feed_height=` says how far above material the plunge feed begins, and `fast_feed=` beside it the feed down to there and of the lift. |
 | `fixture Name Box(setup=, w=, l=, h=, x=, y=, z=)` | A solid that holds the part in a setup, or stands by it there: a jaw, a clamp, a plate. It is written as a `Box` of stock is, in the setup's frame. A tool that touches it is found when the run is checked. |
 | `fixture Name Cylinder(setup=, dia=, h=, base=x y z, axis=x y z)` | A fixture, round, written as a `Cylinder` of stock is: a pin, a chuck, a bolt's head. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
@@ -1319,6 +1319,66 @@ setup Top(offset=G54, sits=0 0 0, header=off)
 `header=off` leaves a setup's program with the first three comments and
 no more. `header=on` is what a setup that says nothing has.
 
+### How a tool comes down and lifts
+
+```
+setup Top(offset=G54, sits=0 0 0, feed_height=2)
+setup Top(offset=G54, sits=0 0 0, feed_height=2, fast_feed=3000)
+```
+
+In a setup that says neither word, a tool comes down to each pass at
+the plunge feed all the way from the height the run travels at, and
+lifts without cutting.
+
+- **`feed_height`** is how far above material the plunge feed begins.
+  The tool goes down to there without cutting, then on at the plunge
+  feed. It still lifts without cutting. In the program that is rapid,
+  cut feed, rapid.
+- **`fast_feed`**, beside it, is the feed for the ways down and up
+  through air. The tool goes down at it to `feed_height` above
+  material, then on at the plunge feed, and lifts at it to the height
+  the run travels at. The moves over at that height stay moves that do
+  not cut. In the program that is rapid, fast feed, cut feed, fast
+  feed, rapid.
+
+Both are positive, in the file's units: a length, and a length a
+minute. `fast_feed` without `feed_height` is refused.
+
+```
+G00 X10.000 Y5.000 Z5.000            G00 X10.000 Y5.000 Z5.000
+G00 X10.000 Y5.000 Z2.000            G01 X10.000 Y5.000 Z2.000 F3000.000
+G01 X10.000 Y5.000 Z-2.000 F300.000  G01 X10.000 Y5.000 Z-2.000 F300.000
+```
+
+- **Material is where any part of the tool first meets it** on the way
+  down, its shank and holder too, in the stock as the steps before
+  leave it. The height is measured from there up the tool's own axis,
+  whichever way it stands. Where the way down meets no material the
+  height is measured from the pose it ends at. The whole way the tool
+  goes is asked of the stock, not places on it.
+- **It is no less than a cell of the stock**: the stock is known no
+  finer, so a smaller `feed_height` begins the plunge feed a cell above
+  material.
+- **A way down no longer than the height is as it was**, at the plunge
+  feed from the height the run travels at.
+- **A lift that meets material is not fed.** It stays a move that does
+  not cut, and checking finds it as it did.
+- **Of a ramp or a helix**, the way straight down in air before it is
+  what goes so. The ramp and the helix keep their feed.
+- **With `wear=on`** the shift comes on and goes off during the moves
+  it did: the ways down and the lifts are made with none.
+
+It holds for each way down and each lift of the setup's `Face`,
+`Pocket`, `Side` and `Edge` runs, whatever its `skip` says. The runs
+that make holes come down by their own `lift` and cycles, and are what
+they are without it. What stands after a run is what stood without it.
+
+With `skip=stretches` the way down and the lift are counted as they
+will go, so more stretches of air may be left out. The report counts a
+way at `fast_feed` among the cuts that meet no material, since it is
+at a feed, and it is no finding. The setup's sheet has `feed height`
+and `fast feed` among the setup's lines.
+
 ### Passes that meet no material
 
 ```
@@ -1378,7 +1438,8 @@ takes more than the tolerance from the stock the steps before left.
 Where a stretch is left out the tool lifts along its own axis from a
 pose of the pass to the height the run travels at, goes at that height
 to over a later pose of the pass, and comes down its axis onto it at
-the plunge feed. A stretch that begins a pass is left from over the
+the plunge feed, or as the setup's `feed_height` and `fast_feed` say. A
+stretch that begins a pass is left from over the
 pass's start, and one that ends it ends where the pass lifts.
 
 - **Every pose kept is on the way of the whole pass**, in its place and
@@ -1410,7 +1471,8 @@ pass's start, and one that ends it ends where the pass lifts.
   would meet any is cut as it was.
 - **A stretch is left out only where that is quicker**: its steps at
   their feeds, against the lift, the way over and the way down at the
-  plunge feed.
+  plunge feed, or each as the setup's `feed_height` and `fast_feed`
+  have it go.
   - Where the project names a machine whose file states `rapid_rate`,
     the lift and the way over are counted with the machine's rates:
     each a move from rest to rest at the least `rapid_rate` of its

@@ -6,6 +6,7 @@ use bedev_surface::{Outline, Region};
 use bedev_tool::Tool;
 
 use crate::air::{less_air, trimmed, Rapid};
+use crate::approach::Approach;
 use crate::curved::{depth_within, offset_within};
 use crate::entry::{Descent, Entry};
 use crate::open::opened;
@@ -324,7 +325,8 @@ pub fn pocket_less_air(
 /// move put in that would meet material is not put in: the tool comes
 /// straight down only where it stood in air. The lift and the way over
 /// are counted with `rapid`, or with none at the fastest feed of the
-/// path.
+/// path, and the ways down and lifts as `approach` has them go once
+/// [`crate::approached`] has divided them.
 #[allow(clippy::too_many_arguments)]
 pub fn pocket_trimmed(
     flat: &Region,
@@ -338,6 +340,7 @@ pub fn pocket_trimmed(
     id: ToolId,
     tolerance: f64,
     rapid: Option<Rapid>,
+    approach: Option<Approach>,
 ) -> Result<Path, OpsError> {
     let (path, passes) =
         pocket_in_passes(flat, tool, stock, how, direction, chord, entry, setup, id)?;
@@ -350,6 +353,7 @@ pub fn pocket_trimmed(
         tolerance,
         how.plunge,
         rapid,
+        approach,
     ))
 }
 

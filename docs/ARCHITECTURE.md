@@ -133,6 +133,18 @@ none of the window's graphics.
   and what is left out is asked again without what else is
   (`Stock::met_without`), so nothing is missed between two pieces. A
   setup that says neither has every pass, so its program is what it was.
+- **How a tool comes down and lifts is said once for every path
+  generator.** Each lays a way down at the plunge feed from the height
+  it travels at, and a lift that does not cut. Where a setup states a
+  feed height, `bedev_ops::approached` goes over the finished path of a
+  `Face`, `Pocket`, `Side` or `Edge` run, finds those steps by where
+  they go, and puts one pose in each way down.
+  `Stock::clear_along` says how far down any part of the tool, its
+  holder too, is clear of material, by the whole of what it sweeps. The
+  steps wear compensation is said of are said of the same poses after.
+  With `skip=stretches` the stretches are judged with the same ways
+  (`bedev_ops::Approach`). A setup that states none is planned as if
+  there were no such thing.
 - **A path is of the project's text alone, but for one judgement.**
   Whether a stretch is quicker gone round than cut is judged with the
   machine's rates, where a project is planned for a machine that states
@@ -977,6 +989,8 @@ owner's to give.
 | Level | One height a run cuts at, and all it cuts there. What stands is cut in levels from the top down, evenly deep, the last at the surface or the stock to leave short of it. |
 | Chord | A straight move that stands for part of an arc. A run that goes round corners states how far its chords may lie from the arc. |
 | Plunge | The feed coming down along the tool axis; and the entry that comes straight down. |
+| Feed height | How far above material, along the tool axis, the plunge feed begins where the tool does not come all the way down at it. |
+| Fast feed | The feed of the ways down and up through air: down to the feed height, and the lift. |
 | Entry | How the tool of a pocket, or of a pass round walls, comes down into material at each level: a plunge, a ramp or a helix. In air it comes straight down whatever the entry. |
 | Ramp | An entry that goes down along the loop about to be cut, in whole laps; and the steepest an entry may go, in degrees from the surface's plane. |
 | Helix | An entry that goes down a circle beside a loop's start, in whole laps; and that circle's diameter. |

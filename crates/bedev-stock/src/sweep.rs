@@ -31,7 +31,7 @@ use std::sync::Arc;
 const PATH_EPS: f64 = 1e-9;
 
 /// Two axes closer than this are one axis.
-const AXIS_EPS: f64 = 1e-12;
+pub(crate) const AXIS_EPS: f64 = 1e-12;
 
 /// Instances sampled along a step with both run and rise, ends included.
 const SLOPE_SAMPLES: usize = 9;

@@ -18,7 +18,7 @@ use bedev_tool::Kind;
 use bedev_verify::{BodyPart, Travel};
 
 use crate::header::{length, WrittenFrom};
-use crate::{Fineness, Fixture, Once, Program, Project, Report, Turned, Warning};
+use crate::{Approach, Fineness, Fixture, Once, Program, Project, Report, Turned, Warning};
 
 /// The widest a line of a sheet's sentences is written.
 const WIDE: usize = 78;
@@ -49,6 +49,9 @@ pub struct SheetSetup {
     /// Whether they leave out the stretches inside a pass that meet
     /// none as well.
     pub trims_air: bool,
+    /// How the tools of its runs come down to material and leave it,
+    /// where the setup says.
+    pub approach: Option<Approach>,
     /// Whether their paths were planned with the machine's rates, as
     /// [`Project::planned_at_rates`] says.
     pub at_rates: bool,
@@ -313,6 +316,7 @@ impl Project {
                 once: setup.once,
                 skips_air: setup.skips_air,
                 trims_air: setup.trims_air,
+                approach: setup.approach,
                 at_rates: self.planned_at_rates(program.setup),
             },
             blank: self.stock.clone(),
@@ -519,6 +523,18 @@ impl Sheet {
             }
         } else if setup.skips_air {
             rows.push(vec![cell("skips"), cell("air")]);
+        }
+        if let Some(approach) = &setup.approach {
+            rows.push(vec![
+                cell("feed height"),
+                format!("{} above material", self.length(approach.feed_height)),
+            ]);
+            if let Some(feed) = approach.fast_feed {
+                rows.push(vec![
+                    cell("fast feed"),
+                    format!("{} a minute", self.length(feed)),
+                ]);
+            }
         }
         table(&mut out, &rows, &[]);
 
