@@ -237,7 +237,7 @@ fn the_turn_that_begins_a_program_is_said_not_to_be_judged_once() {
     let (project, program) = written(&one_run(&arm, true), &stating(LOW));
     assert_eq!(program.orbits, [Orbit::FromUnknown]);
     assert_eq!(program.orbit_ends, Orbit::Still);
-    assert_eq!(firsts(&program.warnings), [begins.clone()]);
+    assert_eq!(firsts(&program.warnings), std::slice::from_ref(&begins));
     assert_eq!(turns(&program.warnings), [] as [&Warning; 0]);
     assert_eq!(project.turn_touches(&program, TOLERANCE), Ok(Vec::new()));
     assert_eq!(
@@ -248,9 +248,9 @@ fn the_turn_that_begins_a_program_is_said_not_to_be_judged_once() {
     // cut with the table at nothing as well, since the table may stand
     // anywhere before it.
     let (_, program) = written(&faced_and_bevelled(LONG, &arm), &stating(LOW));
-    assert_eq!(firsts(&program.warnings), [begins.clone()]);
+    assert_eq!(firsts(&program.warnings), std::slice::from_ref(&begins));
     let (_, program) = written(&one_run(&arm, false), &stating(LOW));
-    assert_eq!(firsts(&program.warnings), [begins.clone()]);
+    assert_eq!(firsts(&program.warnings), std::slice::from_ref(&begins));
     // A machine that states no `orbit_at` is said to state none, once,
     // and that says it of this turn too.
     let (_, program) = written(&one_run(&arm, true), &stating(""));
