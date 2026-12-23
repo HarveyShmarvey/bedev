@@ -19,7 +19,8 @@ use crate::text::Of;
 use crate::text::{number, numbers, swapped, versioned, Body, Old, Statement, Swaps};
 use crate::{
     wrong_kind, Bounded, Curve, Cut, Fault, Field, Fixture, Frame, Islanded, Line, NamedTool,
-    Placed, Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Turned, Value,
+    Placed, Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Thread, Turned,
+    Value,
 };
 use crate::{Once, Unit};
 
@@ -505,7 +506,7 @@ impl Reading {
     }
 
     fn curve(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
-        const WAY: &str = "curve Name Loop(frame=, then a row `u v` for each corner, and after a corner `arc cu cv cw` or `arc cu cv ccw` for an arc from it to the next) or curve Name Circle(frame=, centre=u v, dia=)";
+        const WAY: &str = "curve Name Loop(frame=, then a row `u v` for each corner, and after a corner `arc cu cv cw` or `arc cu cv ccw` for an arc from it to the next) or curve Name Circle(frame=, centre=u v, dia=), which may have thread=dia pitch";
         let [name, kind] = words(s, WAY)?;
         fresh(s.line, name, &self.curves, |t| &t.name)?;
         if kind == "Spline" {
@@ -533,6 +534,17 @@ impl Reading {
             };
             let centre = centre.map(|v| v * self.per());
             let dia = body.need_number(s.line, "dia")? * self.per();
+            // A thread is wider than the hole it is cut in, and its
+            // pitch is a length as its diameter is.
+            let thread = match body.take("thread") {
+                None => None,
+                Some((at, text)) => match numbers::<2>(text).map(|t| t.map(|v| v * self.per())) {
+                    Some([across, pitch]) if across > dia && pitch > 0.0 => {
+                        Some(Thread { dia: across, pitch })
+                    }
+                    _ => return fail(at, Fault::Value("thread")),
+                },
+            };
             body.done(false)?;
             if dia <= 0.0 {
                 return fail(s.line, Fault::Value("dia"));
@@ -544,6 +556,7 @@ impl Reading {
                 frame,
                 corners: vec![[centre[0] + 0.5 * dia, centre[1]]],
                 edges: vec![Edge::Arc { centre, ccw: true }],
+                thread,
             });
             return Ok(());
         }
@@ -601,6 +614,7 @@ impl Reading {
             frame,
             corners,
             edges,
+            thread: None,
         });
         Ok(())
     }
