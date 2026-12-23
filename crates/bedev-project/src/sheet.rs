@@ -49,6 +49,9 @@ pub struct SheetSetup {
     /// Whether they leave out the stretches inside a pass that meet
     /// none as well.
     pub trims_air: bool,
+    /// Whether their paths were planned with the machine's rates, as
+    /// [`Project::planned_at_rates`] says.
+    pub at_rates: bool,
 }
 
 /// A tool a setup's program uses, as its sheet says it. Each length is
@@ -310,6 +313,7 @@ impl Project {
                 once: setup.once,
                 skips_air: setup.skips_air,
                 trims_air: setup.trims_air,
+                at_rates: self.planned_at_rates(program.setup),
             },
             blank: self.stock.clone(),
             fixtures: setup.fixtures.clone(),
@@ -507,6 +511,12 @@ impl Sheet {
         rows.push(vec![cell("says once"), cell(once)]);
         if setup.trims_air {
             rows.push(vec![cell("skips"), cell("air, and stretches of a pass")]);
+            if setup.at_rates {
+                rows.push(vec![
+                    cell("planned"),
+                    cell("with the machine's rapid rates"),
+                ]);
+            }
         } else if setup.skips_air {
             rows.push(vec![cell("skips"), cell("air")]);
         }

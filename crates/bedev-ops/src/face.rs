@@ -5,7 +5,7 @@ use bedev_stock::Stock;
 use bedev_surface::Region;
 use bedev_tool::Tool;
 
-use crate::air::{less_air, trimmed};
+use crate::air::{less_air, trimmed, Rapid};
 use crate::curved::spans_in_band;
 use crate::outline::{grid, off_edge, reach_in_band};
 use crate::{flat_radius, levels, stands, top, Cutting, End, OpsError, Steps, EPS};
@@ -128,7 +128,10 @@ pub fn face_less_air(
 /// height and comes down its axis onto a later pose of it, at the plunge
 /// feed. Beside each stretch that cuts, the tool's radius of the way in
 /// air is kept. Every pose kept is one [`face`] gives, and a move put in
-/// that would meet material is not put in.
+/// that would meet material is not put in. The lift and the way over
+/// are counted with `rapid`, or with none at the fastest feed of the
+/// path.
+#[allow(clippy::too_many_arguments)]
 pub fn face_trimmed(
     flat: &Region,
     tool: &Tool,
@@ -137,6 +140,7 @@ pub fn face_trimmed(
     setup: SetupId,
     id: ToolId,
     tolerance: f64,
+    rapid: Option<Rapid>,
 ) -> Result<Path, OpsError> {
     let (path, passes) = face_in_passes(flat, tool, stock, how, setup, id)?;
     Ok(trimmed(
@@ -147,6 +151,7 @@ pub fn face_trimmed(
         &[],
         tolerance,
         how.plunge,
+        rapid,
     ))
 }
 

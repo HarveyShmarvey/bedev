@@ -121,6 +121,23 @@ pub fn snap(v: f64) -> f64 {
     (v * 1e9).round() / 1e9
 }
 
+/// How long a move of `far` takes that starts at rest and ends at rest:
+/// it gains speed by `acceleration` until it goes at `rate`, goes on at
+/// `rate`, and loses speed by `acceleration` to stop where it ends. A
+/// move too short to come to `rate` gains speed for half its way and
+/// loses it for the other half. `rate` is a length in one unit of time
+/// and `acceleration` a length in that unit of time squared, both above
+/// nothing; what is given is in that unit of time.
+pub fn rest_to_rest(far: f64, rate: f64, acceleration: f64) -> f64 {
+    // As far as the move goes while it comes to its rate and to rest.
+    let ramps = rate * rate / acceleration;
+    if far >= ramps {
+        far / rate + rate / acceleration
+    } else {
+        2.0 * (far / acceleration).sqrt()
+    }
+}
+
 /// A number as it is said with so many decimal places, to a person or to
 /// a machine: snapped, then cut to them. Nothing is never said with a
 /// sign, whichever side of it the number was on before it was cut.
@@ -319,6 +336,35 @@ mod tests {
         let a = P3::new(1.0, 2.0, 3.0);
         let b = P3::new(-4.0, 0.5, 9.0);
         assert_eq!(a + (b - a), b);
+    }
+
+    #[test]
+    fn a_move_from_rest_to_rest_takes_its_way_at_its_rate_and_one_ramp_more() {
+        // At 600 with 7200: 0.5 to come to the rate, over 25, and as
+        // much to rest.
+        assert_eq!(
+            rest_to_rest(100.0, 600.0, 7200.0),
+            100.0 / 600.0 + 1.0 / 12.0
+        );
+        // Just long enough to come to the rate: two ramps and no more.
+        assert_eq!(rest_to_rest(50.0, 600.0, 7200.0), 2.0 / 12.0);
+        // Shorter, it never comes to it: half the way gaining speed.
+        assert_eq!(
+            rest_to_rest(8.0, 600.0, 7200.0),
+            2.0 * (8.0f64 / 7200.0).sqrt()
+        );
+        assert_eq!(rest_to_rest(0.0, 600.0, 7200.0), 0.0);
+        // It is never less than the way at the rate, grows with the way,
+        // and comes to the way at the rate as the acceleration grows.
+        let mut before = 0.0;
+        for tenth in 1..2000 {
+            let far = f64::from(tenth) / 10.0;
+            let took = rest_to_rest(far, 600.0, 7200.0);
+            assert!(took > far / 600.0 && took > before, "{far}");
+            before = took;
+        }
+        let quick = rest_to_rest(100.0, 600.0, 7.2e12);
+        assert!((quick - 100.0 / 600.0).abs() < 1e-9);
     }
 
     #[test]

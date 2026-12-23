@@ -194,9 +194,11 @@ impl Held {
     }
 
     /// Whether the machine's file, as it now is, changes whether the text
-    /// last read is refused for a run its setup does not reach: a text
-    /// that was refused for one is to be asked again, and so is one that
-    /// was planned and has such a run now.
+    /// last read is refused for a run its setup does not reach, or what
+    /// its paths are: a text that was refused for such a run is to be
+    /// asked again, and so is one that was planned and has such a run
+    /// now, or was planned with rates that are no longer the machine's
+    /// where a setup of it leaves out stretches of a pass.
     pub fn reach_changed(&mut self) -> bool {
         if self.unreached.take().is_some() {
             return true;
@@ -204,8 +206,9 @@ impl Held {
         if self.unplanned {
             return false;
         }
-        let machine = machine_beside(Path::new(&self.name), &self.project);
-        machine.is_ok_and(|machine| self.project.reached(&machine).is_err())
+        let machine = machine_beside(Path::new(&self.name), &self.project).ok();
+        let unreached = |machine: &Machine| self.project.reached(machine).is_err();
+        machine.as_ref().is_some_and(unreached) || self.project.rates_differ(machine.as_ref())
     }
 
     /// The machine's file read again as it now is, for the program of the
@@ -235,20 +238,28 @@ impl Held {
         plan: impl Plans + Send + 'static,
     ) -> Result<Begun, LoadError> {
         let project = Project::read(text).map_err(LoadError::Project)?;
-        let project = Arc::new(project.from_file(&self.name));
+        let project = project.from_file(&self.name);
         // A run in a setup that does not reach what it is pointed at
-        // cannot be written, and planning, which knows no machine, would
-        // take what it cuts from the stock: the core refuses the project
-        // before anything of it is planned.
+        // cannot be written, and planning, which knows nothing of where
+        // a machine reaches, would take what it cuts from the stock: the
+        // core refuses the project before anything of it is planned.
         self.unreached = None;
         let file = Path::new(&self.name);
         let stamped = machine_stamp(file, &project);
-        if let Ok(machine) = machine_beside(file, &project) {
-            if let Err(why) = project.reached(&machine) {
-                self.unreached = Some((project, stamped));
-                return Err(LoadError::Plan(why));
+        // The project is planned for the machine it names, as its file
+        // now is: with its rates, where a setup leaves out stretches of
+        // a pass. With no machine read it is planned for none.
+        let project = match machine_beside(file, &project) {
+            Ok(machine) => {
+                let project = Arc::new(project.planned_for(&machine));
+                if let Err(why) = project.reached(&machine) {
+                    self.unreached = Some((project, stamped));
+                    return Err(LoadError::Plan(why));
+                }
+                project
             }
-        }
+            Err(_) => Arc::new(project),
+        };
         let same_stock = self.blank.is_some() && self.project.stock == project.stock;
         let blank = match &self.blank {
             Some(blank) if same_stock => blank.clone(),
@@ -418,6 +429,91 @@ run Pocket(setup=Top, tool=T1, floor=Pit, stepover={second}, direction=climb, en
             begun.wait(WAIT)?;
         }
         Ok(begun.whole().expect("every run is planned"))
+    }
+
+    /// A boss with a wall that bows out past the side of its blank, in a
+    /// setup that leaves out stretches of a pass: a pass round it goes
+    /// along the bow in air, little farther than the way straight over.
+    const BOWED: &str = "\
+units mm
+machine \"mill.machine\"
+stock Box(w=80, l=140, h=12, x=0, y=-20, z=0)
+tool T1 Endmill(dia=8.0)
+setup Top(offset=G54, sits=100 170 -220, skip=stretches)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck
+    40 0
+    40 100
+    0 100
+    -4.3 90
+    -8.2 80
+    -11.3 70
+    -13.3 60
+    -14 50
+    -13.3 40
+    -11.3 30
+    -8.2 20
+    -4.3 10
+    0 0
+)
+surface Walls Extrude(loop=Rim, low=-6, high=0, side=outside)
+run Side(setup=Top, tool=T1, walls=Walls, direction=climb, stepdown=3,
+         chord=0.01, feed=800, plunge=300, lift=5, spindle=3000,
+         coolant=on)
+";
+
+    #[test]
+    fn a_project_is_planned_for_its_machine_and_again_when_the_machines_rates_change() {
+        let dir = std::env::temp_dir().join(format!("bedev-session-rates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");
+        let plain = std::fs::read_to_string(cases.join("mill.machine")).unwrap();
+        let rates = "rapid_rate X 60000\nrapid_rate Y 60000\nrapid_rate Z 60000\n";
+        let rated = format!("{plain}{rates}");
+        let machine = dir.join("mill.machine");
+        let file = dir.join("p.part");
+        std::fs::write(&machine, &plain).unwrap();
+        std::fs::write(&file, BOWED).unwrap();
+        let name = file.to_string_lossy().into_owned();
+
+        // A machine that states no rates: the project is planned as one
+        // that knows none.
+        let bare = Project::read(BOWED).unwrap().plan().unwrap();
+        let mut held = Held::read(name, BOWED).unwrap();
+        let whole = planned(&mut held, BOWED).unwrap();
+        assert_eq!(whole.project.rapid, None);
+        assert!(same(&whole.planned, &bare));
+        held.hold(whole);
+        assert!(!held.machine_changed());
+
+        // Its file states them now: the text is to be asked again, and
+        // is planned with them, no run kept, as the command line plans
+        // it.
+        std::fs::write(&machine, &rated).unwrap();
+        assert!(held.machine_changed() && held.reach_changed());
+        let whole = planned(&mut held, BOWED).unwrap();
+        assert!(whole.project.rapid.is_some());
+        assert_eq!(whole.kept, 0);
+        assert!(!same(&whole.planned, &bare));
+        let opened = crate::open(&file).unwrap();
+        assert_eq!(opened.project.rapid, whole.project.rapid);
+        assert!(same(&whole.planned, &opened.project.plan().unwrap()));
+        held.hold(whole);
+        assert!(!held.machine_changed());
+
+        // A change to the file that is none to its rates asks nothing
+        // again, and one that takes them away does. So does the file's
+        // going.
+        std::fs::write(&machine, format!("{rated}tool_change_time 6\n")).unwrap();
+        assert!(held.machine_changed() && !held.reach_changed());
+        assert!(held.machine_again().is_some_and(|read| read.is_ok()));
+        std::fs::remove_file(&machine).unwrap();
+        assert!(held.machine_changed() && held.reach_changed());
+        let whole = planned(&mut held, BOWED).unwrap();
+        assert_eq!(whole.project.rapid, None);
+        assert!(same(&whole.planned, &bare));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

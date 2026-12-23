@@ -111,8 +111,8 @@ none of the window's graphics.
   (`sound.rs` of `bedev-project`): whether it goes where the surface's
   loops let one, and whether a drill's flutes reach as deep as its hole.
   What depends on the stock is still planning's to find.
-- **A run its setup does not reach is refused.** Planning knows no
-  machine, and would plan such a run and take what it cuts from the
+- **A run its setup does not reach is refused.** Planning knows nothing
+  of where a machine reaches, and would plan such a run and take what it cuts from the
   stock, though no program can be written for it. `Project::reached`,
   with the machine, refuses the project by the run's line, its setup and
   what it is pointed at, and `bedev_project::sound` asks it too.
@@ -128,6 +128,20 @@ none of the window's graphics.
   and a pose put in is one of them moved up the tool's axis to the
   height the pass travels at. A setup that says neither has every pass,
   so its program is what it was.
+- **A path is of the project's text alone, but for one judgement.**
+  Whether a stretch is quicker gone round than cut is judged with the
+  machine's rates, where a project is planned for a machine that states
+  them (`Project::planned_for`, which `bedev-session` calls wherever it
+  opens a project with its machine and wherever it plans one it holds,
+  so the command line and the window plan alike): the least rapid rate of its slides and
+  the least acceleration any states, handed to `bedev-ops` as two
+  numbers (`bedev_ops::Rapid`), since `bedev-ops` knows no machine. So
+  the paths of a setup that says `skip=stretches` may change with the
+  machine's file, and only those: every other path is the same whatever
+  machine the project names, and a project planned for no machine, or
+  for one that states no rates, is planned as it ever was. A program
+  that holds such paths says so in a comment, and `kept_runs` keeps no
+  run of such a setup when the rates change.
 - **OpenCascade stays in the sidecar.** A Python process that exchanges
   files. No kernel type crosses into Rust.
 - **The window holds no state.** It reads and writes the same project files

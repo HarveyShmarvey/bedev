@@ -100,6 +100,11 @@ impl WrittenFrom {
     }
 }
 
+/// What a program says where paths it holds were planned with its
+/// machine's rates: they are then of the machine's file as well as the
+/// project's.
+pub(crate) const AT_RATES: &str = "paths planned with the machine's rapid rates";
+
 /// What a program says of itself.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Said {
@@ -132,7 +137,9 @@ impl Project {
     }
 
     /// What the program of these runs says of itself when it is written
-    /// for a machine: what it was written from, and then, unless the
+    /// for a machine: what it was written from, with that its paths were
+    /// planned with the machine's rates where those of a setup it holds
+    /// were, and then, unless the
     /// setup of its first run turns its header off, the setups it holds,
     /// how many runs, the unit it is written in, the work offsets it
     /// uses and each tool it uses, by its number, with its kind, its
@@ -142,6 +149,9 @@ impl Project {
     pub(crate) fn said(&self, machine: &Machine, runs: Range<usize>) -> Said {
         let mut first = self.written_from(machine).said();
         let held = &self.runs[runs.clone()];
+        if held.iter().any(|run| self.planned_at_rates(run.setup)) {
+            first.push(AT_RATES.to_string());
+        }
         let on = |setup: usize| self.setups[setup].header;
         if held.first().is_some_and(|run| on(run.setup)) {
             let unit = machine
