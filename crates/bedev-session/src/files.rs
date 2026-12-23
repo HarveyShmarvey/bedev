@@ -45,6 +45,42 @@ pub fn program_name(project: &Path, setup: &str) -> Result<String, NoFileName> {
     Ok(format!("{stem}.{setup}.{PROGRAM}"))
 }
 
+/// Two setups whose names differ only in their capitals: where a file's
+/// name is found whatever its capitals, their programs, and their sheets,
+/// would be written to one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OneFile {
+    pub other: String,
+    pub setup: String,
+}
+
+impl fmt::Display for OneFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "setups `{}` and `{}` differ only in their capitals, so their programs name one file",
+            self.other, self.setup
+        )
+    }
+}
+
+impl std::error::Error for OneFile {}
+
+/// Refuses setups two of whose names differ only in their capitals.
+pub fn one_file_each<'a>(setups: impl IntoIterator<Item = &'a String>) -> Result<(), OneFile> {
+    let mut before: Vec<&String> = Vec::new();
+    for setup in setups {
+        if let Some(other) = before.iter().find(|o| o.eq_ignore_ascii_case(setup)) {
+            return Err(OneFile {
+                other: other.to_string(),
+                setup: setup.clone(),
+            });
+        }
+        before.push(setup);
+    }
+    Ok(())
+}
+
 /// The name of the file a setup's sheet is written to, from its
 /// program's: [`SHEET`] in the place of [`PROGRAM`].
 pub fn sheet_name(program: &str) -> String {
@@ -154,6 +190,14 @@ mod tests {
 
     fn cases() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases")
+    }
+
+    #[test]
+    fn setups_whose_names_differ_only_in_their_capitals_are_refused() {
+        let named = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(one_file_each(&named(&["Top", "Side"])), Ok(()));
+        let refused = one_file_each(&named(&["Top", "Side", "top"])).unwrap_err();
+        assert_eq!((&*refused.other, &*refused.setup), ("Top", "top"));
     }
 
     #[test]

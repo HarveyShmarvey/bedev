@@ -11,13 +11,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use bedev_import::{Allowance, ImportError, Setup, Sidecar};
 use bedev_project::NEW;
-use bedev_session::{NoFileName, PROGRAM};
+use bedev_session::{one_file_each, write_whole, NoFileName, NotWritten, OneFile, PROGRAM};
 use iced::window::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WindowHandle,
 };
 
 use crate::caught::Panicked;
+use crate::edit::Refused;
 use crate::jobs::{Job, Order, To};
 use crate::library::Unshelved;
 use crate::watch::Source;
@@ -88,12 +89,14 @@ pub enum FileError {
     /// A setup's program was not written: the setup's name does not name
     /// a file.
     Unnamed(String),
-    /// The setups' programs or sheets were not written: the names of
-    /// these two setups differ only in their capitals, and where a
-    /// file's name is found whatever its capitals they name one file.
-    Capitals(String, String),
+    /// The setups' programs or sheets were not written: two of them would
+    /// be written to one file.
+    Capitals(OneFile),
     /// A file dropped on the window is neither a project nor a STEP file.
     Dropped(PathBuf),
+    /// A change of the project in this file, which is no longer shown, was
+    /// not made.
+    Edit(PathBuf, Box<Refused>),
     /// The library's file was not written.
     Library(Unshelved),
     /// What was doing it panicked.
@@ -115,15 +118,13 @@ impl fmt::Display for FileError {
                 f,
                 "setup `{setup}` is not written with letters, digits, `_` and `-` alone, so it does not name a file"
             ),
-            FileError::Capitals(other, setup) => write!(
-                f,
-                "setups `{other}` and `{setup}` differ only in their capitals, so their programs name one file"
-            ),
+            FileError::Capitals(e) => write!(f, "{e}"),
             FileError::Dropped(path) => write!(
                 f,
                 "{}: neither a project (.part) nor a STEP file (.step, .stp)",
                 path.display()
             ),
+            FileError::Edit(path, e) => write!(f, "{}: {e}", path.display()),
             FileError::Library(e) => write!(f, "{e}"),
             FileError::Panicked(e) => write!(f, "{e}"),
         }
@@ -319,8 +320,12 @@ fn open(path: &Path, unsaid: Vec<String>) -> Result<Option<Came>, FileError> {
     Ok(Some(Came::Opened(Box::new(Opened { source, unsaid }))))
 }
 
-fn write(path: &Path, text: &str) -> Result<(), FileError> {
-    std::fs::write(path, text).map_err(|e| FileError::Write(path.to_path_buf(), e))
+/// Writes every file whole, or none.
+fn write(files: &[(&Path, &str)]) -> Result<(), FileError> {
+    write_whole(files).map_err(|why| match why {
+        NotWritten::Changed(path) => FileError::Edit(path, Box::new(Refused::Changed)),
+        NotWritten::File(path, e) => FileError::Write(path, e),
+    })
 }
 
 /// Does what the window asked for of a file. It asks for one thing at a
@@ -366,6 +371,10 @@ impl Window {
     /// done.
     pub(crate) fn filed(&mut self, came: Result<Option<Came>, FileError>) {
         self.filing = None;
+        // What was written before is not said beside a save that failed.
+        if self.saving && came.is_err() {
+            self.wrote.clear();
+        }
         self.update(match came {
             // It is shown once it is watched.
             Ok(Some(Came::Opened(opened))) => {
@@ -430,19 +439,6 @@ fn sheet_name(project: &Path, setup: &str) -> Result<String, FileError> {
     Ok(bedev_session::sheet_name(&program_name(project, setup)?))
 }
 
-/// Refuses setups two of whose names differ only in their capitals, as
-/// `cargo bedev emit --out` does: their programs, and their sheets,
-/// would be written to one file.
-fn apart<'a>(setups: impl Iterator<Item = &'a String> + Clone) -> Result<(), FileError> {
-    for (i, setup) in setups.clone().enumerate() {
-        let mut before = setups.clone().take(i);
-        if let Some(other) = before.find(|other| other.eq_ignore_ascii_case(setup)) {
-            return Err(FileError::Capitals(other.clone(), setup.clone()));
-        }
-    }
-    Ok(())
-}
-
 /// What a folder is asked for under, to write several setups' programs
 /// in: it names every file that will be written there.
 pub(crate) fn programs_asked(names: &[String]) -> String {
@@ -462,7 +458,7 @@ fn place_programs(
     project: &Path,
     programs: &[(String, String)],
 ) -> Result<Option<Vec<PathBuf>>, FileError> {
-    apart(programs.iter().map(|(setup, _)| setup))?;
+    one_file_each(programs.iter().map(|(setup, _)| setup)).map_err(FileError::Capitals)?;
     let names = programs
         .iter()
         .map(|(setup, _)| program_name(project, setup))
@@ -477,9 +473,9 @@ fn place_programs(
             None => return Ok(None),
         },
     };
-    for (file, (_, text)) in files.iter().zip(programs) {
-        write(file, text)?;
-    }
+    let texts = files.iter().zip(programs);
+    let texts: Vec<(&Path, &str)> = texts.map(|(f, (_, text))| (&**f, &**text)).collect();
+    write(&texts)?;
     Ok(Some(files))
 }
 
@@ -492,7 +488,7 @@ fn place_sheets(
     project: &Path,
     sheets: &[(String, String)],
 ) -> Result<Option<Vec<PathBuf>>, FileError> {
-    apart(sheets.iter().map(|(setup, _)| setup))?;
+    one_file_each(sheets.iter().map(|(setup, _)| setup)).map_err(FileError::Capitals)?;
     let names = sheets
         .iter()
         .map(|(setup, _)| sheet_name(project, setup))
@@ -507,9 +503,9 @@ fn place_sheets(
             None => return Ok(None),
         },
     };
-    for (file, (_, text)) in files.iter().zip(sheets) {
-        write(file, text)?;
-    }
+    let texts = files.iter().zip(sheets);
+    let texts: Vec<(&Path, &str)> = texts.map(|(f, (_, text))| (&**f, &**text)).collect();
+    write(&texts)?;
     Ok(Some(files))
 }
 
@@ -577,7 +573,7 @@ pub fn carry_out(
             let Some(path) = ask.place("project", "part", None, NEW_NAME) else {
                 return Ok(None);
             };
-            write(&path, NEW)?;
+            write(&[(&path, NEW)])?;
             open(&path, Vec::new())
         }
         Want::Program { project, programs } => {
@@ -622,7 +618,7 @@ pub fn carry_out(
             let Some(path) = ask.place("project", "part", step.parent(), &named(&offered)) else {
                 return Ok(None);
             };
-            write(&path, &proposals.text())?;
+            write(&[(&path, &proposals.text())])?;
             let unsaid = proposals.unsaid.iter().map(ToString::to_string);
             open(&path, unsaid.collect())
         }

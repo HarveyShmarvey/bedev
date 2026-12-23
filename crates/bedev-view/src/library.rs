@@ -19,12 +19,12 @@ use std::time::{Duration, SystemTime};
 use bedev_project::{
     Library, LibraryError, LibraryTool, Line, Placed, Preset, Project, Unit, UnitsDiffer,
 };
+use bedev_session::NotWritten;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, text, text_input};
 use iced::{Center, Element, Fill};
 
 use crate::caught::{caught, Panicked};
-use crate::edit::Refused;
 use crate::file::FileError;
 use crate::jobs::{Job, Order, To};
 use crate::properties::{BESIDE, INSET};
@@ -267,9 +267,8 @@ pub(crate) fn shelve(job: &Shelving) -> Result<(), Unshelved> {
         };
         return file.write_all(job.text.as_bytes()).map_err(failed);
     };
-    crate::write::replace(place, held, &job.text).map_err(|refused| match refused {
-        Refused::File(e) if e.kind() == ErrorKind::NotFound => Unshelved::Changed,
-        Refused::File(e) => failed(e),
+    bedev_session::replace(place, held, &job.text).map_err(|why| match why {
+        NotWritten::File(_, e) if e.kind() != ErrorKind::NotFound => failed(e),
         _ => Unshelved::Changed,
     })
 }
