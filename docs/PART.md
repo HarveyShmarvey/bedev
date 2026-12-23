@@ -72,7 +72,7 @@ that, in one level.
 | `fixture Name Cylinder(setup=, dia=, h=, base=x y z, axis=x y z)` | A fixture, round, written as a `Cylinder` of stock is: a pin, a chuck, a bolt's head. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
 | `curve Name Loop(frame=` then rows `u v` and `arc cu cv cw` `)` | A closed curve whose sides are straight lines or arcs. A row `u v` for each corner, measured along the frame's two directions. A row `arc cu cv cw` or `arc cu cv ccw` after a corner makes the side from it to the next corner an arc. |
-| `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. |
+| `curve Name Circle(frame=, centre=u v, dia=)` | A closed curve that is one circle. It may have `thread=` as well: the diameter and the pitch of the thread of the hole it is, with a space between them. |
 | `surface Name Region(loop=)` | The flat inside a loop. The tool is on the side the frame's normal points to. It may have `less=` as well: the islands left out of it. |
 | `surface Name Extrude(loop=, low=, high=, side=)` | The walls a loop makes when it is carried along its frame's normal. `low` and `high` are the heights the walls run between, above the frame's plane along its normal. `side` is the side of the walls the tool is on: `inside` the loop or `outside` it. The walls of a `Circle` with the tool inside may have `point=` as well: the cone a drill leaves under them. Walls with no `point` may have `chamfer=` or `round=`, which break the edge at their high end, and `foot_round=`, the radius of the round between them and the floor at their low end. Walls may have `less=` as well, the loops that stand in the space on the tool's side and are kept, and walls with the tool outside them `within=`, the loop they stand inside. |
 | `surface Name Ruled(low=, high=, side=)` | Walls ruled between two loops: a straight line joins each point of the `low` loop to the point of the `high` loop in the same place. `side` is the side of the walls the tool is on, as on `Extrude`. A `Side` run cuts them with the tool's side along the straight lines. |
@@ -783,7 +783,7 @@ hole already drilled is a ring thinner than the stock's cells.
 tool T2 Drill(dia=5, point=118, flute_len=30)
 tool T4 Tap(dia=6, pitch=1, hole_dia=5, flute_len=15)
 
-curve Thread Circle(frame=Deck, centre=15 20, dia=5)
+curve Thread Circle(frame=Deck, centre=15 20, dia=5, thread=6 1)
 
 run Drill(setup=Top, tool=T2, holes=Thread, depth=14, feed=120, lift=5,
           spindle=3000, coolant=on)
@@ -801,6 +801,20 @@ within 0.001 mm, and one that has the tap's `dia` is refused. The thread
 is cut into the walls between the two diameters and is no shape of the
 part or of the stock: as a solid the tap is `hole_dia` across, so in the
 hole it is made for it takes nothing and gouges nothing.
+
+A circle says its hole has a thread with `thread=`: the thread's own
+diameter and then its pitch, two lengths in the file's unit with a
+space between them, as `thread=6 1` above. The diameter is more than
+the circle's `dia`, which stays the hole as it is drilled. A pitch is
+written as a length in inches too: a quarter inch with twenty threads
+to the inch is `thread=0.25 0.05`, and threads to the inch are not
+written. A `Tap` run pointed at a hole that states a thread is cut with
+a tap of that `dia` and `pitch`, each to within 0.001 mm, and with any
+other it is refused with both threads. A hole that states none takes
+any tap that goes into it. The thread changes no path and no shape:
+it says what the hole is, so that a tap's run is checked against it
+and `cargo bedev propose` taps the hole. Holes are alike only where
+they state one thread or none.
 
 `depth` is how far below the mouth the tap's end goes. A `Tap` run
 states no `feed`: a tap goes its pitch for each turn of the spindle, so
@@ -1008,7 +1022,7 @@ With `units inch` every length written in the file is inches: the stock,
 the tools, where a setup sits, a fixture's sizes and its place, a frame's origin, a curve's corners, a
 surface's heights and its `chamfer`, `round` or `foot_round`, and a run's `stepover`,
 `width`, `stepdown`, `leave`, `leave_floor`, `chord`, `lead`, `helix`, `lift`, `depth`,
-`peck`, `back`, `mouth` and `chamfer`, and a tap's `pitch` and `hole_dia`. `feed`,
+`peck`, `back`, `mouth` and `chamfer`, a tap's `pitch` and `hole_dia`, and both numbers of a circle's `thread`. `feed`,
 `plunge` and `out` are inches a minute. Directions, `ramp`,
 `spring`, `point`, `spindle`, `dwell` and a tool's `angle`, `angle_error`, `trail_wall` and
 `trail_face` are what they are in any unit.

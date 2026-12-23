@@ -391,6 +391,10 @@ across are one hole. A hole is written as a `curve ... Circle`: the
 circle is at its mouth, on a frame that looks out of it, in the first
 setup it is open from.
 
+A model's file says nothing of threads, so no circle is written with
+`thread=`: a hole that is tapped is written as the hole it is drilled
+as, where the model has it so, and its thread is the user's to state.
+
 ```
 # F16: a hole of dia 4, 20 deep along 0 0 -1, through
 frame Hole1Frame(origin=0 0 20, normal=0 0 1, u=1 0 0)

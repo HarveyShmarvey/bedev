@@ -200,13 +200,23 @@ fact of the project or a value of a preset. None is made up.
   as any other, if a drill is of its diameter, and the circle is left out
   with why. A reamer or a boring bar of the diameter of a hole with no
   such circle is not proposed, and that is said of the hole.
-- **Threads.** No `Tap` run is proposed: nothing in a project's text says
-  a hole has a thread, and a hole as wide as a tap's `hole_dia` may be a
-  plain one. Where the library keeps such a tap, that is said of each
-  hole it would go into, and the run is the user's to add.
+- **Threads.** A hole whose circle states a thread with `thread=` is
+  drilled and then tapped: a `Tap` with a tap of the thread's diameter
+  and pitch whose `hole_dia` is the hole's diameter, to the depth the
+  hole's walls go, at what a `Tap` preset gives. Holes that state one
+  thread are tapped together, and drilled apart from holes as wide that
+  state none. Where no tap cuts the thread, the one that does goes into
+  a hole of another diameter, no preset is for it or its run is refused,
+  the hole is drilled all the same and why it is not tapped is said of
+  it. A tool states no lead, so a hole that does not go through is
+  tapped to where its full diameter ends. No `Tap` run is proposed for a
+  hole that states no thread, since a hole as wide as a tap's `hole_dia`
+  may be a plain one. Where the library keeps such a tap, that is said
+  of each hole it would go into, and the run is the user's to add.
 - **The order.** A setup's runs are its faces, pockets, walls, spots,
   holes and edges, in that order, the higher of each before the lower. A
-  `Ream` or a `Bore` comes right after the `Drill` that opens its holes.
+  `Ream`, a `Bore` or a `Tap` comes right after the `Drill` that opens
+  its holes.
   The setups come in the project's order.
 - **The tool.** For a pocket or walls, the widest end mill whose radius
   fits the narrowest inside arc of what it cuts and that is no wider
@@ -278,6 +288,8 @@ What is left out, and why:
 | `no walls say how deep the hole goes` | A `Circle` no surface is made from. |
 | ``no tool with a `Spot` preset has a cone ... across at its mouth that stays inside it`` | The hole is drilled and not spotted: no tool a `Spot` preset is for makes the mouth or the chamfer with its cone, or its tip would go deeper than the hole's point. |
 | `nothing says it has a thread, which ... would cut` | The hole is drilled. A tap of the project's or the library's goes into a hole of its diameter, and no `Tap` run is proposed. |
+| ``no `Tap` cuts its thread ... across with a pitch of ...`` | The hole is drilled. It states a thread, and neither the library nor the project has a tap of that diameter and pitch. |
+| `... cuts its thread and goes into a hole ... across, which it is not` | The hole is drilled. A tap is of the thread it states, and the hole is not as wide as that tap's `hole_dia`. |
 | ``no narrower `Circle` at its centre says it is opened for ...`` | The hole is drilled. A reamer or a boring bar is of its diameter, and nothing says it is opened narrower first. |
 | ``the part stands over them and no `TSlotCutter` fits them`` | The walls are overhung and no cutter on a neck is thin enough for them. |
 | `no end mill has a corner of radius ...` | No end mill's corner is the walls' `foot_round`. |

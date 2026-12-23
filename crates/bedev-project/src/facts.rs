@@ -13,7 +13,7 @@ use bedev_path::Pose;
 use bedev_stock::Blank;
 use bedev_surface::{Break, Edge, Extrude, Outline, ToolSide};
 
-use crate::{PlanError, Project, Setup, Surface, SurfaceKind, Why};
+use crate::{PlanError, Project, Setup, Surface, SurfaceKind, Thread, Why};
 
 /// How far a corner of a loop may turn and still be taken not to turn, in
 /// radians: where a line meets an arc it is tangent to, as the numbers a
@@ -511,6 +511,7 @@ impl Project {
             walls: walls.map(|(at, _, _)| at),
             depth,
             bottom,
+            thread: c.thread,
         })
     }
 }
@@ -524,10 +525,12 @@ struct Shape {
     walls: Option<usize>,
     depth: Option<f64>,
     bottom: Option<Bottom>,
+    thread: Option<Thread>,
 }
 
 impl Shape {
-    /// Whether two holes are of one diameter, axis, depth and bottom.
+    /// Whether two holes are of one diameter, axis, depth, bottom and
+    /// thread.
     fn like(&self, other: &Shape) -> bool {
         let near = |a: f64, b: f64| (a - b).abs() <= DRILL_WITHIN;
         let depth = match (self.depth, other.depth) {
@@ -538,5 +541,9 @@ impl Shape {
             && (self.axis - other.axis).length() <= SAME_AXIS
             && depth
             && self.bottom == other.bottom
+            && match (self.thread, other.thread) {
+                (Some(a), Some(b)) => near(a.dia, b.dia) && near(a.pitch, b.pitch),
+                (a, b) => a.is_none() && b.is_none(),
+            }
     }
 }
