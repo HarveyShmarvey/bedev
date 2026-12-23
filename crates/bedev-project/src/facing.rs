@@ -113,8 +113,18 @@ mod tests {
         machine(include_str!("../../bedev-oracle/cases/mill.machine")).expect("reads")
     }
 
-    fn with_a() -> Machine {
+    /// The machine with a table that turns, as its file states it: the
+    /// table turns from -100 to 120.
+    fn stopped() -> Machine {
         machine(include_str!("../../bedev-oracle/cases/vmc_a.machine")).expect("reads")
+    }
+
+    /// The same machine with a table that turns a whole turn each way.
+    fn with_a() -> Machine {
+        let text = include_str!("../../bedev-oracle/cases/vmc_a.machine");
+        let free = text.replace("min=-100, max=120", "min=-360, max=360");
+        assert_ne!(free, text);
+        machine(&free).expect("reads")
     }
 
     fn near(a: V3, b: V3) -> bool {
@@ -214,5 +224,25 @@ mod tests {
         let leaning = facing(&machine, lean).expect("a direction");
         assert!(near(turned(&leaning).on_machine(lean), V3::Y));
         assert!(near(leaning.z, V3::Z));
+    }
+
+    #[test]
+    fn a_table_its_limits_stop_faces_what_it_reaches_and_the_part_is_turned_for_the_rest() {
+        let machine = stopped();
+        // Up and both sides are within the table's limits.
+        for (axis, degrees) in [(V3::Z, 0.0), (V3::Y, 90.0), (-V3::Y, 90.0)] {
+            let facing = facing(&machine, axis).expect("a direction");
+            assert_eq!((facing.x, facing.z), (V3::X, V3::Z), "{axis:?}");
+            let [(word, value)] = &facing.turns[..] else {
+                panic!("{:?}", facing.turns)
+            };
+            assert_eq!(word, "A");
+            assert!((value.abs() - degrees).abs() < 1e-9, "{axis:?} {value}");
+        }
+        // The underside is half a turn away, past them: the part is
+        // turned over, and the table is left where it is.
+        let down = facing(&machine, -V3::Z).expect("a direction");
+        assert!(near(down.x, V3::X) && near(down.z, -V3::Z));
+        assert_eq!(down.turns, [("A".to_string(), 0.0)]);
     }
 }

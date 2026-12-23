@@ -237,9 +237,10 @@ pub fn arc_machine() -> Machine {
 }
 
 impl Case {
-    /// Reads a project's text and plans its paths.
+    /// Reads a project's text and plans its paths for the machine.
     fn of(text: &str, machine: Machine) -> Result<Case, CaseError> {
         let project = Project::read(text).map_err(CaseError::Read)?;
+        let project = project.planned_for(&machine);
         let planned = project.plan().map_err(CaseError::Plan)?;
         Ok(Case {
             project,

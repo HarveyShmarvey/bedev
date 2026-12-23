@@ -913,9 +913,21 @@ fn the_ribbed_disc_s_floor_is_cleared_between_its_bosses_and_its_bottom_is_left(
     for pocket in pockets {
         assert!(pocket.text.contains("tool=T2"), "{}", pocket.text);
     }
-    // Nothing of the blank stands under the disc, where its bottom is.
-    assert_eq!(why(&proposal, "Flat1"), Some(&Skip::NothingStands));
+    // The disc's bottom faces down, half a turn from the spindle, and
+    // the machine's table turns from -100 to 120: its one setup does not
+    // reach it, and that is why it is left.
+    assert_eq!(why(&proposal, "Flat1"), Some(&Skip::NoSetup));
     plans_checks_and_fits_its_gaps(&text, &proposal, &vmc);
+    // On the same machine with a table free to turn a whole turn each
+    // way the setup reaches it, and it is left because nothing of the
+    // blank stands under the disc. The same runs are proposed.
+    let file = include_str!("../../../bedev-oracle/cases/vmc_a.machine");
+    let free = file.replace("min=-100, max=120", "min=-360, max=360");
+    assert_ne!(free, file);
+    let free = machine(&free).unwrap();
+    let turned = propose(&text, &free, &library, &asked(Scope::Project)).unwrap();
+    assert_eq!(why(&turned, "Flat1"), Some(&Skip::NothingStands));
+    assert_eq!(turned.runs, proposal.runs);
 }
 
 /// The part with an arm 6 wide and 10 long off its pocket's far side,

@@ -2,15 +2,13 @@
 # the tool, a spindle along the third, and a rotary table on the machine's
 # table that turns the part about a line along the first slide.
 #
-# Its control takes Fanuc-style words. The travels, where the rotary
-# table's line lies and how far it turns are stand-ins, to be replaced
-# with the machine's own:
+# Its control takes Fanuc-style words. The travels and where the rotary
+# table's line lies are stand-ins, to be replaced with the machine's own:
 #   X 0..760, Y 0..410, Z -510..0, as a mid-size machining centre has.
 #   The table's line runs along X through Y 205 (the middle of Y's travel)
 #   and Z -350, about where a tool's tip reaches the centre of a rotary
 #   table of ordinary height.
-#   A turns without end in practice. The limits are a turn each way, so
-#   every angle is reached, and the angle nearest nothing is the one taken.
+# How far A turns is the machine's own: from -100 to 120.
 #
 # Which way A turns: its line is written along -X, so that with A rising
 # the tool, as the part sees it, turns right-handed about +X. A rising
@@ -24,7 +22,7 @@ spindle 0 0 1
 joint X Linear(carries=tool, direction=1 0 0, min=0, max=760)
 joint Y Linear(carries=tool, direction=0 1 0, min=0, max=410)
 joint Z Linear(carries=tool, direction=0 0 1, min=-510, max=0)
-joint A Rotary(carries=part, axis=-1 0 0, through=0 205 -350, min=-360, max=360)
+joint A Rotary(carries=part, axis=-1 0 0, through=0 205 -350, min=-100, max=120)
 
 writes mm(word=G21, decimals=3)
 writes inch(word=G20, decimals=4)
@@ -76,12 +74,18 @@ arc_plane X Y Centre(words=I J, select=G17)
 arc_plane Z X Centre(words=K I, select=G18)
 arc_plane Y Z Centre(words=J K, select=G19)
 
-# How fast each joint moves when the tool does not cut, in millimetres a
-# minute, and A in degrees a minute, and the seconds a tool change takes.
-# All five are stand-ins, to be replaced with the machine's own. No
-# program changes with them: they say only how long one takes.
-rapid_rate X 30000
-rapid_rate Y 30000
-rapid_rate Z 20000
-rapid_rate A 9000
+# How fast each joint moves when the tool does not cut: the slides 60
+# metres a minute, in millimetres a minute, and A 50 turns a minute, in
+# degrees a minute. And how fast each slide gains and loses that speed:
+# 2 g, in millimetres a second squared. None is stated for A, which is
+# timed at its rate from end to end. These are the machine's own. The
+# seconds a tool change takes are a stand-in, to be replaced with the
+# machine's own.
+rapid_rate X 60000
+rapid_rate Y 60000
+rapid_rate Z 60000
+rapid_rate A 18000
+rapid_acceleration X 19613.3
+rapid_acceleration Y 19613.3
+rapid_acceleration Z 19613.3
 tool_change_time 6

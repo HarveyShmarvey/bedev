@@ -60,6 +60,7 @@ use bedev_stock::Stock;
 use bedev_surface::{Extrude, Region, Ruled};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 
+pub use air::Rapid;
 pub use drill::{drill, Drilling, Hole, Peck, DRILL_WITHIN};
 pub use edge::{edge, Feeds, ANGLE_WITHIN, ROUND_WITHIN};
 pub use entry::Entry;

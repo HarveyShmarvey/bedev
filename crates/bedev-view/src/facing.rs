@@ -205,8 +205,10 @@ mod tests {
 
     #[test]
     fn on_a_machine_the_part_is_turned_as_the_core_says_and_no_more() {
+        // The machine with its table free to turn a whole turn each way.
         let text = include_str!("../../bedev-oracle/cases/vmc_a.machine");
-        let machine = bedev_project::machine(text).expect("reads");
+        let text = text.replace("min=-100, max=120", "min=-360, max=360");
+        let machine = bedev_project::machine(&text).expect("reads");
         let unturned = vec![("x", "1 0 0".to_string()), ("z", "0 0 1".to_string())];
         // The machine's joint that turns brings the underside and both
         // sides to the spindle with the part as it is drawn.

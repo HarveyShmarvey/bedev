@@ -1569,6 +1569,7 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
         fingerprint: crate::header::fingerprint(text),
         units,
         machine: reading.machine,
+        rapid: None,
         stock,
         tools: reading.tools,
         setups: reading.setups,

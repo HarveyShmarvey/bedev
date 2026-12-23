@@ -15,7 +15,7 @@ use crate::{scaled, Machine, MachineError, Orbit, DIR_EPS};
 #[path = "time.rs"]
 mod time;
 
-pub use time::{clock, Moved, PathTime, StepTime, StepTimes, Time, ToolChange};
+pub use time::{clock, Moved, PathTime, Rapid, StepTime, StepTimes, Time, ToolChange};
 
 #[path = "wear.rs"]
 mod wear;

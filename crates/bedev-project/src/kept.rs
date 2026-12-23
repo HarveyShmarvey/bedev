@@ -14,10 +14,15 @@ use crate::{Cut, Project, Run};
 /// `Tap`, whose feed at each pose is its tap's pitch for each turn.
 /// Both are told to the machine with the path when a program is written,
 /// from the run as it now reads.
+///
+/// A run of a setup that leaves out stretches of a pass is planned with
+/// the rates of the machine the project is planned for, and is the same
+/// only while they are.
 fn run_same(old: &Project, a: &Run, new: &Project, b: &Run) -> bool {
     let fed_by_speed = matches!(a.cut, Cut::Tap { .. });
     if a.setup != b.setup
         || old.setups[a.setup] != new.setups[b.setup]
+        || (old.setups[a.setup].trims_air && old.rapid != new.rapid)
         || old.tools[a.tool] != new.tools[b.tool]
         || a.how != b.how
         || (fed_by_speed && a.spindle != b.spindle)

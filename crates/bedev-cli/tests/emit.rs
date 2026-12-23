@@ -194,6 +194,85 @@ fn each_program_written_is_said_how_long_it_takes_and_is_the_same_program() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A boss with a wall that bows out past the side of its blank: a pass
+/// round it goes along the bow in air, little farther than the way
+/// straight over it.
+const BOWED: &str = "\
+units mm
+machine \"mill.machine\"
+stock Box(w=80, l=140, h=12, x=0, y=-20, z=0)
+tool T1 Endmill(dia=8.0)
+setup Top(offset=G54, sits=100 170 -220, skip=stretches)
+frame Deck(origin=0 0 0, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Deck
+    40 0
+    40 100
+    0 100
+    -4.3 90
+    -8.2 80
+    -11.3 70
+    -13.3 60
+    -14 50
+    -13.3 40
+    -11.3 30
+    -8.2 20
+    -4.3 10
+    0 0
+)
+surface Walls Extrude(loop=Rim, low=-6, high=0, side=outside)
+run Side(setup=Top, tool=T1, walls=Walls, direction=climb, stepdown=3,
+         chord=0.01, feed=800, plunge=300, lift=5, spindle=3000,
+         coolant=on)
+";
+
+#[test]
+fn a_setup_that_skips_stretches_is_planned_with_the_rates_its_machine_states() {
+    const SAYS: &str = "(PATHS PLANNED WITH THE MACHINE'S RAPID RATES)";
+    let rates = "rapid_rate X 60000\nrapid_rate Y 60000\nrapid_rate Z 60000\n";
+    let gains = "rapid_acceleration X 19613.3\nrapid_acceleration Z 19613.3\n";
+    let lines = |out: &Output| -> Vec<String> {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let kept = text.lines().filter(|l| !l.starts_with("(MACHINE "));
+        kept.map(str::to_string).collect()
+    };
+    let written = |name: &str, text: &str, more: &str| {
+        let dir = folder(name, text);
+        let machine = dir.join("mill.machine");
+        let mut stated = std::fs::read_to_string(&machine).expect("the machine");
+        stated.push_str(more);
+        std::fs::write(&machine, stated).expect("written");
+        let out = emit(&dir, &["--setup", "Top"]);
+        assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+        let _ = std::fs::remove_dir_all(&dir);
+        lines(&out)
+    };
+    // No rates: the pass goes along the bow, and the program says
+    // nothing of rates.
+    let plain = written("bowed", BOWED, "");
+    assert!(!plain.iter().any(|line| line == SAYS), "{plain:?}");
+    // With them the tool lifts over the bow: fewer lines, and the
+    // program says what its paths were planned with.
+    let rated = written("bowed-rated", BOWED, rates);
+    assert!(rated.iter().any(|line| line == SAYS), "{rated:?}");
+    assert!(
+        rated.len() + 4 < plain.len(),
+        "{} {}",
+        rated.len(),
+        plain.len()
+    );
+    // An acceleration is counted too, and this one changes no path.
+    let gained = written("bowed-gained", BOWED, &format!("{rates}{gains}"));
+    assert_eq!(gained, rated);
+    // A setup that does not skip stretches is the same program with the
+    // rates or without.
+    let whole = BOWED.replace(", skip=stretches", "");
+    assert_ne!(whole, BOWED);
+    assert_eq!(
+        written("bowed-whole", &whole, ""),
+        written("bowed-whole-rated", &whole, &format!("{rates}{gains}"))
+    );
+}
+
 #[test]
 fn no_time_is_said_of_a_program_that_is_not_written() {
     let dir = folder("untimed", &DRILLED.replace(WALLS, ""));

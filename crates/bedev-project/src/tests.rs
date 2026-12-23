@@ -99,6 +99,7 @@ fn mill() -> Machine {
             arcs: None,
             turning: None,
             rapid_rates: Vec::new(),
+            rapid_accelerations: Vec::new(),
             tool_change_time: None,
             comment: None,
             dwell: None,
