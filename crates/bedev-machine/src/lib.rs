@@ -30,6 +30,8 @@
 
 mod arcs;
 #[cfg(test)]
+mod called_tests;
+#[cfg(test)]
 mod cycle_tests;
 mod cycles;
 #[cfg(test)]
@@ -405,7 +407,7 @@ impl fmt::Display for MachineError {
             ),
             MachineError::Cycle(line) => write!(
                 f,
-                "`{line}` cannot be written with and told from the other lines of the cycles: a cycle's line begins with its own words and holds {{hole}}, {{bottom}}, {{clear}} and {{feed}} once each, and the one that waits {{seconds}} or {{milliseconds}} as well"
+                "`{line}` cannot be written with and told from the other lines of the cycles: a cycle's line begins with its own words and holds {{bottom}} and {{clear}}, its feed unless `cycle_feed` says it, the blanks of its own kind and no other's, and {{hole}} only where no `cycle_modal` is stated; and a cycle that goes on after its line needs `cycle_cancel`"
             ),
             MachineError::CycleSlide => write!(
                 f,

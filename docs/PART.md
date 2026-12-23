@@ -400,7 +400,8 @@ It has no place on ruled walls, where the tool's axis turns as it goes
 round, or with a `TSlotCutter`: either is refused with the field. A
 machine whose file states no words for it cannot be given it, and
 `emit` refuses the run: see `MACHINE.md`. The setup's sheet lists the
-runs cut with it and the words that turn it on, which name the register.
+runs cut with it and the words that turn it on, which name the register
+where the machine's words name one.
 
 ## Ruled walls
 
@@ -711,8 +712,11 @@ over the holes and over the straight way from each to the next, or the
 highest mouth where that is higher. Where stock stands over a mouth the
 drill starts its bites from the stock's top.
 
-The program has a straight move for each of these. No machine is given a
-drilling cycle of its own.
+A machine whose file states no cycle is given a straight move for each
+of these. One that states its own is given a hole as one line of its
+cycle, where the hole's steps are that cycle's: with `cycle_drill` a
+hole drilled in one go, and with `cycle_peck` one drilled in bites.
+`MACHINE.md` says how a machine states its cycles.
 
 ### Spots and chamfered mouths
 
@@ -814,8 +818,8 @@ drilled first, and deeper than it is tapped.
 
 The spindle turns the other way on the way out, which is the machine's
 to do, in a cycle of its own that taps. A `Tap` run is written with that
-cycle, a line for each hole, on a machine whose file states one with
-`cycle_tap`. On any other `cargo bedev emit` refuses the project: a tap
+cycle, each hole a line of it or a move it is made after, on a machine
+whose file states one with `cycle_tap`. On any other `cargo bedev emit` refuses the project: a tap
 is never written as plain moves, which would break it. `docs/MACHINE.md`
 says how a machine states its cycles.
 
@@ -1571,7 +1575,8 @@ and holds, in this order:
 - where a run is cut with wear compensation, each such run, the
   program's line it begins at and the words that turn the shift on, as
   the program has them: they name the register whose number changes the
-  size the run cuts. A program with no such run says nothing of it;
+  size the run cuts, where the machine's words name one. A program with
+  no such run says nothing of it;
 - the warnings of the setup's program, and what is not judged: the
   parts above the flutes that a tool does not state;
 - how finely checking looked, and what it found.

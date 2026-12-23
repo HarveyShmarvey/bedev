@@ -6,10 +6,10 @@ use bedev_math::P3;
 use bedev_path::{Dwell, Motion, Path, Pose, ToolId, Wear};
 
 use crate::arcs::{strays, Arc, Chain, Round};
-use crate::cycles::Said;
+use crate::cycles::{Hole, Said};
 use crate::turning::{follow, minutes, sweep};
 use crate::words::{pieces, Blank, Piece};
-use crate::words::{with_places, Held, Unit, Writes};
+use crate::words::{with_places, Held, Unit, Writes, EDGE};
 use crate::{scaled, Machine, MachineError, DIR_EPS};
 
 #[path = "time.rs"]
@@ -426,12 +426,13 @@ pub enum Fault {
     /// A line of a cycle, the line that ends one or a wait stands where
     /// it cannot: a cycle where the tool is not where its hole is come
     /// down to from, or while feeds are in inverse time; a move or a
-    /// wait before a cycle is ended; an end with no cycle to end; a wait
-    /// before any move or after another.
+    /// wait before a cycle is ended, but a move that does not cut to a
+    /// hole of a cycle made after every move; an end with no cycle to
+    /// end; a wait before any move or after another.
     Cycle,
     /// Words for wear compensation stand where they cannot: on a line
-    /// that is no straight move that cuts; to turn the shift on where
-    /// it is on, or off where it is off. Or something stands where the
+    /// that is no straight move that cuts, or before one; to turn the
+    /// shift on where it is on, or off where it is off. Or something stands where the
     /// shift is on that cannot: a move that does not cut, a cycle, a
     /// wait, a line that chooses a plane or switches how a feed is
     /// given, or the lines that stop the tool.
@@ -910,6 +911,7 @@ fn fill(machine: &Machine, line: &str, run: &Run) -> String {
             Piece::Blank(Blank::Tool) => out.push_str(&run.path.tool.0.to_string()),
             Piece::Blank(Blank::Speed) => out.push_str(&words.speed_number(run.speed)),
             Piece::Blank(Blank::Offset) => out.push_str(&words.offsets[run.offset]),
+            Piece::Blank(Blank::Edge) => out.push_str(&EDGE.to_string()),
         }
     }
     out
@@ -941,7 +943,7 @@ fn finite(pose: &Pose) -> bool {
 
 /// Whether a line from one set of values to another turns a joint that
 /// turns: whether it writes one at another number.
-fn turns_between(machine: &Machine, from: &[f64], to: &[f64]) -> bool {
+pub(crate) fn turns_between(machine: &Machine, from: &[f64], to: &[f64]) -> bool {
     let words = &machine.words;
     machine
         .joints
@@ -1225,7 +1227,7 @@ fn write(
     // Whether any line of the program is fed in inverse time.
     let mut any_inverse = false;
     let mut unsaid: Option<EmitError> = None;
-    let cancel = words.cycles.as_ref().map(|c| c.cancel.as_str());
+    let cancel = words.cycles.as_ref().and_then(|c| c.cancel.as_deref());
     let mut line = |text: &str| {
         out.push_str(text);
         out.push('\n');
@@ -1391,8 +1393,13 @@ fn write(
             turns_wear[stretch.on] = Some((format!(" {on}"), Some(stretch.plane)));
             turns_wear[stretch.off] = Some((format!(" {off}"), None));
         }
-        // Whether the line last written is of a cycle that is not ended.
+        // Whether the line last written is of a cycle that is not ended,
+        // the line that has it made after every move where there is one,
+        // and whether the steps last written were a hole of a cycle.
         let mut cycling = false;
+        let mut calling: Option<String> = None;
+        let mut holed = false;
+        let alone = words.wear.as_ref().is_some_and(|w| w.alone);
         // The line a step's wait is written with, after the step's own.
         // A wait no line says is kept as what the words cannot say.
         let wait_after = |step: usize, unsaid: &mut Option<EmitError>| {
@@ -1411,16 +1418,71 @@ fn write(
                 if std::mem::take(&mut inverse) {
                     line(per_minute.unwrap_or_default());
                 }
-                let at = line(&hole.text);
-                cycling = true;
-                fed.clear();
-                stands.extend(std::iter::repeat_n(1, hole.steps));
-                step_lines.extend(std::iter::repeat_n(at, hole.steps));
+                // A cycle that is made once is written after one that
+                // goes on is ended, and a cycle that is made after every
+                // move is called once for the holes it is the same for.
+                let called = hole.call.is_some() && calling == hole.call;
+                if cycling && !called && (hole.call.is_some() || !hole.ends) {
+                    line(cancel.unwrap_or_default());
+                }
+                // The feed, where the cycle's line does not hold it and
+                // the line before did not say it.
+                let feed_line = hole
+                    .feed
+                    .as_ref()
+                    .filter(|feed| **feed != fed)
+                    .and_then(|feed| machine.cycle_feed_line(feed));
+                if let Some(feed) = hole.feed.as_ref().filter(|_| feed_line.is_some()) {
+                    fed.clone_from(feed);
+                }
+                // The move to the hole, where the cycle's line does not
+                // say where the hole is.
+                let to_hole = format!("{}{}", words.rapid, joints_at(&values[step], &|_| true));
+                let at = match &hole.call {
+                    Some(call) => {
+                        if let Some(feed) = &feed_line {
+                            line(feed);
+                        }
+                        if !called {
+                            line(call);
+                            calling = Some(call.clone());
+                        }
+                        line(&to_hole)
+                    }
+                    None => {
+                        if hole.lead > 0 {
+                            let at = line(&to_hole);
+                            stands.push(1);
+                            step_lines.push(at);
+                        }
+                        if let Some(feed) = &feed_line {
+                            line(feed);
+                        }
+                        line(&hole.text)
+                    }
+                };
+                let stood = match &hole.call {
+                    Some(_) => hole.steps,
+                    None => hole.steps - hole.lead,
+                };
+                cycling = hole.ends;
+                if hole.feed.is_none() {
+                    fed.clear();
+                }
+                holed = true;
+                stands.extend(std::iter::repeat_n(1, stood));
+                step_lines.extend(std::iter::repeat_n(at, stood));
                 step += hole.steps;
                 continue;
             }
             if std::mem::take(&mut cycling) {
                 line(cancel.unwrap_or_default());
+                calling = None;
+            }
+            // A feed the line before a cycle said is said again by the
+            // next cut.
+            if std::mem::take(&mut holed) {
+                fed.clear();
             }
             // A cut of a tap that is no step of a cycle cannot be said.
             if run.pitch.is_some() && feeds[step].is_some() {
@@ -1503,7 +1565,18 @@ fn write(
                         line(select);
                     }
                     chosen = plane.or(chosen);
-                    said.as_str()
+                    if alone {
+                        // The words are a line of their own before the
+                        // move, which is fed a length a minute.
+                        if std::mem::take(&mut inverse) {
+                            line(per_minute.unwrap_or_default());
+                            fed.clear();
+                        }
+                        line(said.trim_start());
+                        ""
+                    } else {
+                        said.as_str()
+                    }
                 }
             };
             for (k, to) in on_way[step].iter().chain([&values[step]]).enumerate() {
@@ -1655,6 +1728,7 @@ impl Readied {
                     let offset = before.offset;
                     self.offset.replace(offset).is_some_and(|o| o != offset)
                 }
+                Blank::Edge => false,
             };
             if differs {
                 return Err(Fault::Filled(blank.name()));
@@ -1708,6 +1782,11 @@ fn read_ready(machine: &Machine, due: &str, line: &str, said: &mut Readied) -> R
                     .position(|o| o == held)
                     .ok_or(wrong.clone())?;
                 if said.offset.replace(offset).is_some_and(|o| o != offset) {
+                    return Err(wrong);
+                }
+            }
+            Blank::Edge => {
+                if held != EDGE.to_string() {
                     return Err(wrong);
                 }
             }
@@ -2041,8 +2120,27 @@ fn read_plain_lines(
         let mut chosen = None;
         // Whether the line last read is of a cycle that is not ended.
         let mut cycling = false;
-        // The shift the lines read have turned on and not yet off.
+        // The cycle the lines read have had made after every move, where
+        // they have.
+        let mut modal: Option<Hole> = None;
+        // The shift the lines read have turned on and not yet off, and
+        // what a line of its own has said of the shift for the move
+        // after it.
         let mut shift: Option<Shift> = None;
+        let mut pending: Option<Option<bool>> = None;
+        // The feed a hole is cut at: its line's own, a tap's pitch for
+        // each turn of the spindle, or the feed last said.
+        let speed = said.speed;
+        let hole_feed = |hole: &Hole, fed: Option<f64>| {
+            let turned = match (hole.speed, speed) {
+                (Some(said), Some(readied)) if said != readied => {
+                    return Err(Fault::Filled("speed"));
+                }
+                (said, readied) => said.or(readied),
+            };
+            let pitched = hole.pitch.zip(turned).map(|(pitch, turns)| pitch * turns);
+            hole.feed.or(pitched).or(fed).ok_or(Fault::NoFeed)
+        };
         loop {
             if let Some((j, tell, count)) = told(n) {
                 held[j] = tell;
@@ -2051,7 +2149,7 @@ fn read_plain_lines(
             }
             // A wait, a hole of a cycle or the end of one.
             if let Some(said) = lines.get(n).and_then(|line| machine.said(line)) {
-                if shift.is_some() {
+                if shift.is_some() || pending.is_some() {
                     return Err(fail(n, Fault::Wear));
                 }
                 let out_of_place = || fail(n, Fault::Cycle);
@@ -2067,12 +2165,30 @@ fn read_plain_lines(
                         if !std::mem::take(&mut cycling) {
                             return Err(out_of_place());
                         }
+                        modal = None;
+                    }
+                    Said::Feed(feed) => {
+                        if inverse {
+                            return Err(out_of_place());
+                        }
+                        fed = Some(feed);
+                    }
+                    Said::Modal(hole) => {
+                        if inverse || cycling {
+                            return Err(out_of_place());
+                        }
+                        modal = Some(hole);
+                        cycling = true;
                     }
                     Said::Hole(hole) => {
+                        if modal.is_some() {
+                            return Err(out_of_place());
+                        }
                         let from: Option<Vec<f64>> = at.iter().copied().collect();
                         let from = from.ok_or_else(|| fail(n, Fault::CutFromNowhere))?;
-                        let made = machine.hole_moves(&hole, &from).filter(|_| !inverse);
-                        let made = made.ok_or_else(out_of_place)?;
+                        let feed = hole_feed(&hole, fed).map_err(|f| fail(n, f))?;
+                        let made = machine.hole_moves(&hole, &from, feed);
+                        let made = made.filter(|_| !inverse).ok_or_else(out_of_place)?;
                         if let Some(last) = made.last() {
                             at = last.values.iter().copied().map(Some).collect();
                         }
@@ -2081,20 +2197,57 @@ fn read_plain_lines(
                             held: held.clone(),
                             ..m
                         }));
-                        cycling = true;
+                        cycling = hole.across.is_some();
                     }
                 }
                 n += 1;
                 continue;
             }
             if cycling {
-                return Err(fail(n, Fault::Cycle));
+                // A cycle made after every move is made where a move
+                // that does not cut takes the tool, and after no other
+                // line.
+                let out_of_place = || fail(n, Fault::Cycle);
+                let hole = modal.as_ref().ok_or_else(out_of_place)?;
+                let line = lines.get(n).ok_or_else(out_of_place)?;
+                if inverse || line.split(' ').next() != Some(words.rapid.as_str()) {
+                    return Err(out_of_place());
+                }
+                let to = read_move(machine, line, &mut at, &mut fed, chosen, inverse)
+                    .map_err(|f| fail(n, f))?
+                    .ok_or_else(out_of_place)?;
+                let feed = hole_feed(hole, fed).map_err(|f| fail(n, f))?;
+                let made = machine.hole_moves(hole, &to.values, feed);
+                let made = made.ok_or_else(out_of_place)?;
+                if let Some(last) = made.last() {
+                    at = last.values.iter().copied().map(Some).collect();
+                }
+                for m in std::iter::once(to).chain(made) {
+                    read_from.push(line_at(n));
+                    moves.push(Move {
+                        held: held.clone(),
+                        ..m
+                    });
+                }
+                n += 1;
+                continue;
+            }
+            // Words for wear compensation that are a line of their own
+            // say what the move after them is made with.
+            let lone = words.wear.as_ref().filter(|wearing| wearing.alone);
+            let lone = lone.zip(said.tool).zip(lines.get(n));
+            if let Some(turn) = lone.and_then(|((w, tool), line)| wear::alone(w, tool, line)) {
+                if pending.replace(turn).is_some() {
+                    return Err(fail(n, Fault::Wear));
+                }
+                n += 1;
+                continue;
             }
             let Some(line) = lines.get(n).filter(|l| words.moves(l)) else {
                 break;
             };
             match (words.selects(line), words.switches(line)) {
-                (Some(_), _) | (None, Some(_)) if shift.is_some() => {
+                (Some(_), _) | (None, Some(_)) if shift.is_some() || pending.is_some() => {
                     return Err(fail(n, Fault::Wear));
                 }
                 (Some(plane), _) => chosen = Some(plane),
@@ -2105,11 +2258,15 @@ fn read_plain_lines(
                 (None, None) => {
                     // The words for wear compensation stand on the line
                     // of a straight move that cuts.
-                    let turned = words
-                        .wear
-                        .as_ref()
-                        .zip(said.tool)
-                        .and_then(|(wearing, tool)| wear::turned(wearing, tool, line));
+                    let turned = match pending.take() {
+                        Some(turn) => Some((turn, line.to_string())),
+                        None => words
+                            .wear
+                            .as_ref()
+                            .filter(|wearing| !wearing.alone)
+                            .zip(said.tool)
+                            .and_then(|(wearing, tool)| wear::turned(wearing, tool, line)),
+                    };
                     let (turn, line) = match &turned {
                         Some((turn, rest)) => (Some(*turn), rest.as_str()),
                         None => (None, *line),
@@ -2150,7 +2307,7 @@ fn read_plain_lines(
             }
             n += 1;
         }
-        if shift.is_some() {
+        if shift.is_some() || pending.is_some() {
             return Err(fail(n, Fault::Wear));
         }
         if at.iter().any(|v| v.is_none()) && at.iter().any(|v| v.is_some()) {
@@ -2231,6 +2388,7 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
         }
     }
     let within = machine.words.arcs.as_ref().map_or(0.0, |a| a.within);
+    let feed_within = words.half_feed_step() + machine.tapped_feed_within(run);
     let mut step = 0;
     // The first move on the way to the next step, where there are moves
     // before its own.
@@ -2258,7 +2416,7 @@ fn differs(machine: &Machine, run: &Run, section: &Section, stands: &[usize]) ->
                 (Motion::Reposition, None) => {}
                 (Motion::Reposition, Some(_)) if m.inverse => {}
                 (Motion::Cut { feed, .. }, Some(read)) => {
-                    if !m.inverse && !near_by(feed, read, words.half_feed_step()) {
+                    if !m.inverse && !near_by(feed, read, feed_within) {
                         return Some(Differs::Feed { step });
                     }
                 }

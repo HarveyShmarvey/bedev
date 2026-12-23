@@ -65,10 +65,11 @@ pub(crate) const UNITS_BLANK: &str = "{units}";
 /// The words of one machine's control, and the lines its programs are
 /// framed with.
 ///
-/// The lines that ready a tool may hold three blanks, each filled when a
+/// The lines that ready a tool may hold four blanks, each filled when a
 /// program is written: `{tool}` with the tool's number, `{speed}` with
-/// the spindle's speed and `{offset}` with one of the work offset words.
-/// No other line holds a blank.
+/// the spindle's speed, `{offset}` with one of the work offset words and
+/// `{edge}` with the number of the tool's cutting edge. Between them the
+/// lines hold the first three. No other line of the table holds a blank.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Words {
     /// Decimal places every length, angle, feed and speed is written
@@ -162,9 +163,12 @@ pub struct Words {
 /// operator has entered in a register, and to stop.
 ///
 /// Each is words written on the line of a straight move that cuts, after
-/// the word that begins it. The shift comes on, or goes off, as that
-/// move is made. The two that turn it on may hold `{tool}`, filled with
-/// the tool's number: the register is the tool's own.
+/// the word that begins it, or as a line of their own before that line.
+/// The shift comes on, or goes off, as that move is made. Each may hold
+/// `{tool}`, filled with the tool's number, where the register is the
+/// tool's own, and `{edge}`, filled with the number of the tool's
+/// cutting edge, where the control keeps a register for each edge of
+/// the tool in the spindle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wearing {
     /// The words that shift the tool to the left of the way it goes,
@@ -179,7 +183,16 @@ pub struct Wearing {
     /// the one it goes off during, in millimetres. `None` where the
     /// machine's file states none, and then each need only go somewhere.
     pub lead: Option<f64>,
+    /// Whether each of the three is written as a line of its own, before
+    /// the line of the move the shift comes on or goes off during, and
+    /// not on that move's line.
+    pub alone: bool,
 }
+
+/// The number of the cutting edge a tool's lengths are kept under at a
+/// control that keeps them for each edge of a tool: the first, since no
+/// tool states another.
+pub(crate) const EDGE: u32 = 1;
 
 impl Wearing {
     /// The three, in the order left, right, off.
@@ -187,11 +200,13 @@ impl Wearing {
         [&self.left, &self.right, &self.off]
     }
 
-    /// One of the three with the tool's number where it holds `{tool}`.
+    /// One of the three with the tool's number where it holds `{tool}`
+    /// and the number of its cutting edge where it holds `{edge}`.
     pub(crate) fn filled(text: &str, tool: u32) -> String {
         // The table was checked, so each cuts into pieces.
         let filled = |piece: Piece| match piece {
             Piece::Text(text) => text,
+            Piece::Blank(Blank::Edge) => EDGE.to_string(),
             Piece::Blank(_) => tool.to_string(),
         };
         pieces(text)
@@ -203,16 +218,25 @@ impl Wearing {
 
     /// Whether the three can be written on a move's line and told from
     /// its other words and from one another: each is words with a space
-    /// at neither end, holds no blank but `{tool}`, and begins with a
-    /// word that is its own, no word of a move and none that `valued`,
-    /// the words a number follows on a line that moves, begins. The
-    /// least length, where one is stated, is more than nothing.
-    fn check(&self, whole: &[&String], valued: &[&str]) -> Result<(), MachineError> {
+    /// at neither end, holds no blank but `{tool}` and `{edge}`, and
+    /// begins with a word that is its own, no word of a move and none
+    /// that `valued`, the words a number follows on a line that moves,
+    /// begins. Where each is a line of its own, none begins as one of
+    /// `lines` does, the lines of the table a program is framed with.
+    /// The least length, where one is stated, is more than nothing.
+    fn check(
+        &self,
+        whole: &[&String],
+        valued: &[&str],
+        lines: &[&String],
+    ) -> Result<(), MachineError> {
         let first = |text: &String| text.split(' ').next().unwrap_or("").to_string();
         for (i, text) in self.all().into_iter().enumerate() {
             let wrong = || MachineError::Wear(text.clone());
             let only_tool = pieces(text).is_some_and(|pieces| {
-                let other = |p: &Piece| matches!(p, Piece::Blank(b) if *b != Blank::Tool);
+                let other = |p: &Piece| {
+                    matches!(p, Piece::Blank(b) if !matches!(b, Blank::Tool | Blank::Edge))
+                };
                 !pieces.iter().any(other)
             });
             let begins = first(text);
@@ -223,7 +247,8 @@ impl Wearing {
             let own = !whole.contains(&&begins)
                 && !valued.iter().any(|word| begins.starts_with(word))
                 && !self.all()[..i].iter().any(|other| first(other) == begins);
-            if !(only_tool && plain && own) {
+            let framed = self.alone && lines.iter().any(|line| first(line) == begins);
+            if !(only_tool && plain && own) || framed {
                 return Err(wrong());
             }
         }
@@ -495,16 +520,21 @@ pub(crate) enum Blank {
     Tool,
     Speed,
     Offset,
+    Edge,
 }
 
 impl Blank {
-    const ALL: [Blank; 3] = [Blank::Tool, Blank::Speed, Blank::Offset];
+    const ALL: [Blank; 4] = [Blank::Tool, Blank::Speed, Blank::Offset, Blank::Edge];
+
+    /// The blanks the lines that ready a tool hold between them.
+    const NEEDED: [Blank; 3] = [Blank::Tool, Blank::Speed, Blank::Offset];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Blank::Tool => "tool",
             Blank::Speed => "speed",
             Blank::Offset => "offset",
+            Blank::Edge => "edge",
         }
     }
 }
@@ -615,7 +645,13 @@ impl Words {
             arcs.check(slides)?;
         }
         if let Some(wear) = &self.wear {
-            wear.check(&whole, &valued)?;
+            let brakes = self
+                .brakes
+                .iter()
+                .flat_map(|b| b.clamp.iter().chain(&b.release));
+            let framing = [&self.ready, &self.coolant, &self.setup_change, &self.stop];
+            let lines: Vec<&String> = framing.into_iter().flatten().chain(brakes).collect();
+            wear.check(&whole, &valued, &lines)?;
             // The shift is made in the plane arcs lie in, which only
             // the lines that say the planes tell.
             if self.arcs.is_none() {
@@ -708,7 +744,7 @@ impl Words {
                 }
             }
         }
-        match Blank::ALL.into_iter().find(|b| !said.contains(b)) {
+        match Blank::NEEDED.into_iter().find(|b| !said.contains(b)) {
             Some(blank) => Err(MachineError::Missing(blank.name())),
             None => Ok(()),
         }

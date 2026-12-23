@@ -1,7 +1,7 @@
 //! Wear compensation: where a path asks for the tool to be shifted to
 //! one side of its way by what a register of the machine holds, the
 //! machine's words for it are written on the moves the shift comes on
-//! and goes off during.
+//! and goes off during, or each as a line of its own before its move.
 //!
 //! A control shifts the tool in the plane its arcs lie in. So a stretch
 //! with the shift on is written only where the tool stays in one of the
@@ -203,4 +203,19 @@ pub(super) fn turned(wearing: &Wearing, tool: u32, line: &str) -> Option<(Option
         };
         Some((turn, after))
     })
+}
+
+/// What a line of its own says of the shift, on a machine whose words
+/// for wear compensation are each such a line: whether the move after
+/// it is made as the shift comes on to the machine's left, `Some(true)`,
+/// on to its right, `Some(false)`, or as it goes off, `None`. The line is
+/// the words filled for this tool and nothing more.
+pub(super) fn alone(wearing: &Wearing, tool: u32, line: &str) -> Option<Option<bool>> {
+    let all = [
+        (&wearing.left, Some(true)),
+        (&wearing.right, Some(false)),
+        (&wearing.off, None),
+    ];
+    all.into_iter()
+        .find_map(|(text, turn)| (Wearing::filled(text, tool) == line).then_some(turn))
 }
