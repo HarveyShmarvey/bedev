@@ -27,7 +27,6 @@ use crate::library;
 use crate::remembered::{Bounds, Remembered, Saver};
 use crate::timing::{Part, Timing};
 use crate::watch::{Faulted, Source, Update, Watching};
-use crate::write::Writes;
 use crate::{glass, Message, Pace, Show, Window, SIZE, WORDS};
 
 /// How many bytes of the graphics card's memory are taken at a time.
@@ -743,8 +742,7 @@ impl ApplicationHandler<Update> for Host {
                 // What a job needs that the window does not have is put
                 // to it here.
                 if let (Some(job), Some(path)) = (standing.window.take_job(), &self.path) {
-                    let path = path.clone();
-                    standing.window.jobs.ask(Writes { path, job });
+                    standing.window.write(path, job);
                 }
                 if let Some(want) = standing.window.take_want() {
                     // The window names itself only on this thread.

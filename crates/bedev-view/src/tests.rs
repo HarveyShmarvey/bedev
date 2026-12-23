@@ -1333,6 +1333,72 @@ fn a_save_that_fails_is_said_though_another_project_is_shown_and_more_is_asked_f
 }
 
 #[test]
+fn a_save_that_fails_takes_what_was_written_before_it_away() {
+    let mut window = opened(Show::Part(programmed("/work/a.part", 1)));
+    let mut asked = |want: file::Want, came: Result<Option<file::Came>, file::FileError>| {
+        window.update(Message::File(want));
+        assert!(window.take_want().is_some());
+        window.filed(came);
+        window.wrote.len()
+    };
+    let wrote = || Ok(Some(file::Came::Wrote(vec![PathBuf::from("a.Top.nc")])));
+    let failed = || {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        Err(file::FileError::Write(PathBuf::from("a.Top.nc"), denied))
+    };
+    assert_eq!(asked(failing_save(), wrote()), 1);
+    // A dialog closed without a file wrote nothing over, and what is not a
+    // save says nothing of what was.
+    assert_eq!(asked(failing_save(), Ok(None)), 1);
+    assert_eq!(asked(file::Want::New, failed()), 1);
+    assert_eq!(asked(failing_save(), failed()), 0);
+}
+
+/// The change asked for of the project shown, begun as the host does, with
+/// its serial.
+fn change_begun(window: &mut Window, path: &Path, base: &str) -> (u64, write::Writes) {
+    let job = edit::Job {
+        base: base.to_string(),
+        change: edit::Change::Undo(edit::Step {
+            text: "units inch\n".to_string(),
+            chosen: None,
+        }),
+    };
+    window.write(path, job);
+    window.jobs.taken().expect("it is asked for")
+}
+
+#[test]
+fn a_change_of_a_project_no_longer_shown_is_said_only_when_it_failed() {
+    let dir = std::env::temp_dir().join(format!("bedev-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.part");
+    std::fs::write(&path, "units mm\n").unwrap();
+    let mut window = opened(Show::Part(programmed("a.part", 1)));
+    // One is made to a text the file does not hold, and one is written.
+    for (base, fails) in [("units cm\n", true), ("units mm\n", false)] {
+        let (serial, writes) = change_begun(&mut window, &path, base);
+        let said: Arc<[String]> = Arc::new([]);
+        let other = PathBuf::from("/work/b.part");
+        window.update(Message::Opened(fake_part("/work/b.part", 1), other, said));
+        // The project now shown has a change of its own being made.
+        window.update(Message::Edit(edit::Act::Open(edit::Spot::NewField)));
+        let editing = format!("{:?}", window.edits);
+        for answer in jobs::tests::given_as::<write::Writes>(serial, |to| {
+            jobs::Job::work(writes, to);
+        }) {
+            window.answer(answer);
+        }
+        assert_eq!(format!("{:?}", window.edits), editing);
+        let said = window.unopened.as_ref().map(ToString::to_string);
+        let why = format!("{}: the file has changed since it was read", path.display());
+        assert_eq!(said, fails.then_some(why));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn nothing_but_what_came_of_a_file_job_lets_another_be_asked_for() {
     let mut window = opened(Show::Part(programmed("/work/a.part", 1)));
     window.update(Message::File(failing_save()));

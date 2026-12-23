@@ -1,6 +1,7 @@
 //! A project worked on from its files, under the window and the command
 //! line alike: the project read with the machine it names, found beside
 //! it, the names of the files a setup's program and sheet are written to,
+//! files written whole or not at all,
 //! the two files followed as they change, the project's runs planned one
 //! at a time, keeping those a changed text leaves as they were, what
 //! checking says of them measured a piece at a time, and a panic on a
@@ -12,12 +13,14 @@ mod check;
 mod files;
 mod follow;
 mod plan;
+mod write;
 
 pub use caught::{caught, joined, Panicked};
 pub use check::{Checking, SoFar, Unmeasured};
 pub use files::{
-    machine_beside, machine_file, open, program_name, sheet_name, NoFileName, NoMachine, NotOpened,
-    Opened, PROGRAM, SHEET,
+    machine_beside, machine_file, one_file_each, open, program_name, sheet_name, NoFileName,
+    NoMachine, NotOpened, OneFile, Opened, PROGRAM, SHEET,
 };
 pub use follow::{machine_stamp, stamp, Followed, Look, MachineStamp, Stamp, SETTLE};
 pub use plan::{Begun, Held, LoadError, Plans, Whole};
+pub use write::{replace, write_whole, NotWritten};

@@ -152,7 +152,10 @@ none of the window's graphics.
   draws and prints nothing. The machine a project names is found beside
   the project's file (`machine_file`) and read (`machine_beside`), and
   the two are read together (`open`). The file a setup's program is
-  written to is named by `program_name` and its sheet's by `sheet_name`.
+  written to is named by `program_name` and its sheet's by `sheet_name`,
+  and setups that would share one are refused (`one_file_each`). What is
+  written is written whole, every file or none (`write_whole`), and a
+  project's text only while its file holds what was read (`replace`).
   A project's file is followed from one look at it to the next
   (`Followed`), and its machine's by what it is stamped
   (`machine_stamp`). `Held` holds the last project that read, with its

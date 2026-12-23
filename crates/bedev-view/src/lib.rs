@@ -331,6 +331,11 @@ struct Window {
     /// What is being done of what was asked for of a file, while it is:
     /// nothing said while the person is asked for a file.
     filing: Option<String>,
+    /// True when what was last asked for of a file is to save programs or
+    /// sheets.
+    saving: bool,
+    /// How many projects were opened in the place of the first.
+    shown_nth: u64,
     /// Why what was last asked for of a file was not done, or what else
     /// failed that no card or pane says.
     unopened: Option<Arc<file::FileError>>,
@@ -549,6 +554,8 @@ impl Window {
             opening: None,
             importing: None,
             filing: None,
+            saving: false,
+            shown_nth: 0,
             unopened: None,
             wrote: Vec::new(),
             save_guard: None,
@@ -897,6 +904,8 @@ impl Window {
             Message::File(want) => {
                 // One thing is asked for of a file at a time.
                 if self.filing.is_none() && self.want.is_none() {
+                    self.saving =
+                        matches!(want, file::Want::Program { .. } | file::Want::Sheets { .. });
                     self.want = Some(want);
                     self.filing = Some(String::new());
                     self.unopened = None;

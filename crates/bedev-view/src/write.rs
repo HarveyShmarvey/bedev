@@ -3,64 +3,26 @@
 //! and the file is replaced whole if it still holds what the change was
 //! made to.
 
-use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Duration;
+use std::sync::Arc;
 
 use bedev_machine::Machine;
 use bedev_project::{PlanError, Project, Why};
+use bedev_session::{replace, NotWritten};
 
 use crate::caught::{caught, Panicked};
 use crate::edit::{self, Done, Job, Refused};
+use crate::file::FileError;
 use crate::jobs::{self, Order, To};
 use crate::{outline, Window};
 
-/// Attempts to put the new file in the old one's place while something
-/// else has the old one open.
-const RETRIES: usize = 5;
-
-/// Pause between two such attempts.
-const SETTLE: Duration = Duration::from_millis(20);
-
-/// Where the new text is written before it takes the file's place: a file
-/// beside it.
-fn beside(path: &Path) -> PathBuf {
-    let mut name = std::ffi::OsString::from(".");
-    name.push(path.file_name().unwrap_or_default());
-    name.push(format!(".{}.tmp", std::process::id()));
-    path.with_file_name(name)
-}
-
-/// Replaces the file's text with `text`, byte for byte, if the file holds
-/// exactly `held`. The new text is written to a file beside it, which then
-/// takes its place, so the file is never seen half written.
-pub fn replace(path: &Path, held: &str, text: &str) -> Result<(), Refused> {
-    let on_disk = std::fs::read(path).map_err(Refused::File)?;
-    if on_disk != held.as_bytes() {
-        return Err(Refused::Changed);
-    }
-    let new = beside(path);
-    let written = (|| {
-        let mut file = std::fs::File::create(&new)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        let mut attempts = 1;
-        loop {
-            match std::fs::rename(&new, path) {
-                Err(e) if e.kind() == ErrorKind::PermissionDenied && attempts < RETRIES => {
-                    attempts += 1;
-                    thread::sleep(SETTLE);
-                }
-                tried => return tried,
-            }
+impl From<NotWritten> for Refused {
+    fn from(why: NotWritten) -> Self {
+        match why {
+            NotWritten::Changed(_) => Refused::Changed,
+            NotWritten::File(_, e) => Refused::File(e),
         }
-    })();
-    written.map_err(|e| {
-        let _ = std::fs::remove_file(&new);
-        Refused::File(e)
-    })
+    }
 }
 
 /// Every run of `project` that [`Project::sound`] refuses, each asked
@@ -151,21 +113,49 @@ fn run_with(path: &Path, job: Job, text: fn(&Job) -> Result<String, Refused>) ->
 pub(crate) struct Writes {
     pub path: PathBuf,
     pub job: Job,
+    /// Which of the projects the window has shown it is of.
+    pub of: u64,
+}
+
+/// What came of a change, with the file it was tried on.
+pub(crate) struct Tried {
+    path: PathBuf,
+    of: u64,
+    done: Done,
+}
+
+impl Window {
+    /// Asks for a change to be tried on the file of the project shown.
+    pub(crate) fn write(&mut self, path: &Path, job: Job) {
+        let path = path.to_path_buf();
+        let of = self.shown_nth;
+        self.jobs.ask(Writes { path, job, of });
+    }
 }
 
 impl jobs::Job for Writes {
     const NAME: &'static str = "done";
     const ORDER: Order = Order::InTurn;
-    type Made = Done;
+    type Made = Tried;
 
     fn work(self, to: &mut To<'_, Self>) {
-        to.give(run(&self.path, self.job));
+        to.give(Tried {
+            done: run(&self.path, self.job),
+            path: self.path,
+            of: self.of,
+        });
     }
 
-    fn take(window: &mut Window, made: Result<Done, Panicked>) {
+    fn take(window: &mut Window, made: Result<Tried, Panicked>) {
         // A change that panicked is refused as that, and so done.
-        if let Ok(done) = made {
+        let Ok(Tried { path, of, done }) = made else {
+            return;
+        };
+        if of == window.shown_nth {
             window.done(&done);
+        } else if let Err(why) = done.wrote {
+            // Nothing shown is of its project, but for the window's foot.
+            window.unopened = Some(Arc::new(FileError::Edit(path, Box::new(why))));
         }
     }
 }
@@ -180,55 +170,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    fn names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
-
-    #[test]
-    fn the_file_holds_exactly_the_new_text_and_nothing_is_left_beside_it() {
-        let dir = dir("exact");
-        let path = dir.join("a.part");
-        // Line ends of both kinds, a mark at the front and no line end at
-        // the back all stay as they are given.
-        let held = "\u{feff}units mm\r\nstock Box(w=1)\r\n# done";
-        let text = "\u{feff}units mm\r\nstock Box(w=25)\n# done\r\n";
-        std::fs::write(&path, held).unwrap();
-
-        replace(&path, held, text).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
-        assert_eq!(names(&dir), ["a.part"]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_file_that_holds_something_else_is_left_alone() {
-        let dir = dir("changed");
-        let path = dir.join("a.part");
-        std::fs::write(&path, "units mm\r\n").unwrap();
-
-        // The same text with another line end is another text.
-        let refused = replace(&path, "units mm\n", "units inch\n");
-        assert!(matches!(refused, Err(Refused::Changed)), "{refused:?}");
-        assert_eq!(std::fs::read(&path).unwrap(), b"units mm\r\n");
-        assert_eq!(names(&dir), ["a.part"]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_file_that_is_gone_is_not_made() {
-        let dir = dir("gone");
-        let path = dir.join("a.part");
-        let refused = replace(&path, "", "units mm\n");
-        assert!(matches!(refused, Err(Refused::File(_))), "{refused:?}");
-        assert!(names(&dir).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -275,8 +216,7 @@ mod tests {
         let (mut runner, tried) = jobs::tests::runner();
         let mut window = jobs::tests::window();
         for job in [put("one", "two"), put("one", "three"), put("two", "four")] {
-            let path = path.clone();
-            window.jobs.ask(Writes { path, job });
+            window.write(&path, job);
         }
         jobs::tests::begun(&mut runner, &mut window);
         drop(runner);
