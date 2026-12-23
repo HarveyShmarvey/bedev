@@ -490,3 +490,142 @@ fn every_command_listed_is_built() {
         );
     }
 }
+
+/// A block faced from above and then bevelled with the table turned 30
+/// degrees, with a block held half way through the turn between the two
+/// runs where the tool's tip is if the slides stand as `LOW` says.
+const TURNED: &str = "\
+units mm
+machine \"tilting_mill.machine\"
+stock Box(w=60, l=60, h=20, x=0, y=0, z=0)
+tool T1 Endmill(dia=10.0, gauge_len=120)
+setup Top(offset=G54, sits=100 170 -220)
+fixture Arm Box(setup=Top, w=20, l=20, h=20, x=290, y=5.3, z=81.4)
+frame Skim(origin=0 0 -1, normal=0 0 1, u=1 0 0)
+curve Rim Loop(frame=Skim
+    0 0
+    60 0
+    60 60
+    0 60
+)
+surface Deck Region(loop=Rim)
+frame Bevel(origin=0 0 -3.4641016151, normal=0 -1 1.7320508076, u=1 0 0)
+curve Edge Loop(frame=Bevel
+    0 0
+    60 0
+    60 6.9282032303
+    0 6.9282032303
+)
+surface Chamfer Region(loop=Edge)
+run Face(setup=Top, tool=T1, on=Deck, stepover=6.0, stepdown=1,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+run Face(setup=Top, tool=T1, on=Chamfer, stepover=6.0, stepdown=3,
+         feed=800, plunge=300, lift=5, spindle=3000, coolant=on)
+";
+
+/// The table turns with the spindle well along the first slide from
+/// where the runs cut and 30 under the top of the third.
+const LOW: &str = "orbit_at X 400\norbit_at Z -30\n";
+
+/// The same with the spindle at the top of the third slide.
+const HIGH: &str = "orbit_at X 400\norbit_at Z 0\n";
+
+/// A folder with `TURNED` in it and the tilting mill, which says of
+/// where its slides stand while its table turns only these lines.
+fn turned(name: &str, orbit_at: &str) -> PathBuf {
+    let dir = folder(name, TURNED);
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../bedev-oracle/cases/tilting_mill.machine"
+    );
+    let own = std::fs::read_to_string(file).expect("the machine's file");
+    let own: String = own
+        .lines()
+        .filter(|line| !line.starts_with("orbit_at"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(dir.join("tilting_mill.machine"), own + orbit_at).expect("the machine");
+    dir
+}
+
+#[test]
+fn a_fixture_in_the_way_of_a_turn_between_two_runs_is_a_finding() {
+    let dir = turned("turn-low", LOW);
+    let checked = bedev("check", &dir, &[]);
+    assert_eq!(checked.status.code(), Some(3), "{}", text(&checked.stderr));
+    let said = text(&checked.stdout);
+    let findings: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with("finding: "))
+        .collect();
+    let [finding] = findings[..] else {
+        panic!("{said}");
+    };
+    assert!(
+        finding.contains("plate.part: line 25: the turn before the run takes the tool's flutes ")
+            && finding.contains(" mm into fixture `Arm` at ("),
+        "{finding}"
+    );
+    assert!(
+        text(&checked.stderr).ends_with("plate.part: 1 finding\n"),
+        "{}",
+        text(&checked.stderr)
+    );
+    let doc = json(&bedev("check", &dir, &["--json"]));
+    let found = doc["findings"].as_array().expect("findings");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["kind"], "turn_touch");
+    assert_eq!(found[0]["line"], 25);
+    assert!(found[0]["step"].is_null());
+    assert_eq!(found[0]["part"], "flutes");
+    assert_eq!(found[0]["into"], "fixture");
+    assert_eq!(found[0]["fixture"], "Arm");
+    assert!((found[0]["depth"].as_f64().expect("a depth") - 10.0).abs() < 0.1);
+    let sentence = found[0]["said"].as_str().expect("a sentence");
+    assert!(
+        finding.ends_with(&format!("line 25: {sentence}")),
+        "{finding}"
+    );
+    // No program is written with it unless it is asked for.
+    let emitted = bedev("emit", &dir, &[]);
+    assert_eq!(emitted.status.code(), Some(3), "{}", text(&emitted.stderr));
+    assert!(emitted.stdout.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+    // With the spindle 30 higher the tool passes over it.
+    let dir = turned("turn-high", HIGH);
+    let checked = bedev("check", &dir, &[]);
+    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
+    assert!(!text(&checked.stdout).contains("finding: "));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn turns_a_machine_does_not_say_enough_to_follow_are_warned_of_once() {
+    let dir = turned("turn-unsaid", "end_at A 0\n");
+    let checked = bedev("check", &dir, &[]);
+    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
+    let said = text(&checked.stdout);
+    let warned: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("is not judged") && line.contains("orbit_at"))
+        .collect();
+    let [warning] = warned[..] else {
+        panic!("{said}");
+    };
+    // It is said of the machine's file, which is what does not say.
+    assert!(warning.starts_with("warning: "), "{warning}");
+    assert!(
+        warning.ends_with("tilting_mill.machine: the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while the part turns between runs is not judged"),
+        "{warning}"
+    );
+    let doc = json(&bedev("check", &dir, &["--json"]));
+    let warnings = doc["warnings"].as_array().expect("warnings");
+    let turns: Vec<_> = warnings
+        .iter()
+        .filter(|warning| warning["kind"] == "turns_not_judged")
+        .collect();
+    assert_eq!(turns.len(), 1, "{warnings:?}");
+    assert_eq!(turns[0]["setup"], "Top");
+    assert!(turns[0]["line"].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+}

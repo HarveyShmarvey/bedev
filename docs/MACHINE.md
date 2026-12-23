@@ -43,6 +43,8 @@ stop "M09"
 stop "M05"
 stop "G53 G00 Z0"
 
+orbit_at Z 0
+
 end "M30"
 end "%"
 ```
@@ -68,6 +70,7 @@ end "%"
 | `stop "line"` | One line that stops the tool and takes it clear after a path. |
 | `end "line"` | One line every program ends with. |
 | `end_at Word value` | A joint that turns, and the value in degrees every program ends with it at. Once for a joint, or left out. See below. |
+| `orbit_at Word value` | A slide, and where it stands, as the machine counts it, while the part turns between two paths and to where a program ends. Once for a slide, or left out. It writes no line. See below. |
 | `clamp Word "line"`, `release Word "line"` | One line that clamps the brake of the joint that turns which the word names, and one that releases it. For each joint, both or neither. See below. |
 | `arc_clockwise Word`, `arc_counter Word` | The words that begin an arc, clockwise and counter-clockwise. Once each. |
 | `arc_within mm` | How far an arc may lie from the poses it is written for, and from the straight moves between them. Once. |
@@ -155,9 +158,67 @@ the machine's own terms, as `G53 G00 Z0` does in the example. Such a line
 may not begin with a word that moves the tool, so a turn is never an `end`
 line: `end "G00 A0"` is refused.
 
-Checking does not see this move. The part turns there under a tool the
-`stop` lines took clear, as it does at the turn written before each path,
-and neither is a pose of any path.
+This move is a pose of no path, and neither is the turn written before
+each path. The part turns there under a tool the `stop` lines took
+clear, and checking follows the two only where the file says where that
+is, as below.
+
+## Where the slides stand while the part turns
+
+```
+stop "G53 G00 Z0"
+orbit_at Z 0
+```
+
+Between two paths the machine's own lines take the tool clear, and then
+one line turns the part to where the next path begins. `orbit_at` says
+where those lines leave a slide: the slide's word and its value as the
+machine counts it, which is the value `G53` is given and not one
+measured from a work offset. It is the place the file's author holds to
+be safe for the part to turn at. Each slide is named on a line of its
+own and once, with a value within its limits, and only a slide is named.
+
+It writes nothing. The `stop` and `ready` lines are what take the slides
+there, and `orbit_at` is true only if they do: a file whose lines lift
+the spindle to the top of its slide says `orbit_at Z 0`, and a file with
+no such line has nothing true to say. A program is the same bytes with
+the word or without, but for the fingerprint it says of the file.
+
+A slide that is not named stands where the path before left it, as a
+slide does that no line between two paths moves. Where a tool change
+moves a slide, name it.
+
+With it, checking follows each turn that is no step of a path, with the
+tool that is in the spindle then, against the fixtures of the setup
+(`docs/PART.md`):
+
+- **the turn before a path**, from where the path before left the
+  joints that turn to where this one begins, with this path's tool;
+- **the turn `end_at` writes**, from where the last path left them, with
+  the last path's tool.
+
+The tool is stood where the slides are said to be, its tip a
+`gauge_len` from the spindle's gauge line, and the part is turned under
+it a half degree at a time, every joint that turns going its whole way
+at one share of it. Any part of the tool that goes into a fixture is a
+finding.
+
+Some turns are not followed:
+
+- **The first turn of a program**, and the first after `setup_change`:
+  where the joints stand when a program begins is not known. This is so
+  with `orbit_at` or without, and nothing is warned of it.
+- **Every turn of a machine that states no `orbit_at`**, and a turn
+  whose tool states no `gauge_len`, or whose slide along the spindle is
+  not named and was left by a tool that states none. A setup with
+  fixtures is warned of these once, and the warning says which it is.
+- **A turn that moves nothing**, where each joint that turns is written
+  at the number it already stands at.
+
+How the tool comes from the end of a path to where `orbit_at` says, and
+from there to the first pose of the next, is not followed either: those
+are the machine's own lines and the path's first move. Only fixtures are
+looked at, not the stock.
 
 ## A brake
 

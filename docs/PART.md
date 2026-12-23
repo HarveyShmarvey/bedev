@@ -1145,10 +1145,38 @@ whether they have is not judged.
 What is not said is not seen. With no fixture a setup hides nothing: no
 check finds a tool that meets what holds the part, and the setup's sheet
 says so. The table, the vice's body and whatever else stands near are
-seen only where a fixture says them. The moves a program makes between
-its paths, the turn of a joint before a path and the last move to where
-the machine's file says to end, are not followed against fixtures: what
-is followed is each run's path, from its first pose to its last.
+seen only where a fixture says them.
+
+Between two runs of a setup the part may turn, and it may turn once more
+to where the machine's file says a program ends. Those turns are no step
+of any run. They are followed against the setup's fixtures where the
+machine's file says where its slides stand while the part turns
+(`orbit_at` in `docs/MACHINE.md`) and the tool states `gauge_len`: the
+tool in the spindle is stood there and the part, with its fixtures, is
+turned under it. A part of the tool that goes deeper than 0.01 mm into a
+fixture is a finding, said with the line of the run the turn is written
+before, or of the last run for the turn that ends the program, with
+which turn it is, the part of the tool, how deep at its deepest and the
+fixture's name. It is one finding for a turn, a part of the tool and a
+fixture, and it stops `emit` as any finding does:
+
+```
+finding: plate.part: line 25: the turn before the run takes the tool's holder 3.200 mm into fixture `FixedJaw` at (12.000, -31.500, 40.250)
+finding: plate.part: line 25: the turn that ends the program takes the tool's holder 3.200 mm into fixture `FixedJaw` at (12.000, -31.500, 40.250)
+```
+
+Where a setup has fixtures and such a turn cannot be followed, one
+warning says so and why, once for the setup:
+
+```
+warning: mill.machine: the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while the part turns between runs is not judged
+warning: plate.part: `T1` does not state `gauge_len`, so whether a tool touches a fixture of setup `Top` while the part turns between runs is not judged
+```
+
+The first turn of a program is never followed, since where the machine's
+joints stand when a program begins is not known. Neither is how the tool
+goes from the end of one run to where the slides stand for the turn, nor
+from there to the first pose of the next.
 
 ## What a program says once
 
@@ -1369,8 +1397,9 @@ normal is nearer another surface, it is the least distance from the
 place to air. What stands thinner than 0.01 mm is not counted. Each setup's program is warned of where it rests on the
 setup's place on the machine: a run that turns the part in a setup that
 says `sits=0 0 0`, which is what is written where the place is not known,
-a joint taken past a limit, and a slide not judged because a tool states
-no `gauge_len`. `docs/MACHINE.md` says how a joint is held to its limits.
+a joint taken past a limit, a slide not judged because a tool states
+no `gauge_len`, and the turns between runs not judged against the
+setup's fixtures. `docs/MACHINE.md` says how a joint is held to its limits.
 One warning says that the programs do not say what they were written
 from, where the machine's file states no `comment`.
 A warning stops no program. If the project
@@ -1449,9 +1478,9 @@ bytes, on any system.
 | `version` | `1`. It changes when a field is taken away, renamed or comes to mean something else, and not when one is put in. |
 | `project`, `machine` | The names of the two files, without their folders. |
 | `checked` | How finely it looked: `cell`, the side of a cell of the stock, `tolerance`, and `said`. |
-| `findings` | Each finding, in the runs' order: `line`, the run's; `kind`, one of `gouge`, `reposition_in_material`, `stock_grew` and `touch`; `step`; `depth`; `at`; for a `touch`, `part`, the tool's `flutes`, `neck`, `shank` or `holder`, `into`, one of `stock`, `finished_part` and `fixture`, and `fixture`, its name; and `said`. |
+| `findings` | Each finding, in the runs' order: `line`, the run's; `kind`, one of `gouge`, `reposition_in_material`, `stock_grew`, `touch` and `turn_touch`; `step`; `depth`; `at`; for a `touch`, `part`, the tool's `flutes`, `neck`, `shank` or `holder`, `into`, one of `stock`, `finished_part` and `fixture`, and `fixture`, its name; for a `turn_touch`, a touch made while the part turns between two runs, the same with no `step`; and `said`. |
 | `touch_stretches` | The touches of fixtures as the lines say them, in the runs' order: one part of the tool in one fixture on steps that follow one another is one. `line`, the run's; `first` and `last`, its steps; `count`, how many findings it stands for; `part`; `fixture`, its name; `deepest`, the deepest of them, by its `step`, `depth` and `at`; and `said`. |
-| `warnings` | Each warning, in the order the lines say them: `kind`, one of `tool_not_judged`, `leftover`, `sits`, `past_limit`, `slide_not_judged` and `no_comment`; `line`, where it is said of one; `setup`, where it is of one setup's program; and `said`. |
+| `warnings` | Each warning, in the order the lines say them: `kind`, one of `tool_not_judged`, `leftover`, `sits`, `past_limit`, `slide_not_judged`, `turns_not_judged` and `no_comment`; `line`, where it is said of one; `setup`, where it is of one setup's program; and `said`. |
 | `leftover` | What is left standing that the finished part does not keep, whether or not anything is: `cells`, `volume` in cubic millimetres, `thickest` and `places`, each a `thickness` and where it is `at`, the thickest first, `unprobed`, the cells not looked at closely, and `said`. Then `stands`, each of `places` in their order with the surface it stands on: `at`; `surface`, its name, `null` on a face of the blank that no surface cuts; `thickness`, how thick it stands along that surface's normal; `least`, its least distance to air; `why`, why it was left; and `said`. `why` holds `kind`, one of `no_run`, `leave`, `corner`, `beyond` and `not_known`; `line`, the line of the run it is said of; `leave`, the stock that run leaves; `dia`, how far across that run's tool is; and `reach`, how far from the walls that run clears; each is `null` where the kind is another. |
 | `air_held_to` | The sentence that says what a cut that meets no material is held to. |
 | `runs` | Each run, in the project's order: `line`, `kind`, `cuts`, the names of what it is pointed at, `setup`, `tool`, `engagement`, `air` and `time`. `engagement` holds `axial` and `radial`, each an `amount` and the `step` it happened on, `flute_len` and `said`. `air` holds `cuts`, every cut of the run, and `air`, those that meet no material, each a `length` and its `minutes` at the run's feeds; `longest`, the longest stretch of them, by the steps it is `first` and `last` on with its `length` and `minutes`; `said`; and `stretches`, every stretch of them in the path's order, each as `longest` is. `time` is the run's part of its setup's program, `null` for a run no program holds: `known`, what of it is known, `cutting`, `rapid`, `turn_before` and `turn_after`, the turns of the part before the run and at the program's end that `rapid` counts, `tool_change`, `kept` or `changed`, `tool_changing`, the minutes that change takes, nothing where the tool is kept, and `untimed`, how many of its moves are not timed. |

@@ -6,11 +6,12 @@ use std::fmt::Display;
 
 use bedev_math::{snap, P3};
 use bedev_project::{
-    Fineness, Line, PathTime, Program, Project, Report, Stands, Time, ToolChange, Warning, WhyLeft,
+    Fineness, Line, PathTime, Program, Project, Report, Stands, Time, ToolChange, TurnTouch,
+    Warning, WhyLeft,
 };
 use bedev_verify::{
     Air, AirStretch, AirStretches, BodyPart, Engagement, Finding, Leftover, Standing, Touch,
-    TouchStretch, Touched,
+    TouchStretch, Touched, VerifyError,
 };
 
 use crate::listed;
@@ -20,12 +21,14 @@ use crate::listed;
 /// else; a field put in leaves it as it is.
 pub const JSON_VERSION: usize = 1;
 
-/// What was found: by a path's cutting and repositioning, or by a part
-/// of its tool going where it must not.
+/// What was found: by a path's cutting and repositioning, by a part of
+/// its tool going where it must not, or by a part of a tool going into
+/// a fixture while the part turns between two runs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum What {
     Path(Finding),
     Body(Touch),
+    Turn(TurnTouch),
 }
 
 /// Something a run did that no program is written with unless it is
@@ -148,8 +151,13 @@ pub struct Checked {
 
 impl Checked {
     /// Gathers what a report of a project's runs and the programs
-    /// written for them say.
-    pub fn of(project: &Project, report: &Report, programs: &[Program]) -> Checked {
+    /// written for them say, with what the turns of the part between
+    /// the runs of each program touch, judged as finely as the report.
+    pub fn of(
+        project: &Project,
+        report: &Report,
+        programs: &[Program],
+    ) -> Result<Checked, VerifyError> {
         let mut found = Vec::new();
         let mut touch_stretches = Vec::new();
         let mut warned = Vec::new();
@@ -166,11 +174,33 @@ impl Checked {
                 times.insert(run, time);
             }
         }
+        // What each run's turns touch: the one written before it, and
+        // for the last of a program the one that ends it.
+        let mut turned: BTreeMap<usize, Vec<TurnTouch>> = BTreeMap::new();
+        for program in programs {
+            for touch in project.turn_touches(program, report.fineness.tolerance)? {
+                turned.entry(touch.run).or_default().push(touch);
+            }
+        }
+        let turn_found = |line: usize, touch: &TurnTouch| {
+            let fixtures = &project.setups[project.runs[touch.run].setup].fixtures;
+            Found {
+                line,
+                what: What::Turn(*touch),
+                fixture: fixtures.get(touch.fixture).map(|f| f.name.clone()),
+                said: project.turn_touch_said(touch),
+                together: None,
+            }
+        };
         let mut runs = Vec::new();
         // The parts of each tool that no run could judge, by the tool's
         // place among the project's.
         let mut unjudged: BTreeMap<usize, BTreeSet<BodyPart>> = BTreeMap::new();
         for (i, (run, checked)) in project.runs.iter().zip(&report.runs).enumerate() {
+            let turns = turned.get(&i).map_or(&[][..], |turns| &turns[..]);
+            for touch in turns.iter().filter(|touch| !touch.ends) {
+                found.push(turn_found(run.line, touch));
+            }
             for finding in checked.findings.iter().flatten() {
                 found.push(Found {
                     line: run.line,
@@ -229,6 +259,9 @@ impl Checked {
                         .extend(body.unjudged.iter().copied());
                 }
             }
+            for touch in turns.iter().filter(|touch| touch.ends) {
+                found.push(turn_found(run.line, touch));
+            }
             runs.push(RunChecked {
                 line: run.line,
                 setup: project.setups[run.setup].name.clone(),
@@ -276,17 +309,21 @@ impl Checked {
                     Warning::Sits { line, setup, .. } => ("sits", Some(*line), setup),
                     Warning::Past { line, setup, .. } => ("past_limit", Some(*line), setup),
                     Warning::Unjudged { setup, .. } => ("slide_not_judged", None, setup),
+                    Warning::Turns { setup, .. } => ("turns_not_judged", None, setup),
                 };
                 let whole = warning.to_string();
                 // A warning of a run says the run's line first.
                 let said = line
                     .and_then(|line| whole.strip_prefix(&format!("line {line}: ")))
                     .map_or(whole.clone(), str::to_string);
+                // What the machine's file does not say is said of it.
+                let of_machine =
+                    matches!(warning, Warning::Turns { tools, .. } if tools.is_empty());
                 warned.push(Warned {
                     kind,
                     line,
                     setup: Some(setup.clone()),
-                    of_machine: false,
+                    of_machine,
                     said,
                 });
             }
@@ -329,7 +366,7 @@ impl Checked {
             };
             stands.iter().map(named).collect()
         });
-        Checked {
+        Ok(Checked {
             fineness: report.fineness,
             found,
             touch_stretches,
@@ -338,7 +375,7 @@ impl Checked {
             stands,
             runs,
             setups,
-        }
+        })
     }
 
     /// Puts with each run every stretch of its cutting that meets no
@@ -439,6 +476,7 @@ impl Checked {
                 }
                 What::Path(Finding::Grew { at }) => ("stock_grew", None, None, at),
                 What::Body(touch) => ("touch", Some(touch.step), Some(touch.depth), &touch.at),
+                What::Turn(touch) => ("turn_touch", None, Some(touch.depth), &touch.at),
             };
             let (part, into) = match &found.what {
                 What::Body(touch) => (
@@ -449,6 +487,7 @@ impl Checked {
                         Touched::Fixture(_) => "fixture",
                     }),
                 ),
+                What::Turn(touch) => (Json::Text(touch.part.to_string()), text("fixture")),
                 What::Path(_) => (Json::Null, Json::Null),
             };
             Json::Fields(vec![

@@ -787,6 +787,14 @@ neither reads what is remembered nor writes it.
   runs that are still what they were, whose paths `Project::plan_from`
   keeps, and `kept_findings` the ones whose reports
   `Project::report_from` keeps.
+- **A turn between runs is the machine's to say.** A program gives the
+  turn written before each of its runs and the one that ends it as an
+  `Orbit`: the poses the tool has while the part turns, where the
+  machine states `orbit_at`, or why there are none. A report knows no
+  machine, so `Project::turn_touches` follows them against the setup's
+  fixtures for one program, and `Project::turn_touch_said` says each
+  touch. What could not be followed is a `Warning::Turns` of the
+  program.
 - **A report is asked for in parts.** `Project::report` gives, for each
   run, its findings, how much of the tool it put in the cut, where the
   tool above its flutes went into material and where any part of it
@@ -954,6 +962,7 @@ owner's to give.
 | Machine | A `.machine` file: joints, their limits, the direction the spindle holds the tool along, and a table of words. |
 | Joint | One thing of a machine that moves: a slide along a line, or a turn about one. It carries the tool or the part. |
 | Work offset | The machine's word for where a setup's origin is. |
+| Orbit | A turn of the part that is no step of a path: the one written before a path, and the one that ends a program. Where a machine's slides stand for it is what its file says with `orbit_at`, the place its author holds safe for the part to turn at. |
 | Program | The G-code written for a project's runs on one machine: one for each setup, as `cargo bedev emit` writes them, or one for the whole part that stops between setups, as the window shows it. |
 | Arc | A move round part of a circle, written in a program in place of the chords that lie on it, on a machine whose words have one. |
 | Cycle | One line of a program that stands for the steps of a path at one hole: across to it, fed down it and out again. It is the machine's own, written in place of those steps on a machine whose words have one, and read back as them. |

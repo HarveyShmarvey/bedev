@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use bedev_machine::{Joint, Machine, Reached};
+use bedev_machine::{Joint, Machine, Orbit, Reached};
 
 use crate::Project;
 
@@ -51,6 +51,16 @@ pub enum Warning {
         /// The joint's word.
         word: String,
         /// The names of the tools.
+        tools: Vec<String>,
+    },
+    /// Whether a tool touches a fixture of the setup while the part
+    /// turns between its runs, or to where its program ends, is not
+    /// judged: the machine does not state `orbit_at`, or these tools
+    /// state no `gauge_len`.
+    Turns {
+        setup: String,
+        /// The names of the tools, and none where it is the machine
+        /// that does not say.
         tools: Vec<String>,
     },
 }
@@ -102,19 +112,33 @@ impl fmt::Display for Warning {
                     listed(&names)
                 )
             }
+            Warning::Turns { setup, tools } => {
+                let names: Vec<String> = tools.iter().map(|t| format!("`{t}`")).collect();
+                match tools.len() {
+                    0 => write!(f, "the machine does not state `orbit_at`")?,
+                    1 => write!(f, "{} does not state `gauge_len`", listed(&names))?,
+                    _ => write!(f, "{} do not state `gauge_len`", listed(&names))?,
+                }
+                write!(
+                    f,
+                    ", so whether a tool touches a fixture of setup `{setup}` while the part turns between runs is not judged"
+                )
+            }
         }
     }
 }
 
 impl Project {
     /// What the program of one setup is warned of: `runs` are the runs
-    /// it holds, in their order, and `reached` where each takes each of
-    /// the machine's joints.
+    /// it holds, in their order, `reached` where each takes each of
+    /// the machine's joints, and `turns` the turn written before each
+    /// and then the one that ends the program.
     pub(crate) fn warned(
         &self,
         machine: &Machine,
         runs: std::ops::Range<usize>,
         reached: &[Vec<Reached>],
+        turns: &[&Orbit],
     ) -> Vec<Warning> {
         let Some(first) = self.runs.get(runs.start) else {
             return Vec::new();
@@ -191,6 +215,38 @@ impl Project {
                     setup: setup.name.clone(),
                     word: joint.word().to_string(),
                     tools: tools.iter().map(|t| self.tools[*t].name.clone()).collect(),
+                });
+            }
+        }
+        // A turn between runs that could not be followed, where
+        // something holds the part that a tool could touch.
+        if !setup.fixtures.is_empty() {
+            let count = runs.len();
+            let mut tools: Vec<usize> = Vec::new();
+            for (at, _) in turns.iter().enumerate().filter(|t| **t.1 == Orbit::NoGauge) {
+                // The turn's own tool, and the one whose path left the
+                // slides where they stand: for the turn that ends the
+                // program, the last run's alone.
+                let own = at.min(count.saturating_sub(1));
+                let left = if at < count {
+                    own.saturating_sub(1)
+                } else {
+                    own
+                };
+                for run in [left, own] {
+                    let tool = self.runs[runs.start + run].tool;
+                    if self.tools[tool].tool.gauge_len.is_none() && !tools.contains(&tool) {
+                        tools.push(tool);
+                    }
+                }
+            }
+            tools.sort_unstable();
+            let unstated = turns.iter().any(|turn| **turn == Orbit::Unstated);
+            if unstated || !tools.is_empty() {
+                let named = tools.iter().map(|t| self.tools[*t].name.clone());
+                warnings.push(Warning::Turns {
+                    setup: setup.name.clone(),
+                    tools: named.filter(|_| !unstated).collect(),
                 });
             }
         }
