@@ -31,10 +31,6 @@ const MEET: f64 = 1e-9;
 /// along a direction before what is known of them is taken.
 const LOOKS: usize = 64;
 
-/// How near, as a share of its square, the distance found between two
-/// solids is to the least it can be when it is taken.
-const NEAR_ENOUGH: f64 = 1e-10;
-
 /// How near the depth said is to the deepest a tool's part goes, in
 /// millimetres.
 const DEPTH_WITHIN: f64 = 1e-5;
@@ -175,7 +171,7 @@ impl Solid {
             solid: other,
             by: 0.0,
         };
-        matches!(gap(&less, &whole, true), Gap::Meet)
+        matches!(gap(&less, &whole), Gap::Meet(_))
     }
 }
 
@@ -268,11 +264,11 @@ impl Convex for Hull {
 
 /// How two convex solids stand to one another.
 enum Gap {
-    /// They meet.
-    Meet,
-    /// They are apart. The point of the first nearest the second, as
-    /// nearly as it was found.
-    Apart(P3),
+    /// They meet, at this point of the first, which is of the second as
+    /// well, as nearly as it was found.
+    Meet(P3),
+    /// They are apart.
+    Apart,
 }
 
 /// A point of one solid less a point of another, with the first's.
@@ -282,10 +278,9 @@ struct Corner {
     on_first: P3,
 }
 
-/// How two convex solids stand to one another. With `whether` the answer
-/// is given as soon as they are known to be apart, and the point with it
-/// is then only near the nearest.
-fn gap(first: &dyn Convex, second: &dyn Convex, whether: bool) -> Gap {
+/// How two convex solids stand to one another. Two that are never known
+/// to be apart are taken to meet.
+fn gap(first: &dyn Convex, second: &dyn Convex) -> Gap {
     let corner = |along: V3| {
         let on_first = first.farthest(along);
         Corner {
@@ -306,21 +301,18 @@ fn gap(first: &dyn Convex, second: &dyn Convex, whether: bool) -> Gap {
     for _ in 0..LOOKS {
         let near = v.dot(v);
         if near <= MEET * MEET {
-            return Gap::Meet;
+            return Gap::Meet(nearest(&held, &shares));
         }
         let next = corner(-v);
         // No point of the first less a point of the second is nearer
         // nothing, along `v`, than this.
         let short = v.dot(next.w);
-        if whether && short > 0.0 {
-            return Gap::Apart(nearest(&held, &shares));
-        }
-        if near - short <= NEAR_ENOUGH * near {
-            return Gap::Apart(nearest(&held, &shares));
+        if short > 0.0 {
+            return Gap::Apart;
         }
         held.push(next);
         let Some(found) = nearest_shares(&held) else {
-            return Gap::Meet;
+            return Gap::Meet(nearest(&held, &shares_about(&held)));
         };
         let mut kept = Vec::with_capacity(4);
         let mut kept_shares = Vec::with_capacity(4);
@@ -339,11 +331,7 @@ fn gap(first: &dyn Convex, second: &dyn Convex, whether: bool) -> Gap {
             break;
         }
     }
-    if v.dot(v) <= MEET * MEET || whether {
-        // Never known to be apart: taken to meet.
-        return Gap::Meet;
-    }
-    Gap::Apart(nearest(&held, &shares))
+    Gap::Meet(nearest(&held, &shares))
 }
 
 /// The shares of up to four corners that make the point nearest nothing
@@ -384,6 +372,23 @@ fn nearest_shares(held: &[Corner]) -> Option<Vec<f64>> {
         }
         _ => None,
     }
+}
+
+/// The shares of four corners that hold nothing inside them that make
+/// nothing: for each corner, how far nothing is from the face of the
+/// other three, as a share of how far the corner is.
+fn shares_about(held: &[Corner]) -> Vec<f64> {
+    let far = |left: usize| {
+        let mut face = (0..held.len()).filter(|i| *i != left).map(|i| held[i].w);
+        let (Some(p), Some(q), Some(r)) = (face.next(), face.next(), face.next()) else {
+            return 1.0;
+        };
+        let normal = (q - p).cross(r - p);
+        -normal.dot(p) / normal.dot(held[left].w - p)
+    };
+    let shares: Vec<f64> = (0..held.len()).map(far).collect();
+    let whole: f64 = shares.iter().sum();
+    shares.iter().map(|share| share / whole).collect()
 }
 
 /// The shares of an edge's two ends that make its point nearest nothing.
@@ -566,8 +571,9 @@ fn stood(from: Option<&Pose>, to: &Pose) -> Vec<Pose> {
 /// A touch names the fixture by its place in `fixtures`. Its depth is
 /// how far inside the fixture the deepest point of the tool's part is,
 /// to a hundredth of a micron and never more than is so, and its place
-/// that point, as nearly as it was found. At most one is given for a
-/// step, a part of the tool and a fixture.
+/// a point of the part that is as deep in it, as nearly as one was
+/// found. At most one is given for a step, a part of the tool and a
+/// fixture.
 ///
 /// Between two poses a part of the tool is the least convex solid that
 /// holds it at both: where the tool's axis keeps its direction, just
@@ -705,30 +711,29 @@ fn hull_of(piece: &Piece, ends: &[Pose], centre: P3, reach: f64) -> Option<Hull>
 }
 
 /// How far into a fixture a convex solid goes, where that is deeper
-/// than `tolerance`, and the point of it that is deepest.
+/// than `tolerance`, and a point of it that is as deep: one of the solid
+/// and of what is left of the fixture that far inside it.
 fn depth_in(hull: &dyn Convex, fixture: &Solid, tolerance: f64) -> Option<(f64, P3)> {
     let most = fixture.deepest();
-    let shrunk = |by: f64| Shrunk { solid: fixture, by };
-    let meets = |by: f64| matches!(gap(hull, &shrunk(by), true), Gap::Meet);
-    if tolerance >= most || !meets(tolerance) {
+    let meets = |by: f64| match gap(hull, &Shrunk { solid: fixture, by }) {
+        Gap::Meet(at) => Some(at),
+        Gap::Apart => None,
+    };
+    if tolerance >= most {
         return None;
     }
-    if meets(most) {
-        return Some((most, shrunk(most).farthest(V3::X)));
+    let mut place = meets(tolerance)?;
+    if let Some(at) = meets(most) {
+        return Some((most, at));
     }
     let (mut in_at, mut out_at) = (tolerance, most);
     while out_at - in_at > DEPTH_WITHIN {
         let half = 0.5 * (in_at + out_at);
-        if meets(half) {
-            in_at = half;
-        } else {
-            out_at = half;
+        match meets(half) {
+            Some(at) => (in_at, place) = (half, at),
+            None => out_at = half,
         }
     }
-    let place = match gap(hull, &shrunk(out_at), false) {
-        Gap::Apart(on_tool) => on_tool,
-        Gap::Meet => shrunk(in_at).farthest(V3::X),
-    };
     Some((in_at, place))
 }
 
@@ -998,6 +1003,98 @@ mod tests {
         assert_eq!(touch.part, BodyPart::Flutes);
         assert!((touch.depth - 0.02).abs() < 1e-4, "{touch:?}");
         assert!((chuck.distance(touch.at) + 0.02).abs() < 1e-3, "{touch:?}");
+    }
+
+    #[test]
+    fn a_touch_is_at_a_point_of_the_tools_part_as_deep_in_the_fixture_as_it_says() {
+        let unit = |x: f64, y: f64, z: f64| V3::new(x, y, z).unit().expect("a direction");
+        let block = |w: f64, l: f64, h: f64| Blank::Box {
+            min: P3::new(-0.5 * w, -0.5 * l, -0.5 * h),
+            max: P3::new(0.5 * w, 0.5 * l, 0.5 * h),
+        };
+        let upright = [V3::X, V3::Y, V3::Z];
+        let (u, w) = (V3::new(0.6, 0.8, 0.0), V3::new(-0.48, 0.36, 0.8));
+        let round = |axis: V3, radius: f64, height: f64| Solid::Cylinder {
+            base: P3::ORIGIN + axis * (-0.5 * height),
+            axis,
+            radius,
+            height,
+        };
+        let fixtures = [
+            Solid::placed(&block(300.0, 300.0, 8.0), upright),
+            Solid::placed(&block(300.0, 300.0, 8.0), [u, w.cross(u), w]),
+            Solid::placed(&block(300.0, 8.0, 300.0), upright),
+            Solid::placed(&block(8.0, 8.0, 8.0), upright),
+            round(V3::Z, 150.0, 8.0),
+            round(V3::X, 5.0, 60.0),
+            round(w, 5.0, 60.0),
+        ];
+        // Each part of the tool as the rod it is.
+        let (tool, top) = (held(), 1000.0);
+        let rod = |part: BodyPart, pose: &Pose| {
+            let (radius, from, to) = match part {
+                BodyPart::Flutes => (5.0, 0.0, 12.0),
+                BodyPart::Shank => (8.0, 12.0, 30.0),
+                BodyPart::Holder => (20.0, 30.0, top),
+                other => panic!("{other:?}"),
+            };
+            Solid::Cylinder {
+                base: pose.tip + pose.axis * from,
+                axis: pose.axis,
+                radius,
+                height: to - from,
+            }
+        };
+        let axes = [
+            V3::Z,
+            unit(1.0, 0.0, 2.0),
+            unit(-1.0, 3.0, 1.0),
+            unit(2.0, 1.0, -1.0),
+        ];
+        let tips = [
+            P3::new(0.0, 0.0, -18.0),
+            P3::new(3.0, -2.0, 0.0),
+            P3::new(-60.0, 45.0, -1.5),
+            P3::new(-6.0, 5.0, 3.0),
+            P3::new(2.0, 7.0, -33.0),
+        ];
+        let mut seen = 0;
+        for (at, fixture) in fixtures.iter().enumerate() {
+            for axis in axes {
+                for (first, tip) in tips.iter().enumerate() {
+                    let to = tips[(first + 1) % tips.len()];
+                    let spots = [(*tip, false), (to, false)];
+                    let made = path(&spots, axis);
+                    for touch in check(std::slice::from_ref(fixture), &tool, &made) {
+                        let of = format!("fixture {at}, axis {axis:?}, tip {tip:?}: {touch:?}");
+                        seen += 1;
+                        // As deep in the fixture as is said.
+                        let inside = -fixture.distance(touch.at);
+                        assert!(inside >= touch.depth - 1e-3, "{inside}: {of}");
+                        // On the part, at a place the step takes it to:
+                        // its own pose for a path's first. How far the
+                        // point is from a part that goes straight falls
+                        // and then rises.
+                        let off = |share: f64| {
+                            let tip = *tip + (to - *tip) * share;
+                            rod(touch.part, &Pose { tip, axis }).distance(touch.at)
+                        };
+                        let (mut low, mut high) = (0.0, f64::from(u8::from(touch.step > 0)));
+                        for _ in 0..80 {
+                            let third = (high - low) / 3.0;
+                            if off(low + third) <= off(high - third) {
+                                high -= third;
+                            } else {
+                                low += third;
+                            }
+                        }
+                        let off = off(low).min(off(high));
+                        assert!(off <= TOLERANCE, "{off}: {of}");
+                    }
+                }
+            }
+        }
+        assert!(seen > 200, "{seen}");
     }
 
     #[test]

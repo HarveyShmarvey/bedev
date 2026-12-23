@@ -324,7 +324,7 @@ impl Checked {
                     .map_or(whole.clone(), str::to_string);
                 // What the machine's file does not say is said of it.
                 let of_machine = match warning {
-                    Warning::Turns { tools, .. } => tools.is_empty(),
+                    Warning::Turns { tools, .. } | Warning::Moves { tools, .. } => tools.is_empty(),
                     Warning::MoveOrder { .. } => true,
                     _ => false,
                 };

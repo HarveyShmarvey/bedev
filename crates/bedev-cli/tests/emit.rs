@@ -493,6 +493,11 @@ fn a_jaw_in_the_tools_way_is_found_and_no_program_is_written_unless_asked_for() 
     let clear = emit(&dir, &["--setup", "Top"]);
     assert_eq!(clear.status.code(), Some(0), "{}", said(&clear));
     assert!(!said(&clear).contains("finding: "), "{}", said(&clear));
+    // The mill has no joint that turns and does not say where its slides
+    // stand between runs: warned of once, of the machine's file.
+    let unjudged = "mill.machine: the machine does not state `orbit_at`, so whether a tool touches a fixture of setup `Top` while it moves between runs is not judged\n";
+    let all = said(&clear);
+    assert_eq!(all.matches(unjudged).count(), 1, "{all}");
     // The jaw's top 3 above the step's floor, where the tool goes out
     // over the block's edge.
     assert!(HELD.contains(JAW));
