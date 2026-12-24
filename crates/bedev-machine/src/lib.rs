@@ -38,14 +38,14 @@ mod cycles;
 mod ending_tests;
 #[cfg(test)]
 mod hole_tests;
-#[cfg(test)]
-mod once_tests;
 mod orbit;
 #[cfg(test)]
 mod orbit_tests;
 mod program;
 #[cfg(test)]
 mod reach_tests;
+#[cfg(test)]
+mod restate_tests;
 #[cfg(test)]
 mod setup_tests;
 #[cfg(test)]
@@ -71,8 +71,8 @@ pub use cycles::Cycles;
 pub use orbit::{Orbit, Reposition, Repositions};
 pub use program::{
     clock, emit, emit_lines, emit_lines_in, emit_reached_in, emit_said_in, read, read_lines,
-    Differs, EmitError, Emitted, Fault, JointValue, LeftOut, Lines, Move, Moved, Once, PathTime,
-    Rapid, Reached, ReadError, Run, Says, Section, SectionLines, Shift, StepJoints, StepTime,
+    Differs, EmitError, Emitted, Fault, JointValue, LeftOut, Lines, Move, Moved, PathTime, Rapid,
+    Reached, ReadError, Restate, Run, Says, Section, SectionLines, Shift, StepJoints, StepTime,
     StepTimes, Time, ToolChange,
 };
 pub use words::{

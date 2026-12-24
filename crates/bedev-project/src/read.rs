@@ -12,7 +12,7 @@ use bedev_tool::{Chamfer, Kind, Rounder, Tool};
 
 use crate::given::{has_arc, may_point, within, APART, PECKED, SPOT_DEEP, TURNED};
 use crate::takes::{
-    chosen, Said, Skips, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, ONCES, SIDES, SKIPS, WEARS,
+    chosen, Skips, COOLANTS, DIRECTIONS, ENTRIES, HEADERS, RESTATES, SIDES, SKIPS, WEARS,
 };
 use crate::text::Of;
 use crate::text::{number, numbers, swapped, versioned, Body, Declared, Old, Statement, Swaps};
@@ -21,7 +21,7 @@ use crate::{
     NamedTool, Placed, Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Thread,
     Turned, Value,
 };
-use crate::{Once, Unit};
+use crate::{Restate, Unit};
 
 /// How far a frame's direction may be from square to its normal, as the
 /// cosine of the angle between them.
@@ -425,24 +425,15 @@ impl Reading {
         } else {
             None
         };
-        // What the setup's program says once: one or more of the words,
-        // each no more than once.
-        let mut once = Once::default();
-        if let Some((at, said)) = body.take("once") {
-            for word in said.split_whitespace() {
-                let piece = match chosen(&ONCES, word) {
-                    Some(Said::Tool) => &mut once.tool,
-                    Some(Said::Offset) => &mut once.offset,
-                    None => return fail(at, Fault::Value("once")),
-                };
-                if std::mem::replace(piece, true) {
-                    return fail(at, Fault::Value("once"));
-                }
-            }
-            if once == Once::default() {
-                return fail(at, Fault::Value("once"));
-            }
-        }
+        // Where the setup's program says again everything in force: at
+        // each run, unless the setup says another.
+        let restate = match body.take("restate") {
+            Some((at, said)) => match chosen(&RESTATES, said) {
+                Some(restate) => restate,
+                None => return fail(at, Fault::Value("restate")),
+            },
+            None => Restate::default(),
+        };
         // A setup's program has a header unless the setup turns it off.
         let header = match body.take("header") {
             Some((at, said)) => match chosen(&HEADERS, said) {
@@ -486,7 +477,7 @@ impl Reading {
             skips_air,
             trims_air,
             approach,
-            once,
+            restate,
             header,
             fixtures: Vec::new(),
         });

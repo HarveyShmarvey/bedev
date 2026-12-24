@@ -111,6 +111,10 @@
 //! tool comes down and lifts as well: at a fast feed through air, and at
 //! the plunge feed from a stated height above material.
 //!
+//! `profile_boss_restate` is no project of the previous engine's: the
+//! boss of `profile_boss_passes` gone round at two levels with one tool,
+//! in a setup that says `restate=tool`.
+//!
 //! `profile_wear` is no project of the previous engine's: a boss gone
 //! round outside its walls and a window in it inside them, on a machine
 //! that states words for wear compensation, which the pass at each's
@@ -301,7 +305,7 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 25] = [
+pub const OWN: [&str; 26] = [
     "cad_demo_three",
     "chamfer_boss",
     "chamfer_post",
@@ -316,6 +320,7 @@ pub const OWN: [&str; 25] = [
     "profile_boss_arcs",
     "profile_boss_fast_feed",
     "profile_boss_passes",
+    "profile_boss_restate",
     "profile_boss_stretches",
     "profile_pocket_ramp",
     "profile_wear",
@@ -437,6 +442,10 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
         "profile_boss_passes" => (include_str!("../cases/profile_boss_passes.part"), machine()),
         "profile_boss_fast_feed" => (
             include_str!("../cases/profile_boss_fast_feed.part"),
+            machine(),
+        ),
+        "profile_boss_restate" => (
+            include_str!("../cases/profile_boss_restate.part"),
             machine(),
         ),
         "profile_boss_stretches" => (
@@ -684,7 +693,12 @@ mod tests {
         let text = case.program().expect("written");
         let moves: Vec<&str> = text.lines().filter(|l| l.starts_with("G0")).collect();
         assert_eq!(moves[0], "G00 A-30.000");
-        assert!(moves[2..].iter().all(|l| l.contains(" A-30.000")), "{text}");
+        // No line turns it to anywhere else.
+        let turned = text
+            .lines()
+            .filter(|l| !l.starts_with('(') && l.contains(" A"));
+        assert!(turned.clone().count() > 1, "{text}");
+        assert!(turned.clone().all(|l| l.contains(" A-30.000")), "{text}");
         // The program read back puts the tool where the path does.
         let sections = bedev_machine::read(&case.machine, &text).expect("read");
         assert_eq!(sections[0].moves.len(), path.steps.len());
@@ -1032,7 +1046,10 @@ mod tests {
         let drilled = text.split("M06 T2").nth(1).expect("the drill's part");
         let moves: Vec<&str> = drilled.lines().filter(|l| l.starts_with("G0")).collect();
         assert_eq!(moves[0], "G00 A-30.000");
-        assert!(moves[2..].iter().all(|l| l.contains(" A-30.000")), "{text}");
+        // No line turns it to anywhere else.
+        let turned = drilled.lines().filter(|l| l.contains(" A"));
+        assert!(turned.clone().count() > 1, "{text}");
+        assert!(turned.clone().all(|l| l.contains(" A-30.000")), "{text}");
     }
 
     #[test]
@@ -1591,6 +1608,36 @@ mod tests {
         assert_eq!((lifts(case), lifts(&whole)), (4, 2));
         let text = case.program().expect("written");
         bedev_machine::read(&case.machine, &text).expect("read back");
+    }
+
+    #[test]
+    fn a_boss_is_written_the_same_wherever_its_program_says_things_again() {
+        let case = planned("profile_boss_restate");
+        let said = include_str!("../cases/profile_boss_restate.part");
+        let at = |word: &str| {
+            let text = said.replace("restate=tool", &format!("restate={word}"));
+            assert_eq!(text == said, word == "tool");
+            let project = bedev_project::Project::read(&text).expect("read");
+            let written = project.program(&case.machine, &case.planned);
+            written.expect("written")
+        };
+        let count = |text: &str, line: &str| text.lines().filter(|l| *l == line).count();
+        let [line, run, tool, never] = ["line", "run", "tool", "never"].map(at);
+        assert_eq!(tool, case.program().expect("written"));
+        // The tool is changed once where the program says so, and each
+        // program is shorter than the one that says more.
+        for (text, changes) in [(&line, 2), (&run, 2), (&tool, 1), (&never, 1)] {
+            assert_eq!(count(text, "M06 T5"), changes);
+            assert_eq!(count(text, "G54"), changes);
+            assert_eq!(count(text, "M03 S3000.000"), 2);
+        }
+        assert!(line.len() > 2 * run.len() && run.len() > tool.len());
+        // Every one reads back to the same tools, offsets and moves.
+        let read = |text: &str| bedev_machine::read(&case.machine, text).expect("read back");
+        let whole = read(&line);
+        for text in [&run, &tool, &never] {
+            assert_eq!(read(text), whole);
+        }
     }
 
     #[test]

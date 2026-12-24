@@ -6,7 +6,7 @@
 use bedev_ops::Direction;
 use bedev_surface::ToolSide;
 
-use crate::Line;
+use crate::{Line, Restate};
 
 /// The words a run's `direction` holds, and the way each says the cutting
 /// edge meets the material.
@@ -33,16 +33,14 @@ pub(crate) const SIDES: [(&str, ToolSide); 2] =
 /// The words a run's `coolant` holds, and whether each says it flows.
 pub(crate) const COOLANTS: [(&str, bool); 2] = [("on", true), ("off", false)];
 
-/// What a setup's program may say once and not again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Said {
-    Tool,
-    Offset,
-}
-
-/// The words a setup's `once` holds, one or more of them with spaces
-/// between, and what each says once.
-pub(crate) const ONCES: [(&str, Said); 2] = [("tool", Said::Tool), ("offset", Said::Offset)];
+/// The words a setup's `restate` holds: where its program says again
+/// everything in force.
+pub(crate) const RESTATES: [(&str, Restate); 4] = [
+    ("line", Restate::Line),
+    ("run", Restate::Run),
+    ("tool", Restate::Tool),
+    ("never", Restate::Never),
+];
 
 /// The words a setup's `header` holds, and whether each says its program
 /// has one.
@@ -84,7 +82,7 @@ const DIRECTION_WORDS: [&str; 2] = words(&DIRECTIONS);
 const SIDE_WORDS: [&str; 2] = words(&SIDES);
 const COOLANT_WORDS: [&str; 2] = words(&COOLANTS);
 const ENTRY_WORDS: [&str; 3] = words(&ENTRIES);
-const ONCE_WORDS: [&str; 2] = words(&ONCES);
+const RESTATE_WORDS: [&str; 4] = words(&RESTATES);
 const HEADER_WORDS: [&str; 2] = words(&HEADERS);
 const SKIP_WORDS: [&str; 2] = words(&SKIPS);
 const WEAR_WORDS: [&str; 2] = words(&WEARS);
@@ -262,7 +260,7 @@ pub const TAKES: [Takes; 31] = [
         &[
             "x",
             "z",
-            "once",
+            "restate",
             "header",
             "skip",
             "feed_height",
@@ -453,7 +451,7 @@ impl Takes {
             (Line::Tool, "holder") => Holds::Quoted,
             (Line::Tool, "flute_count") | (Line::Run, "spring") => Holds::Count,
             (Line::Setup, "offset") => Holds::Offset,
-            (Line::Setup, "once") => Holds::Words(&ONCE_WORDS),
+            (Line::Setup, "restate") => Holds::Words(&RESTATE_WORDS),
             (Line::Setup, "header") => Holds::Words(&HEADER_WORDS),
             (Line::Setup, "skip") => Holds::Words(&SKIP_WORDS),
             (Line::Setup, "feed_height" | "fast_feed") => Holds::Number,

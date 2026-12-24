@@ -4,8 +4,9 @@ use bedev_math::Portable;
 use bedev_path::{Contact, Motion, Path, Pose, SetupId, Step, ToolId};
 
 use crate::tests::{tilting, upright, SITS};
+use crate::Restate;
 use crate::{
-    emit_reached_in, Emitted, Machine, MachineError, Once, Orbit, Reposition, Run, Unit, Writes,
+    emit_reached_in, Emitted, Machine, MachineError, Orbit, Reposition, Run, Unit, Writes,
 };
 
 /// The tilting mill, which says its third slide stands at nothing while
@@ -49,7 +50,7 @@ fn run(path: &Path, gauge: Option<f64>) -> Run<'_> {
         origin: SITS,
         cutting: Some(0.0),
         gauge,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells: &[],
         pitch: None,
         wear: &[],

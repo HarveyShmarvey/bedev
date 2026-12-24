@@ -164,7 +164,7 @@ fn a_sheet_names_what_it_was_written_from_as_its_program_does() {
 
 #[test]
 fn the_same_project_gives_the_same_sheet_in_plain_characters() {
-    let text = three_runs(", once=tool offset");
+    let text = three_runs(", restate=never");
     let (_, first) = sheets(&text, &sheet_mill());
     let (_, second) = sheets(&text, &sheet_mill());
     assert_eq!(first, second);
@@ -211,9 +211,9 @@ fn a_run_marked_whole_begins_with_every_line_that_readies_its_tool() {
             }
         }
     }
-    // With the tool and the offset said once, a run is whole exactly
+    // With nothing said again, a run is whole exactly
     // where its lines hold them all, and says what it leaves out.
-    let (programs, sheets) = self::sheets(&three_runs(", once=tool offset"), &sheet_mill());
+    let (programs, sheets) = self::sheets(&three_runs(", restate=never"), &sheet_mill());
     let (program, sheet) = (&programs[0], &sheets[0]);
     let whole: Vec<bool> = sheet.runs.iter().map(SheetRun::whole).collect();
     assert_eq!(whole, [true, false, false]);
@@ -234,7 +234,7 @@ fn a_run_marked_whole_begins_with_every_line_that_readies_its_tool() {
         text.contains("run 2 at line") && text.contains("does not say `T5 M06` and `G54`."),
         "{text}"
     );
-    assert!(text.contains("says once  tool offset"), "{text}");
+    assert!(text.contains("restates   never"), "{text}");
     // No run's lines hold what the program begins with.
     for line in program.text.lines().take(sheet.top) {
         assert!(line == "%" || line.starts_with('('), "{line}");

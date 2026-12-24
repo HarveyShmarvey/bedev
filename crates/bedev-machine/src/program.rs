@@ -1,5 +1,6 @@
 //! Writing a program from paths, reading one back, and comparing the two.
 
+use std::cell::Cell;
 use std::fmt;
 
 use bedev_math::P3;
@@ -10,7 +11,7 @@ use crate::cycles::{Hole, Said};
 use crate::turning::{follow, minutes, sweep};
 use crate::words::{pieces, Blank, Piece};
 use crate::words::{with_places, Held, Unit, Writes, EDGE};
-use crate::{scaled, Machine, MachineError, Orbit, Reposition, Repositions, DIR_EPS};
+use crate::{scaled, Joint, Machine, MachineError, Orbit, Reposition, Repositions, DIR_EPS};
 
 #[path = "time.rs"]
 mod time;
@@ -54,9 +55,8 @@ pub struct Run<'a> {
     /// `None` where the tool does not state it, and then where the path
     /// takes a slide that moves the tool along the spindle is not known.
     pub gauge: Option<f64>,
-    /// What the lines that ready the path's tool leave out where they
-    /// would say what the path before it said.
-    pub once: Once,
+    /// Where the path's lines say again what is in force.
+    pub restate: Restate,
     /// Where in the path the tool waits, and how long.
     pub dwells: &'a [Dwell],
     /// How far the path's tool goes along its axis for each turn of the
@@ -70,44 +70,67 @@ pub struct Run<'a> {
     pub wear: &'a [Wear],
 }
 
-/// What the lines that ready a tool say once and not again: a path whose
-/// lines would say the same as those of the path before it, in the same
-/// setup, leaves them out. A line is left out only whole, and only where
-/// each blank it holds is one of these and is filled as it was for the
-/// path before. A line with no blank, or with the spindle's speed, is
-/// always written, and so is every line that stops a tool and takes it
-/// clear. Nothing is left out of the first path of a program or of the
-/// first after the part is moved.
+/// Where a program says again everything in force, whether or not it
+/// has changed. Whatever this says, nothing is left out of the first
+/// path of a program or of the first after the part is moved, every
+/// line that stops a tool and takes it clear is written, and the first
+/// move after a line that is no move is written whole, its word and
+/// every joint, with its feed if it cuts: what such a line leaves in
+/// force is not known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Once {
-    /// The lines whose blanks are the tool's number.
-    pub tool: bool,
-    /// The lines whose blank is the work offset.
-    pub offset: bool,
+pub enum Restate {
+    /// At every line: each move holds its word and every joint, and its
+    /// feed if it cuts.
+    Line,
+    /// Where each path begins: every line that readies its tool is
+    /// written. Between two moves only what changes is: the word where
+    /// it is another, a joint where its number is, and the feed.
+    #[default]
+    Run,
+    /// Where the tool changes: a path cut with the tool of the path
+    /// before it leaves out the lines that ready a tool whose blanks are
+    /// the tool's number or the work offset, where they would be written
+    /// exactly as they were. Between two moves, as [`Restate::Run`].
+    Tool,
+    /// Nowhere: such a line is left out wherever it would be written
+    /// exactly as it was for the path before, though another tool was
+    /// readied between. Between two moves, as [`Restate::Run`].
+    Never,
 }
 
-impl Once {
-    /// Everything that may be said once.
-    pub const ALL: Once = Once {
-        tool: true,
-        offset: true,
-    };
-
-    /// Whether a line that readies a tool may be left out: whether it
-    /// holds a blank and every blank it holds is said once.
-    fn leaves(self, line: &str) -> bool {
-        let mut blanks = 0;
-        // The table was checked, so every line cuts into pieces.
-        for piece in pieces(line).unwrap_or_default() {
-            match piece {
-                Piece::Text(_) => {}
-                Piece::Blank(Blank::Tool) if self.tool => blanks += 1,
-                Piece::Blank(Blank::Offset) if self.offset => blanks += 1,
-                Piece::Blank(_) => return false,
-            }
-        }
-        blanks > 0
+impl Restate {
+    /// Whether every move is written whole.
+    fn whole(self) -> bool {
+        self == Restate::Line
     }
+
+    /// Whether a line that readies a tool is left out of a path that
+    /// would write it exactly as the path before did, where `same_tool`
+    /// says whether the two are cut with one tool.
+    fn leaves(self, line: &str, same_tool: bool) -> bool {
+        match self {
+            Restate::Line | Restate::Run => false,
+            Restate::Tool => same_tool && left_alone(line),
+            Restate::Never => left_alone(line),
+        }
+    }
+}
+
+/// Whether a line that readies a tool may ever be left out: whether it
+/// holds a blank and every blank it holds is the tool's number or the
+/// work offset. A line with no blank, or with the spindle's speed, is
+/// always written.
+fn left_alone(line: &str) -> bool {
+    let mut blanks = 0;
+    // The table was checked, so every line cuts into pieces.
+    for piece in pieces(line).unwrap_or_default() {
+        match piece {
+            Piece::Text(_) => {}
+            Piece::Blank(Blank::Tool | Blank::Offset) => blanks += 1,
+            Piece::Blank(_) => return false,
+        }
+    }
+    blanks > 0
 }
 
 /// What a program says of itself in comments, on a machine that states
@@ -324,7 +347,7 @@ impl StepJoints {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LeftOut {
     /// The lines that ready the path's tool and were not written, since
-    /// [`Once`] let them be left out, as they would have been written.
+    /// [`Restate`] let them be left out, as they would have been written.
     pub ready: Vec<String>,
     /// The words of the joints whose brake the path's lines do not let
     /// go of before they give the joint its value: the brake is taken to
@@ -1253,7 +1276,7 @@ fn write(
     let words = &machine.words;
     let turns: Vec<bool> = machine.joints.iter().map(|j| j.turns()).collect();
     let mut out = String::new();
-    let mut written = 0;
+    let written = Cell::new(0);
     let mut wrote = Vec::with_capacity(runs.len());
     let mut all_stand = Vec::with_capacity(runs.len());
     let mut all_left: Vec<LeftOut> = Vec::with_capacity(runs.len());
@@ -1265,8 +1288,8 @@ fn write(
     let mut line = |text: &str| {
         out.push_str(text);
         out.push('\n');
-        written += 1;
-        written
+        written.set(written.get() + 1);
+        written.get()
     };
     let joints_at = |v: &[f64], which: &dyn Fn(usize) -> bool| -> String {
         machine
@@ -1318,14 +1341,15 @@ fn write(
             line(&text);
         }
         // A line that would say what the path before said, where the
-        // part has not been moved since, is left out if the path says
-        // such lines once.
+        // part has not been moved since, is left out where the path does
+        // not say it again.
         let before = path.checked_sub(1).filter(|_| !moved).map(|b| &runs[b]);
         let mut left = LeftOut::default();
         for text in &words.ready[skip..] {
             let filled = fill(machine, text, run);
             let said = before.is_some_and(|before| fill(machine, text, before) == filled);
-            if said && run.once.leaves(text) {
+            let same_tool = before.is_some_and(|before| before.path.tool == run.path.tool);
+            if said && run.restate.leaves(text, same_tool) {
                 left.ready.push(filled);
             } else {
                 line(&filled);
@@ -1405,6 +1429,12 @@ fn write(
             written: &as_written,
         };
         let mut fed = String::new();
+        // What the last move said: its word, each joint's number, and
+        // the line it was, which is the line last written unless one
+        // that is no move came after it.
+        let mut word_said: Option<&str> = None;
+        let mut at_said: Vec<Option<String>> = vec![None; machine.joints.len()];
+        let mut move_line = 0;
         let mut stands = Vec::with_capacity(steps.len());
         let mut step_lines = Vec::with_capacity(steps.len());
         // The plane the lines of this path have chosen.
@@ -1566,11 +1596,24 @@ fn write(
                         centre_words[1],
                         words.number(piece.offsets[1]),
                     );
-                    if *feed != fed {
+                    // After a line that is no move the feed is said
+                    // again, and no joint is taken as said.
+                    if written.get() != move_line {
+                        fed.clear();
+                        at_said.fill(None);
+                    }
+                    if run.restate.whole() || *feed != fed {
                         text.push_str(&format!(" {}{feed}", words.feed_rate));
                         fed.clone_from(feed);
                     }
                     let at = line(&text);
+                    word_said = Some(word.as_str());
+                    for (j, joint) in machine.joints.iter().enumerate() {
+                        if slides.iter().any(|w| w == joint.word()) || from[j] != to[j] {
+                            at_said[j] = Some(words.number(values[piece.last][j]));
+                        }
+                    }
+                    move_line = at;
                     let count = piece.last + 1 - step;
                     stands.push(count);
                     step_lines.extend(std::iter::repeat_n(at, count));
@@ -1627,6 +1670,7 @@ fn write(
                             line(inverse_time.unwrap_or_default());
                             any_inverse = true;
                         }
+                        word_said = Some(words.feed.as_str());
                         line(&format!("{}{all} {}{timed}", words.feed, words.feed_rate))
                     }
                     (feed, None) => {
@@ -1634,22 +1678,43 @@ fn write(
                             line(per_minute.unwrap_or_default());
                             fed.clear();
                         }
-                        match feed {
-                            None => line(&format!("{}{all}", words.rapid)),
-                            Some(feed) if *feed == fed => {
-                                line(&format!("{}{shifted}{all}", words.feed))
-                            }
-                            Some(feed) => {
-                                let at = line(&format!(
-                                    "{}{shifted}{all} {}{feed}",
-                                    words.feed, words.feed_rate
-                                ));
+                        // The first move after a line that is no move is
+                        // written whole, and so is one whose line turns
+                        // wear compensation on or off.
+                        let fresh = word_said.is_none() || written.get() != move_line;
+                        if fresh {
+                            fed.clear();
+                        }
+                        let whole = run.restate.whole() || fresh || !shifted.is_empty();
+                        let kind = match feed {
+                            None => words.rapid.as_str(),
+                            Some(_) => words.feed.as_str(),
+                        };
+                        let changed = |j: usize| at_said[j].as_ref() != Some(&words.number(to[j]));
+                        // A move that changes no number says every joint.
+                        let moving = if whole || !(0..to.len()).any(changed) {
+                            all.clone()
+                        } else {
+                            joints_at(to, &changed)
+                        };
+                        let word = if whole || word_said != Some(kind) {
+                            kind
+                        } else {
+                            ""
+                        };
+                        let mut text = format!("{word}{shifted}{moving}");
+                        if let Some(feed) = feed {
+                            if run.restate.whole() || *feed != fed {
+                                text.push_str(&format!(" {}{feed}", words.feed_rate));
                                 fed.clone_from(feed);
-                                at
                             }
                         }
+                        word_said = Some(kind);
+                        line(text.trim_start())
                     }
                 };
+                at_said = to.iter().map(|v| Some(words.number(*v))).collect();
+                move_line = at;
                 stands.push(usize::from(k == on_way[step].len()));
                 from = Some(to);
             }
@@ -1943,8 +2008,10 @@ fn read_move(
 ///
 /// It reads what [`emit`] writes and nothing more: the table's lines in
 /// their order, and between them lines that move. A line that readies a
-/// tool may be missing where [`Once`] lets a path leave it out, and what
-/// it would have said is then what the path before said. A line written
+/// tool may be missing where [`Restate`] lets a path leave it out, and what
+/// it would have said is then what the path before said. A straight move
+/// may lack its word, which is then the word of the move before it, and
+/// a joint, which then stands where it stood. A line written
 /// as the machine writes a comment is left out wherever it stands.
 ///
 /// A program of a machine that states the units its programs may be
@@ -1986,12 +2053,12 @@ pub fn read_lines(
     };
     let mut stand = Vec::new();
     let Some(writes) = words.writes.iter().find(begins).or(words.writes.first()) else {
-        let sections = read_plain_lines(machine, text, &|_| Once::ALL, &mut stand)?;
+        let sections = read_plain_lines(machine, text, &|_| true, &mut stand)?;
         return Ok((sections, stand));
     };
     let per = writes.unit.mm();
     let measured = machine.in_unit(writes);
-    let mut sections = read_plain_lines(&measured, text, &|_| Once::ALL, &mut stand)?;
+    let mut sections = read_plain_lines(&measured, text, &|_| true, &mut stand)?;
     for m in sections.iter_mut().flat_map(|s| &mut s.moves) {
         for (value, joint) in m.values.iter_mut().zip(&machine.joints) {
             if !joint.turns() {
@@ -2008,15 +2075,15 @@ pub fn read_lines(
     Ok((sections, stand))
 }
 
-/// Reads a program of a machine that states no units. `once` says, for
-/// each section by its place, what its lines that ready a tool may leave
-/// out.
+/// Reads a program of a machine that states no units. `leaves` says, for
+/// each section by its place, whether its lines that ready a tool may be
+/// left out.
 pub(crate) fn read_plain(
     machine: &Machine,
     text: &str,
-    once: &dyn Fn(usize) -> Once,
+    leaves: &dyn Fn(usize) -> bool,
 ) -> Result<Vec<Section>, ReadError> {
-    read_plain_lines(machine, text, once, &mut Vec::new())
+    read_plain_lines(machine, text, leaves, &mut Vec::new())
 }
 
 /// Reads a program as [`read_plain`] does, and puts where each section
@@ -2024,7 +2091,7 @@ pub(crate) fn read_plain(
 fn read_plain_lines(
     machine: &Machine,
     text: &str,
-    once: &dyn Fn(usize) -> Once,
+    leaves: &dyn Fn(usize) -> bool,
     stand: &mut Vec<SectionLines>,
 ) -> Result<Vec<Section>, ReadError> {
     machine.check().map_err(|e| ReadError {
@@ -2117,10 +2184,10 @@ fn read_plain_lines(
         };
         let mut said = Readied::default();
         let before = sections.last().filter(|_| !moved);
-        let once = once(sections.len());
+        let leaves = leaves(sections.len());
         for due in &words.ready[skip..] {
             // A line that may be left out and is not there was left out.
-            if let Some(before) = before.filter(|_| once.leaves(due)) {
+            if let Some(before) = before.filter(|_| leaves && left_alone(due)) {
                 let mut alone = Readied::default();
                 let reads = |line: &&str| read_ready(machine, due, line, &mut alone).is_ok();
                 if !lines.get(n).is_some_and(reads) {
@@ -2161,6 +2228,16 @@ fn read_plain_lines(
         // after it.
         let mut shift: Option<Shift> = None;
         let mut pending: Option<Option<bool>> = None;
+        // The word of the straight move read last, where no other line
+        // was read since: a move with no word of its own is made with it.
+        let mut carried: Option<&str> = None;
+        // A line with no word of its own that says where a joint goes,
+        // which is not the first line that stops the tool.
+        let wordless = |line: &str| {
+            let first = line.split(' ').next().unwrap_or("");
+            let joint = |j: &Joint| first.strip_prefix(j.word()).and_then(number).is_some();
+            machine.joints.iter().any(joint) && words.stop.first().is_none_or(|stop| stop != line)
+        };
         // The feed a hole is cut at: its line's own, a tap's pitch for
         // each turn of the spindle, or the feed last said.
         let speed = said.speed;
@@ -2178,8 +2255,17 @@ fn read_plain_lines(
             if let Some((j, tell, count)) = told(n) {
                 held[j] = tell;
                 n += count;
+                carried = None;
                 continue;
             }
+            // A move with no word of its own is read as if it held the
+            // word of the move before it.
+            let worded = lines
+                .get(n)
+                .zip(carried)
+                .filter(|(line, _)| wordless(line))
+                .map(|(line, word)| format!("{word} {line}"));
+            carried = None;
             // A wait, a hole of a cycle or the end of one.
             if let Some(said) = lines.get(n).and_then(|line| machine.said(line)) {
                 if shift.is_some() || pending.is_some() {
@@ -2276,8 +2362,10 @@ fn read_plain_lines(
                 n += 1;
                 continue;
             }
-            let Some(line) = lines.get(n).filter(|l| words.moves(l)) else {
-                break;
+            let line = match (&worded, lines.get(n)) {
+                (Some(worded), _) => worded.as_str(),
+                (None, Some(line)) if words.moves(line) => line,
+                _ => break,
             };
             match (words.selects(line), words.switches(line)) {
                 (Some(_), _) | (None, Some(_)) if shift.is_some() || pending.is_some() => {
@@ -2302,7 +2390,7 @@ fn read_plain_lines(
                     };
                     let (turn, line) = match &turned {
                         Some((turn, rest)) => (Some(*turn), rest.as_str()),
-                        None => (None, *line),
+                        None => (None, line),
                     };
                     let straight = line.split(' ').next() == Some(words.feed.as_str());
                     if turn.is_some() && !(straight && !inverse) {
@@ -2336,6 +2424,10 @@ fn read_plain_lines(
                         shift,
                         ..m
                     }));
+                    let first = line.split(' ').next();
+                    carried = [words.rapid.as_str(), words.feed.as_str()]
+                        .into_iter()
+                        .find(|word| first == Some(word));
                 }
             }
             n += 1;
@@ -2833,7 +2925,10 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
     if let Some(unsaid) = unsaid {
         return Err(unsaid);
     }
-    let allowed = |path: usize| runs.get(path).map_or(Once::default(), |run| run.once);
+    let allowed = |path: usize| {
+        let restate = runs.get(path).map_or(Restate::default(), |run| run.restate);
+        matches!(restate, Restate::Tool | Restate::Never)
+    };
     let sections = read_plain(machine, &text, &allowed).map_err(EmitError::Unreadable)?;
     if sections.len() != runs.len() {
         return Err(EmitError::ReadBack {
@@ -2952,7 +3047,7 @@ mod tests {
             origin: P3::ORIGIN,
             cutting: Some(0.0),
             gauge: None,
-            once: Once::default(),
+            restate: Restate::Line,
             dwells: &[],
             pitch: None,
             wear: &[],
@@ -2978,7 +3073,7 @@ G00 X-5.000 Y1.000
 G00 X-5.000 Y1.000 Z5.000
 G01 X-5.000 Y1.000 Z-0.500 F300.000
 G01 X65.000 Y1.000 Z-0.500 F800.000
-G01 X65.000 Y7.000 Z-0.500
+G01 X65.000 Y7.000 Z-0.500 F800.000
 G00 X65.000 Y7.000 Z5.000
 M09
 M05
@@ -3137,7 +3232,7 @@ M30
             origin: SITS,
             cutting: Some(0.0),
             gauge: None,
-            once: Once::default(),
+            restate: Restate::Line,
             dwells: &[],
             pitch: None,
             wear: &[],

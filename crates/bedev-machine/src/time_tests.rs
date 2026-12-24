@@ -3,9 +3,10 @@
 use bedev_path::{Contact, Motion, Path, SetupId, Step, ToolId};
 
 use crate::tests::{tilting, upright, SITS};
+use crate::Restate;
 use crate::{
-    emit_reached_in, read, Machine, MachineError, Once, PathTime, Run, Time, ToolChange, Turning,
-    Unit, Writes,
+    emit_reached_in, read, Machine, MachineError, PathTime, Run, Time, ToolChange, Turning, Unit,
+    Writes,
 };
 
 /// A machine with these rates for its joints, in their order.
@@ -70,7 +71,7 @@ fn run(path: &Path) -> Run<'_> {
         origin: SITS,
         cutting: Some(0.0),
         gauge: None,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells: &[],
         pitch: None,
         wear: &[],
@@ -196,7 +197,7 @@ fn a_tool_change_left_out_of_the_program_is_not_counted() {
     let feeds = [300.0, 700.0];
     let (seven, eight) = (slot(&machine, 7, feeds), slot(&machine, 8, feeds));
     let once = |path| Run {
-        once: Once::ALL,
+        restate: Restate::Never,
         ..run(path)
     };
     let runs = [once(&seven), once(&seven), once(&eight), once(&eight)];

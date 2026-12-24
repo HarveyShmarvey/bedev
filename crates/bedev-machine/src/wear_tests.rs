@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::tests::{arc_words, lying, tilting, upright, SITS};
+use crate::Restate;
 use crate::{Carried, Joint, Wearing};
 use bedev_math::{Portable, V3};
 use bedev_path::{Contact, SetupId, Shifted, Step};
@@ -87,7 +88,7 @@ fn run<'a>(path: &'a Path, wear: &'a [Wear]) -> Run<'a> {
         origin: P3::ORIGIN,
         cutting: Some(0.0),
         gauge: None,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells: &[],
         pitch: None,
         wear,
@@ -119,11 +120,11 @@ G00 X20.000 Y10.000 Z3.000
 G01 X20.000 Y10.000 Z-2.000 F300.000
 G17
 G01 G41 D7 X20.000 Y20.000 Z-2.000 F800.000
-G01 X70.000 Y20.000 Z-2.000
-G01 X70.000 Y50.000 Z-2.000
-G01 X20.000 Y50.000 Z-2.000
-G01 X20.000 Y20.000 Z-2.000
-G01 G40 X10.000 Y20.000 Z-2.000
+G01 X70.000 Y20.000 Z-2.000 F800.000
+G01 X70.000 Y50.000 Z-2.000 F800.000
+G01 X20.000 Y50.000 Z-2.000 F800.000
+G01 X20.000 Y20.000 Z-2.000 F800.000
+G01 G40 X10.000 Y20.000 Z-2.000 F800.000
 G00 X10.000 Y20.000 Z3.000
 ";
     assert!(emitted.text.contains(moves), "{}", emitted.text);
@@ -268,7 +269,7 @@ fn a_part_turned_and_held_still_is_cut_with_the_shift_in_the_spindles_plane() {
         text.contains("G17\nG01 G41 D7 X20.000 Y20.000 Z-2.000 A-30.000 F800.000\n"),
         "{text}"
     );
-    assert!(text.contains("G01 G40 X70.000 Y10.000 Z-2.000 A-30.000\n"));
+    assert!(text.contains("G01 G40 X70.000 Y10.000 Z-2.000 A-30.000 F800.000\n"));
 }
 
 #[test]
@@ -386,8 +387,8 @@ fn a_program_whose_shift_is_missing_or_to_the_other_side_is_caught() {
         .replace("G01 X70.000 Y20.000", "G01 G41 D7 X70.000 Y20.000");
     assert_eq!(found(&late, &wear), Some(Differs::Wear { step: 2 }));
     let early = text.replace(" G40", "").replace(
-        "G01 X20.000 Y20.000 Z-2.000\n",
-        "G01 G40 X20.000 Y20.000 Z-2.000\n",
+        "G01 X20.000 Y20.000 Z-2.000 F800.000\n",
+        "G01 G40 X20.000 Y20.000 Z-2.000 F800.000\n",
     );
     assert_eq!(found(&early, &wear), Some(Differs::Wear { step: 6 }));
     // In another plane than the tool stands square to.
@@ -415,7 +416,10 @@ fn a_program_whose_shift_is_missing_or_to_the_other_side_is_caught() {
         Some(Fault::Wear)
     );
     assert_eq!(
-        fault(&text.replace("G01 X70.000 Y50.000", "G00 X70.000 Y50.000")),
+        fault(&text.replace(
+            "G01 X70.000 Y50.000 Z-2.000 F800.000",
+            "G00 X70.000 Y50.000 Z-2.000"
+        )),
         Some(Fault::Wear)
     );
     // Another plane chosen while it is on.
@@ -458,11 +462,11 @@ fn arcs_inside_the_stretch_are_written_as_they_are_with_no_shift() {
     let plain = emit(&machine, &[run(&path, &[])]).expect("written");
     assert_eq!(
         arcs(&text),
-        vec!["G03 X60.000 Y30.000 I-20.000 J0.000".to_string()]
+        vec!["G03 X60.000 Y30.000 I-20.000 J0.000 F800.000".to_string()]
     );
     assert_eq!(arcs(&text), arcs(&plain));
     assert!(text.contains("G17\nG01 G41 D7 X60.000 Y30.000 Z-2.000 F800.000\nG03 "));
-    assert!(text.contains("\nG01 G40 X70.000 Y30.000 Z-2.000\n"));
+    assert!(text.contains("\nG01 G40 X70.000 Y30.000 Z-2.000 F800.000\n"));
     assert_eq!(bare(&text), bare(&plain));
 }
 
@@ -547,12 +551,12 @@ G01 X20.000 Y10.000 Z-2.000 F300.000
 G17
 G41 D7
 G01 X20.000 Y20.000 Z-2.000 F800.000
-G01 X70.000 Y20.000 Z-2.000
-G01 X70.000 Y50.000 Z-2.000
-G01 X20.000 Y50.000 Z-2.000
-G01 X20.000 Y20.000 Z-2.000
+G01 X70.000 Y20.000 Z-2.000 F800.000
+G01 X70.000 Y50.000 Z-2.000 F800.000
+G01 X20.000 Y50.000 Z-2.000 F800.000
+G01 X20.000 Y20.000 Z-2.000 F800.000
 G40
-G01 X10.000 Y20.000 Z-2.000
+G01 X10.000 Y20.000 Z-2.000 F800.000
 G00 X10.000 Y20.000 Z3.000
 ";
     assert!(emitted.text.contains(moves), "{}", emitted.text);
@@ -606,7 +610,7 @@ fn a_register_kept_for_each_edge_of_the_tool_is_said_by_the_edges_number() {
     let path = led(&machine, &rectangle());
     let wear = over(&path, Shifted::Left);
     let once = |path| Run {
-        once: Once::ALL,
+        restate: Restate::Never,
         ..run(path, &wear)
     };
     let runs = [once(&path), once(&path)];

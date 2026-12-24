@@ -4,7 +4,8 @@ use bedev_math::{P3, V3};
 use bedev_path::{Contact, Motion, Path, SetupId, Step, ToolId};
 
 use crate::tests::{lying, tilting, upright};
-use crate::{emit_reached_in, Machine, Once, Reached, Run, Unit, Writes};
+use crate::Restate;
+use crate::{emit_reached_in, Machine, Reached, Run, Unit, Writes};
 
 /// Down, a cut and up, with the joints at these values.
 fn path(machine: &Machine, at: &[&[f64]], origin: P3) -> Path {
@@ -39,7 +40,7 @@ fn run(path: &Path, origin: P3, gauge: Option<f64>) -> Run<'_> {
         origin,
         cutting: Some(0.0),
         gauge,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells: &[],
         pitch: None,
         wear: &[],
