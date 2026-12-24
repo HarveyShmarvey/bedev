@@ -238,7 +238,7 @@ impl Project {
         let mut warnings = Vec::new();
         // The first run that takes a joint that turns away from nothing,
         // where the setup's place is the one written when none is known.
-        let nowhere = setup.sits.x == 0.0 && setup.sits.y == 0.0 && setup.sits.z == 0.0;
+        let nowhere = setup.stand_in();
         let turned = |reached: &[Reached]| -> Vec<String> {
             let away = |(joint, reached): (&Joint, &Reached)| match reached {
                 Reached::Between { least, greatest } => {

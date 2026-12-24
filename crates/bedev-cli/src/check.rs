@@ -314,10 +314,10 @@ impl Checked {
                     Warning::Moves { setup, .. } | Warning::MoveOrder { setup, .. } => {
                         ("moves_not_judged", None, Some(setup))
                     }
-                    Warning::FirstTurn { setup, .. } => ("first_turn_not_judged", None, Some(setup)),
-                    Warning::FirstMove { setup } => {
-                        ("first_move_not_judged", None, Some(setup))
+                    Warning::FirstTurn { setup, .. } => {
+                        ("first_turn_not_judged", None, Some(setup))
                     }
+                    Warning::FirstMove { setup } => ("first_move_not_judged", None, Some(setup)),
                     Warning::ArcWithin { .. } => ("arc_within", None, None),
                 };
                 let whole = warning.to_string();

@@ -310,7 +310,7 @@ impl Project {
                 name: setup.name.clone(),
                 offset: setup.offset.clone(),
                 sits: setup.sits,
-                stand_in: setup.sits.x == 0.0 && setup.sits.y == 0.0 && setup.sits.z == 0.0,
+                stand_in: setup.stand_in(),
                 turned: setup.turned,
                 axis,
                 once: setup.once,

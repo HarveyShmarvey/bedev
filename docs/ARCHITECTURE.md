@@ -91,7 +91,11 @@ none of the window's graphics.
   are no step of it, held apart. A move no rate
   of the machine's times is not known, and is never nothing. It is given
   too with where each step takes each joint, as the program writes the
-  number (`StepJoints`). `Project::programs` gives them for each setup's
+  number (`StepJoints`), and as the machine counts it
+  (`StepJoints::counted_at`), which is not known of a slide along the
+  spindle whose tool states no gauge length, and is as good as not known
+  where the setup's place is a stand-in (`Setup::stand_in`).
+  `Project::programs` gives them for each setup's
   program and `Project::program_whole` for the whole part's.
 - **Stock is a distance field.** The display mesh is extracted from it and
   is never the source of truth.

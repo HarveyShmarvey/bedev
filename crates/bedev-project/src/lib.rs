@@ -155,6 +155,15 @@ pub struct Setup {
     pub fixtures: Vec<Fixture>,
 }
 
+impl Setup {
+    /// Whether `sits` is exactly `0 0 0`, which is what is written where
+    /// the place is not known: where a slide stands as the machine
+    /// counts it is then as good as not known.
+    pub fn stand_in(&self) -> bool {
+        self.sits.x == 0.0 && self.sits.y == 0.0 && self.sits.z == 0.0
+    }
+}
+
 /// How a part is turned on a machine: the directions the part frame's
 /// three axes have in the machine's frame, with every joint at nothing.
 /// They are of unit length, square to each other and right-handed.
