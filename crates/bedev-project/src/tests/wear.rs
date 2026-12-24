@@ -545,7 +545,10 @@ fn arcs_closer_than_a_programs_rounding_are_warned_of_once() {
     assert_eq!((within, unit, decimals), (0.002, Unit::Inch, 4));
     let said = warned[0].to_string();
     assert!(said.contains("`arc_within 0.002`"), "{said}");
-    assert!(said.contains("in inch have 4 decimal places"), "{said}");
+    assert!(
+        said.contains("its inch programs have 4 decimal places"),
+        "{said}"
+    );
     assert!(said.contains("0.0022 mm"), "{said}");
     // The same machine writes millimetres to three places, which round by
     // less, and nothing is said.

@@ -192,7 +192,7 @@ impl fmt::Display for Warning {
                 decimals,
             } => write!(
                 f,
-                "the machine states `arc_within {within}` and its programs in {} have {decimals} decimal places, whose rounding alone can put a point {:.4} mm from where it was planned, so a stretch that lies on an arc may be written as its chords",
+                "the machine states `arc_within {within}` and its {} programs have {decimals} decimal places, whose rounding alone can put a point {:.4} mm from where it was planned, so a stretch that lies on an arc may be written as its chords",
                 unit.word(),
                 bedev_math::Said(rounding(*unit, *decimals)),
             ),
