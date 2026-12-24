@@ -4,10 +4,11 @@ use bedev_math::P3;
 use bedev_path::{Contact, Motion, Path, SetupId, Step, ToolId};
 
 use crate::tests::upright;
+use crate::Restate;
 use crate::{
     emit_reached_in, emit_said_in, read, read_lines, Comment, Emitted, Fault, Machine, MachineError,
 };
-use crate::{Once, Run, Says, Unit, Writes};
+use crate::{Run, Says, Unit, Writes};
 
 /// A comment in round brackets, of any length, that holds anything.
 fn brackets() -> Comment {
@@ -62,7 +63,7 @@ fn run(path: &Path) -> Run<'_> {
         origin: P3::ORIGIN,
         cutting: Some(0.0),
         gauge: None,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells: &[],
         pitch: None,
         wear: &[],
@@ -100,7 +101,7 @@ fn comments_add_lines_and_change_no_other() {
     let runs = [
         run(&a),
         Run {
-            once: Once::ALL,
+            restate: Restate::Never,
             ..run(&a)
         },
         run(&b),

@@ -5,9 +5,10 @@ use bedev_path::{Contact, Dwell, Motion, Path, SetupId, Step, ToolId};
 
 use crate::program::{check, stands};
 use crate::tests::{lying, tilting, upright, SITS};
+use crate::Restate;
 use crate::{
     emit, emit_lines, emit_lines_in, read, Cycles, Differs, EmitError, Fault, Machine,
-    MachineError, Once, Run, Unit, Writes,
+    MachineError, Run, Unit, Writes,
 };
 
 /// A machine with a line for a wait and every cycle, each with the word
@@ -79,7 +80,7 @@ fn run<'a>(path: &'a Path, dwells: &'a [Dwell]) -> Run<'a> {
         origin: SITS,
         cutting: Some(0.0),
         gauge: None,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells,
         pitch: None,
         wear: &[],

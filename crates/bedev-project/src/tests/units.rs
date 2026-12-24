@@ -249,8 +249,8 @@ fn the_program_is_in_the_projects_unit_where_the_machine_says_how_and_reads_back
     // of four inches asks for.
     let numbers = text
         .lines()
-        .filter(|l| l.starts_with("G0"))
-        .flat_map(|l| l.split(' ').skip(1))
+        .filter(|l| l.starts_with("G0") || l.starts_with(['X', 'Y', 'Z']))
+        .flat_map(|l| l.split(' ').filter(|word| !word.starts_with("G0")))
         .map(|word| word.trim_start_matches(|c: char| c.is_ascii_alphabetic()));
     let mut count = 0;
     for number in numbers {

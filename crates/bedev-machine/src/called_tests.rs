@@ -5,7 +5,8 @@ use bedev_path::{Contact, Dwell, Motion, Path, SetupId, Step, ToolId};
 
 use crate::program::{check, stands};
 use crate::tests::{lying, tilting, upright, SITS};
-use crate::{emit, emit_lines, read, Cycles, Differs, Fault, Machine, MachineError, Once, Run};
+use crate::Restate;
+use crate::{emit, emit_lines, read, Cycles, Differs, Fault, Machine, MachineError, Run};
 
 /// A machine whose cycles are each called by name on a line of their
 /// own, with the feed on a line before, and made where the tool stands
@@ -87,7 +88,7 @@ fn run<'a>(path: &'a Path, dwells: &'a [Dwell]) -> Run<'a> {
         origin: SITS,
         cutting: Some(0.0),
         gauge: None,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells,
         pitch: None,
         wear: &[],

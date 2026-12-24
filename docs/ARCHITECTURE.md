@@ -73,6 +73,15 @@ none of the window's graphics.
   is comments, which `bedev-project` words (`header.rs`) and the machine's
   data says how to write: they change no other line, and are left out
   when the program is read back.
+- **Where a program says again what is in force is a setup's choice.**
+  `Restate` of `bedev-machine` is one of four places: every line, every
+  run, every change of tool, or nowhere. Between two straight moves the
+  writer leaves out the word and the joints that are as the move before
+  had them, unless every line says all. It tracks only its own moves:
+  after any other line the next move is written whole, since what a
+  line of the machine's own leaves in force is not known. The reader
+  takes a move with no word as made with the word of the move before,
+  and only where no other line came between.
 - **A setup's sheet says what its program says.** `Project::sheets`
   (`sheet.rs` of `bedev-project`) gives, for each setup's program, what
   is read at the machine before it is run, as typed values: what it was

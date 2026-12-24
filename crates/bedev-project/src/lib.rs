@@ -45,8 +45,8 @@ use std::ops::Range;
 use bedev_machine::{emit_said_in, EmitError, Emitted, Machine, MachineError, Says};
 
 pub use bedev_machine::{
-    clock, JointValue, LeftOut, Lines, Moved, Once, Orbit, PathTime, Reached, Reposition,
-    Repositions, StepJoints, StepTime, StepTimes, Time, ToolChange, Unit,
+    clock, JointValue, LeftOut, Lines, Moved, Orbit, PathTime, Reached, Reposition, Repositions,
+    Restate, StepJoints, StepTime, StepTimes, Time, ToolChange, Unit,
 };
 use bedev_math::{Portable as _, Said, P3, V3};
 use bedev_ops::{
@@ -127,9 +127,8 @@ pub struct Setup {
     /// How the part is turned on the machine. With none the part's
     /// directions are the machine's.
     pub turned: Option<Turned>,
-    /// What the setup's program says once and not again, where a run's
-    /// tool is readied as the run before it had it.
-    pub once: Once,
+    /// Where the setup's program says again everything in force.
+    pub restate: Restate,
     /// Whether the setup's program has a header: what it holds said at
     /// its top, and each run said where its lines begin. What the
     /// program was written from is said with it or without.
@@ -2550,7 +2549,7 @@ impl Project {
             origin: setup.sits,
             cutting,
             gauge: tool.gauge_len,
-            once: setup.once,
+            restate: setup.restate,
             dwells,
             pitch: match run.cut {
                 Cut::Tap { .. } => tool.pitch,

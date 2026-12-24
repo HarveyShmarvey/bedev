@@ -6,8 +6,9 @@ use bedev_path::{Contact, Dwell, Motion, Path, SetupId, Step, ToolId};
 
 use crate::program::stands;
 use crate::tests::{arc_words, tilting, upright, SITS};
+use crate::Restate;
 use crate::{
-    emit_reached_in, read, Cycles, Emitted, Machine, Moved, Once, Run, Time, Turning, Unit, Writes,
+    emit_reached_in, read, Cycles, Emitted, Machine, Moved, Run, Time, Turning, Unit, Writes,
 };
 
 /// A machine with these rates for its joints, in their order.
@@ -92,7 +93,7 @@ fn run<'a>(path: &'a Path, dwells: &'a [Dwell]) -> Run<'a> {
         origin: SITS,
         cutting: Some(0.0),
         gauge: None,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells,
         pitch: None,
         wear: &[],

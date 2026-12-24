@@ -291,8 +291,10 @@ fn a_sheet_says_how_the_tools_of_its_setup_come_down_and_lift() {
 
 #[test]
 fn the_program_says_each_way_down_and_lift_in_the_style_the_setup_says() {
+    // Each line says its word, so each move's can be read off it.
     let moves = |says: &str| -> Vec<String> {
-        let (project, planned) = planned(&case("profile_boss", says));
+        let says = format!("restate=line, {says}");
+        let (project, planned) = planned(&case("profile_boss", &says));
         let programs = project.programs(&mill(), &planned).expect("written");
         let lines = programs[0].text.lines();
         lines

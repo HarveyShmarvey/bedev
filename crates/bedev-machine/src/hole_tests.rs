@@ -6,7 +6,8 @@ use bedev_path::{Contact, Dwell, Motion, Path, Pose, SetupId, Step, ToolId};
 
 use crate::program::times_of;
 use crate::tests::upright;
-use crate::{emit, EmitError, Once, Run};
+use crate::Restate;
+use crate::{emit, EmitError, Run};
 
 /// Down a hole at 100 a minute, 10 deep from 5 over it, and out at the
 /// same feed.
@@ -44,7 +45,7 @@ fn run<'a>(path: &'a Path, dwells: &'a [Dwell]) -> Run<'a> {
         origin: P3::ORIGIN,
         cutting: Some(0.0),
         gauge: None,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells,
         pitch: None,
         wear: &[],

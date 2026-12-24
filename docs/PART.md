@@ -67,7 +67,7 @@ takes that, in one level.
 | `tool T1 Kind(dia=, ...)` | A tool, named `T` and its number. `Endmill`, `Ballmill`, `Drill`, `TSlotCutter`, `Tap`, `Reamer` and `BoringBar` are read, with `flute_len`, `shank_dia`, `neck_dia`, `neck_len`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. An `Endmill` may have `corner_radius` as well, the radius of the round between its flat end and its side, which leaves some of the end flat. A `Drill` may have `point` as well, the angle of its point, and one that drills has it and `flute_len`. A `TSlotCutter` is a disc with teeth on its rim, on a neck narrower than it: `dia` is the disc's diameter, `flute_len` its thickness, and `neck_dia` and `neck_len` the neck above it. It has all four. A `Tap` has `pitch` and `hole_dia` as well, how far it goes along its axis in one turn and the diameter of the hole it goes into, which is less than its `dia`. A `Reamer` and a `BoringBar` leave a hole of their `dia`; a boring bar's `flute_len` is how high its cutting edge is, and the bar above it is its neck. |
 | `tool T1 ChamferMill(dia=, angle=, gauge_dia=, gauge_z=, tip_dia=)` | A tool ground with a cone. `dia` is its body's diameter, `angle` the cone's included angle, `gauge_dia` the cone's diameter at the height `gauge_z` above the tip, and `tip_dia` the diameter of the flat at its tip. It may have `angle_error=` as well, what the angle measured less `angle`, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the cone, from where the cone stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
 | `tool T1 CornerRounder(dia=, radius=, effective_dia=, gauge_z=, pilot=)` | A tool ground with a concave quarter-round. `dia` is its body's diameter, `radius` the arc's radius, `effective_dia` the diameter of the cylinder the arc touches, `gauge_z` the height above the tip of the plane the arc touches, and `pilot` the diameter of the pilot under the arc, which is less than `effective_dia`. It may have `radius_error=` as well, what the radius measured less `radius`, `trail_wall=` and `trail_face=`, the degrees the arc stops short of touching the cylinder and the plane, and `shank_dia`, `stickout`, `gauge_len`, `holder`, `holder_nose_dia`, `holder_nose_len`, `holder_body_dia` and `flute_count`. Its shank is what stands over the arc, from where the arc stops cutting up to `stickout`, and is `dia` across unless `shank_dia` is wider. |
-| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `once=`, which says what its program does not say again for each run, `header=off`, which leaves its program without a header, and `skip=air`, which leaves out of its runs the passes that meet no material, or `skip=stretches`, which leaves out the stretches inside a pass that meet none as well. `feed_height=` says how far above material the plunge feed begins, and `fast_feed=` beside it the feed down to there and of the lift. |
+| `setup Name(offset=, sits=x y z)` | How the part is held: the machine's word for its work offset, and where the setup's origin sits in the machine's frame. It may have `x=` and `z=` as well, which say how the part is turned, `restate=`, which says where its program says again everything in force, `header=off`, which leaves its program without a header, and `skip=air`, which leaves out of its runs the passes that meet no material, or `skip=stretches`, which leaves out the stretches inside a pass that meet none as well. `feed_height=` says how far above material the plunge feed begins, and `fast_feed=` beside it the feed down to there and of the lift. |
 | `fixture Name Box(setup=, w=, l=, h=, x=, y=, z=)` | A solid that holds the part in a setup, or stands by it there: a jaw, a clamp, a plate. It is written as a `Box` of stock is, in the setup's frame. A tool that touches it is found when the run is checked. |
 | `fixture Name Cylinder(setup=, dia=, h=, base=x y z, axis=x y z)` | A fixture, round, written as a `Cylinder` of stock is: a pin, a chuck, a bolt's head. |
 | `frame Name(origin=x y z, normal=x y z, u=x y z)` | A plane to draw in. The tool stands along `normal`. `u` is one direction across the plane, square to the normal. Both may be of any length. The second direction across is `normal` crossed with `u`. |
@@ -1236,36 +1236,49 @@ warning: mill.machine: the machine does not state `orbit_at`, so whether a tool 
 warning: mill.machine: the machine states `orbit_at` for X and Z and not which goes first, so whether a tool touches a fixture of setup `Top` as it is taken clear of a run is not judged
 ```
 
-## What a program says once
+## Where a program says things again
 
 ```
-setup Top(offset=G54, sits=0 0 0, once=tool offset)
+setup Top(offset=G54, sits=0 0 0, restate=tool)
 ```
 
-Every run's lines begin with the machine's `ready` lines: the tool is
-put in the spindle, the work offset chosen and the spindle started,
-whatever the run before had. A setup that says nothing more has all of
-them written for each of its runs.
+A control keeps much of what a line says in force until another line
+says otherwise: the tool in the spindle and its length, the work offset,
+the word a move is made with, where each joint stands, the feed.
+`restate` says where a setup's program says all of it again, whether or
+not it has changed. It is one of four words:
 
-`once` names what the setup's program says once and not again while it
-stays the same, one or both of these words with a space between them:
+| Word | Where everything in force is said again | What is left out between |
+|---|---|---|
+| `line` | At every line: each move holds its word and every joint, and its feed if it cuts. | Nothing. |
+| `run` | Where each run begins: every one of the machine's `ready` lines, and a first move with every joint. | Between two moves, the word where it is the word of the move before, a joint whose number is the same, and the feed where it is the same. |
+| `tool` | Where the tool changes. | That, and for a run cut with the tool of the run before it the `ready` lines whose blanks are `{tool}` or `{offset}`, where they would be written exactly as they were: the tool change, the tool's length and the work offset. |
+| `never` | Only at the program's top. | That, and such a `ready` line wherever it would be written exactly as it was for the run before, though the tool changes: the work offset is said once while it stays the same. |
 
-| Word | What is left out of a run's lines |
-|---|---|
-| `tool` | The `ready` lines that hold `{tool}` and no other blank, where the run's tool is the tool of the run before it: the tool change and the tool's length. |
-| `offset` | The `ready` line that holds `{offset}` and no other blank, where the run before it was at the same work offset. |
+A setup that says none is `run`.
 
-A line is left out only where it would be written exactly as it was for
-the run before. A run with another tool has every line that names its
-tool, and so has the next run that goes back to the first tool. Nothing
-is left out of a setup's first run, nor of the first run after the part
-is moved in the one program the window shows.
+The word says where a program can be begun again with nothing missing:
+at any line, at any run, at any change of tool, or only at its top. The
+setup's sheet says what each run's lines leave out.
 
-Whatever `once` says, every run is still ended with the machine's `stop`
-lines: its spindle and coolant are stopped and the tool is taken clear
-before the next run, and the spindle and coolant are started again for
-that run. The program reads back to the same poses with `once` or
-without.
+Some things are written wherever the word is:
+
+- **The first move after a line that is no move is whole**: its word,
+  every joint, and its feed if it cuts. Such lines are the machine's own
+  (a wait, a cycle, the plane arcs lie in, the words for wear
+  compensation, a brake), and what they leave in force is not known.
+  So a run's first move is always whole.
+- **An arc** holds its word, the two slides of its plane and its centre.
+- **A move that turns the part** holds every joint and its own feed.
+- **A move that changes no number** holds every joint.
+- **Every run is ended with the machine's `stop` lines**: its spindle
+  and coolant are stopped and the tool is taken clear before the next
+  run, and the spindle and coolant are started again for that run.
+- **Nothing is left out of a setup's first run**, nor of the first run
+  after the part is moved in the one program the window shows.
+
+The program reads back to the same poses whichever word it is written
+with.
 
 ## What a program says of itself
 
@@ -1759,7 +1772,8 @@ and holds, in this order:
 - the setup: its name, its work offset, where it `sits`, and that this
   is a stand-in where it is exactly `0 0 0`; how the part is turned; the
   direction from a tool's tip toward the spindle in the part's frame,
-  with every joint at nothing; and what the setup says `once`;
+  with every joint at nothing; and where the setup's program says
+  things again (`restate`);
 - the blank, in the part's frame: a `Box` by its three sizes and its two
   corners, a `Cylinder` by its diameter, its length, the centre of its
   base and its axis;
@@ -1800,7 +1814,7 @@ lines. A restart there is `whole` when the run's lines leave out nothing
 that the lines before them said:
 
 - every `ready` line of the machine's file is among them. A setup that
-  says `once=tool` or `once=offset` leaves lines out of a run that
+  says `restate=tool` or `restate=never` leaves lines out of a run that
   follows one with the same tool or work offset, and such a run is `not
   whole`: the sheet names the lines it does not say, as they would have
   been written;

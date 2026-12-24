@@ -103,15 +103,21 @@ is in the example, they are written once between two paths that are not
 parted by `setup_change`: what takes the tool clear after one path is
 what takes it clear before the next.
 
-A project may say that a setup's program says its tool or its work
-offset once (`once=` in `docs/PART.md`). A `ready` line whose only
-blanks are `{tool}`, or whose only blank is `{offset}`, is then left out
-of a path where it would be written exactly as it was for the path
-before, with no `setup_change` between them. The `stop` lines between
-the two are still written, so they must leave in force what such a
-`ready` line says: the tool in the spindle with its length, and the work
-offset. A line that holds `{speed}` or `{edge}`, and one that holds no
-blank, is written for every path.
+A project says where a setup's program says again what is in force
+(`restate=` in `docs/PART.md`). With `restate=tool` or `restate=never` a
+`ready` line whose only blanks are `{tool}`, or whose only blank is
+`{offset}`, is left out of a path where it would be written exactly as
+it was for the path before, with no `setup_change` between them. The
+`stop` lines between the two are still written, so they must leave in
+force what such a `ready` line says: the tool in the spindle with its
+length, and the work offset. A line that holds `{speed}` or `{edge}`,
+and one that holds no blank, is written for every path.
+
+Unless a setup says `restate=line`, a straight move's line leaves out
+the `rapid` or `feed` word where the move before it had the same, and a
+joint whose number is the same, so the control must keep both in force
+from one move to the next. After any other line of the machine's the
+next move is written whole.
 
 `{edge}` is the number of the tool's cutting edge, for a control that
 keeps a tool's lengths under each of its edges and is told which apply

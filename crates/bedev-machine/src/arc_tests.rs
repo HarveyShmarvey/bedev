@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::tests::{arc_words, lying, tilting, upright, SITS};
+use crate::Restate;
 use crate::{Carried, Joint};
 use bedev_math::{Portable, V3};
 use bedev_path::{Contact, Path, SetupId, Step};
@@ -73,7 +74,7 @@ fn run(path: &Path) -> Run<'_> {
         origin: P3::ORIGIN,
         cutting: Some(0.0),
         gauge: None,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells: &[],
         pitch: None,
         wear: &[],
@@ -261,7 +262,7 @@ fn a_full_circle_is_one_line_and_a_smaller_largest_arc_cuts_it_up() {
         arcs_of(&machine, &text),
         vec![
             "G03 X20.000 Y30.000 I-20.000 J0.000 F800.000",
-            "G03 X60.000 Y30.000 I20.000 J0.000"
+            "G03 X60.000 Y30.000 I20.000 J0.000 F800.000"
         ]
     );
     largest(&mut machine, 100.0);
@@ -275,7 +276,7 @@ fn a_full_circle_is_one_line_and_a_smaller_largest_arc_cuts_it_up() {
         arcs_of(&machine, &text),
         vec![
             "G03 X60.000 Y30.000 I-20.000 J0.000 F800.000",
-            "G03 X60.000 Y30.000 I-20.000 J0.000"
+            "G03 X60.000 Y30.000 I-20.000 J0.000 F800.000"
         ]
     );
 }
@@ -440,7 +441,7 @@ fn on_a_turned_table_an_arc_is_written_where_the_slides_make_one() {
         origin: SITS,
         cutting: Some(0.0),
         gauge: None,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells: &[],
         pitch: None,
         wear: &[],

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::tests::{tilting, SITS};
+use crate::Restate;
 use crate::{Brake, Unit, Writes};
 use bedev_path::{Contact, SetupId, Step};
 
@@ -49,7 +50,7 @@ fn run(path: &Path) -> Run<'_> {
         origin: SITS,
         cutting: Some(0.0),
         gauge: None,
-        once: Once::default(),
+        restate: Restate::Line,
         dwells: &[],
         pitch: None,
         wear: &[],

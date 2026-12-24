@@ -18,7 +18,7 @@ use bedev_tool::Kind;
 use bedev_verify::{BodyPart, Travel};
 
 use crate::header::{length, WrittenFrom};
-use crate::{Approach, Fineness, Fixture, Once, Program, Project, Report, Turned, Warning};
+use crate::{Approach, Fineness, Fixture, Program, Project, Report, Restate, Turned, Warning};
 
 /// The widest a line of a sheet's sentences is written.
 const WIDE: usize = 78;
@@ -41,8 +41,8 @@ pub struct SheetSetup {
     /// The direction from a tool's tip toward the spindle, in the part's
     /// frame, with every joint at nothing.
     pub axis: V3,
-    /// What the setup's program says once and not again.
-    pub once: Once,
+    /// Where the setup's program says again everything in force.
+    pub restate: Restate,
     /// Whether the setup's runs leave out their passes that meet no
     /// material.
     pub skips_air: bool,
@@ -313,7 +313,7 @@ impl Project {
                 stand_in: setup.stand_in(),
                 turned: setup.turned,
                 axis,
-                once: setup.once,
+                restate: setup.restate,
                 skips_air: setup.skips_air,
                 trims_air: setup.trims_air,
                 approach: setup.approach,
@@ -487,11 +487,11 @@ impl Sheet {
             let of: Vec<String> = [v.x, v.y, v.z].iter().map(|x| length(*x, 1.0)).collect();
             of.join(" ")
         };
-        let once = match (setup.once.tool, setup.once.offset) {
-            (false, false) => "nothing",
-            (true, false) => "tool",
-            (false, true) => "offset",
-            (true, true) => "tool offset",
+        let again = match setup.restate {
+            Restate::Line => "at every line",
+            Restate::Run => "at every run",
+            Restate::Tool => "at every tool",
+            Restate::Never => "never",
         };
         let mut rows = vec![
             vec![cell("name"), plain(&setup.name)],
@@ -512,7 +512,7 @@ impl Sheet {
                 direction(setup.axis)
             ),
         ]);
-        rows.push(vec![cell("says once"), cell(once)]);
+        rows.push(vec![cell("restates"), cell(again)]);
         if setup.trims_air {
             rows.push(vec![cell("skips"), cell("air, and stretches of a pass")]);
             if setup.at_rates {

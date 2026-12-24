@@ -139,15 +139,22 @@ fn the_program_turns_it_on_and_off_on_straight_moves_and_reads_back() {
     // But for those words, and the line that chooses the plane they
     // work in, the program is the one with no shift: the same moves,
     // taking as long, and each run begun whole.
+    // Each is written with every line whole, as a line with those words
+    // is wherever a program says things again.
+    let whole = |text: &str| text.replacen("setup Top(", "setup Top(restate=line, ", 1);
+    assert_ne!(whole(&worn()), worn());
     let unsaid = worn().replace(" wear=on,", "");
-    let plain = program(&unsaid, &mill);
+    let plain = program(&whole(&unsaid), &mill);
     let bare = |text: &str| -> Vec<String> {
         let moves = text.lines().filter(|l| !l.starts_with('(') && *l != "G17");
         moves
             .map(|l| l.replace(" G41 D5", "").replace(" G40", ""))
             .collect()
     };
-    assert_eq!(bare(&written.text), bare(&plain.text));
+    assert_eq!(
+        bare(&program(&whole(&worn()), &mill).text),
+        bare(&plain.text)
+    );
     assert_eq!(written.times, plain.times);
     assert!(written.left_out.iter().all(|left| left.nothing()));
     assert_eq!(plain.worn, vec![Vec::<String>::new(); 2]);
@@ -347,10 +354,13 @@ fn a_project_in_inches_is_written_with_the_shift_in_inches_and_reads_back() {
         assert!((pose.tip - s.pose.tip).length() < 0.0023, "step {at}");
         assert_eq!(m.shift.is_some(), wear.on <= at && at < wear.off, "{at}");
     }
-    // But for the words of the shift it is the program with none.
-    let plain = Project::read(&INCH_WORN.replace(" wear=on,", "")).expect("read");
-    let unworn = plain.plan().expect("planned");
-    let plain = &plain.programs(&mill, &unworn).expect("written")[0];
+    // But for the words of the shift it is the program with none, each
+    // written with every line whole.
+    let whole = INCH_WORN.replacen("setup Top(", "setup Top(restate=line, ", 1);
+    assert_ne!(whole, INCH_WORN);
+    let all = program(&whole, &mill);
+    let text = &all.text;
+    let plain = program(&whole.replace(" wear=on,", ""), &mill);
     let bare = |text: &str| -> Vec<String> {
         let moves = text.lines().filter(|l| !l.starts_with('(') && *l != "G17");
         moves
