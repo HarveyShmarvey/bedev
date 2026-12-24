@@ -2456,13 +2456,16 @@ impl Project {
             first = runs.end;
             let turns = emitted.orbits.iter().chain([&emitted.orbit_ends]);
             let turns: Vec<&Orbit> = turns.collect();
-            let warnings = self.warned(
+            let mut warnings = self.warned(
                 machine,
                 runs.clone(),
                 &emitted.reached,
                 &turns,
                 &emitted.repositions,
             );
+            if programs.is_empty() {
+                warnings.extend(self.arcs_warned(machine));
+            }
             programs.push(Program {
                 setup,
                 runs,

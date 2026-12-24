@@ -518,3 +518,43 @@ fn a_level_that_meets_no_material_is_left_out_with_its_shift_and_the_rest_reads_
         assert!(moves[*on].arc.is_none() && moves[*off].arc.is_none());
     }
 }
+
+#[test]
+fn arcs_closer_than_a_programs_rounding_are_warned_of_once() {
+    let of = |machine: &Machine, text: &str| -> Vec<Warning> {
+        let project = Project::read(text).expect("read");
+        let planned = project.plan().expect("planned");
+        let written = project.programs(machine, &planned).expect("written");
+        let arcs = |w: &&Warning| matches!(w, Warning::ArcWithin { .. });
+        let later = written[1..].iter().flat_map(|p| &p.warnings);
+        assert_eq!(later.filter(arcs).count(), 0);
+        written[0].warnings.iter().filter(arcs).cloned().collect()
+    };
+    // Four places of an inch round a point by up to 0.0022 mm, more than
+    // the 0.002 the machine allows an arc.
+    let mill = inch_wearing_mill("1");
+    let warned = of(&mill, INCH_WORN);
+    let [Warning::ArcWithin {
+        within,
+        unit,
+        decimals,
+    }] = warned[..]
+    else {
+        panic!("{warned:?}");
+    };
+    assert_eq!((within, unit, decimals), (0.002, Unit::Inch, 4));
+    let said = warned[0].to_string();
+    assert!(said.contains("`arc_within 0.002`"), "{said}");
+    assert!(said.contains("in inch have 4 decimal places"), "{said}");
+    assert!(said.contains("0.0022 mm"), "{said}");
+    // The same machine writes millimetres to three places, which round by
+    // less, and nothing is said.
+    let mm = INCH_WORN.replace("units inch", "units mm");
+    assert_eq!(of(&inch_wearing_mill("0.1"), &mm), []);
+    // Nor with an arc allowed as far as the rounding comes to.
+    let arcs = file("arc_mill.machine");
+    let tail = &arcs[arcs.find("arc_clockwise").expect("its arcs")..];
+    let tail = tail.replace("arc_within 0.002", "arc_within 0.0025");
+    let wide = machine(&format!("{}\n{tail}", file("inch_mill.machine"))).expect("a machine");
+    assert_eq!(of(&wide, INCH_WORN), []);
+}
