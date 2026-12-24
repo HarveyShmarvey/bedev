@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use bedev_machine::{Joint, Machine, Orbit, Reached, Reposition, Repositions};
+use bedev_machine::{Joint, Machine, Orbit, Reached, Reposition, Repositions, Unit};
 
 use crate::Project;
 
@@ -94,6 +94,26 @@ pub enum Warning {
     /// first run of its program is not judged, on a machine with no
     /// joint that turns: a slide that moves is not named in `orbit_at`.
     FirstMove { setup: String },
+    /// The machine's `arc_within` is less than the rounding of a
+    /// program's numbers alone can put a written point from its pose,
+    /// so a stretch that lies on an arc may be written as its chords.
+    /// It is said of the first setup's program only.
+    ArcWithin {
+        /// What the machine states, in millimetres.
+        within: f64,
+        /// The unit the program is written in.
+        unit: Unit,
+        /// The decimal places its numbers have.
+        decimals: usize,
+    },
+}
+
+/// How far the rounding of a program's numbers alone can put a written
+/// point from its pose, in millimetres: half of the least step its
+/// decimal places show on each of three slides.
+pub(crate) fn rounding(unit: Unit, decimals: usize) -> f64 {
+    let step = (0..decimals).fold(unit.mm(), |step, _| step / 10.0);
+    step * 0.75f64.sqrt()
 }
 
 /// Words joined as a list is said: `a`, `a and b`, `a, b and c`.
@@ -166,6 +186,16 @@ impl fmt::Display for Warning {
                 "the machine states `orbit_at` for {} and not which goes first, so whether a tool touches a fixture of setup `{setup}` as it is taken clear of a run is not judged",
                 listed(slides)
             ),
+            Warning::ArcWithin {
+                within,
+                unit,
+                decimals,
+            } => write!(
+                f,
+                "the machine states `arc_within {within}` and its {} programs have {decimals} decimal places, whose rounding alone can put a point {:.4} mm from where it was planned, so a stretch that lies on an arc may be written as its chords",
+                unit.word(),
+                bedev_math::Said(rounding(*unit, *decimals)),
+            ),
             Warning::Turns { setup, tools } | Warning::Moves { setup, tools } => {
                 let names: Vec<String> = tools.iter().map(|t| format!("`{t}`")).collect();
                 match tools.len() {
@@ -208,7 +238,7 @@ impl Project {
         let mut warnings = Vec::new();
         // The first run that takes a joint that turns away from nothing,
         // where the setup's place is the one written when none is known.
-        let nowhere = setup.sits.x == 0.0 && setup.sits.y == 0.0 && setup.sits.z == 0.0;
+        let nowhere = setup.stand_in();
         let turned = |reached: &[Reached]| -> Vec<String> {
             let away = |(joint, reached): (&Joint, &Reached)| match reached {
                 Reached::Between { least, greatest } => {
@@ -356,5 +386,20 @@ impl Project {
             }
         }
         warnings
+    }
+
+    /// What is warned of the machine's arcs in a program of this
+    /// project's unit, if anything is.
+    pub(crate) fn arcs_warned(&self, machine: &Machine) -> Option<Warning> {
+        let arcs = machine.words.arcs.as_ref()?;
+        let (unit, decimals) = match machine.words.writes_in(self.units) {
+            Some(writes) => (writes.unit, writes.decimals),
+            None => (Unit::Mm, machine.words.decimals),
+        };
+        (arcs.within < rounding(unit, decimals)).then_some(Warning::ArcWithin {
+            within: arcs.within,
+            unit,
+            decimals,
+        })
     }
 }

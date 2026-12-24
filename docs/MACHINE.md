@@ -349,6 +349,9 @@ yes` the plane's third slide may move, evenly with the angle.
 `arc_within` counts everything between the poses and the arc, the rounding
 of the written numbers included, so it is set above the `chord` the runs
 state by a few of the least steps `decimals` shows.
+A project is warned where it is less than that rounding alone can come
+to, which is 0.87 of the least step: 0.0022 mm for a program in inches
+with four decimal places.
 
 ## The unit of a program
 

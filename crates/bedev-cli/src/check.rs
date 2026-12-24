@@ -307,15 +307,18 @@ impl Checked {
         for program in programs {
             for warning in &program.warnings {
                 let (kind, line, setup) = match warning {
-                    Warning::Sits { line, setup, .. } => ("sits", Some(*line), setup),
-                    Warning::Past { line, setup, .. } => ("past_limit", Some(*line), setup),
-                    Warning::Unjudged { setup, .. } => ("slide_not_judged", None, setup),
-                    Warning::Turns { setup, .. } => ("turns_not_judged", None, setup),
+                    Warning::Sits { line, setup, .. } => ("sits", Some(*line), Some(setup)),
+                    Warning::Past { line, setup, .. } => ("past_limit", Some(*line), Some(setup)),
+                    Warning::Unjudged { setup, .. } => ("slide_not_judged", None, Some(setup)),
+                    Warning::Turns { setup, .. } => ("turns_not_judged", None, Some(setup)),
                     Warning::Moves { setup, .. } | Warning::MoveOrder { setup, .. } => {
-                        ("moves_not_judged", None, setup)
+                        ("moves_not_judged", None, Some(setup))
                     }
-                    Warning::FirstTurn { setup, .. } => ("first_turn_not_judged", None, setup),
-                    Warning::FirstMove { setup } => ("first_move_not_judged", None, setup),
+                    Warning::FirstTurn { setup, .. } => {
+                        ("first_turn_not_judged", None, Some(setup))
+                    }
+                    Warning::FirstMove { setup } => ("first_move_not_judged", None, Some(setup)),
+                    Warning::ArcWithin { .. } => ("arc_within", None, None),
                 };
                 let whole = warning.to_string();
                 // A warning of a run says the run's line first.
@@ -325,13 +328,13 @@ impl Checked {
                 // What the machine's file does not say is said of it.
                 let of_machine = match warning {
                     Warning::Turns { tools, .. } | Warning::Moves { tools, .. } => tools.is_empty(),
-                    Warning::MoveOrder { .. } => true,
+                    Warning::MoveOrder { .. } | Warning::ArcWithin { .. } => true,
                     _ => false,
                 };
                 warned.push(Warned {
                     kind,
                     line,
-                    setup: Some(setup.clone()),
+                    setup: setup.cloned(),
                     of_machine,
                     said,
                 });

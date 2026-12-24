@@ -168,3 +168,79 @@ fn a_program_in_inches_takes_the_slides_to_the_same_millimetres() {
     close(reached[2], -121.0, -115.0);
     close(reached[3], 90.0, 90.0);
 }
+
+#[test]
+fn each_step_stands_between_the_least_and_greatest_the_machine_counts() {
+    let mut machine = tilting();
+    machine.words.start[1] = "{units}".to_string();
+    let writes = |unit, word: &str, decimals| Writes {
+        unit,
+        word: word.to_string(),
+        decimals,
+        speed_decimals: None,
+        feed_decimals: None,
+    };
+    machine.words.writes = vec![writes(Unit::Mm, "G21", 3), writes(Unit::Inch, "G20", 4)];
+    let origin = P3::new(100.0, 170.0, -220.0);
+    let at: [&[f64]; 4] = [
+        &[10.0, 20.0, 5.0, 90.0],
+        &[10.0, 20.0, -1.0, 90.0],
+        &[60.0, 20.0, -1.0, 90.0],
+        &[60.0, 20.0, 5.0, 90.0],
+    ];
+    let path = path(&machine, &at, origin);
+    // Half of the last place each unit writes, in millimetres.
+    for (unit, half) in [(Unit::Mm, 0.0005), (Unit::Inch, 0.00127)] {
+        let emitted =
+            emit_reached_in(&machine, &[run(&path, origin, Some(100.0))], unit).expect("written");
+        let joints = &emitted.joints[0];
+        assert_eq!(joints.steps(), 4);
+        let counted: Vec<Vec<f64>> = (0..joints.steps())
+            .map(|step| joints.counted_at(step).map(|c| c.expect("known")).collect())
+            .collect();
+        for (j, reached) in emitted.reached[0].iter().enumerate() {
+            let Reached::Between { least, greatest } = *reached else {
+                panic!("{reached:?}");
+            };
+            let of_joint = || counted.iter().map(|step| step[j]);
+            let (low, high) = (
+                of_joint().fold(f64::INFINITY, f64::min),
+                of_joint().fold(f64::NEG_INFINITY, f64::max),
+            );
+            assert!(
+                (low - least).abs() <= half + 1e-9,
+                "{unit:?} {j}: {low} {least}"
+            );
+            assert!(
+                (high - greatest).abs() <= half + 1e-9,
+                "{unit:?} {j}: {high} {greatest}"
+            );
+        }
+        // The first step, as the machine counts it, whatever the unit.
+        for (c, known) in counted[0].iter().zip([110.0, 190.0, -115.0, 90.0]) {
+            assert!((c - known).abs() <= half + 1e-9, "{unit:?}: {c} {known}");
+        }
+        assert_eq!(joints.counted_at(4).count(), 0);
+    }
+}
+
+#[test]
+fn a_slide_along_the_spindle_is_not_counted_without_a_gauge_length() {
+    let machine = upright();
+    let origin = P3::new(100.0, 170.0, -220.0);
+    let at: [&[f64]; 4] = [
+        &[10.0, 20.0, 5.0],
+        &[10.0, 20.0, -1.0],
+        &[60.0, 20.0, -1.0],
+        &[60.0, 20.0, 5.0],
+    ];
+    let path = path(&machine, &at, origin);
+    let emitted =
+        emit_reached_in(&machine, &[run(&path, origin, None)], Unit::Mm).expect("written");
+    for (step, x) in [110.0, 110.0, 160.0, 160.0].into_iter().enumerate() {
+        let counted: Vec<Option<f64>> = emitted.joints[0].counted_at(step).collect();
+        assert_eq!(counted, [Some(x), Some(190.0), None]);
+        let known = emitted.reached[0].iter().map(|r| *r != Reached::NoGauge);
+        assert!(known.eq(counted.iter().map(Option::is_some)));
+    }
+}

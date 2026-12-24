@@ -199,6 +199,13 @@ pub struct StepJoints {
     /// Each step's values one after another, each step's in the joints'
     /// order.
     values: Vec<f64>,
+    /// What is added to each joint's value to give it as the machine
+    /// counts it, in the unit the program is written in: nothing for a
+    /// joint that turns, and `None` for a slide that moves the tool
+    /// along the spindle where the path's tool states no gauge length.
+    past: Vec<Option<f64>>,
+    /// How many millimetres one of the program's unit is.
+    per: f64,
 }
 
 /// The value of one joint at one step of a path, as a program writes it.
@@ -232,9 +239,9 @@ impl fmt::Display for JointValue<'_> {
 }
 
 impl StepJoints {
-    /// The joints of `machine` at these values, a list for each step,
-    /// each in the joints' order.
-    fn of(machine: &Machine, values: &[Vec<f64>]) -> StepJoints {
+    /// The joints of `machine` at these values of `run`'s path, a list
+    /// for each step, each in the joints' order.
+    fn of(machine: &Machine, run: &Run, values: &[Vec<f64>]) -> StepJoints {
         let words = &machine.words;
         StepJoints {
             words: machine
@@ -248,7 +255,26 @@ impl StepJoints {
                 .iter()
                 .flat_map(|step| step.iter().map(|v| words.written(*v)))
                 .collect(),
+            past: machine.past_offset(run.origin, run.gauge),
+            per: 1.0,
         }
+    }
+
+    /// Where `step` takes each joint as the machine counts it, in the
+    /// machine's order: a slide's value counted from where the machine
+    /// counts it and not from the work offset, in millimetres whatever
+    /// the program is written in, and a joint that turns in degrees.
+    /// Each is of the number the program writes, so it lies within half
+    /// of the last place written of what [`Reached`] is the least and
+    /// greatest of. `None` for a slide that moves the tool along the
+    /// spindle where the path's tool states no gauge length. Nothing
+    /// for a step the path does not have.
+    pub fn counted_at(&self, step: usize) -> impl Iterator<Item = Option<f64>> + '_ {
+        let counted = self.at(step).zip(&self.past);
+        counted.map(|(joint, past)| {
+            let per = if joint.turns { 1.0 } else { self.per };
+            past.map(|past| (joint.value + past) * per)
+        })
     }
 
     /// How many steps the path has.
@@ -2688,6 +2714,9 @@ pub fn emit_said_in(
         .collect();
     let emitted = emit_plain(&measured, &runs, says).map(|mut emitted| {
         // A slide's values are lengths, and are given in millimetres.
+        for joints in &mut emitted.joints {
+            joints.per = per;
+        }
         for path in &mut emitted.reached {
             for (joint, reached) in machine.joints.iter().zip(path) {
                 if let (false, Reached::Between { least, greatest }) = (joint.turns(), reached) {
@@ -2778,7 +2807,8 @@ fn emit_plain(machine: &Machine, runs: &[Run], says: &Says) -> Result<Emitted, E
     let times = time::times(machine, runs, &values, &step_times);
     let joints = values
         .iter()
-        .map(|solved| StepJoints::of(machine, &solved.values))
+        .zip(runs)
+        .map(|(solved, run)| StepJoints::of(machine, run, &solved.values))
         .collect();
     let path_ends: Vec<(&[f64], &[f64])> = values
         .iter()

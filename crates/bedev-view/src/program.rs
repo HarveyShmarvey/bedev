@@ -95,7 +95,8 @@ pub fn voice(warning: &Warning) -> Voice {
         | Warning::Moves { .. }
         | Warning::MoveOrder { .. }
         | Warning::FirstTurn { .. }
-        | Warning::FirstMove { .. } => Voice::Quiet,
+        | Warning::FirstMove { .. }
+        | Warning::ArcWithin { .. } => Voice::Quiet,
     }
 }
 
@@ -114,7 +115,8 @@ pub fn run_line(warning: &Warning) -> Option<usize> {
         | Warning::Moves { .. }
         | Warning::MoveOrder { .. }
         | Warning::FirstTurn { .. }
-        | Warning::FirstMove { .. } => None,
+        | Warning::FirstMove { .. }
+        | Warning::ArcWithin { .. } => None,
     }
 }
 
