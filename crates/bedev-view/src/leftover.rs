@@ -117,9 +117,9 @@ impl Limits {
         match band {
             Band::Gouged => words::leftover::gouged_over_mm(&at_size),
             Band::AtSize => words::leftover::at_size_within_mm(&at_size),
-            Band::Left(Thick::Thin) => words::leftover::left_standing_to_mm(&thicker),
-            Band::Left(Thick::Thicker) => words::leftover::left_standing_to_mm_2(&thickest),
-            Band::Left(Thick::Thickest) => words::leftover::left_standing_over_mm(&thickest),
+            Band::Left(Thick::Thin) => words::leftover::rest_material_to_mm(&thicker),
+            Band::Left(Thick::Thicker) => words::leftover::rest_material_to_mm_2(&thickest),
+            Band::Left(Thick::Thickest) => words::leftover::rest_material_over_mm(&thickest),
         }
     }
 }
@@ -436,15 +436,15 @@ mod tests {
         assert_eq!(limits.says(Band::Gouged), "gouged, over 0.5 mm");
         assert_eq!(
             limits.says(Band::Left(Thick::Thin)),
-            "left standing, to 1 mm"
+            "rest material, to 1 mm"
         );
         assert_eq!(
             limits.says(Band::Left(Thick::Thicker)),
-            "left standing, to 2 mm"
+            "rest material, to 2 mm"
         );
         assert_eq!(
             limits.says(Band::Left(Thick::Thickest)),
-            "left standing, over 2 mm"
+            "rest material, over 2 mm"
         );
     }
 

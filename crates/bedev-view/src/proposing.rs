@@ -386,7 +386,7 @@ pub fn landed_said(landing: &Landing, runs: usize, time: Option<&bedev_project::
         .checked_sub(LEFT_SAID)
         .filter(|m| *m > 0)
     {
-        said += &words::proposing::and_more_left_standing(&more);
+        said += &words::proposing::and_more_rest_material(&more);
     }
     said
 }

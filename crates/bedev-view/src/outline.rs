@@ -150,12 +150,13 @@ impl Entry {
         })
     }
 
-    /// Quiet kind tag shown beside a surface, curve or fixture row
-    /// (`Region`, `Extrude`, `Loop`, `Circle`, `Box`, `Cylinder`).
+    /// Quiet kind tag shown beside a surface, curve or fixture row, in
+    /// the shop's word for it (`Region`, `walls`, `Loop`, `Circle`, `Box`,
+    /// `Cylinder`).
     pub fn kind_tag(&self) -> Option<&str> {
         let placed = &self.placed;
         if matches!(placed.line, Line::Surface | Line::Curve | Line::Fixture) {
-            placed.kind.as_ref().map(|k| k.text.as_str())
+            placed.kind.as_ref().map(|k| words::shop::kind(&k.text))
         } else {
             None
         }
@@ -338,6 +339,9 @@ pub fn matches(entry: &Entry, query: &str) -> bool {
     let tool = entry.tool();
     let tool = tool.as_deref().unwrap_or("");
     let kind_tag = entry.kind_tag().unwrap_or("");
+    // What is typed to find a kind may be the file's word for it or the
+    // shop's.
+    let kind_written = entry.placed.kind.as_ref().map_or("", |k| k.text.as_str());
     let setup = entry.setup().unwrap_or("");
     let uncut = entry.told.runs == Some(0);
     let contains = |haystack: &str, needle: &str| {
@@ -350,6 +354,7 @@ pub fn matches(entry: &Entry, query: &str) -> bool {
             || contains(label, token)
             || contains(tool, token)
             || contains(kind_tag, token)
+            || contains(kind_written, token)
             || contains(setup, token)
             || (uncut && contains(words::outline::UNCUT, token))
     })

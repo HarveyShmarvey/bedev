@@ -1359,7 +1359,7 @@ impl Window {
         let palette = self.looking.palette;
         let left = self.checked()?.leftover.as_ref().filter(|l| l.cells > 0)?;
         let line = row![
-            text(words::window::LEFT_STANDING)
+            text(words::window::REST_MATERIAL)
                 .color(palette.quiet)
                 .wrapping(Wrapping::None),
             text(report::volume(left)).wrapping(Wrapping::None),

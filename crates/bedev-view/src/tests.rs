@@ -3001,7 +3001,7 @@ fn a_hole_chooses_the_holes_like_it_and_several_holes_say_what_they_share() {
     let like = properties::alike(&entries[h1], entries);
     assert_eq!(like, [h2, h3, h4]);
     assert!(properties::alike(&entries[middle], entries).is_empty());
-    assert_eq!(properties::choose_alike(like.len()), "choose the 3 like it");
+    assert_eq!(properties::choose_alike(like.len()), "select the 3 like it");
     window.update(Message::Choose(h1));
     window.update(Message::ChooseAll([vec![h1], like].concat()));
     assert_eq!(window.every_chosen(), [h1, h2, h3, h4]);

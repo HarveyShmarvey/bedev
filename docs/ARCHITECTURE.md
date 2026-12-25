@@ -254,6 +254,13 @@ neither reads what is remembered nor writes it.
   function. What a project's files say, what a typed error says of
   itself, the lines printed on the terminal, and the words also written
   in the text the window is remembered by are not in it.
+- **The window shows shop words and the files keep theirs.** Where the
+  window shows a field's name beside its value, or a statement's kind
+  that is not being typed, it shows what `words::shop` gives for the
+  file's word: `clearance` for `lift`, `tolerance` for `chord`, `peck
+  retract` for `back`, `position on table` for `sits`, `walls` for
+  `Extrude`. The project's text, what is typed into it, and what
+  `bedev-project` says are shown in the file's words.
 - **What the thread that draws lets go of is freed elsewhere.** A part,
   what checking said of it, the blocks of a ladder, and the shapes and
   room the graphics card held of them are handed, as the window lets go
