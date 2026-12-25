@@ -74,6 +74,7 @@ fn part_of(text: &str) -> Arc<Part> {
         tools: Vec::new(),
         segment: 0,
         marker: 0,
+        grid: None,
         fixtures: Vec::new(),
         bare: false,
         runs: project.runs.len(),

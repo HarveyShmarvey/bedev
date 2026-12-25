@@ -249,16 +249,20 @@ neither reads what is remembered nor writes it.
   comes to the front, and `split out` at a pane's top makes the tab in
   front a pane of its own again. A pane's top is dragged by what of it is
   not a tab. The slim top bar holds the app logo menu button (opening
-  `File`, `Edit`, and `View` with recent projects and layout reset, or
-  expanded into an inline menu bar when toggled on), the file crumb,
+  `File`, `Edit`, and `View` with recent projects, quick display/camera
+  controls, layout reset, and keyboard shortcuts, or expanded into an
+  inline hover-switching menu bar when toggled on), the file crumb,
   `undo`/`redo`, show/hide toggles for every non-view pane (preserving
   the full arrangement so hidden panes return to their place), and a
-  verification status badge that opens the report. Clicking empty space
-  in the 3D view or pressing Escape clears the chosen statement (after
-  dismissing any open menu) and, when `auto` is on in Properties,
-  collapses Properties until another statement is chosen. The bottom
-  strip stays clean for frame timing, glass status, and transient
-  notices.
+  verification status badge that opens the report. The Outline pane
+  includes a quick filter (`Ctrl+F`), `?`/`F1` opens the keyboard
+  shortcuts reference, and the 3D view carries an interactive XYZ
+  orientation triad (`triad.rs`) and optional XY reference grid layer.
+  Clicking empty space in the 3D view or pressing Escape clears the
+  chosen statement (after dismissing any open overlay, menu, or outline
+  filter) and, when `auto` is on in Properties, collapses Properties
+  until another statement is chosen. The bottom strip stays clean for
+  frame timing, glass status, and transient notices.
 - **The look is the user's.** `look.rs` holds which theme the window
   has, whether panes sit on a crisp opaque `solid` surface (default) or
   translucent `glass` with clouds, 3D viewport antialiasing (`4×` MSAA

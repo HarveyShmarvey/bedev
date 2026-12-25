@@ -66,6 +66,8 @@ pub enum Paint {
     Did(Done, Regard),
     /// The finished part where it lies on a surface that far done.
     Done(Done),
+    /// Optional XY reference grid lying under the stock.
+    Grid,
 }
 
 /// How much of its cover a fixture's faces keep of the colour of a
@@ -114,7 +116,8 @@ impl Paint {
             | Paint::Tool(_)
             | Paint::Done(_)
             | Paint::Off(_)
-            | Paint::Drawn(Regard::Idle) => 1.0,
+            | Paint::Drawn(Regard::Idle)
+            | Paint::Grid => 1.0,
         }
     }
 
@@ -151,6 +154,7 @@ impl Paint {
             Paint::MachineZero => palette.accent,
             Paint::Off(band) => palette.off(band),
             Paint::Did(done, _) | Paint::Done(done) => palette.done(done),
+            Paint::Grid => palette.quiet.scale_alpha(0.24),
         })
     }
 }
@@ -269,6 +273,8 @@ pub struct Part {
     pub segment: usize,
     /// Which of the part's shapes is what marks a place.
     pub marker: usize,
+    /// Which of the part's shapes is the optional XY reference grid.
+    pub grid: Option<usize>,
     /// The project's fixtures, in the order its text declares them.
     pub fixtures: Vec<Stood>,
     /// True when none of the project's runs is planned, because its text
@@ -467,6 +473,55 @@ fn machine_shapes(machine: &Machine, setup: &Setup, reach: f32) -> Option<(Shape
         }
     }
     Some((envelope, zero_axes))
+}
+
+/// Builds a 1-2-5 spaced XY reference grid lying on `z = z_floor`, sized
+/// around `centre` and `reach` in the part's frame.
+fn reference_grid(centre: [f32; 3], reach: f32, z_floor: f32) -> Shape {
+    let half_target = f64::from(reach.max(1.0)) * 1.5;
+    let raw_step = (half_target / 6.0).max(1e-3);
+    let mut base = 1.0_f64;
+    while base * 10.0 <= raw_step {
+        base *= 10.0;
+    }
+    while base > raw_step {
+        base *= 0.1;
+    }
+    let norm = raw_step / base;
+    let step = if norm <= 1.5 {
+        base
+    } else if norm <= 3.5 {
+        2.0 * base
+    } else if norm <= 7.5 {
+        5.0 * base
+    } else {
+        10.0 * base
+    };
+    let count = ((half_target / step).ceil() as i32).clamp(4, 16);
+    let cx = (f64::from(centre[0]) / step).round() * step;
+    let cy = (f64::from(centre[1]) / step).round() * step;
+    let half = f64::from(count) * step;
+    let z = f64::from(z_floor);
+    let lines = (count * 2 + 1) as usize * 2;
+    let mut shape = Shape {
+        lines: true,
+        vertices: Vec::with_capacity(lines * 2),
+        indices: Vec::with_capacity(lines * 2),
+    };
+    for i in -count..=count {
+        let off = f64::from(i) * step;
+        push_segment(
+            &mut shape,
+            P3::new(cx - half, cy + off, z),
+            P3::new(cx + half, cy + off, z),
+        );
+        push_segment(
+            &mut shape,
+            P3::new(cx + off, cy - half, z),
+            P3::new(cx + off, cy + half, z),
+        );
+    }
+    shape
 }
 
 /// For each statement of `project`, the tool/surface normal in the part's
@@ -723,6 +778,10 @@ impl Part {
             items,
         };
 
+        let z_floor = shapes
+            .first()
+            .and_then(|s| s.vertices.iter().map(|v| v[2]).reduce(f32::min))
+            .unwrap_or(0.0);
         // The tools' shapes stand after the drawing's, and then the one
         // segment. Each that is what it was is the shape it was.
         let mut keep = |shape: Shape, was: Option<usize>| {
@@ -753,6 +812,10 @@ impl Part {
         }
         let segment = keep(revolved::segment(), prior.map(|p| p.part.segment));
         let marker = keep(revolved::marker(), prior.map(|p| p.part.marker));
+        let grid = Some(keep(
+            reference_grid(centre, reach, z_floor),
+            prior.and_then(|p| p.part.grid),
+        ));
         let mut hold = drawing.reach.max(reach + tallest);
         // The fixtures' shapes stand after those: for each its faces and
         // then its edges.
@@ -850,6 +913,7 @@ impl Part {
             tools,
             segment,
             marker,
+            grid,
             fixtures,
             program,
             machine,
@@ -937,6 +1001,7 @@ impl Part {
             tools: self.tools.clone(),
             segment: self.segment,
             marker: self.marker,
+            grid: self.grid,
             fixtures: self.fixtures.clone(),
             bare: self.bare,
             runs: self.runs,
@@ -974,6 +1039,7 @@ impl Part {
                 tools: Vec::new(),
                 segment: 0,
                 marker: 1,
+                grid: None,
                 fixtures: Vec::new(),
                 bare: true,
                 runs: project.runs.len(),
@@ -1694,6 +1760,11 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
         let mut blocks = None;
         let mut drawn = Vec::new();
         let mut tool = Vec::new();
+        if self.layers.grid {
+            if let Some(shape) = self.part.grid {
+                drawn.push(self.one(shape, Paint::Grid));
+            }
+        }
         // The finished part is drawn before the stock it shows through:
         // as the to-do list, once its triangles are in the order of
         // their surfaces, each surface's in the colour of how far it is

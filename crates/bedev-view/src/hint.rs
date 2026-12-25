@@ -41,6 +41,11 @@ pub const PROPOSE: &str = "propose runs for what is not yet cut";
 pub const UP: &str = "move it earlier (Alt+Up)";
 pub const DOWN: &str = "move it later (Alt+Down)";
 pub const TAKE: &str = "take it out of the project (Del)";
+pub const EXPAND_ALL: &str = "expand every section in the outline";
+pub const COLLAPSE_ALL: &str = "collapse every section in the outline";
+pub const CLEAR_FILTER: &str = "clear the outline filter (Esc)";
+pub const RETARGET: &str = "pick a different surface in 3D or the outline";
+pub const INSPECT: &str = "select and inspect this statement";
 
 /// Which side of a control what it says floats on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

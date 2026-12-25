@@ -3,7 +3,7 @@
 use bedev_project::{Line, Placed, Project, RunReport, TurnTouch};
 use iced::advanced::widget::Id;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, scrollable, space, text};
+use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Center, Element, Fill};
 
 use crate::edit::Act;
@@ -319,6 +319,41 @@ pub enum Row {
     Facing,
 }
 
+/// Widget ID of the Outline quick filter input, focused by `Ctrl+F`.
+pub fn filter_id() -> Id {
+    Id::new("outline-filter")
+}
+
+/// True when `entry` matches every whitespace-separated token in `query`
+/// (case-insensitive) against its statement word, name, tool, kind, setup,
+/// or uncut status.
+pub fn matches(entry: &Entry, query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+    let kind_word = word(entry.placed.line);
+    let label = entry.label.as_deref().unwrap_or("");
+    let tool = entry.tool();
+    let tool = tool.as_deref().unwrap_or("");
+    let kind_tag = entry.kind_tag().unwrap_or("");
+    let setup = entry.setup().unwrap_or("");
+    let uncut = entry.told.runs == Some(0);
+    let contains = |haystack: &str, needle: &str| {
+        haystack
+            .to_ascii_lowercase()
+            .contains(&needle.to_ascii_lowercase())
+    };
+    query.split_whitespace().all(|token| {
+        contains(kind_word, token)
+            || contains(label, token)
+            || contains(tool, token)
+            || contains(kind_tag, token)
+            || contains(setup, token)
+            || (uncut && contains(UNCUT, token))
+    })
+}
+
 /// The rows of the grouped outline, in the order they stand: each
 /// section with statements, under its heading, and its statements unless
 /// it is closed. The surfaces and holes stand by a setup, as
@@ -330,22 +365,35 @@ pub enum Row {
 /// the library's. At the foot of the setups stands what
 /// makes one from a face.
 pub fn rows(entries: &[Entry], collapsed: Collapsed) -> Vec<Row> {
+    rows_filtered(entries, collapsed, "")
+}
+
+/// Like [`rows`], narrowed to statements matching `filter`. When `filter`
+/// is non-empty, collapsed sections auto-expand to reveal matching items
+/// and sections with no matches are omitted.
+pub fn rows_filtered(entries: &[Entry], collapsed: Collapsed, filter: &str) -> Vec<Row> {
+    let filtering = !filter.trim().is_empty();
     let mut rows = Vec::with_capacity(entries.len() + Group::ALL.len() + 1);
     for group in Group::ALL {
         let mut members: Vec<usize> = (0..entries.len())
-            .filter(|&at| Group::listing(&entries[at]) == group)
+            .filter(|&at| {
+                Group::listing(&entries[at]) == group
+                    && (!filtering || matches(&entries[at], filter))
+            })
             .collect();
         let tools = group == Group::Tools;
-        if members.is_empty() && !tools {
+        if members.is_empty() && (!tools || filtering) {
             continue;
         }
         rows.push(Row::Section(group));
-        if collapsed.is(group) {
+        if !filtering && collapsed.is(group) {
             continue;
         }
         if tools {
             rows.extend(members.into_iter().map(Row::Statement));
-            rows.push(Row::Kept);
+            if !filtering {
+                rows.push(Row::Kept);
+            }
             continue;
         }
         if group == Group::Setups {
@@ -357,7 +405,9 @@ pub fn rows(entries: &[Entry], collapsed: Collapsed) -> Vec<Row> {
             };
             members.sort_by_key(|&at| (setup_of(at), entries[at].placed.line == Line::Fixture));
             rows.extend(members.into_iter().map(Row::Statement));
-            rows.push(Row::Facing);
+            if !filtering {
+                rows.push(Row::Facing);
+            }
             continue;
         }
         let reached = |at: usize| entries[at].told.setup();
@@ -383,8 +433,14 @@ pub fn rows(entries: &[Entry], collapsed: Collapsed) -> Vec<Row> {
 }
 
 /// Statement indices visible in the grouped outline, in display order.
+#[cfg(test)]
 pub fn visible(entries: &[Entry], collapsed: Collapsed) -> Vec<usize> {
-    let rows = rows(entries, collapsed).into_iter();
+    visible_filtered(entries, collapsed, "")
+}
+
+/// Statement indices visible in the grouped outline under `filter`.
+pub fn visible_filtered(entries: &[Entry], collapsed: Collapsed, filter: &str) -> Vec<usize> {
+    let rows = rows_filtered(entries, collapsed, filter).into_iter();
     rows.filter_map(|row| match row {
         Row::Statement(at) => Some(at),
         _ => None,
@@ -632,29 +688,71 @@ pub fn view<'a>(
     also: &[usize],
     collapsed: Collapsed,
     retarget: Option<Retarget>,
+    filter: &'a str,
     palette: Palette,
 ) -> Element<'a, Message> {
     let count = |line: Line| entries.iter().filter(|e| e.placed.line == line).count();
     let several = count(Line::Setup) > 1;
-    let can_expand = collapsed.any_collapsed(entries);
-    let can_collapse = collapsed.any_expanded(entries);
-    let controls = row![
-        space::horizontal(),
-        button(text("expand all").size(NUMBER).wrapping(Wrapping::None))
-            .on_press_maybe(can_expand.then_some(Message::SetAllGroups(false)))
-            .padding([1, 7])
-            .style(move |_, status| palette.small(can_expand, status)),
-        button(text("collapse all").size(NUMBER).wrapping(Wrapping::None))
-            .on_press_maybe(can_collapse.then_some(Message::SetAllGroups(true)))
-            .padding([1, 7])
-            .style(move |_, status| palette.small(can_collapse, status)),
-    ]
-    .spacing(4)
-    .align_y(Center);
+    let filtering = !filter.trim().is_empty();
+    let can_expand = !filtering && collapsed.any_collapsed(entries);
+    let can_collapse = !filtering && collapsed.any_expanded(entries);
+    let filter_box = text_input("filter\u{2026} (Ctrl+F)", filter)
+        .id(filter_id())
+        .on_input(Message::OutlineFilter)
+        .size(NUMBER)
+        .padding([2, 6])
+        .width(Fill)
+        .style(move |_, status| palette.input(false, status));
+    let mut controls = row![filter_box].spacing(4).align_y(Center);
+    if !filter.is_empty() {
+        let clear = button(text(TAKE).size(NUMBER).wrapping(Wrapping::None))
+            .on_press(Message::OutlineFilter(String::new()))
+            .padding([1, 6])
+            .style(move |_, status| palette.small(true, status));
+        controls = controls.push(crate::hint::hinted(
+            clear,
+            crate::hint::CLEAR_FILTER,
+            crate::hint::Side::Under,
+            palette,
+        ));
+    }
+    let expand = button(text("expand all").size(NUMBER).wrapping(Wrapping::None))
+        .on_press_maybe(can_expand.then_some(Message::SetAllGroups(false)))
+        .padding([1, 7])
+        .style(move |_, status| palette.small(can_expand, status));
+    let collapse = button(text("collapse all").size(NUMBER).wrapping(Wrapping::None))
+        .on_press_maybe(can_collapse.then_some(Message::SetAllGroups(true)))
+        .padding([1, 7])
+        .style(move |_, status| palette.small(can_collapse, status));
+    controls = controls
+        .push(crate::hint::hinted(
+            expand,
+            crate::hint::EXPAND_ALL,
+            crate::hint::Side::Under,
+            palette,
+        ))
+        .push(crate::hint::hinted(
+            collapse,
+            crate::hint::COLLAPSE_ALL,
+            crate::hint::Side::Under,
+            palette,
+        ));
 
     let mut rows = column![].spacing(GAP);
     let mut first_group = true;
-    for at in self::rows(entries, collapsed) {
+    let listed = self::rows_filtered(entries, collapsed, filter);
+    if filtering && listed.is_empty() {
+        rows = rows.push(
+            container(
+                text("no matching statements")
+                    .size(NUMBER)
+                    .color(palette.quiet)
+                    .wrapping(Wrapping::None),
+            )
+            .padding([8, 8]),
+        );
+    }
+    for at in listed {
         let at = match at {
             Row::Section(group) => {
                 if !first_group {

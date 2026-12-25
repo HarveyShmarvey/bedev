@@ -71,6 +71,7 @@ fn fake_part(name: &str, runs: usize) -> Arc<Part> {
         tools: Vec::new(),
         segment: 0,
         marker: 0,
+        grid: None,
         fixtures: Vec::new(),
         bare: false,
         runs,
@@ -2223,6 +2224,68 @@ fn desktop_shortcuts_and_pane_copy_work() {
 }
 
 #[test]
+fn outline_quick_filter_shortcuts_overlay_hover_menu_and_grid_layer_work() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+
+    let mut window = opened(Show::Part(fake_part("a.part", 2)));
+
+    // Reference grid defaults off, toggles cleanly, and persists via remembered.
+    assert!(!window.layers.grid);
+    window.update(Message::View(views::Act::Layer(views::Layer::Grid)));
+    assert!(window.layers.grid);
+    let saved = remembered::write(&window.remembered());
+    assert!(saved.contains("grid on\n"));
+    let (loaded, faults) = remembered::read(&saved);
+    assert!(faults.is_empty() && loaded.layers.grid);
+
+    // Ctrl+F unhides Outline if hidden and schedules focus on its filter box.
+    window.update(Message::TogglePane(Kind::Outline));
+    assert!(window.hidden.is(Kind::Outline));
+    let focus_msg = window.key(&Key::Character("f".into()), Modifiers::COMMAND, false);
+    assert!(matches!(focus_msg, Some(Message::FocusOutlineFilter)));
+    window.update(focus_msg.unwrap());
+    assert!(!window.hidden.is(Kind::Outline));
+    assert!(window.focus_outline_filter);
+    let ops = window.operations();
+    assert!(!ops.is_empty());
+    assert!(!window.focus_outline_filter);
+
+    // Filtering narrows visible outline statements even across collapsed sections,
+    // and Escape clears the filter before clearing selection.
+    window.update(Message::SetAllGroups(true));
+    assert!(outline::visible(window.entries(), window.collapsed).is_empty());
+    window.update(Message::OutlineFilter("t1".to_string()));
+    let filtered =
+        outline::visible_filtered(window.entries(), window.collapsed, &window.outline_filter);
+    assert_eq!(filtered, vec![1]);
+    let esc = window.key(&Key::Named(Named::Escape), Modifiers::empty(), true);
+    assert!(matches!(esc, Some(Message::OutlineFilter(ref q)) if q.is_empty()));
+    window.update(esc.unwrap());
+    assert!(window.outline_filter.is_empty());
+
+    // `?` and `F1` toggle the shortcuts overlay; Escape dismisses it.
+    assert!(!window.shortcuts_open);
+    let open_q = window.key(&Key::Character("?".into()), Modifiers::SHIFT, false);
+    assert!(matches!(open_q, Some(Message::Shortcuts(true))));
+    window.update(open_q.unwrap());
+    assert!(window.shortcuts_open);
+    let esc_shortcuts = window.key(&Key::Named(Named::Escape), Modifiers::empty(), false);
+    assert!(matches!(esc_shortcuts, Some(Message::Shortcuts(false))));
+    window.update(esc_shortcuts.unwrap());
+    assert!(!window.shortcuts_open);
+    let open_f1 = window.key(&Key::Named(Named::F1), Modifiers::empty(), false);
+    assert!(matches!(open_f1, Some(Message::Shortcuts(true))));
+
+    // Inline menu bar HoverBar switches only while an inline dropdown is already open.
+    window.update(Message::Menu(menu::Act::HoverBar(menu::Section::Edit)));
+    assert_eq!(window.menu, None);
+    window.update(Message::Menu(menu::Act::ToggleBar(menu::Section::File)));
+    assert_eq!(window.menu, Some(menu::Open::Bar(menu::Section::File)));
+    window.update(Message::Menu(menu::Act::HoverBar(menu::Section::View)));
+    assert_eq!(window.menu, Some(menu::Open::Bar(menu::Section::View)));
+}
+
+#[test]
 fn clicking_a_gcode_move_snaps_the_playhead_and_active_line_follows_playback() {
     let run = play::tests::run();
     let mut part = unshared(programmed("a.part", 1));
@@ -2681,6 +2744,7 @@ pub(crate) fn plate(changed: impl Fn(String) -> String) -> Arc<Part> {
         tools: Vec::new(),
         segment: 0,
         marker: 0,
+        grid: None,
         fixtures: Vec::new(),
         bare: false,
         runs: project.runs.len(),
@@ -3241,7 +3305,11 @@ fn a_project_newly_opened_is_seen_whole_and_fit_stands_the_eye_back_the_way_it_l
     let fit = window.key(&key, Modifiers::empty(), false);
     assert!(matches!(fit, Some(Message::View(views::Act::Fit))));
     assert!(window.key(&key, Modifiers::empty(), true).is_none());
-    assert!(window.key(&key, Modifiers::CTRL, false).is_none());
+    assert!(matches!(
+        window.key(&key, Modifiers::CTRL, false),
+        Some(Message::FocusOutlineFilter)
+    ));
+    assert!(window.key(&key, Modifiers::ALT, false).is_none());
 }
 
 #[test]
