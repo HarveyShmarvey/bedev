@@ -98,11 +98,7 @@ impl Window {
         if found.clean() {
             return None;
         }
-        Some(
-            found
-                .phrases(words::listing::MATERIAL_LEFT_STANDING)
-                .join(", "),
-        )
+        Some(found.phrases(words::listing::REST_MATERIAL).join(", "))
     }
 
     /// Starts writing the program of each setup to disk when fresh.

@@ -57,7 +57,7 @@ impl Done {
     pub fn word(self) -> &'static str {
         match self {
             Done::NotCut => words::todo::NOT_CUT,
-            Done::Standing => words::todo::LEFT_STANDING,
+            Done::Standing => words::todo::REST_MATERIAL,
             Done::Cut => words::todo::CUT,
         }
     }

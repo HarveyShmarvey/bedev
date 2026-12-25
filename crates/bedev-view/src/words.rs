@@ -11,6 +11,31 @@
 //! `theme.rs`, `palette.rs`, `clouds.rs`), which stand with what writes
 //! them.
 
+/// The shop's word for a word of a project's file, where the window shows
+/// one in the file's place. The file keeps its own word: what is typed
+/// into a project's text, and the text itself, are not put through
+/// these.
+pub(crate) mod shop {
+    /// What a field of a statement is called beside its value.
+    pub(crate) fn field(name: &str) -> &str {
+        match name {
+            "lift" => "clearance",
+            "chord" => "tolerance",
+            "back" => "peck retract",
+            "sits" => "position on table",
+            name => name,
+        }
+    }
+
+    /// What a statement's kind is called where it is shown and not typed.
+    pub(crate) fn kind(kind: &str) -> &str {
+        match kind {
+            "Extrude" => "walls",
+            kind => kind,
+        }
+    }
+}
+
 /// The wording of `actions.rs`.
 pub(crate) mod actions {
     pub(crate) const HOLE: &str = "hole";
@@ -40,7 +65,7 @@ pub(crate) mod adding {
     pub(crate) const NAME: &str = "name";
     /// What is said when the library's tools are to be put in and none is
     /// chosen.
-    pub(crate) const NONE_CHOSEN: &str = "no tool of the library is chosen";
+    pub(crate) const NONE_CHOSEN: &str = "no tool of the library is selected";
     pub(crate) const FROM_LIBRARY: &str = "from library\u{2026}";
     /// What the library's machines and tools stand beside.
     pub(crate) const LIBRARY: &str = "library";
@@ -185,7 +210,7 @@ pub(crate) mod facts {
     pub(crate) const SETUPS: &str = "setups";
     pub(crate) const HEIGHT: &str = "height";
     pub(crate) const CORNERS: &str = "corners";
-    pub(crate) const CHORD: &str = "chord";
+    pub(crate) const TOLERANCE: &str = "tolerance";
     pub(crate) const WALLS: &str = "walls";
     pub(crate) const ISLANDS: &str = "islands";
     pub(crate) const DIA: &str = "dia";
@@ -249,13 +274,13 @@ pub(crate) mod hint {
     pub(crate) const FIT: &str = "see the whole project (F)";
     pub(crate) const VIEWS: &str = "the views to look from";
     pub(crate) const AUTO: &str =
-        "open properties when a statement is chosen, close it when none is";
+        "open properties when a statement is selected, close it when none is";
     pub(crate) const SAVE: &str = "write each setup's program to a file (Ctrl+S)";
     pub(crate) const SAVE_SHEET: &str = "write each setup's sheet to a file";
     pub(crate) const COPY: &str = "copy text to the clipboard";
     pub(crate) const SPLIT: &str = "give this tab a pane of its own";
     pub(crate) const ADD: &str = "put a new statement in (+)";
-    pub(crate) const DUPLICATE: &str = "write the chosen run again (Ctrl+D)";
+    pub(crate) const DUPLICATE: &str = "write the selected run again (Ctrl+D)";
     pub(crate) const PROPOSE: &str = "propose runs for what is not yet cut";
     pub(crate) const UP: &str = "move it earlier (Alt+Up)";
     pub(crate) const DOWN: &str = "move it later (Alt+Down)";
@@ -335,14 +360,14 @@ pub(crate) mod leftover {
     pub(crate) fn at_size_within_mm(at_size: &dyn Display) -> String {
         format!("at size, within {at_size} mm")
     }
-    pub(crate) fn left_standing_to_mm(thicker: &dyn Display) -> String {
-        format!("left standing, to {thicker} mm")
+    pub(crate) fn rest_material_to_mm(thicker: &dyn Display) -> String {
+        format!("rest material, to {thicker} mm")
     }
-    pub(crate) fn left_standing_to_mm_2(thickest: &dyn Display) -> String {
-        format!("left standing, to {thickest} mm")
+    pub(crate) fn rest_material_to_mm_2(thickest: &dyn Display) -> String {
+        format!("rest material, to {thickest} mm")
     }
-    pub(crate) fn left_standing_over_mm(thickest: &dyn Display) -> String {
-        format!("left standing, over {thickest} mm")
+    pub(crate) fn rest_material_over_mm(thickest: &dyn Display) -> String {
+        format!("rest material, over {thickest} mm")
     }
 }
 
@@ -368,7 +393,7 @@ pub(crate) mod window {
     pub(crate) const TITLE: &str = "bedev";
     pub(crate) const ADD: &str = "add";
     pub(crate) const DUPLICATE: &str = "duplicate";
-    pub(crate) const LEFT_STANDING: &str = "left standing";
+    pub(crate) const REST_MATERIAL: &str = "rest material";
     pub(crate) const COUNTING_FRAMES: &str = "counting frames";
     pub(crate) const ASKING_FOR_THE_GLASS: &str = "asking for the glass";
 }
@@ -424,7 +449,7 @@ pub(crate) mod listing {
     pub(crate) fn sheet_waits(on: &dyn Display) -> String {
         format!("{SHEET_WAITS}: {on}")
     }
-    pub(crate) const MATERIAL_LEFT_STANDING: &str = "material left standing";
+    pub(crate) const REST_MATERIAL: &str = "rest material";
     pub(crate) const SAVE_ANYWAY: &str = "save anyway";
     pub(crate) const CANCEL: &str = "cancel";
     pub(crate) const NO_PROGRAM_YET_THE_PROJECT_HAS: &str =
@@ -434,6 +459,12 @@ pub(crate) mod listing {
 
 /// The wording of `look.rs`.
 pub(crate) mod look {
+    /// What a colour's role is called in the list of colours: the word
+    /// it is remembered by, in the shop's words and with spaces.
+    pub(crate) fn role(word: &str) -> String {
+        word.replace('-', " ").replace("chosen", "selected")
+    }
+
     pub(crate) const MENU_BUTTON: &str = "menu button";
     pub(crate) const MENU_BAR: &str = "menu bar";
     pub(crate) const DRIFTING: &str = "drifting";
@@ -594,8 +625,8 @@ pub(crate) mod properties {
     /// What is pressed with several holes chosen to begin a run that drills
     /// them.
     pub(crate) const DRILL_THESE: &str = "+ drill these";
-    pub(crate) fn choose_the_like_it(n: &dyn Display) -> String {
-        format!("choose the {n} like it")
+    pub(crate) fn select_the_like_it(n: &dyn Display) -> String {
+        format!("select the {n} like it")
     }
     pub(crate) fn run_these(to_lowercase: &dyn Display) -> String {
         format!("+ {to_lowercase} these")
@@ -629,7 +660,7 @@ pub(crate) mod properties {
     pub(crate) const SURFACES: &str = "surfaces";
     pub(crate) const STATEMENT: &str = "statement";
     pub(crate) const STATEMENTS: &str = "statements";
-    pub(crate) const CHOSEN: &str = "chosen";
+    pub(crate) const SELECTED: &str = "selected";
     pub(crate) const RUNS: &str = "runs";
     pub(crate) const EDIT: &str = "edit \u{2192}";
     pub(crate) const ADD_RUN: &str = "+ add run";
@@ -639,7 +670,7 @@ pub(crate) mod properties {
     pub(crate) const KINEMATIC_CHAIN: &str = "kinematic chain";
     pub(crate) const TOOL: &str = "tool";
     pub(crate) const PART: &str = "part";
-    pub(crate) const NOTHING_CHOSEN: &str = "nothing chosen";
+    pub(crate) const NOTHING_SELECTED: &str = "nothing selected";
     pub(crate) const IN_THE_CUT: &str = "in the cut";
     pub(crate) const DEEPEST: &str = "deepest";
     pub(crate) const WIDEST: &str = "widest";
@@ -696,8 +727,8 @@ pub(crate) mod proposing {
     pub(crate) fn and_more(more: &dyn Display) -> String {
         format!("; and {more} more")
     }
-    pub(crate) fn and_more_left_standing(more: &dyn Display) -> String {
-        format!("; and {more} more left standing")
+    pub(crate) fn and_more_rest_material(more: &dyn Display) -> String {
+        format!("; and {more} more rest material")
     }
     pub(crate) fn for_scope(scope: &dyn Display) -> String {
         format!("for {scope}")
@@ -812,7 +843,7 @@ pub(crate) mod report {
     pub(crate) const FINDINGS: &str = "findings";
     pub(crate) const TOUCH: &str = "touch";
     pub(crate) const TOUCHES: &str = "touches";
-    pub(crate) const LEFT_STANDING: &str = "left standing";
+    pub(crate) const REST_MATERIAL: &str = "rest material";
     pub(crate) const IT_MAY_BE_THICKER_WHERE_IT: &str =
         "it may be thicker where it was not measured";
     pub(crate) const RUN: &str = "run";
@@ -893,7 +924,7 @@ pub(crate) mod todo {
         format!("{ut} of {all} cut")
     }
     pub(crate) const NOT_CUT: &str = "not cut";
-    pub(crate) const LEFT_STANDING: &str = "left standing";
+    pub(crate) const REST_MATERIAL: &str = "rest material";
     pub(crate) const CUT: &str = "cut";
 }
 
@@ -1000,4 +1031,32 @@ pub(crate) mod part {
 /// The wording of `kit.rs`.
 pub(crate) mod kit {
     pub(crate) const NO_PROJECT: &str = "no project";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shop;
+
+    #[test]
+    fn a_word_of_the_file_is_shown_as_the_shops_and_every_other_as_it_is() {
+        let fields = [
+            ("lift", "clearance"),
+            ("chord", "tolerance"),
+            ("back", "peck retract"),
+            ("sits", "position on table"),
+        ];
+        for (written, shown) in fields {
+            assert_eq!(shop::field(written), shown);
+            // The shop's word is no word of the file, so it is shown as
+            // it is and never taken for another.
+            assert_eq!(shop::field(shown), shown);
+        }
+        for kept in ["feed", "stepover", "foot_round", "corner_radius", "setup"] {
+            assert_eq!(shop::field(kept), kept);
+        }
+        assert_eq!(shop::kind("Extrude"), "walls");
+        for kept in ["Region", "Edge", "Pocket", "Drill"] {
+            assert_eq!(shop::kind(kept), kept);
+        }
+    }
 }

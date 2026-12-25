@@ -338,7 +338,7 @@ pub fn view<'a>(
             .width(86)
             .style(move |_, status| palette.input(wrong, status));
         let mut line = row![
-            text(role.word().replace('-', " "))
+            text(words::look::role(role.word()))
                 .color(if theirs { palette.text } else { palette.quiet })
                 .width(ROLES)
                 .wrapping(Wrapping::None),

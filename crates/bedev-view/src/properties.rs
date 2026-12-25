@@ -421,10 +421,14 @@ fn new_field<'a>(
         let mut chips = row![].spacing(4);
         for name in may {
             chips = chips.push(
-                button(text(name).size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::Edit(Act::PickField(name)))
-                    .padding([1, 6])
-                    .style(move |_, status| palette.small(true, status)),
+                button(
+                    text(words::shop::field(name))
+                        .size(STATUS)
+                        .wrapping(Wrapping::None),
+                )
+                .on_press(Message::Edit(Act::PickField(name)))
+                .padding([1, 6])
+                .style(move |_, status| palette.small(true, status)),
             );
         }
         chips.wrap().vertical_spacing(4).into()
@@ -455,10 +459,12 @@ fn together<'a>(editing: &'a Editing, at: usize, palette: Palette) -> Element<'a
         .spacing(4);
     let typed = beneath(typed, offered(editing, at, palette), palette);
     row![
-        text(name)
+        // A name of several words goes onto as many lines as it needs
+        // and never runs under its value.
+        text(words::shop::field(name))
             .color(palette.quiet)
             .width(NAMES)
-            .wrapping(Wrapping::None),
+            .wrapping(Wrapping::Word),
         typed,
     ]
     .spacing(BESIDE)
@@ -474,10 +480,12 @@ fn value<'a>(
     palette: Palette,
 ) -> Element<'a, Message> {
     row![
-        text(name)
+        // A name of several words goes onto as many lines as it needs
+        // and never runs under its value.
+        text(words::shop::field(name))
             .color(palette.quiet)
             .width(NAMES)
-            .wrapping(Wrapping::None),
+            .wrapping(Wrapping::Word),
         written(value, spot, editing, palette),
     ]
     .spacing(BESIDE)
@@ -656,7 +664,7 @@ pub fn alike(entry: &Entry, entries: &[Entry]) -> Vec<usize> {
 
 /// What is pressed on a hole's card to choose it with the holes like it.
 pub fn choose_alike(n: usize) -> String {
-    words::properties::choose_the_like_it(&n)
+    words::properties::select_the_like_it(&n)
 }
 
 /// The statement of a hole's walls, by its place in the outline.
@@ -893,7 +901,7 @@ pub fn several<'a>(
     };
     let setups = setup_names(entries);
     let mut rows = column![row![
-        text(words::properties::CHOSEN)
+        text(words::properties::SELECTED)
             .color(palette.quiet)
             .width(NAMES),
         text(counted)
@@ -1209,7 +1217,7 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     let palette = ctx.palette;
     let Some((statement, entry)) = ctx.chosen else {
         return column![
-            text(words::properties::NOTHING_CHOSEN).color(palette.quiet),
+            text(words::properties::NOTHING_SELECTED).color(palette.quiet),
             space::vertical()
         ]
         .into();
@@ -1244,7 +1252,7 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     if let Some(kind) = &placed.kind {
         rows = rows.push(value(
             words::properties::KIND,
-            &kind.text,
+            words::shop::kind(&kind.text),
             Spot::Kind,
             ctx.editing,
             palette,

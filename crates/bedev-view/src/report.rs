@@ -572,7 +572,7 @@ pub fn view<'a>(
                 .wrapping(Wrapping::WordOrGlyph),
         );
     }
-    rows = rows.push(heading(words::report::LEFT_STANDING, palette));
+    rows = rows.push(heading(words::report::REST_MATERIAL, palette));
     let failed = checked.and_then(|checked| checked.failed.as_ref());
     match checked.and_then(|checked| checked.leftover.as_ref()) {
         None if failed.is_some() || !measuring => {}

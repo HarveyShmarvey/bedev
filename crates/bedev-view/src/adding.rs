@@ -1408,7 +1408,7 @@ impl Adding {
         let lacking = form.lacking();
         if let Some(first) = lacking.first().copied() {
             let name = match first {
-                Part::Field(name) => name,
+                Part::Field(name) => words::shop::field(name),
                 Part::Value => form.takes.line.word(),
                 _ => words::adding::NAME,
             };
@@ -1798,11 +1798,16 @@ fn named<'a>(
     narrow: bool,
     palette: Palette,
 ) -> Element<'a, Message> {
-    let name = text(name).color(palette.quiet).wrapping(Wrapping::None);
+    let name = text(name).color(palette.quiet);
     if narrow {
-        column![name, what].spacing(2).into()
+        column![name.wrapping(Wrapping::None), what]
+            .spacing(2)
+            .into()
     } else {
-        row![name.width(NAMES), what].spacing(BESIDE).into()
+        // A name of several words goes onto as many lines as it needs
+        // and never runs under what goes by it.
+        let name = name.width(NAMES).wrapping(Wrapping::Word);
+        row![name, what].spacing(BESIDE).into()
     }
 }
 
@@ -1914,7 +1919,7 @@ fn choosing<'a>(
         for (nth, takes) in kinds.iter().copied() {
             let on = at == Some(nth);
             offered = offered.push(
-                button(text(takes.kind.unwrap_or(PUT)).wrapping(Wrapping::None))
+                button(text(takes.kind.map_or(PUT, words::shop::kind)).wrapping(Wrapping::None))
                     .on_press(Message::Add(Act::Kind(takes)))
                     .padding([1, 8])
                     .style(move |_, status| palette.switch(on, status)),
@@ -1948,7 +1953,7 @@ fn filling<'a>(
 ) -> Element<'a, Message> {
     let entries = around.entries;
     let takes = form.takes;
-    let kind = text(takes.kind.unwrap_or_default()).font(crate::kit::STRONG);
+    let kind = text(takes.kind.map_or("", words::shop::kind)).font(crate::kit::STRONG);
     let kind = container(kind).padding([0.0, if narrow { 0.0 } else { INSET }]);
     let mut rows = column![named(takes.line.word(), kind.into(), narrow, palette)].spacing(6);
     rows = rows.push(shelved(form, around, narrow, palette));
@@ -1960,7 +1965,7 @@ fn filling<'a>(
         let name = match part {
             Part::Name => words::adding::NAME,
             Part::Value => takes.line.word(),
-            Part::Field(name) => name,
+            Part::Field(name) => words::shop::field(name),
             Part::More => PUT,
             Part::Row(_) | Part::Whole => "",
         };

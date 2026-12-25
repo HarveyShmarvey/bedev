@@ -208,11 +208,13 @@ impl Window {
                 let has_actions = actions.is_some();
                 let banner = self.mode.retarget().map(|retarget| {
                     let palette = self.looking.palette;
-                    let kinds = retarget.names.kinds().join(" / ");
+                    let kinds: Vec<&str> = retarget.names.kinds();
+                    let kinds: Vec<&str> = kinds.into_iter().map(words::shop::kind).collect();
+                    let kinds = kinds.join(" / ");
                     let bar = row![
                         text(words::camera::click_a_surface_to_retarget(
                             &kinds,
-                            &retarget.field
+                            &words::shop::field(retarget.field)
                         ))
                         .size(STATUS)
                         .wrapping(Wrapping::None),

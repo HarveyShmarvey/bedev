@@ -267,7 +267,7 @@ pub fn said(told: &Told, setups: &[&str]) -> Vec<(&'static str, String)> {
             } else {
                 words::facts::NOT_STATED
             };
-            rows.push((words::facts::CHORD, chord.to_string()));
+            rows.push((words::facts::TOLERANCE, chord.to_string()));
             if let Some(walls) = &facts.walls {
                 let mut said = vec![match walls.side {
                     ToolSide::Inside => words::facts::TOOL_INSIDE.to_string(),
@@ -586,7 +586,7 @@ run Face(setup=Top, tool=T1, on=Belly, stepover=6.0, stepdown=5,
         assert_eq!(by("height"), Some("at -5 mm, 5 below the blank's top"));
         // The island is round, and the tool goes round it outside.
         assert_eq!(by("corners"), Some("4 sharp inside corners"));
-        assert_eq!(by("chord"), Some("a run round it states one"));
+        assert_eq!(by("tolerance"), Some("a run round it states one"));
         assert_eq!(by("islands"), Some("1"));
         assert_eq!(by("walls"), None);
         let walls = super::said(&named(&entries, "Pocket").told, &["Top"]);
