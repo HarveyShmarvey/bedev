@@ -53,6 +53,8 @@ mod step_tests;
 #[cfg(test)]
 mod time_tests;
 #[cfg(test)]
+mod travel_tests;
+#[cfg(test)]
 mod turn_tests;
 mod turning;
 #[cfg(test)]
