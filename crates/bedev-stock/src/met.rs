@@ -7,6 +7,7 @@
 //! that a step is judged against the stock as the steps before it left
 //! it without the stock being cut again for each.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
@@ -39,9 +40,148 @@ impl Hasher for CellHasher {
     }
 }
 
-/// What the cells the path's steps have raised hold now, by the cell's
-/// number.
-type Raised = HashMap<u64, f32, BuildHasherDefault<CellHasher>>;
+/// What each cell that the pieces of a longer step have raised held
+/// before the first of them, by the cell's number.
+type Held = HashMap<u64, f32, BuildHasherDefault<CellHasher>>;
+
+/// Which of the 64 cubes of eight cells that a cube of eight cells a
+/// side is made of hold a cell of material, a bit for each, x fastest.
+fn material_in(cells: &[f32; 512]) -> u64 {
+    let mut cubes = 0;
+    for (at, value) in cells.iter().enumerate() {
+        if *value < 0.0 {
+            cubes |= 1 << cube_of(at);
+        }
+    }
+    cubes
+}
+
+/// The cube of eight cells a cell is in, of the 64 that the cube of
+/// eight cells a side it is in is made of: both counted x fastest.
+fn cube_of(at: usize) -> usize {
+    let (i, j, k) = (at % 8, at / 8 % 8, at / 64);
+    (k / 2 * 4 + j / 2) * 4 + i / 2
+}
+
+/// A cube of eight cells a side, as the steps of a path so far leave it.
+struct Cube {
+    /// What each cell holds now, x fastest.
+    now: [f32; 512],
+    /// Which of its 64 cubes of eight cells hold material now, as
+    /// `material_in` marks them.
+    material: u64,
+}
+
+/// What the cells a path's steps have come near hold now, a cube of
+/// eight cells a side at a time: a brick of the stock, or as much of a
+/// cube that is all material. A cube is kept from the first time a step
+/// comes near it.
+#[derive(Default)]
+struct Raised {
+    /// Where in `cubes` each cube is, by the number of its least cell.
+    places: HashMap<u64, usize, BuildHasherDefault<CellHasher>>,
+    cubes: Vec<Cube>,
+}
+
+impl Raised {
+    /// Where the cube whose least cell has this `number` is kept. A cube
+    /// not kept yet is kept as it was when the path began: holding
+    /// `began`, or without it `deep` in every cell.
+    fn place(&mut self, number: u64, began: Option<&[f32; 512]>, deep: f32) -> usize {
+        let next = self.cubes.len();
+        let place = *self.places.entry(number).or_insert(next);
+        if place == next {
+            self.cubes.push(match began {
+                Some(began) => Cube {
+                    now: *began,
+                    material: material_in(began),
+                },
+                None => Cube {
+                    now: [deep; 512],
+                    material: if deep < 0.0 { u64::MAX } else { 0 },
+                },
+            });
+        }
+        place
+    }
+
+    /// Has the cell `at` of the cube kept at `place` hold `value`.
+    fn raise(&mut self, place: usize, at: usize, value: f32) {
+        let cube = &mut self.cubes[place];
+        cube.now[at] = value;
+        if value >= 0.0 {
+            // The cell's cube of eight may hold no material now.
+            let least = at - (at % 2 + at / 8 % 2 * 8 + at / 64 % 2 * 64);
+            let material = [0, 1, 8, 9, 64, 65, 72, 73]
+                .iter()
+                .any(|off| cube.now[least + off] < 0.0);
+            if !material {
+                cube.material &= !(1 << cube_of(at));
+            }
+        }
+    }
+}
+
+/// What a walk over the cells a sweep comes near is for.
+trait Taking {
+    /// Turns to a cube of eight cells a side, the cube whose least cell
+    /// has this `number`: a brick that held `began` when the path began,
+    /// or without it a cube all deep in material. Says which of its 64
+    /// cubes of eight cells hold material now, as `material_in` marks
+    /// them.
+    fn turn_to(&mut self, number: u64, began: Option<&[f32; 512]>) -> u64;
+
+    /// What the cell `at` of the cube turned to holds now.
+    fn now(&self, at: usize) -> f32;
+
+    /// Whether anything is taken of a cell of material that holds `now`
+    /// by a sweep `d` from its centre.
+    fn wants(&self, d: f64, now: f32) -> bool;
+
+    /// Takes in a cell it wants, the cell `at` of the cube turned to.
+    fn take(&mut self, number: u64, at: usize, centre: P3, d: f64, now: f32);
+}
+
+/// A cube of a walk, which may be all inside the sweep of the step
+/// before. That is asked only when a cell of the cube is wanted, and
+/// then once: of the cubes round it first, the largest before the rest.
+struct Cleared<'a> {
+    /// The cube this one is an eighth of.
+    around: Option<&'a Cleared<'a>>,
+    centre: P3,
+    /// No cell centre of the cube is farther than this from the cube's.
+    reach: f64,
+    known: Cell<Option<bool>>,
+}
+
+impl Cleared<'_> {
+    /// Whether the sweep is found to hold every cell centre of this cube
+    /// or of a cube round it.
+    fn by(&self, before: &Stamp) -> bool {
+        if let Some(known) = self.known.get() {
+            return known;
+        }
+        let cleared = self.around.is_some_and(|around| around.by(before))
+            || before.distance(self.centre) < -self.reach;
+        self.known.set(Some(cleared));
+        cleared
+    }
+}
+
+/// Whether a cube of two or four cells a side, from the cell `min` of the
+/// stock, has any of the cubes of eight cells marked in `material`.
+fn any_in(material: u64, min: [usize; 3], cells: usize) -> bool {
+    let from = min.map(|m| m % 8 / 2);
+    let each = 0..cells / 2;
+    each.clone().any(|k| {
+        each.clone().any(|j| {
+            each.clone().any(|i| {
+                let at = ((from[2] + k) * 4 + from[1] + j) * 4 + from[0] + i;
+                material & (1 << at) != 0
+            })
+        })
+    })
+}
 
 /// A sweep, as it is held against the cells of the stock.
 #[derive(Clone, Copy)]
@@ -54,17 +194,41 @@ struct Near<'a> {
 }
 
 impl Near<'_> {
-    /// Visits every cell of a cube of the stock that holds material and
-    /// that the sweep comes within the band of: the cell's number, its
-    /// centre, how far that is from the sweep and what the cell holds.
-    fn walk<V>(&self, node: &Node, min: [usize; 3], cells: usize, visit: &mut V)
-    where
-        V: FnMut(u64, P3, f64, f32),
-    {
+    /// Has `taking` take every cell it wants of a cube of the stock that
+    /// the sweep comes within the band of, but those in a cube the sweep
+    /// of the step before holds all of.
+    ///
+    /// A cell that holds no material now is wanted by nothing, so it is
+    /// passed over before anything is measured from its centre, and so
+    /// is a cube of two or four cells a side that holds none. `material`
+    /// is the cubes of eight cells that hold some, in the cube of eight
+    /// cells a side that the cube is in.
+    fn walk<T: Taking>(
+        &self,
+        node: &Node,
+        min: [usize; 3],
+        cells: usize,
+        material: u64,
+        around: Option<&Cleared>,
+        taking: &mut T,
+    ) {
         if matches!(node, Node::Air) {
             return;
         }
         let stock = self.stock;
+        let cell = if cells == 1 {
+            let at = ((min[2] % 8) * 8 + min[1] % 8) * 8 + min[0] % 8;
+            let now = taking.now(at);
+            if now >= 0.0 {
+                return;
+            }
+            Some((at, now))
+        } else {
+            if cells < 8 && !any_in(material, min, cells) {
+                return;
+            }
+            None
+        };
         let middle = (cells - 1) as f64 * 0.5;
         let centre = stock.lattice_point(min.map(|m| m as f64 + middle));
         // No cell centre of the cube is farther than this from the cube's.
@@ -82,40 +246,45 @@ impl Near<'_> {
         if d >= stock.tau + reach {
             return;
         }
-        if self
-            .before
-            .is_some_and(|before| before.distance(centre) < -reach)
-        {
-            return;
-        }
-        if cells > 1 {
-            // A brick, or a cube of one value, is divided as a branch is.
-            let half = cells / 2;
-            for oct in 0..8 {
-                let omin = [0, 1, 2].map(|a| min[a] + if oct & (1 << a) != 0 { half } else { 0 });
-                let child = match node {
-                    Node::Branch(ch) => &ch[oct],
-                    whole => whole,
-                };
-                self.walk(child, omin, half, visit);
+        let cleared = Cleared {
+            around,
+            centre,
+            reach,
+            known: Cell::new(None),
+        };
+        let number = ((min[2] * stock.cells + min[1]) * stock.cells + min[0]) as u64;
+        if let Some((at, now)) = cell {
+            let wanted = taking.wants(d, now);
+            if wanted && !self.before.is_some_and(|before| cleared.by(before)) {
+                taking.take(number, at, centre, d, now);
             }
             return;
         }
-        let held = match node {
-            Node::Material => -stock.tau as f32,
-            Node::Leaf(brick) => brick[((min[2] % 8) * 8 + min[1] % 8) * 8 + min[0] % 8],
-            Node::Air | Node::Branch(_) => return,
+        let material = match node {
+            Node::Leaf(brick) if cells == 8 => taking.turn_to(number, Some(brick)),
+            Node::Material if cells == 8 => taking.turn_to(number, None),
+            _ => material,
         };
-        let number = ((min[2] * stock.cells + min[1]) * stock.cells + min[0]) as u64;
-        visit(number, centre, d, held);
+        // A brick, or a cube of one value, is divided as a branch is.
+        let half = cells / 2;
+        for oct in 0..8 {
+            let omin = [0, 1, 2].map(|a| min[a] + if oct & (1 << a) != 0 { half } else { 0 });
+            let child = match node {
+                Node::Branch(ch) => &ch[oct],
+                whole => whole,
+            };
+            self.walk(child, omin, half, material, Some(&cleared), taking);
+        }
     }
 
-    /// Visits every such cell of the stock.
-    fn cells<V>(&self, visit: &mut V)
-    where
-        V: FnMut(u64, P3, f64, f32),
-    {
-        self.walk(&self.stock.root, [0; 3], self.stock.cells, visit);
+    /// Has `taking` take every such cell of the stock.
+    fn cells<T: Taking>(&self, taking: &mut T) {
+        #[cfg(test)]
+        if plainly::asked() {
+            return self.cells_plainly(taking);
+        }
+        let root = &self.stock.root;
+        self.walk(root, [0; 3], self.stock.cells, u64::MAX, None, taking);
     }
 }
 
@@ -126,35 +295,79 @@ struct Meeting<'a> {
     left_out: bool,
     /// Where the step is a piece of a longer one, what each cell its
     /// pieces have raised held before the first of them.
-    held: Option<&'a mut Raised>,
+    held: Option<&'a mut Held>,
     /// Whether the pieces so far raise some cell by more than the
     /// tolerance together.
     together: bool,
     tolerance: f64,
     raised: &'a mut Raised,
+    /// Where the cube turned to is kept.
+    place: usize,
     met: bool,
 }
 
 impl Meeting<'_> {
-    /// Takes in a cell `d` from the step's sweep, which held `held` when
-    /// the path began.
-    fn take(&mut self, number: u64, d: f64, held: f32) {
-        let now = self.raised.get(&number).copied().unwrap_or(held);
-        if now >= 0.0 {
-            return;
+    /// What a cut stores for a cell `d` from a sweep.
+    fn swept(&self, d: f64) -> f32 {
+        (-d).clamp(-self.tau, self.tau) as f32
+    }
+}
+
+impl Taking for Meeting<'_> {
+    fn turn_to(&mut self, number: u64, began: Option<&[f32; 512]>) -> u64 {
+        self.place = self.raised.place(number, began, -self.tau as f32);
+        self.raised.cubes[self.place].material
+    }
+
+    fn now(&self, at: usize) -> f32 {
+        self.raised.cubes[self.place].now[at]
+    }
+
+    /// A step takes of a cell what it raises it by.
+    fn wants(&self, d: f64, now: f32) -> bool {
+        self.swept(d) > now
+    }
+
+    fn take(&mut self, number: u64, at: usize, _: P3, d: f64, now: f32) {
+        let swept = self.swept(d);
+        self.met |= f64::from(swept) - f64::from(now) > self.tolerance;
+        if let Some(held) = &mut self.held {
+            let first = *held.entry(number).or_insert(now);
+            self.together |= f64::from(swept) - f64::from(first) > self.tolerance;
         }
-        // As a cut stores it.
-        let swept = (-d).clamp(-self.tau, self.tau) as f32;
-        if swept > now {
-            self.met |= f64::from(swept) - f64::from(now) > self.tolerance;
-            if let Some(held) = &mut self.held {
-                let first = *held.entry(number).or_insert(now);
-                self.together |= f64::from(swept) - f64::from(first) > self.tolerance;
-            }
-            if !self.left_out {
-                self.raised.insert(number, swept);
-            }
+        if !self.left_out {
+            self.raised.raise(self.place, at, swept);
         }
+    }
+}
+
+/// The cells a part of the tool takes more than a tolerance of on its
+/// way, with what each holds.
+struct Shortening<'a, F: Fn(f64, f32) -> bool> {
+    tau: f64,
+    raised: &'a mut Raised,
+    /// Where the cube turned to is kept.
+    place: usize,
+    takes: F,
+    met: Vec<(P3, f32)>,
+}
+
+impl<F: Fn(f64, f32) -> bool> Taking for Shortening<'_, F> {
+    fn turn_to(&mut self, number: u64, began: Option<&[f32; 512]>) -> u64 {
+        self.place = self.raised.place(number, began, -self.tau as f32);
+        self.raised.cubes[self.place].material
+    }
+
+    fn now(&self, at: usize) -> f32 {
+        self.raised.cubes[self.place].now[at]
+    }
+
+    fn wants(&self, d: f64, now: f32) -> bool {
+        (self.takes)(d, now)
+    }
+
+    fn take(&mut self, _: u64, _: usize, centre: P3, _: f64, now: f32) {
+        self.met.push((centre, now));
     }
 }
 
@@ -245,7 +458,7 @@ impl Stock {
         let out = |k: usize| left_out.get(k) == Some(&true);
         let stamps = self.stamps_of(Arc::new(Cutter::of(tool)), path)?;
         let mut raised = Raised::default();
-        let mut held = Raised::default();
+        let mut held = Held::default();
         let mut met = Vec::with_capacity(stamps.len());
         let mut whole = Vec::with_capacity(lasts.len());
         let (mut first, mut together) = (0, false);
@@ -266,9 +479,10 @@ impl Stock {
                 together,
                 tolerance,
                 raised: &mut raised,
+                place: 0,
                 met: false,
             };
-            near.cells(&mut |number, _, d, held| meeting.take(number, d, held));
+            near.cells(&mut meeting);
             met.push(meeting.met);
             together = meeting.together || meeting.met;
             if last == Some(k) {
@@ -310,7 +524,7 @@ impl Stock {
             };
             let before = k.checked_sub(1).map(|before| &stamps[before]);
             if asked == k {
-                clear.push(self.clear_of(&parts, path, k, before, &raised, tolerance)?);
+                clear.push(self.clear_of(&parts, path, k, before, &mut raised, tolerance)?);
             }
             let near = Near {
                 stock: self,
@@ -324,23 +538,24 @@ impl Stock {
                 together: false,
                 tolerance,
                 raised: &mut raised,
+                place: 0,
                 met: false,
             };
-            near.cells(&mut |number, _, d, held| meeting.take(number, d, held));
+            near.cells(&mut meeting);
         }
         Ok(clear)
     }
 
     /// How far step `k` of a path takes a tool of these parts before one
     /// of them meets material, the cells the steps before it `raised`
-    /// holding what they do now.
+    /// holding what they do now. None is raised by this.
     fn clear_of(
         &self,
         parts: &[Arc<Cutter>],
         path: &Path,
         k: usize,
         before: Option<&Stamp>,
-        raised: &Raised,
+        raised: &mut Raised,
         tolerance: f64,
     ) -> Result<f64, StockError> {
         let to = path.steps[k].pose;
@@ -366,23 +581,24 @@ impl Stock {
             // The cells the part takes something of on the way that is
             // clear of the parts before it, with what each holds.
             let whole = swept(part, clear)?;
-            let mut met: Vec<(P3, f32)> = Vec::new();
             let near = Near {
                 stock: self,
                 sweep: &whole,
                 before,
             };
-            near.cells(&mut |number, centre, d, held| {
-                let now = raised.get(&number).copied().unwrap_or(held);
-                if now < 0.0 && takes(d, now) {
-                    met.push((centre, now));
-                }
-            });
+            let mut shortening = Shortening {
+                tau: self.tau,
+                raised: &mut *raised,
+                place: 0,
+                takes,
+                met: Vec::new(),
+            };
+            near.cells(&mut shortening);
             // Farther along a step is more swept, so the way is clear up
             // to one place and not past it. A cell that is not met on the
             // way still clear shortens it no more.
             let mut least = whole;
-            for (centre, now) in met {
+            for (centre, now) in shortening.met {
                 if !takes(least.distance(centre), now) {
                     continue;
                 }
@@ -400,6 +616,99 @@ impl Stock {
             }
         }
         Ok(clear)
+    }
+}
+
+/// The walk with nothing passed over that the sweeps do not pass over
+/// themselves, to hold the walk against.
+#[cfg(test)]
+mod plainly {
+    use super::*;
+
+    thread_local! {
+        static ASKED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether this thread's walks are to be made plainly.
+    pub(super) fn asked() -> bool {
+        ASKED.get()
+    }
+
+    /// What `of` gives with every walk it makes made plainly.
+    pub(super) fn made<R>(of: impl FnOnce() -> R) -> R {
+        ASKED.set(true);
+        let made = of();
+        ASKED.set(false);
+        made
+    }
+
+    impl Near<'_> {
+        /// Has `taking` take every cell it wants of a cube of the stock
+        /// that the sweep comes within the band of, but those the sweep
+        /// of the step before holds. Every cube is measured from both
+        /// sweeps before it is divided, and every cell before it is
+        /// asked about.
+        fn walk_plainly<T: Taking>(
+            &self,
+            node: &Node,
+            min: [usize; 3],
+            cells: usize,
+            taking: &mut T,
+        ) {
+            if matches!(node, Node::Air) {
+                return;
+            }
+            let stock = self.stock;
+            let middle = (cells - 1) as f64 * 0.5;
+            let centre = stock.lattice_point(min.map(|m| m as f64 + middle));
+            let reach = middle * stock.cell * 3f64.sqrt();
+            if !self
+                .sweep
+                .intersects(centre, centre, stock.tau + reach + self.sweep.eps)
+            {
+                return;
+            }
+            let centre = to_point(centre);
+            let d = self.sweep.distance(centre);
+            if d >= stock.tau + reach {
+                return;
+            }
+            if self
+                .before
+                .is_some_and(|before| before.distance(centre) < -reach)
+            {
+                return;
+            }
+            let number = ((min[2] * stock.cells + min[1]) * stock.cells + min[0]) as u64;
+            if cells > 1 {
+                match node {
+                    Node::Leaf(brick) if cells == 8 => taking.turn_to(number, Some(brick)),
+                    Node::Material if cells == 8 => taking.turn_to(number, None),
+                    _ => 0,
+                };
+                let half = cells / 2;
+                for oct in 0..8 {
+                    let omin =
+                        [0, 1, 2].map(|a| min[a] + if oct & (1 << a) != 0 { half } else { 0 });
+                    let child = match node {
+                        Node::Branch(ch) => &ch[oct],
+                        whole => whole,
+                    };
+                    self.walk_plainly(child, omin, half, taking);
+                }
+                return;
+            }
+            let at = ((min[2] % 8) * 8 + min[1] % 8) * 8 + min[0] % 8;
+            let now = taking.now(at);
+            if now < 0.0 && taking.wants(d, now) {
+                taking.take(number, at, centre, d, now);
+            }
+        }
+
+        /// Has `taking` take every such cell of the stock.
+        pub(super) fn cells_plainly<T: Taking>(&self, taking: &mut T) {
+            self.walk_plainly(&self.stock.root, [0; 3], self.stock.cells, taking);
+        }
     }
 }
 
@@ -637,6 +946,118 @@ mod tests {
             .clear_along(&flat(2.0), &turning, &[0, 1], TOLERANCE)
             .expect("clear");
         assert_eq!(clear, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_cube_kept_holds_what_its_cells_were_raised_to_and_knows_where_material_is() {
+        let mut seed = 5;
+        let mut some = |lo: f64, hi: f64| lo + (hi - lo) * lcg(&mut seed);
+        let mut brick = [0f32; 512];
+        for value in &mut brick {
+            *value = some(-1.0, 0.4) as f32;
+        }
+        let mut raised = Raised::default();
+        for (number, began) in [(0, Some(&brick)), (8, None), (16, Some(&[1.0; 512]))] {
+            let mut cells = began.copied().unwrap_or([-1.0; 512]);
+            let place = raised.place(number, began, -1.0);
+            for _ in 0..3000 {
+                assert!(raised.cubes[place].now == cells);
+                assert_eq!(raised.cubes[place].material, material_in(&cells));
+                // Kept once, wherever it is turned to from.
+                assert_eq!(raised.place(number, None, 0.5), place);
+                let at = some(0.0, 512.0) as usize;
+                let to = cells[at].max(some(-1.0, 1.0) as f32);
+                cells[at] = to;
+                raised.raise(place, at, to);
+            }
+            // Most of the cubes of eight that held material hold none.
+            let (began, left) = (began.map_or(u64::MAX, material_in), material_in(&cells));
+            assert!(left.count_ones() * 2 <= began.count_ones(), "{number}");
+        }
+        assert_eq!(raised.cubes.len(), 3);
+    }
+
+    #[test]
+    fn what_is_passed_over_unmeasured_changes_nothing_that_is_said() {
+        let blank = Stock::new(block(), Some(0.5)).expect("stock");
+        let cut = blank.cut(&ball(2.0), &crate::tests::slot()).expect("cut");
+        let drawn = Silhouette::Profile {
+            pts: [(0.0, 0.0), (2.0, 2.0), (2.0, 5.0), (1.0, 5.0), (1.0, 9.0)]
+                .map(|(r, h)| bedev_tool::Pt { r, h })
+                .to_vec(),
+            shank_r: 1.0,
+        };
+        let mut seed = 11;
+        let (mut met_some, mut met_none, mut ended, mut turned) = (0, 0, 0, 0);
+        for case in 0..48 {
+            let mut some = |lo: f64, hi: f64| lo + (hi - lo) * lcg(&mut seed);
+            let stock = if case % 2 == 0 { &blank } else { &cut };
+            let tool = match case % 6 {
+                0 => flat(some(1.0, 3.0)),
+                1 => ball(some(1.0, 3.0)),
+                2 => cornered(some(1.5, 3.0), 1.0, None),
+                3 => crate::sweep::tests::fluted(some(1.0, 3.0), false, 4.0),
+                4 => crate::sweep::tests::fluted(2.0, true, 1.5),
+                _ => drawn.clone(),
+            };
+            // A way that goes over its own steps, along, down and up
+            // and aslant, its axis leaning and now and then turning.
+            let lean = V3::new(some(-0.4, 0.4), some(-0.4, 0.4), 1.0);
+            let mut axis = lean.unit().expect("a direction");
+            let mut poses: Vec<Pose> = Vec::new();
+            for _ in 0..14 {
+                let at = [some(-3.0, 19.0), some(-3.0, 15.0), some(-6.0, 2.0)];
+                let mut next = pose(at, axis);
+                if let Some(last) = poses.last().copied() {
+                    let kind = some(0.0, 7.0);
+                    if kind < 1.0 {
+                        next = poses[poses.len().saturating_sub(2)];
+                    } else if kind < 2.0 {
+                        next.tip = last.tip + axis * some(-3.0, 3.0);
+                    } else if kind < 3.0 {
+                        next.tip = last.tip + V3::new(some(-9.0, 9.0), some(-9.0, 9.0), 0.0);
+                    } else if kind < 3.5 {
+                        next.tip = last.tip + V3::new(0.004, 0.0, -0.004);
+                    } else if kind < 4.5 {
+                        let turn = V3::new(some(-0.08, 0.08), some(-0.08, 0.08), 0.0);
+                        axis = (axis + turn).unit().expect("a direction");
+                        next.axis = axis;
+                        turned += 1;
+                    }
+                }
+                poses.push(next);
+            }
+            let way = path(&poses);
+            let left_out: Vec<bool> = (0..9).map(|_| some(0.0, 1.0) < 0.3).collect();
+            let mut lasts: Vec<usize> = (0..13).filter(|_| some(0.0, 1.0) < 0.4).collect();
+            lasts.push(13);
+            let moves: Vec<usize> = (0..14).filter(|_| some(0.0, 1.0) < 0.5).collect();
+            let all = || {
+                (
+                    stock.met_by(&tool, &way, TOLERANCE),
+                    stock.met_without(&tool, &way, &left_out, TOLERANCE),
+                    stock.met_in_pieces(&tool, &way, &lasts, TOLERANCE),
+                    stock
+                        .clear_along(&tool, &way, &moves, TOLERANCE)
+                        .map(|clear| clear.iter().map(|c| c.to_bits()).collect::<Vec<u64>>()),
+                )
+            };
+            let said = all();
+            assert_eq!(said, plainly::made(all), "case {case}");
+            let (met, clear) = (said.0.expect("met"), said.3.expect("clear"));
+            met_some += met.iter().filter(|met| **met).count();
+            met_none += met.iter().filter(|met| !**met).count();
+            ended += moves
+                .iter()
+                .zip(clear)
+                .filter(|(k, clear)| {
+                    let step = poses[**k].tip - poses[k.saturating_sub(1)].tip;
+                    f64::from_bits(*clear) < step.length()
+                })
+                .count();
+        }
+        assert!(met_some > 100 && met_none > 100, "{met_some} {met_none}");
+        assert!(ended > 20 && turned > 40, "{ended} {turned}");
     }
 
     #[test]
