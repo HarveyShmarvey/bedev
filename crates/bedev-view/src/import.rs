@@ -23,10 +23,13 @@ use iced::{Bottom, Center, Element, Fill, Font, Left};
 use crate::caught::Panicked;
 use crate::file::{FileError, Want};
 use crate::jobs::{Job, Jobs, Order, To};
+use crate::kit::small;
+use crate::kit::STATUS;
 use crate::palette::Palette;
 use crate::preview::{self, Looked, Previewing};
 use crate::scene::{Shape, Shapes};
-use crate::{Message, Window, STATUS};
+use crate::words;
+use crate::{Message, Window};
 
 /// What is typed of an import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,8 +42,8 @@ impl Field {
     /// The name it goes by among the widgets.
     fn id(self) -> Id {
         Id::new(match self {
-            Field::Allowance => "import allowance",
-            Field::Solid => "import solid",
+            Field::Allowance => words::import::IMPORT_ALLOWANCE,
+            Field::Solid => words::import::IMPORT_SOLID,
         })
     }
 }
@@ -78,16 +81,10 @@ fn solid_refused(step: &std::path::Path, asked: Option<u32>, solids: u32) -> Str
     let name = step.file_name().unwrap_or(step.as_os_str());
     let name = name.to_string_lossy();
     match (asked, solids) {
-        (_, 0) => format!("{name} holds no solid to be the part"),
-        (Some(asked), 1) => {
-            format!("{name} holds no solid {asked}: it holds one, so leave solid empty")
-        }
-        (Some(asked), _) => format!(
-            "{name} holds no solid {asked}: say in solid which is the part, from 1 to {solids}"
-        ),
-        (None, _) => format!(
-            "{name} holds {solids} solids: say in solid which is the part, from 1 to {solids}"
-        ),
+        (_, 0) => words::import::holds_no_solid_to_be_the(&name),
+        (Some(asked), 1) => words::import::holds_no_solid_it_holds_one(&name, &asked),
+        (Some(asked), _) => words::import::holds_no_solid_say_in_solid(&name, &asked, &solids),
+        (None, _) => words::import::holds_solids_say_in_solid_which(&name, &solids),
     }
 }
 
@@ -156,8 +153,8 @@ impl Job for Look {
 
     fn take(window: &mut Window, made: Result<Self::Made, Panicked>) {
         let looked = made.unwrap_or_else(|panicked| Err(FileError::Panicked(panicked)));
-        if let Some(importing) = &mut window.importing {
-            importing.came(looked, &mut window.jobs);
+        if let Some(importing) = &mut window.project.importing {
+            importing.came(looked, &mut window.project.jobs);
         }
     }
 }
@@ -336,10 +333,10 @@ impl Window {
     /// Does something to the import that is being asked for. Nothing is
     /// done to one that has begun.
     pub(crate) fn import(&mut self, act: Act) {
-        if self.filing.is_some() {
+        if self.project.filing.is_some() {
             return;
         }
-        let Some(importing) = &mut self.importing else {
+        let Some(importing) = &mut self.project.importing else {
             return;
         };
         match act {
@@ -352,7 +349,7 @@ impl Window {
                     }
                     Field::Solid => {
                         importing.solid = typed;
-                        importing.solid_said(&mut self.jobs);
+                        importing.solid_said(&mut self.project.jobs);
                     }
                 }
             }
@@ -397,18 +394,12 @@ impl Window {
     /// Drops the import being asked for. The 3D view shows the project
     /// again from where the window's eye is.
     pub(crate) fn end_import(&mut self) {
-        if self.importing.take().is_some() {
-            self.aim_epoch = self.aim_epoch.wrapping_add(1);
-            self.jobs.forget::<Look>();
+        if self.project.importing.take().is_some() {
+            self.looking.aim_epoch = self.looking.aim_epoch.wrapping_add(1);
+            self.project.jobs.forget::<Look>();
         }
     }
 }
-
-/// What is said until something is refused.
-const HELP: &str = "allowance: how far the blank stands past the model in mm, as 2 or 2,bottom=5,x+=10. up: the axis that faces up, or press a flat face of the model. solid: its number, in a file with several.";
-
-/// What a face pressed offers.
-const FACE_UP: &str = "make this face up";
 
 /// The 3D view while a STEP file is being imported: the solid as it would
 /// be, turned and inside its blank, and the face pressed with what it
@@ -418,10 +409,9 @@ pub fn scene(
     palette: Palette,
     samples: u32,
 ) -> Option<Element<'_, Message>> {
-    let small = |word: String| text(word).size(STATUS).wrapping(Wrapping::None);
     let name = importing.step.file_name();
     let name = name.unwrap_or(importing.step.as_os_str()).to_string_lossy();
-    let reading = format!("reading {name}\u{2026}");
+    let reading = words::import::reading(&name);
     let card = |inside: Element<'static, Message>, bottom: bool| {
         container(opaque(
             container(inside)
@@ -460,10 +450,10 @@ pub fn scene(
     }
     if let Some((face, up)) = importing.offered() {
         let said: Element<'static, Message> = match up {
-            Ok(up) if up == importing.up => small(format!("{} faces up", face.id)).into(),
+            Ok(up) if up == importing.up => small(words::import::faces_up(&face.id)).into(),
             Ok(_) => row![
                 small(face.id.clone()).color(palette.quiet),
-                button(small(FACE_UP.to_string()))
+                button(small(words::import::FACE_UP.to_string()))
                     .on_press(Message::Import(Act::FaceUp))
                     .padding([1, 7])
                     .style(move |_, status| palette.small(true, status)),
@@ -481,7 +471,6 @@ pub fn scene(
 /// What is asked of an import, to fill in, and what begins it. `free` is
 /// false while it is being done.
 pub fn view(importing: &Importing, free: bool, palette: Palette) -> Element<'_, Message> {
-    let small = |word: String| text(word).size(STATUS).wrapping(Wrapping::None);
     let quiet = |word: &str| small(word.to_string()).color(palette.quiet);
     let at_fault = importing.refused.as_ref().and_then(Refused::field);
     let typed = |field: Field, typed: &str, hint: &str, wide: f32| {
@@ -496,7 +485,7 @@ pub fn view(importing: &Importing, free: bool, palette: Palette) -> Element<'_, 
             .width(wide)
             .style(move |_, status| palette.input(wrong, status))
     };
-    let mut ups = row![quiet("up")].spacing(4).align_y(Center);
+    let mut ups = row![quiet(words::import::UP)].spacing(4).align_y(Center);
     for up in Up::ALL {
         let on = importing.up == up;
         ups = ups.push(
@@ -519,21 +508,31 @@ pub fn view(importing: &Importing, free: bool, palette: Palette) -> Element<'_, 
             .font(Font::MONOSPACE)
             .color(palette.text),
         row![
-            quiet("allowance"),
-            typed(Field::Allowance, &importing.allowance, "none", 170.0)
+            quiet(words::import::ALLOWANCE),
+            typed(
+                Field::Allowance,
+                &importing.allowance,
+                words::import::NONE,
+                170.0
+            )
         ]
         .spacing(6)
         .align_y(Center),
         ups,
         row![
-            quiet("solid"),
-            typed(Field::Solid, &importing.solid, "the only one", 90.0)
+            quiet(words::import::SOLID),
+            typed(
+                Field::Solid,
+                &importing.solid,
+                words::import::THE_ONLY_ONE,
+                90.0
+            )
         ]
         .spacing(6)
         .align_y(Center),
         row![
-            does("import\u{2026}", Act::Begin),
-            does("cancel", Act::Abandon)
+            does(words::import::IMPORT, Act::Begin),
+            does(words::import::CANCEL, Act::Abandon)
         ]
         .spacing(4),
     ]
@@ -543,7 +542,7 @@ pub fn view(importing: &Importing, free: bool, palette: Palette) -> Element<'_, 
     .vertical_spacing(6);
     let (said, colour) = match &importing.refused {
         Some(why) => (why.to_string(), palette.fault),
-        None => (HELP.to_string(), palette.quiet),
+        None => (words::import::HELP.to_string(), palette.quiet),
     };
     let said = text(said)
         .size(STATUS)
@@ -575,7 +574,7 @@ mod tests {
         window.update(Message::File(Want::Model));
         assert_eq!(window.take_want(), Some(Want::Model));
         window.filed(Ok(Some(Came::Picked(PathBuf::from("a.step")))));
-        assert!(window.filing.is_none());
+        assert!(window.project.filing.is_none());
         window
     }
 
@@ -584,7 +583,7 @@ mod tests {
     }
 
     fn refused(window: &Window) -> Option<&Refused> {
-        window.importing.as_ref()?.refused.as_ref()
+        window.project.importing.as_ref()?.refused.as_ref()
     }
 
     #[test]
@@ -621,7 +620,7 @@ mod tests {
         // One that has begun is neither changed nor dropped.
         act(&mut window, Act::Up(Up::XPlus));
         act(&mut window, Act::Abandon);
-        assert_eq!(window.importing.as_ref().unwrap().up, Up::ZMinus);
+        assert_eq!(window.project.importing.as_ref().unwrap().up, Up::ZMinus);
     }
 
     #[test]
@@ -632,7 +631,7 @@ mod tests {
             act(&mut window, Act::Begin);
             assert_eq!(window.take_want(), None);
             assert_eq!(refused(&window).and_then(Refused::field), Some(field));
-            let importing = window.importing.as_mut().unwrap();
+            let importing = window.project.importing.as_mut().unwrap();
             assert_eq!(importing.give, Some(field));
             // Typed over, it is refused no longer.
             act(&mut window, Act::Typed(field, String::new()));
@@ -653,7 +652,7 @@ mod tests {
         let why = FileError::Import(PathBuf::from("a.step"), why);
         window.filed(Err(why));
         assert!(matches!(refused(&window), Some(Refused::Import(_))));
-        assert!(window.unopened.is_none());
+        assert!(window.project.unopened.is_none());
         let solid = Act::Typed(Field::Solid, "1".to_string());
         act(&mut window, solid);
         act(&mut window, Act::Begin);
@@ -663,7 +662,7 @@ mod tests {
         ));
         // Where to write it was not said: it is still there.
         window.filed(Ok(None));
-        assert!(window.importing.is_some());
+        assert!(window.project.importing.is_some());
     }
 
     #[test]
@@ -682,7 +681,10 @@ mod tests {
             window.filed(Err(why));
             let refused = refused(window).expect("it is refused");
             assert_eq!(refused.field(), Some(Field::Solid));
-            assert_eq!(window.importing.as_ref().unwrap().give, Some(Field::Solid));
+            assert_eq!(
+                window.project.importing.as_ref().unwrap().give,
+                Some(Field::Solid)
+            );
             refused.to_string()
         };
         // What the sidecar said, in the command's words, is not what is
@@ -711,7 +713,7 @@ mod tests {
 
     /// The look last asked for that has yet to be begun, with its serial.
     fn taken(window: &mut Window) -> Option<(u64, Look)> {
-        window.jobs.taken::<Look>()
+        window.project.jobs.taken::<Look>()
     }
 
     /// The look asked for under `serial` comes as this.
@@ -728,7 +730,7 @@ mod tests {
     }
 
     fn importing(window: &Window) -> &Importing {
-        window.importing.as_ref().unwrap()
+        window.project.importing.as_ref().unwrap()
     }
 
     #[test]
@@ -887,16 +889,16 @@ mod tests {
         let mut window = picked();
         let escape = Key::Named(Named::Escape);
         let (serial, _) = taken(&mut window).unwrap();
-        let epoch = window.aim_epoch;
+        let epoch = window.looking.aim_epoch;
         let said = window.key(&escape, Modifiers::empty(), true).unwrap();
         window.update(said);
-        assert!(window.importing.is_none());
+        assert!(window.project.importing.is_none());
         assert!(window.key(&escape, Modifiers::empty(), true).is_none());
         // The project's view takes back the window's eye, and a look that
         // comes late is nothing.
-        assert_ne!(window.aim_epoch, epoch);
+        assert_ne!(window.looking.aim_epoch, epoch);
         let looked = Looked::of(crate::preview::tests::boxed());
         came(&mut window, serial, Ok(looked));
-        assert!(window.importing.is_none());
+        assert!(window.project.importing.is_none());
     }
 }

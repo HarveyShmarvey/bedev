@@ -128,8 +128,8 @@ impl Window {
     /// Asks for a change to be tried on the file of the project shown.
     pub(crate) fn write(&mut self, path: &Path, job: Job) {
         let path = path.to_path_buf();
-        let of = self.shown_nth;
-        self.jobs.ask(Writes { path, job, of });
+        let of = self.project.shown_nth;
+        self.project.jobs.ask(Writes { path, job, of });
     }
 }
 
@@ -151,11 +151,11 @@ impl jobs::Job for Writes {
         let Ok(Tried { path, of, done }) = made else {
             return;
         };
-        if of == window.shown_nth {
+        if of == window.project.shown_nth {
             window.done(&done);
         } else if let Err(why) = done.wrote {
             // Nothing shown is of its project, but for the window's foot.
-            window.unopened = Some(Arc::new(FileError::Edit(path, Box::new(why))));
+            window.project.unopened = Some(Arc::new(FileError::Edit(path, Box::new(why))));
         }
     }
 }

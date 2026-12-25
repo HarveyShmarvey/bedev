@@ -50,6 +50,7 @@ fn plate_file() -> std::path::PathBuf {
 fn proposed(window: &mut Window) -> u64 {
     window.update(Message::Propose(Act::Ask(Scope::Project)));
     let (serial, mut job) = window
+        .project
         .jobs
         .taken::<Proposes>()
         .expect("a proposal is asked for");
@@ -60,7 +61,7 @@ fn proposed(window: &mut Window) -> u64 {
 }
 
 fn review(window: &Window) -> &Review {
-    match &window.proposing.as_ref().expect("a proposal").state {
+    match &window.project.proposing.as_ref().expect("a proposal").state {
         State::Came(review) => review,
         state => panic!("nothing came: {state:?}"),
     }
@@ -71,10 +72,10 @@ fn nothing_is_proposed_without_a_machine_or_a_library_and_what_to_do_is_said() {
     let cannot = |window: &mut Window| {
         window.update(Message::Propose(Act::Ask(Scope::Project)));
         assert!(
-            window.jobs.taken::<Proposes>().is_none(),
+            window.project.jobs.taken::<Proposes>().is_none(),
             "nothing is asked of a thread"
         );
-        match &window.proposing.as_ref().unwrap().state {
+        match &window.project.proposing.as_ref().unwrap().state {
             State::Cannot => window.cannot().unwrap(),
             state => panic!("it was asked: {state:?}"),
         }
@@ -105,11 +106,11 @@ fn nothing_is_proposed_without_a_machine_or_a_library_and_what_to_do_is_said() {
     unnamed.update(Message::Reloaded(plate(bare)));
     assert_eq!(unnamed.cannot(), None);
     assert!(matches!(
-        unnamed.proposing.as_ref().unwrap().state,
+        unnamed.project.proposing.as_ref().unwrap().state,
         State::Cannot
     ));
     unnamed.update(Message::Propose(Act::Again));
-    assert!(unnamed.jobs.taken::<Proposes>().is_some());
+    assert!(unnamed.project.jobs.taken::<Proposes>().is_some());
     assert!(Cannot::NoTools.to_string().contains("save to library"));
 }
 
@@ -118,15 +119,16 @@ fn runs_are_proposed_off_the_thread_that_draws_and_only_the_last_asked_for_is_ta
     let mut window = window(Some(LIBRARY));
     window.update(Message::Propose(Act::Ask(Scope::Project)));
     let (first, asked) = window
+        .project
         .jobs
         .taken::<Proposes>()
         .expect("a proposal is asked for");
     assert!(
-        window.jobs.taken::<Proposes>().is_none(),
+        window.project.jobs.taken::<Proposes>().is_none(),
         "it is handed over once"
     );
     assert!(matches!(
-        window.proposing.as_ref().unwrap().state,
+        window.project.proposing.as_ref().unwrap().state,
         State::Asked { .. }
     ));
     assert_eq!(asked.asked.scope, Scope::Project);
@@ -134,19 +136,19 @@ fn runs_are_proposed_off_the_thread_that_draws_and_only_the_last_asked_for_is_ta
 
     // Dropped, what comes of it is nothing.
     window.update(Message::Propose(Act::Cancel));
-    assert!(window.proposing.is_none());
+    assert!(window.project.proposing.is_none());
     let mut job = asked;
     job.file = plate_file();
     window.answer(Answer::of::<Proposes>(first, Ok(draft(&job))));
-    assert!(window.proposing.is_none());
+    assert!(window.project.proposing.is_none());
 
     // Asked again, what was asked before is not taken.
     window.update(Message::Propose(Act::Ask(Scope::Setup("Top".to_string()))));
-    let (second, _) = window.jobs.taken::<Proposes>().unwrap();
+    let (second, _) = window.project.jobs.taken::<Proposes>().unwrap();
     assert_ne!(second, first);
     window.answer(Answer::of::<Proposes>(first, Ok(draft(&job))));
     assert!(matches!(
-        window.proposing.as_ref().unwrap().state,
+        window.project.proposing.as_ref().unwrap().state,
         State::Asked { .. }
     ));
     // Nothing is written while it is asked for or looked over.
@@ -189,19 +191,19 @@ fn apply_puts_in_the_runs_kept_and_only_the_tools_they_use_as_one_change() {
     };
     let written = done.wrote.as_ref().ok().cloned().unwrap();
     window.done(&done);
-    assert!(window.proposing.is_none());
-    assert!(window.edits.can_undo());
+    assert!(window.project.proposing.is_none());
+    assert!(window.project.edits.can_undo());
 
     // Planned, the run put in is chosen and its stage shown, and what was
     // put in is said in one line, until it is dismissed.
-    assert!(window.landed.is_none());
+    assert!(window.project.landed.is_none());
     let text = written.clone();
     window.update(Message::Reloaded(plate(move |_| text.clone())));
     let run = window.entry().expect("a statement is chosen");
     assert_eq!(run.placed.line, bedev_project::Line::Run);
     assert_eq!(run.placed.index, after.runs.len() - 1);
-    assert_eq!(Some(window.stage), run.stage);
-    let (of, said) = window.landed.clone().expect("it is said");
+    assert_eq!(Some(window.looking.stage), run.stage);
+    let (of, said) = window.project.landed.clone().expect("it is said");
     assert_eq!(of, written);
     assert_eq!(
         said,
@@ -211,9 +213,9 @@ fn apply_puts_in_the_runs_kept_and_only_the_tools_they_use_as_one_change() {
     // Read again as it is, it is still said; another text, no longer.
     let text = written.clone();
     window.update(Message::Reloaded(plate(move |_| text.clone())));
-    assert!(window.landed.is_some());
+    assert!(window.project.landed.is_some());
     window.update(Message::Propose(Act::Dismiss));
-    assert!(window.landed.is_none() && window.landed_view().is_none());
+    assert!(window.project.landed.is_none() && window.landed_view().is_none());
 }
 
 #[test]
@@ -249,11 +251,11 @@ fn what_was_put_in_is_said_with_its_time_and_what_was_left_out_and_why() {
     // A proposal put into a text that is not the one planned is not
     // looked at.
     let mut window = window(Some(LIBRARY));
-    let before = (window.stage, window.chosen);
+    let before = (window.looking.stage, window.looking.chosen);
     let part = plate(bare);
     window.land(&part, &landing(0));
-    assert!(window.landed.is_none());
-    assert_eq!((window.stage, window.chosen), before);
+    assert!(window.project.landed.is_none());
+    assert_eq!((window.looking.stage, window.looking.chosen), before);
 }
 
 fn review_of(window: &Window) -> &Review {
@@ -281,7 +283,7 @@ fn a_proposed_run_lights_its_targets_and_what_was_left_out_is_chosen() {
     assert_eq!(window.every_chosen(), walls);
     assert_eq!(review(&window).lit, Some(corners));
     // The proposal is still what the properties show.
-    assert!(window.proposing.is_some());
+    assert!(window.project.proposing.is_some());
 }
 
 /// A window on the bare plate whose middle hole states a thread, with a
@@ -295,7 +297,7 @@ fn threaded() -> Window {
     part.centre = [40.0, 30.0, -6.0];
     part.reach = 50.4;
     part.hold = 60.0;
-    window.show = Show::Part(Arc::new(part));
+    window.project.show = Show::Part(Arc::new(part));
     window
 }
 
@@ -322,17 +324,21 @@ fn a_hole_left_out_is_glided_to_and_the_tap_that_does_not_fit_stands_at_its_mout
 
     window.update(Message::Propose(Act::Skipped(tap)));
     window.work();
-    assert_eq!(window.chosen, Some(named(&window, "Middle")));
-    assert_eq!((window.marked, window.looked()), (Some(mouth), Some(tap)));
+    assert_eq!(window.looking.chosen, Some(named(&window, "Middle")));
+    assert_eq!(
+        (window.looking.marked, window.looked()),
+        (Some(mouth), Some(tap))
+    );
     assert!(window.target_aim().above > 0.0, "it is seen from over it");
     // The tap is among the shapes from the next frame on, where the hole
     // begins and along its axis.
     let whole = window.part().unwrap().shapes.0.len();
     frame(&mut window);
-    let (tool, placed) = window.stood.clone().expect("the tap stands");
+    let (tool, placed) = window.project.stood.clone().expect("the tap stands");
     assert_eq!(placed[3], [40.0, 30.0, 0.0, 1.0]);
     assert_eq!(placed[2], [0.0, 0.0, 1.0, 0.0]);
     let shapes = window
+        .project
         .shapes
         .clone()
         .expect("there is more than the part's");
@@ -350,17 +356,17 @@ fn a_hole_left_out_is_glided_to_and_the_tap_that_does_not_fit_stands_at_its_mout
     // Pressed again it is as it was.
     window.update(Message::Propose(Act::Skipped(tap)));
     frame(&mut window);
-    assert_eq!((window.marked, window.looked()), (None, None));
-    assert!(window.stood.is_none() && window.shapes.is_none());
+    assert_eq!((window.looking.marked, window.looked()), (None, None));
+    assert!(window.project.stood.is_none() && window.project.shapes.is_none());
     assert_eq!(window.target_aim(), below);
 
     // The tool goes with the proposal.
     window.update(Message::Propose(Act::Skipped(tap)));
     frame(&mut window);
-    assert!(window.stood.is_some());
+    assert!(window.project.stood.is_some());
     window.update(Message::Propose(Act::Cancel));
     frame(&mut window);
-    assert!(window.stood.is_none());
+    assert!(window.project.stood.is_none());
 }
 
 #[test]
@@ -373,12 +379,12 @@ fn a_reason_that_names_no_tool_that_does_not_fit_draws_none() {
     window.update(Message::Propose(Act::Skipped(hole)));
     frame(&mut window);
     assert_eq!(window.looked(), Some(hole));
-    assert!(window.marked.is_some() && window.stood.is_none());
+    assert!(window.looking.marked.is_some() && window.project.stood.is_none());
     // A surface has no place the core says: it is chosen and no more,
     // and the hole looked at before it is no longer.
     let floor = named(&window, "Blind");
     window.look_why(hole + 1, Some(floor), None);
-    assert_eq!((window.looked(), window.marked), (None, None));
+    assert_eq!((window.looked(), window.looking.marked), (None, None));
 }
 
 #[test]
@@ -391,7 +397,7 @@ fn a_proposal_for_a_text_the_file_no_longer_holds_is_not_applied() {
     assert!(window.take_job().is_none());
     // Asked again, it is for the text as it now is.
     window.update(Message::Propose(Act::Again));
-    let (_, job) = window.jobs.taken::<Proposes>().unwrap();
+    let (_, job) = window.project.jobs.taken::<Proposes>().unwrap();
     assert_eq!(job.text, window.held().unwrap());
 }
 
@@ -441,6 +447,7 @@ fn what_a_proposed_run_leaves_standing_is_kept_under_it_and_said_once_it_is_put_
     let mut window = window(Some(LIBRARY));
     window.update(Message::Propose(Act::Ask(Scope::Project)));
     let (serial, _) = window
+        .project
         .jobs
         .taken::<Proposes>()
         .expect("a proposal is asked for");
@@ -455,7 +462,7 @@ fn what_a_proposed_run_leaves_standing_is_kept_under_it_and_said_once_it_is_put_
     let _ = window.properties();
     let at = floor.standing.deepest.unwrap().at;
     window.update(Message::Mark(report::Mark::place(at)));
-    assert_eq!(window.marked, Some(at));
+    assert_eq!(window.looking.marked, Some(at));
     // What is put in says what the runs kept leave, in the core's
     // sentence, and nothing of a run dropped.
     window.update(Message::Propose(Act::Keep(0)));
@@ -478,6 +485,7 @@ fn what_is_drafted_is_what_the_core_proposes_with_its_notes() {
     let mut window = window(Some(LIBRARY));
     window.update(Message::Propose(Act::Ask(Scope::Project)));
     let (_, mut job) = window
+        .project
         .jobs
         .taken::<Proposes>()
         .expect("a proposal is asked for");

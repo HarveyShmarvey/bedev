@@ -7,12 +7,14 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, opaque, row, scrollable, space, text, text_input};
 use iced::{Center, Element, Fill, Font, Padding, Point, Size};
 
+use crate::kit::STATUS;
 use crate::outline;
 use crate::palette::Palette;
 use crate::part::PLACED;
 use crate::scene::{Eye, Matrix};
 use crate::viewport::{multiply, translation, turn};
-use crate::{Message, STATUS};
+use crate::words;
+use crate::Message;
 
 /// Radians from the top of the picture to the bottom.
 pub const FOV: f32 = 0.7;
@@ -42,9 +44,6 @@ pub const DEFAULT_NUDGE: f32 = 15.0;
 
 /// Largest allowed camera nudge increment, in degrees.
 pub const MAX_NUDGE: f32 = 180.0;
-
-/// What stands the eye back to where the whole part is in view.
-pub const FIT: &str = "fit";
 
 /// Duration of an animated jump to a preset, normal, or saved view, in seconds.
 pub const VIEW_GLIDE: f32 = 0.22;
@@ -371,13 +370,13 @@ impl Preset {
 
     pub fn word(self) -> &'static str {
         match self {
-            Preset::Iso => "iso",
-            Preset::Top => "top",
-            Preset::Bottom => "bottom",
-            Preset::Front => "front",
-            Preset::Back => "back",
-            Preset::Left => "left",
-            Preset::Right => "right",
+            Preset::Iso => words::views::ISO,
+            Preset::Top => words::views::TOP,
+            Preset::Bottom => words::views::BOTTOM,
+            Preset::Front => words::views::FRONT,
+            Preset::Back => words::views::BACK,
+            Preset::Left => words::views::LEFT,
+            Preset::Right => words::views::RIGHT,
         }
     }
 
@@ -457,9 +456,9 @@ impl Seen {
 
     pub fn word(self) -> &'static str {
         match self {
-            Seen::Plain => "plain",
-            Seen::ToDo => crate::todo::WORD,
-            Seen::Leftover => crate::leftover::WORD,
+            Seen::Plain => words::views::PLAIN,
+            Seen::ToDo => words::todo::WORD,
+            Seen::Leftover => words::leftover::WORD,
         }
     }
 }
@@ -477,25 +476,25 @@ impl Layer {
 
     pub fn word(self) -> &'static str {
         match self {
-            Layer::Stock => "stock",
-            Layer::Finished => "finished",
-            Layer::Path => "path",
-            Layer::Tool => "tool",
-            Layer::Drawing => "drawing",
-            Layer::Fixtures => "fixtures",
-            Layer::Grid => "grid",
+            Layer::Stock => words::views::STOCK,
+            Layer::Finished => words::views::FINISHED,
+            Layer::Path => words::views::PATH,
+            Layer::Tool => words::views::TOOL,
+            Layer::Drawing => words::views::DRAWING,
+            Layer::Fixtures => words::views::FIXTURES,
+            Layer::Grid => words::views::GRID,
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
-            Layer::Stock => "show or hide the cut stock",
-            Layer::Finished => "show or hide the finished part",
-            Layer::Path => "show or hide the toolpath",
-            Layer::Tool => "show or hide the cutting tool",
-            Layer::Drawing => "show or hide surfaces, curves, and frames",
-            Layer::Fixtures => "show or hide fixtures holding the part",
-            Layer::Grid => "show or hide the XY reference grid",
+            Layer::Stock => words::views::SHOW_OR_HIDE_THE_CUT_STOCK,
+            Layer::Finished => words::views::SHOW_OR_HIDE_THE_FINISHED_PART,
+            Layer::Path => words::views::SHOW_OR_HIDE_THE_TOOLPATH,
+            Layer::Tool => words::views::SHOW_OR_HIDE_THE_CUTTING_TOOL,
+            Layer::Drawing => words::views::SHOW_OR_HIDE_SURFACES_CURVES_AND,
+            Layer::Fixtures => words::views::SHOW_OR_HIDE_FIXTURES_HOLDING_THE,
+            Layer::Grid => words::views::SHOW_OR_HIDE_THE_XY_REFERENCE,
         }
     }
 }
@@ -645,7 +644,7 @@ pub fn clean_name(typed: &str, existing: &[Saved]) -> String {
     }
     let mut n = existing.len() + 1;
     loop {
-        let candidate = format!("view {n}");
+        let candidate = words::views::view_numbered(&n);
         if !existing.iter().any(|s| s.name == candidate) {
             return candidate;
         }
@@ -698,7 +697,7 @@ pub fn overlay<'a>(
         bottom_row = bottom_row.push(preset_btn(preset));
     }
     let normal_btn = button(
-        text("normal")
+        text(words::views::NORMAL)
             .size(STATUS)
             .width(Fill)
             .align_x(Center)
@@ -730,16 +729,18 @@ pub fn overlay<'a>(
         .map(str::to_string)
         .unwrap_or_else(|| format_nudge(nudge));
     let nudge_wrong = nudge_draft.is_some_and(|typed| parse_nudge(typed).is_none());
-    let nudge_input = text_input("15", &nudge_text)
+    let nudge_input = text_input(words::views::NUDGE_HINT, &nudge_text)
         .on_input(|typed| Message::View(Act::NudgeTyped(typed)))
         .font(Font::MONOSPACE)
         .size(STATUS)
         .padding([3, 5])
         .width(44)
         .style(move |_, status| palette.input(nudge_wrong, status));
-    nudge_row = nudge_row
-        .push(nudge_input)
-        .push(text("\u{b0}").size(STATUS).color(palette.quiet));
+    nudge_row = nudge_row.push(nudge_input).push(
+        text(words::views::DEGREES)
+            .size(STATUS)
+            .color(palette.quiet),
+    );
 
     let mut layer_row = row![].spacing(4);
     for layer in Layer::ALL {
@@ -765,7 +766,7 @@ pub fn overlay<'a>(
     let mut saved_rows = column![].spacing(3);
     if saved.is_empty() {
         saved_rows = saved_rows.push(
-            text("none saved")
+            text(words::views::NONE_SAVED)
                 .size(STATUS)
                 .color(palette.quiet)
                 .wrapping(Wrapping::None),
@@ -778,10 +779,14 @@ pub fn overlay<'a>(
                 .width(Fill)
                 .clip(true)
                 .style(move |_, status| palette.row(false, status));
-            let del = button(text("\u{d7}").size(STATUS).wrapping(Wrapping::None))
-                .on_press(Message::View(Act::Remove(at)))
-                .padding([3, 6])
-                .style(move |_, status| palette.small(true, status));
+            let del = button(
+                text(words::views::TAKE)
+                    .size(STATUS)
+                    .wrapping(Wrapping::None),
+            )
+            .on_press(Message::View(Act::Remove(at)))
+            .padding([3, 6])
+            .style(move |_, status| palette.small(true, status));
             saved_rows = saved_rows.push(row![pick, del].spacing(3).align_y(Center));
         }
     }
@@ -791,36 +796,40 @@ pub fn overlay<'a>(
         .height(iced::Length::Shrink);
     let saved_box = container(saved_list).max_height(SAVED_HEIGHT);
 
-    let name_input = text_input("name view\u{2026}", draft)
+    let name_input = text_input(words::views::NAME_VIEW, draft)
         .on_input(|typed| Message::View(Act::Typed(typed)))
         .on_submit(Message::View(Act::Save))
         .size(STATUS)
         .padding([3, 6])
         .width(Fill)
         .style(move |_, status| palette.input(false, status));
-    let save_btn = button(text("save").size(STATUS).wrapping(Wrapping::None))
-        .on_press(Message::View(Act::Save))
-        .padding([3, 8])
-        .style(move |_, status| palette.small(true, status));
+    let save_btn = button(
+        text(words::views::SAVE)
+            .size(STATUS)
+            .wrapping(Wrapping::None),
+    )
+    .on_press(Message::View(Act::Save))
+    .padding([3, 8])
+    .style(move |_, status| palette.small(true, status));
 
-    let hint = text("drag orbit \u{b7} right/middle/shift pan")
+    let hint = text(words::views::DRAG_ORBIT_RIGHT_MIDDLE_SHIFT_PAN)
         .size(STATUS)
         .color(palette.quiet)
         .wrapping(Wrapping::None);
 
     let card = container(
         column![
-            heading("view", palette),
+            heading(words::views::VIEW, palette),
             top_row,
             bottom_row,
             space::vertical().height(4),
-            heading("nudge", palette),
+            heading(words::views::NUDGE, palette),
             nudge_row,
             space::vertical().height(4),
-            heading("layers", palette),
+            heading(words::views::LAYERS, palette),
             layer_row,
             space::vertical().height(4),
-            heading("saved views", palette),
+            heading(words::views::SAVED_VIEWS, palette),
             saved_box,
             row![name_input, save_btn].spacing(4).align_y(Center),
             hint,

@@ -19,12 +19,14 @@ use crate::adding;
 use crate::beneath::beneath;
 use crate::edit::{self, Act, Editing, Spot};
 use crate::facts;
+use crate::kit::STATUS;
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
 use crate::play;
 use crate::program::NoProgram;
 use crate::report::{self, Mark};
-use crate::{Message, STATUS};
+use crate::words;
+use crate::Message;
 
 /// An active run retarget: the next compatible surface picked in the 3D view
 /// or outline replaces `field` on `run`.
@@ -288,18 +290,6 @@ pub const INSET: f32 = 4.0;
 /// The gap between a value's name and what is pressed to type over it.
 pub const BESIDE: f32 = 8.0 - INSET;
 
-/// What puts something in: a `+`.
-pub const PUT: &str = "+";
-
-/// What takes something out.
-pub const TAKE: &str = "\u{d7}";
-
-/// What stands where a field is typed until something is.
-const FIELD: &str = "name=value";
-
-/// What stands where a curve's first row is typed until something is.
-pub const ROW: &str = "u v";
-
 /// True when a written field value looks numeric (number, signed coordinate,
 /// or space-separated numbers) so it aligns crisply in monospace.
 fn looks_numeric(value: &str) -> bool {
@@ -413,7 +403,7 @@ fn new_field<'a>(
     project: Option<&Project>,
     palette: Palette,
 ) -> Element<'a, Message> {
-    let typed = text_input(FIELD, &editing.typed)
+    let typed = text_input(words::properties::FIELD, &editing.typed)
         .id(edit::input())
         .font(Font::MONOSPACE)
         .on_input(|typed| Message::Edit(Act::Typed(typed)))
@@ -421,7 +411,7 @@ fn new_field<'a>(
         .padding([0.0, INSET])
         .width(Fill)
         .style(move |_, status| palette.input(editing.refused.is_some(), status));
-    let dismiss = aside(TAKE, Act::Abandon, palette);
+    let dismiss = aside(words::properties::TAKE, Act::Abandon, palette);
     let mut lines = column![row![typed, dismiss].spacing(4).align_y(Center)].spacing(4);
     if let Some(refused) = &editing.refused {
         lines = lines.push(kept(refused, palette));
@@ -505,9 +495,9 @@ fn run_target_card<'a>(
 ) -> Option<Element<'a, Message>> {
     let target = run_target(entry)?;
     let heading = if target.retargetable {
-        "TARGET"
+        words::properties::TARGET
     } else {
-        "HOLES"
+        words::properties::HOLES_2
     };
     let active = retarget.is_some_and(|r| r.run == statement);
     let mut top = row![
@@ -521,10 +511,10 @@ fn run_target_card<'a>(
     if target.retargetable {
         let can_retarget = active || has_retarget_alternative(entries, &target);
         let (word, msg) = if active {
-            ("cancel", Some(Message::Retarget(None)))
+            (words::properties::CANCEL, Some(Message::Retarget(None)))
         } else {
             (
-                "retarget",
+                words::properties::RETARGET,
                 can_retarget.then_some(Message::Retarget(Some(Retarget {
                     run: statement,
                     field: target.field,
@@ -544,7 +534,7 @@ fn run_target_card<'a>(
             });
         top = top.push(crate::hint::hinted(
             trigger,
-            crate::hint::RETARGET,
+            words::hint::RETARGET,
             crate::hint::Side::Over,
             palette,
         ));
@@ -555,7 +545,7 @@ fn run_target_card<'a>(
             e.placed.line == target.may.line && e.placed.name.as_deref() == Some(name.as_str())
         });
         let kind_tag = found.and_then(|(_, e)| e.kind_tag());
-        let mut line = row![text(name).font(crate::STRONG).wrapping(Wrapping::None)]
+        let mut line = row![text(name).font(crate::kit::STRONG).wrapping(Wrapping::None)]
             .spacing(6)
             .align_y(Center);
         if let Some(kind) = kind_tag {
@@ -568,13 +558,17 @@ fn run_target_card<'a>(
         }
         line = line.push(space::horizontal());
         if let Some((stmt, _)) = found {
-            let inspect = button(text("inspect").size(STATUS).wrapping(Wrapping::None))
-                .on_press(Message::Choose(stmt))
-                .padding([1, 7])
-                .style(move |_, status| palette.small(true, status));
+            let inspect = button(
+                text(words::properties::INSPECT)
+                    .size(STATUS)
+                    .wrapping(Wrapping::None),
+            )
+            .on_press(Message::Choose(stmt))
+            .padding([1, 7])
+            .style(move |_, status| palette.small(true, status));
             line = line.push(crate::hint::hinted(
                 inspect,
-                crate::hint::INSPECT,
+                words::hint::INSPECT,
                 crate::hint::Side::Over,
                 palette,
             ));
@@ -583,7 +577,7 @@ fn run_target_card<'a>(
     }
     if active {
         body = body.push(
-            text("click a surface in 3D or the outline")
+            text(words::properties::CLICK_A_SURFACE_IN_3D_OR)
                 .size(STATUS)
                 .color(palette.quiet)
                 .wrapping(Wrapping::WordOrGlyph),
@@ -662,7 +656,7 @@ pub fn alike(entry: &Entry, entries: &[Entry]) -> Vec<usize> {
 
 /// What is pressed on a hole's card to choose it with the holes like it.
 pub fn choose_alike(n: usize) -> String {
-    format!("choose the {n} like it")
+    words::properties::choose_the_like_it(&n)
 }
 
 /// The statement of a hole's walls, by its place in the outline.
@@ -694,23 +688,27 @@ fn facts_card<'a>(
         let name = entries[at].label.clone()?;
         let line = row![
             text(name).size(STATUS).wrapping(Wrapping::None),
-            text("walls")
+            text(words::properties::WALLS)
                 .size(STATUS)
                 .color(palette.quiet)
                 .wrapping(Wrapping::None),
             crate::hint::hinted(
-                button(text("inspect").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::Choose(at))
-                    .padding([1, 7])
-                    .style(move |_, status| palette.small(true, status)),
-                crate::hint::INSPECT,
+                button(
+                    text(words::properties::INSPECT)
+                        .size(STATUS)
+                        .wrapping(Wrapping::None)
+                )
+                .on_press(Message::Choose(at))
+                .padding([1, 7])
+                .style(move |_, status| palette.small(true, status)),
+                words::hint::INSPECT,
                 crate::hint::Side::Over,
                 palette,
             ),
         ]
         .spacing(6)
         .align_y(Center);
-        Some(("depth", line.into()))
+        Some((words::facts::DEPTH, line.into()))
     });
     let alike = alike(entry, entries);
     let choose = (!alike.is_empty()).then(|| {
@@ -725,14 +723,10 @@ fn facts_card<'a>(
         .on_press(Message::ChooseAll(all))
         .padding([1, 7])
         .style(move |_, status| palette.small(true, status));
-        ("alike", press.into())
+        (words::facts::ALIKE, press.into())
     });
     Some(told_card(said, walls.into_iter().chain(choose), palette))
 }
-
-/// What is pressed with several holes chosen to begin a run that drills
-/// them.
-pub const DRILL_THESE: &str = "+ drill these";
 
 /// The kind of run that drills a `Circle`, of those that may cut in one.
 pub(crate) fn drill() -> Option<&'static Takes> {
@@ -782,7 +776,7 @@ fn these(chosen: &[usize], entries: &[Entry], run: &'static Takes) -> Option<add
 /// What is pressed with several holes chosen to begin a run of a kind
 /// down them all: `+`, the kind's word as a verb, and `these`.
 pub fn these_word(kind: &str) -> String {
-    format!("+ {} these", kind.to_lowercase())
+    words::properties::run_these(&kind.to_lowercase())
 }
 
 /// What begins a run down the several holes `chosen` of `entries`, a
@@ -798,7 +792,7 @@ pub fn runs_these(
     let Some(drill) = drill_these(chosen, entries) else {
         return Vec::new();
     };
-    let mut runs = vec![(DRILL_THESE.to_string(), drill)];
+    let mut runs = vec![(words::properties::DRILL_THESE.to_string(), drill)];
     let places = project.and_then(|project| {
         let place = |at: &usize| {
             let name = entries.get(*at)?.placed.name.as_deref()?;
@@ -881,15 +875,29 @@ pub fn several<'a>(
         .iter()
         .all(|(_, entry)| entry.placed.line == Line::Surface);
     let counted = match (holes, surfaces) {
-        (true, _) => facts::counted(chosen.len(), "hole", "holes"),
-        (_, true) => facts::counted(chosen.len(), "surface", "surfaces"),
-        _ => facts::counted(chosen.len(), "statement", "statements"),
+        (true, _) => facts::counted(
+            chosen.len(),
+            words::properties::HOLE,
+            words::properties::HOLES,
+        ),
+        (_, true) => facts::counted(
+            chosen.len(),
+            words::properties::SURFACE,
+            words::properties::SURFACES,
+        ),
+        _ => facts::counted(
+            chosen.len(),
+            words::properties::STATEMENT,
+            words::properties::STATEMENTS,
+        ),
     };
     let setups = setup_names(entries);
     let mut rows = column![row![
-        text("chosen").color(palette.quiet).width(NAMES),
+        text(words::properties::CHOSEN)
+            .color(palette.quiet)
+            .width(NAMES),
         text(counted)
-            .font(crate::STRONG)
+            .font(crate::kit::STRONG)
             .wrapping(Wrapping::WordOrGlyph),
     ]
     .spacing(8)]
@@ -900,7 +908,7 @@ pub fn several<'a>(
     }
     for (at, entry) in &chosen {
         let mut line = row![text(entry.label.as_deref().unwrap_or(""))
-            .font(crate::STRONG)
+            .font(crate::kit::STRONG)
             .wrapping(Wrapping::None)]
         .spacing(6)
         .align_y(Center);
@@ -917,11 +925,15 @@ pub fn several<'a>(
             )
             .push(space::horizontal())
             .push(crate::hint::hinted(
-                button(text("inspect").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::Choose(*at))
-                    .padding([1, 7])
-                    .style(move |_, status| palette.small(true, status)),
-                crate::hint::INSPECT,
+                button(
+                    text(words::properties::INSPECT)
+                        .size(STATUS)
+                        .wrapping(Wrapping::None),
+                )
+                .on_press(Message::Choose(*at))
+                .padding([1, 7])
+                .style(move |_, status| palette.small(true, status)),
+                words::hint::INSPECT,
                 crate::hint::Side::Over,
                 palette,
             ));
@@ -938,7 +950,7 @@ pub fn several<'a>(
         press = press.push(does(word, Message::Add(run)));
     }
     if let Some(propose) = propose {
-        press = press.push(does(crate::proposing::PROPOSE.to_string(), propose));
+        press = press.push(does(words::proposing::PROPOSE.to_string(), propose));
     }
     rows = rows.push(press.wrap().vertical_spacing(4));
     scrollable(rows)
@@ -962,12 +974,12 @@ fn surface_runs_section<'a>(
     let add = run_for(statement, entries, None)?;
     let is_circle = entry.placed.line == Line::Curve;
     let targeting = runs_targeting(entries, entry);
-    let mut section = column![report::heading("runs", palette)].spacing(5);
+    let mut section = column![report::heading(words::properties::RUNS, palette)].spacing(5);
     if targeting.is_empty() {
         let empty = if is_circle {
-            "no run drills this hole yet"
+            words::properties::NO_RUN_DRILLS_THIS_HOLE_YET
         } else {
-            "no run cuts this surface yet"
+            words::properties::NO_RUN_CUTS_THIS_SURFACE_YET
         };
         section = section.push(
             text(empty)
@@ -1000,10 +1012,14 @@ fn surface_runs_section<'a>(
                 );
             }
             line = line.push(space::horizontal()).push(
-                button(text("edit \u{2192}").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::Choose(run_stmt))
-                    .padding([1, 7])
-                    .style(move |_, status| palette.small(true, status)),
+                button(
+                    text(words::properties::EDIT)
+                        .size(STATUS)
+                        .wrapping(Wrapping::None),
+                )
+                .on_press(Message::Choose(run_stmt))
+                .padding([1, 7])
+                .style(move |_, status| palette.small(true, status)),
             );
             section = section.push(line);
         }
@@ -1017,13 +1033,13 @@ fn surface_runs_section<'a>(
         let facing = Message::Add(crate::adding::Act::SetupFacing(statement));
         section = section
             .push(
-                text(facts::NO_SETUP)
+                text(words::facts::NO_SETUP)
                     .color(palette.quiet)
                     .wrapping(Wrapping::WordOrGlyph),
             )
             .push(
                 button(
-                    text(crate::facing::FACING_THIS)
+                    text(words::facing::FACING_THIS)
                         .size(STATUS)
                         .wrapping(Wrapping::None),
                 )
@@ -1033,15 +1049,17 @@ fn surface_runs_section<'a>(
             );
     }
     section = section.push(
-        row![
-            button(text("+ add run").size(STATUS).wrapping(Wrapping::None))
-                .on_press_maybe(reached.then_some(Message::Add(add)))
-                .padding([2, 8])
-                .style(move |_, status| palette.small(reached, status)),
-        ]
+        row![button(
+            text(words::properties::ADD_RUN)
+                .size(STATUS)
+                .wrapping(Wrapping::None)
+        )
+        .on_press_maybe(reached.then_some(Message::Add(add)))
+        .padding([2, 8])
+        .style(move |_, status| palette.small(reached, status)),]
         .push(propose.map(|propose| {
             button(
-                text(crate::proposing::PROPOSE)
+                text(words::proposing::PROPOSE)
                     .size(STATUS)
                     .wrapping(Wrapping::None),
             )
@@ -1064,16 +1082,16 @@ fn machine_section<'a>(
     let Some(machine) = machine else {
         let msg = err
             .map(ToString::to_string)
-            .unwrap_or_else(|| "machine file not loaded".to_string());
+            .unwrap_or_else(|| words::properties::MACHINE_FILE_NOT_LOADED.to_string());
         return text(msg)
             .color(palette.fault)
             .wrapping(Wrapping::WordOrGlyph)
             .into();
     };
     let mut section = column![
-        report::heading("machine", palette),
+        report::heading(words::properties::MACHINE, palette),
         row![
-            text("spindle")
+            text(words::properties::SPINDLE)
                 .color(palette.quiet)
                 .width(NAMES)
                 .wrapping(Wrapping::None),
@@ -1083,7 +1101,7 @@ fn machine_section<'a>(
         ]
         .spacing(8),
         row![
-            text("offsets")
+            text(words::properties::OFFSETS)
                 .color(palette.quiet)
                 .width(NAMES)
                 .wrapping(Wrapping::None),
@@ -1092,13 +1110,13 @@ fn machine_section<'a>(
                 .wrapping(Wrapping::Word),
         ]
         .spacing(8),
-        report::heading("kinematic chain", palette),
+        report::heading(words::properties::KINEMATIC_CHAIN, palette),
     ]
     .spacing(5);
     for joint in &machine.joints {
         let carries = match joint.carries() {
-            Carried::Tool => "tool",
-            Carried::Part => "part",
+            Carried::Tool => words::properties::TOOL,
+            Carried::Part => words::properties::PART,
         };
         match joint {
             Joint::Linear {
@@ -1109,9 +1127,10 @@ fn machine_section<'a>(
                 ..
             } => {
                 let stroke = max - min;
-                let desc = format!(
-                    "slide \u{b7} {carries} \u{b7} {} \u{b7} stroke {stroke:.0} mm",
-                    play::axis_label(*direction),
+                let desc = words::properties::slide_stroke_mm(
+                    &carries,
+                    &(play::axis_label(*direction)),
+                    &stroke,
                 );
                 section = section.push(
                     column![
@@ -1144,14 +1163,9 @@ fn machine_section<'a>(
                 ..
             } => {
                 let stroke = max - min;
-                let desc = format!(
-                    "turn \u{b7} {carries} \u{b7} {} \u{b7} stroke {stroke:.0}\u{b0}",
-                    play::axis_label(*axis),
-                );
-                let pivot = format!(
-                    "through ({:.1}, {:.1}, {:.1}) mm",
-                    through.x, through.y, through.z
-                );
+                let desc =
+                    words::properties::turn_stroke(&carries, &(play::axis_label(*axis)), &stroke);
+                let pivot = words::properties::through_mm(&through.x, &through.y, &through.z);
                 section = section.push(
                     column![
                         row![
@@ -1195,7 +1209,7 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     let palette = ctx.palette;
     let Some((statement, entry)) = ctx.chosen else {
         return column![
-            text("nothing chosen").color(palette.quiet),
+            text(words::properties::NOTHING_CHOSEN).color(palette.quiet),
             space::vertical()
         ]
         .into();
@@ -1212,7 +1226,7 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         (label, _) => row![
             word,
             text(label.as_deref().unwrap_or(""))
-                .font(crate::STRONG)
+                .font(crate::kit::STRONG)
                 .wrapping(Wrapping::WordOrGlyph)
         ]
         .spacing(8),
@@ -1228,7 +1242,13 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         rows = rows.push(value("", &said.text, Spot::Value, ctx.editing, palette));
     }
     if let Some(kind) = &placed.kind {
-        rows = rows.push(value("kind", &kind.text, Spot::Kind, ctx.editing, palette));
+        rows = rows.push(value(
+            words::properties::KIND,
+            &kind.text,
+            Spot::Kind,
+            ctx.editing,
+            palette,
+        ));
     }
     let typed_at = |spot: &Spot| ctx.editing.filter(|editing| editing.spot == *spot);
     let why_kept = |spot: &Spot| {
@@ -1265,7 +1285,11 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         rows = rows.push(if typed_at(&spot).is_some() {
             line
         } else {
-            let take = aside(TAKE, Act::RemoveField(field.name.clone()), palette);
+            let take = aside(
+                words::properties::TAKE,
+                Act::RemoveField(field.name.clone()),
+                palette,
+            );
             with_marks(line, vec![take], palette)
         });
         rows = rows.push(why_kept(&spot));
@@ -1276,12 +1300,17 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     match group {
         Some(editing) if first_new => {
             rows = new_ones(rows, editing);
-            rows = rows.push(row![aside(TAKE, Act::Abandon, palette)]);
+            rows = rows.push(row![aside(words::properties::TAKE, Act::Abandon, palette)]);
         }
         _ if placed.value.is_none() => {
             rows = rows.push(match typed_at(&Spot::NewField) {
                 Some(editing) => new_field(editing, placed, ctx.project, palette),
-                None => row![aside(PUT, Act::Open(Spot::NewField), palette)].into(),
+                None => row![aside(
+                    words::properties::PUT,
+                    Act::Open(Spot::NewField),
+                    palette
+                )]
+                .into(),
             });
         }
         _ => {}
@@ -1294,10 +1323,10 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     // Every other row is put in under one that is there.
     if entry.lacks_rows() {
         rows = rows.push(match typed_at(&Spot::NewRow(0)) {
-            Some(editing) => put_in(editing, ROW),
+            Some(editing) => put_in(editing, words::properties::ROW),
             None => row![
                 space::horizontal().width(NAMES),
-                aside(PUT, Act::Open(Spot::NewRow(0)), palette)
+                aside(words::properties::PUT, Act::Open(Spot::NewRow(0)), palette)
             ]
             .spacing(BESIDE),
         });
@@ -1308,8 +1337,12 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         rows = rows.push(if typed_at(&spot).is_some() {
             line
         } else {
-            let put = aside(PUT, Act::Open(Spot::NewRow(at + 1)), palette);
-            let take = aside(TAKE, Act::RemoveRow(at), palette);
+            let put = aside(
+                words::properties::PUT,
+                Act::Open(Spot::NewRow(at + 1)),
+                palette,
+            );
+            let take = aside(words::properties::TAKE, Act::RemoveRow(at), palette);
             with_marks(line, vec![put, take], palette)
         });
         rows = rows.push(why_kept(&spot));
@@ -1379,33 +1412,33 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         rows = rows.push(found(said, mark, ctx.marked, palette));
     }
     if ctx.checked.is_some() && (findings.is_none() || body.is_none()) {
-        rows = rows.push(quiet(report::CHECKING));
+        rows = rows.push(quiet(words::report::CHECKING));
     }
     match ctx.checked.map(|checked| checked.engagement.as_ref()) {
         None => {}
         Some(None) => {
             rows = rows
-                .push(report::heading("in the cut", palette))
-                .push(quiet(report::MEASURING));
+                .push(report::heading(words::properties::IN_THE_CUT, palette))
+                .push(quiet(words::report::MEASURING));
         }
         Some(Some(met)) => {
-            rows = rows.push(report::heading("in the cut", palette));
+            rows = rows.push(report::heading(words::properties::IN_THE_CUT, palette));
             match (met.axial, met.radial) {
                 (Some(axial), Some(radial)) => {
                     rows = rows
-                        .push(worst("deepest", axial, statement, palette))
-                        .push(worst("widest", radial, statement, palette));
+                        .push(worst(words::properties::DEEPEST, axial, statement, palette))
+                        .push(worst(words::properties::WIDEST, radial, statement, palette));
                 }
-                _ => rows = rows.push(quiet("no cut meets material")),
+                _ => rows = rows.push(quiet(words::properties::NO_CUT_MEETS_MATERIAL)),
             }
             if let Some(length) = met.flute_length {
                 rows = rows.push(
                     row![
-                        text("flutes")
+                        text(words::properties::FLUTES)
                             .color(palette.quiet)
                             .width(NAMES)
                             .wrapping(Wrapping::None),
-                        text(format!("{length:.3} mm long")).wrapping(Wrapping::Word),
+                        text(words::properties::long_mm(&length)).wrapping(Wrapping::Word),
                     ]
                     .spacing(8),
                 );
@@ -1418,13 +1451,13 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         None => {}
         Some(None) => {
             rows = rows
-                .push(report::heading(report::IN_AIR, palette))
-                .push(quiet(report::MEASURING));
+                .push(report::heading(words::report::IN_AIR, palette))
+                .push(quiet(words::report::MEASURING));
         }
         Some(Some(air)) => {
-            rows = rows.push(report::heading(report::IN_AIR, palette));
+            rows = rows.push(report::heading(words::report::IN_AIR, palette));
             match air.longest {
-                None => rows = rows.push(quiet(report::NO_AIR)),
+                None => rows = rows.push(quiet(words::report::NO_AIR)),
                 Some(longest) => {
                     let mark = Mark {
                         statement: Some(statement),
@@ -1440,14 +1473,14 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                     rows = rows
                         .push(
                             row![
-                                named("of cuts"),
+                                named(words::properties::OF_CUTS),
                                 text(report::air_share(air)).wrapping(Wrapping::Word),
                             ]
                             .spacing(8),
                         )
                         .push(
                             row![
-                                named("longest"),
+                                named(words::properties::LONGEST),
                                 button(
                                     text(report::air_stretch(&longest)).wrapping(Wrapping::Word)
                                 )

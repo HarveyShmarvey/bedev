@@ -25,15 +25,18 @@ use iced::{Center, Element, Fill};
 
 use crate::away::away;
 use crate::caught::Panicked;
-use crate::hint::{self, hinted, Side};
+use crate::hint::{hinted, Side};
 use crate::jobs::{Job, Order, To};
+use crate::kit::small;
+use crate::kit::STRONG;
 use crate::outline::Entry;
 use crate::palette::Palette;
 use crate::panes::Kind;
 use crate::report::{self, Grouped};
 use crate::scene::Shape;
 use crate::views::Seen;
-use crate::{Message, Window, STATUS, STRONG};
+use crate::words;
+use crate::{Message, Window};
 
 /// How far a surface or a hole is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,16 +56,12 @@ impl Done {
     /// What it is called.
     pub fn word(self) -> &'static str {
         match self {
-            Done::NotCut => "not cut",
-            Done::Standing => "left standing",
-            Done::Cut => "cut",
+            Done::NotCut => words::todo::NOT_CUT,
+            Done::Standing => words::todo::LEFT_STANDING,
+            Done::Cut => words::todo::CUT,
         }
     }
 }
-
-/// What the switch that shows the part so is called, and the heading
-/// over what it says.
-pub const WORD: &str = "to do";
 
 /// The part's surfaces and holes, each by how far it is done.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -146,7 +145,7 @@ impl Todo {
 
     /// How many of them are cut, as it is said first: `7 of 11 cut`.
     pub fn said(&self) -> String {
-        format!("{} of {} cut", self.count(Done::Cut), self.all())
+        words::todo::cut_of(&self.count(Done::Cut), &self.all())
     }
 }
 
@@ -304,7 +303,7 @@ impl Job for Faces {
     }
 
     fn take(window: &mut Window, made: Result<Faced, Panicked>) {
-        match &mut window.painting {
+        match &mut window.project.painting {
             Some(painting) => painting.made = Some(made.map(Arc::new)),
             // The part is no longer shown as its to-do list.
             None => away(made),
@@ -316,14 +315,13 @@ impl Job for Faces {
 /// many are cut, pressed to open the report, and each colour with what it
 /// means and how many are so.
 pub fn card<'a>(todo: &Todo, palette: Palette) -> Element<'a, Message> {
-    let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
     let count = button(text(todo.said()).font(STRONG).wrapping(Wrapping::None))
         .on_press(Message::Front(Kind::Report))
         .padding([2, 8])
         .style(move |_, status| palette.small(true, status));
     let mut rows = column![
-        report::heading(WORD, palette),
-        hinted(count, hint::TODO_COUNT, Side::Under, palette),
+        report::heading(words::todo::WORD, palette),
+        hinted(count, words::hint::TODO_COUNT, Side::Under, palette),
     ]
     .spacing(3);
     for done in Done::ALL {
@@ -340,7 +338,7 @@ pub fn card<'a>(todo: &Todo, palette: Palette) -> Element<'a, Message> {
         rows = rows.push(row![patch, said].spacing(6).align_y(Center));
     }
     if !todo.measured {
-        rows = rows.push(small(report::MEASURING.to_string()).color(palette.quiet));
+        rows = rows.push(small(words::report::MEASURING.to_string()).color(palette.quiet));
     }
     opaque(
         container(rows)
@@ -354,7 +352,7 @@ impl Window {
     /// The to-do list of the part shown, while the part is shown as one
     /// and the text listed is the part's.
     pub(crate) fn todo(&self) -> Option<&Arc<Todo>> {
-        let listed = self.listed.as_ref()?;
+        let listed = self.project.listed.as_ref()?;
         (self.todo_of() == Some(listed.of)).then_some(&listed.todo)
     }
 
@@ -363,13 +361,17 @@ impl Window {
     /// while the text listed could not be planned, for the part drawn is
     /// then another text's.
     fn todo_of(&self) -> Option<Of> {
-        if self.layers.seen != Seen::ToDo || self.unplanned.is_some() {
+        if self.looking.layers.seen != Seen::ToDo || self.project.unplanned.is_some() {
             return None;
         }
-        let crate::Show::Part(part) = &self.show else {
+        let crate::Show::Part(part) = &self.project.show else {
             return None;
         };
-        let checked = self.checked.as_ref().filter(|_| self.checked().is_some());
+        let checked = self
+            .project
+            .checked
+            .as_ref()
+            .filter(|_| self.checked().is_some());
         let checked = checked.map_or(0, |checked| Arc::as_ptr(checked) as usize);
         Some((Arc::as_ptr(part) as usize, checked))
     }
@@ -382,8 +384,8 @@ impl Window {
     /// done.
     pub(crate) fn list(&mut self) {
         let wanted = self.todo_of();
-        if self.listed.as_ref().map(|listed| listed.of) != wanted {
-            self.listed = wanted.and_then(|of| {
+        if self.project.listed.as_ref().map(|listed| listed.of) != wanted {
+            self.project.listed = wanted.and_then(|of| {
                 let part = self.part()?;
                 let checked = self.checked();
                 let grouped = report::grouped(&part.outline, &part.project, checked);
@@ -393,22 +395,22 @@ impl Window {
             });
         }
         let wanted = self.painting_of();
-        let has = self.painting.as_ref().map(|painting| painting.of);
-        let making = self.painting.as_ref().is_some_and(Painting::making);
+        let has = self.project.painting.as_ref().map(|painting| painting.of);
+        let making = self.project.painting.as_ref().is_some_and(Painting::making);
         if has != wanted && !making {
-            away(self.painting.take());
-            self.painting = wanted.and_then(|of| {
+            away(self.project.painting.take());
+            self.project.painting = wanted.and_then(|of| {
                 let part = self.part()?;
                 let finished = part.shapes.0.get(part.finished?)?.clone();
                 let faces = Faces::of(part.project.clone(), &part.outline, finished)?;
-                self.jobs.ask(faces);
+                self.project.jobs.ask(faces);
                 Some(Painting { of, made: None })
             });
         }
         // What stands among the shapes is the finished part of the part
         // shown, in the order of its surfaces, or nothing.
         let shown = self.by_surface().map(Arc::as_ptr);
-        if shown != self.painted.as_ref().map(Arc::as_ptr) {
+        if shown != self.project.painted.as_ref().map(Arc::as_ptr) {
             self.hand(self.handed());
         }
     }
@@ -425,14 +427,14 @@ impl Window {
     /// The finished part of the part shown in the order of its surfaces,
     /// once it is: nothing while the part is not shown as its to-do list.
     pub(crate) fn by_surface(&self) -> Option<&Arc<Faced>> {
-        let painting = self.painting.as_ref()?;
+        let painting = self.project.painting.as_ref()?;
         let faced = painting.made.as_ref()?.as_ref().ok()?;
         (self.painting_of() == Some(painting.of)).then_some(faced)
     }
 
     /// What stands over the 3D view while the part is its to-do list.
     pub(crate) fn todo_card(&self) -> Option<Element<'_, Message>> {
-        let card = card(self.todo()?, self.palette);
+        let card = card(self.todo()?, self.looking.palette);
         Some(
             container(card)
                 .padding(10)

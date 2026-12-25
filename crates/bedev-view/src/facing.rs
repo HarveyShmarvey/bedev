@@ -12,23 +12,12 @@
 use bedev_machine::Machine;
 use bedev_math::V3;
 use bedev_project::Line;
-use iced::widget::text::Wrapping;
-use iced::widget::{button, container, opaque, row, text};
+use iced::widget::{button, container, opaque, row};
 use iced::{Center, Element};
 
-use crate::{adding, part, views, Message, Window, STATUS};
-
-/// What begins a setup from a face, at the foot of the outline's setups.
-pub const FROM_FACE: &str = "from a face\u{2026}";
-
-/// What is said while a face is asked for and none is chosen.
-pub const PRESS: &str = "press the face that should face up";
-
-/// What puts in a setup that holds the chosen face up.
-pub const ADD: &str = "add setup";
-
-/// What offers a setup that faces what no setup reaches.
-pub const FACING_THIS: &str = "add a setup facing this";
+use crate::kit::small;
+use crate::words;
+use crate::{adding, part, views, Message, Mode, Window};
 
 /// How close to along each other, or against each other, two directions
 /// are taken to be so.
@@ -110,7 +99,10 @@ impl Window {
 
     /// The chosen statement, when it is a face: a surface or a hole.
     pub(crate) fn face(&self) -> Option<usize> {
-        let chosen = self.chosen.filter(|_| self.also.is_empty())?;
+        let chosen = self
+            .looking
+            .chosen
+            .filter(|_| self.looking.also.is_empty())?;
         self.face_axis(chosen).map(|_| chosen)
     }
 
@@ -126,23 +118,26 @@ impl Window {
     /// Asks for the face that should face up, or no longer. One chosen
     /// already is looked at.
     pub(crate) fn ask_face(&mut self, asked: bool) {
-        self.facing = asked && self.part().is_some() && self.adding.is_none();
-        if self.facing {
-            self.retarget = None;
+        if asked && self.part().is_some() && self.project.adding.is_none() {
+            self.mode = Mode::Facing;
             self.faced();
+        } else {
+            self.mode.end_facing();
         }
     }
 
     /// While a face is asked for, turns the eye to look down on the one
     /// chosen, as the spindle will when it faces up.
     pub(crate) fn faced(&mut self) {
-        if !self.facing {
+        if !self.mode.facing() {
             return;
         }
         let Some(axis) = self.face().and_then(|face| self.face_axis(face)) else {
             return;
         };
-        let stage = self.part().and_then(|part| part.stages.get(self.stage));
+        let stage = self
+            .part()
+            .and_then(|part| part.stages.get(self.looking.stage));
         let held = stage.map_or(part::PLACED, |stage| stage.held);
         let axis = [axis.x as f32, axis.y as f32, axis.z as f32];
         let seen: [f32; 3] =
@@ -156,11 +151,10 @@ impl Window {
     /// is to be pressed, or the one chosen and what puts in a setup that
     /// holds it up, and what gives it up.
     pub(crate) fn facing_banner(&self) -> Option<Element<'_, Message>> {
-        if !self.facing {
+        if !self.mode.facing() {
             return None;
         }
-        let palette = self.palette;
-        let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
+        let palette = self.looking.palette;
         let does = |word: &'static str, act: Message| {
             button(small(word.to_string()))
                 .on_press(act)
@@ -176,12 +170,12 @@ impl Window {
             Some((face, name)) => {
                 let add = Message::Add(adding::Act::SetupFacing(face));
                 bar = bar
-                    .push(small(format!("`{name}` faces up")))
-                    .push(does(ADD, add));
+                    .push(small(words::facing::faces_up(&name)))
+                    .push(does(words::facing::ADD, add));
             }
-            None => bar = bar.push(small(PRESS.to_string())),
+            None => bar = bar.push(small(words::facing::PRESS.to_string())),
         }
-        bar = bar.push(does("cancel", Message::Facing(false)));
+        bar = bar.push(does(words::facing::CANCEL, Message::Facing(false)));
         Some(opaque(
             container(bar)
                 .padding([5, 10])

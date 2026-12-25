@@ -227,7 +227,7 @@ impl Job for Frees {
     fn take(window: &mut Window, made: Result<Freed, Panicked>) {
         let Ok(freed) = made else { return };
         // The eye may have been moved since, or another place marked.
-        if window.marked != Some(freed.place) || window.target_aim() != freed.from {
+        if window.looking.marked != Some(freed.place) || window.target_aim() != freed.from {
             return;
         }
         let Some(at) = window.off_centre(freed.place) else {
@@ -236,7 +236,7 @@ impl Job for Frees {
         let Some(part) = window.part() else { return };
         let framed = freed
             .from
-            .frames(at, part.hold / part.reach, window.sight, EDGE);
+            .frames(at, part.hold / part.reach, window.looking.sight, EDGE);
         // One in the picture that is hidden from everywhere is left.
         if freed.to != freed.from || !framed {
             window.go(freed.to.framing(at));
@@ -247,7 +247,9 @@ impl Job for Frees {
 impl Window {
     /// The turn the shown stage holds the part with.
     fn standing(&self) -> Matrix {
-        let stage = self.part().and_then(|part| part.stages.get(self.stage));
+        let stage = self
+            .part()
+            .and_then(|part| part.stages.get(self.looking.stage));
         stage.map_or(part::PLACED, |stage| stage.held)
     }
 
@@ -269,15 +271,15 @@ impl Window {
     /// which is looked for off this thread. A place in sight leaves the
     /// eye alone.
     pub(crate) fn see(&mut self, place: P3) {
-        self.jobs.forget::<Frees>();
+        self.project.jobs.forget::<Frees>();
         let (Some(part), Some(at)) = (self.part(), self.off_centre(place)) else {
             return;
         };
         let aim = self.target_aim();
-        let framed = aim.frames(at, part.hold / part.reach, self.sight, EDGE);
+        let framed = aim.frames(at, part.hold / part.reach, self.looking.sight, EDGE);
         // From the place to the eye itself, for what is nearer the edge of
         // the picture is seen the more aslant.
-        let (way, away) = (aim.toward(), aim.away(self.sight));
+        let (way, away) = (aim.toward(), aim.away(self.looking.sight));
         let to_eye: [f32; 3] = std::array::from_fn(|k| aim.pan[k] + way[k] * away - at[k]);
         let far = to_eye.iter().map(|c| c * c).sum::<f32>().sqrt() * part.reach;
         let far = f64::from(far);
@@ -296,7 +298,7 @@ impl Window {
             (false, _) => {
                 // The eye stays here until a way is found.
                 self.go(aim);
-                self.jobs.ask(frees);
+                self.project.jobs.ask(frees);
             }
         }
     }
@@ -305,11 +307,11 @@ impl Window {
     /// was before it went to see one.
     pub(crate) fn go(&mut self, to: Aim) {
         let aim = self.target_aim();
-        let from = match self.went {
+        let from = match self.looking.went {
             Some(went) if went.to == aim => went.from,
             _ => aim,
         };
-        self.went = Some(Went { from, to });
+        self.looking.went = Some(Went { from, to });
         if to != aim {
             self.glide_to(to, VIEW_GLIDE);
         }
@@ -318,8 +320,13 @@ impl Window {
     /// Glides the eye back to where it was before it went to see a place,
     /// unless it has been moved since.
     pub(crate) fn unsee(&mut self) {
-        self.jobs.forget::<Frees>();
-        if let Some(went) = self.went.take().filter(|went| went.to == self.target_aim()) {
+        self.project.jobs.forget::<Frees>();
+        if let Some(went) = self
+            .looking
+            .went
+            .take()
+            .filter(|went| went.to == self.target_aim())
+        {
             self.glide_to(went.from, VIEW_GLIDE);
         }
     }
@@ -327,8 +334,11 @@ impl Window {
     /// Whether the eye is where it went to see a place that is marked
     /// still.
     pub(crate) fn seeing(&self) -> bool {
-        let there = self.went.is_some_and(|went| went.to == self.target_aim());
-        there && self.marked.is_some()
+        let there = self
+            .looking
+            .went
+            .is_some_and(|went| went.to == self.target_aim());
+        there && self.looking.marked.is_some()
     }
 }
 

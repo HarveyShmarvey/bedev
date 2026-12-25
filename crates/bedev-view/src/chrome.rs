@@ -4,7 +4,7 @@
 //! the window keeps its native decorations.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use iced::advanced::widget::{Id, Operation};
 use iced::Rectangle;
@@ -102,6 +102,24 @@ pub struct HitZones {
     max_hovered: AtomicBool,
     #[cfg(windows)]
     max_pressed: AtomicBool,
+    /// What asks for a frame when the pointer comes onto the maximize
+    /// button or leaves it, which the window is told of in no other way.
+    hovering: Hovering,
+}
+
+/// What is called when the pointer comes onto the maximize button or
+/// leaves it, once it is said.
+#[derive(Default)]
+struct Hovering(OnceLock<Box<dyn Fn() + Send + Sync>>);
+
+impl std::fmt::Debug for Hovering {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() {
+            "Hovering(said)"
+        } else {
+            "Hovering(not said)"
+        })
+    }
 }
 
 impl HitZones {
@@ -115,9 +133,19 @@ impl HitZones {
         self.max_hovered.load(Ordering::Relaxed)
     }
 
+    /// Has `wake` called whenever the pointer comes onto the maximize
+    /// button or leaves it. The first said stands.
+    pub fn on_hover(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.hovering.0.set(Box::new(wake));
+    }
+
     #[cfg(windows)]
     fn set_max_hovered(&self, hovered: bool) {
-        self.max_hovered.store(hovered, Ordering::Relaxed);
+        if self.max_hovered.swap(hovered, Ordering::Relaxed) != hovered {
+            if let Some(wake) = self.hovering.0.get() {
+                wake();
+            }
+        }
     }
 
     #[cfg(windows)]

@@ -13,17 +13,10 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, opaque, row, space, text};
 use iced::{Center, Element, Fill};
 
+use crate::kit::{STATUS, STRONG, WORDS};
 use crate::palette::Palette;
-use crate::{file, remembered, report, Message, Window, STATUS, STRONG, WORDS};
-
-/// What the window says may be dropped on it.
-pub const DROP: &str = "drop a STEP or .part file here";
-
-/// What it says while a file is held over it.
-pub const LET_GO: &str = "let go to open it";
-
-/// What stands over the projects last opened.
-pub const RECENT: &str = "recent";
+use crate::words;
+use crate::{file, remembered, report, Message, Window};
 
 /// The size of the words that invite, and of what is pressed under them.
 const LARGE: f32 = 18.0;
@@ -78,9 +71,9 @@ pub fn rows(recent: &[PathBuf], last_opened: &[(PathBuf, u64)], now: u64) -> Vec
 impl Window {
     /// What a window on no project says in the middle of its 3D view.
     pub(crate) fn invite(&self) -> Element<'_, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         // Nothing more is asked for while something is.
-        let free = self.filing.is_none();
+        let free = self.project.filing.is_none();
         let primary = |word: &'static str, want: file::Want| {
             button(text(word).size(LARGE).wrapping(Wrapping::None))
                 .on_press_maybe(free.then_some(Message::File(want)))
@@ -93,26 +86,34 @@ impl Window {
                 .padding([6, 18])
                 .style(move |_, status| palette.small(free, status))
         };
-        let says = if self.hovering { LET_GO } else { DROP };
+        let says = if self.looking.hovering {
+            words::invite::LET_GO
+        } else {
+            words::invite::DROP
+        };
         let mut all = column![
             text(says).size(LARGE).font(STRONG).wrapping(Wrapping::None),
             row![
-                primary("open\u{2026}", file::Want::Open),
-                secondary("import STEP\u{2026}", file::Want::Model),
+                primary(words::invite::OPEN, file::Want::Open),
+                secondary(words::invite::IMPORT_STEP, file::Want::Model),
             ]
             .spacing(10),
         ]
         .spacing(14)
         .align_x(Center);
-        let rows = rows(&self.recent, &self.last_opened, remembered::now());
+        let rows = rows(
+            &self.looking.recent,
+            &self.looking.last_opened,
+            remembered::now(),
+        );
         if !rows.is_empty() {
-            let mut list = column![report::heading(RECENT, palette)].spacing(4);
+            let mut list = column![report::heading(words::invite::RECENT, palette)].spacing(4);
             for row in rows {
                 list = list.push(recent(row, free, palette));
             }
             all = all.push(list.width(Fill));
         }
-        let lit = self.hovering;
+        let lit = self.looking.hovering;
         let card = container(all)
             .padding([18, 22])
             .max_width(WIDE)

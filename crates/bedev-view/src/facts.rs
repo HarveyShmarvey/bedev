@@ -8,6 +8,7 @@ use bedev_machine::Machine;
 use bedev_project::{Bottom, Break, Cut, HoleFacts, Line, Project, SurfaceFacts, Thread, ToolSide};
 
 use crate::outline::Entry;
+use crate::words;
 
 /// What can be told of a surface or a hole from the project's text.
 #[derive(Debug, Clone, PartialEq)]
@@ -72,13 +73,6 @@ impl Told {
         setups.is_some_and(<[usize]>::is_empty)
     }
 }
-
-/// What is said of a surface or a hole no setup reaches.
-pub const NO_SETUP: &str = "no setup reaches it";
-
-/// What is said under a run's setup when no setup reaches what the run
-/// is pointed at.
-pub const NO_SETUP_FOR_RUN: &str = "no setup reaches what the run is pointed at";
 
 /// Tells each of `entries`, the project's statements as the outline lists
 /// them, what can be told of it. `machine` is the one the project names,
@@ -168,10 +162,6 @@ pub fn tell(entries: &mut [Entry], project: &Project, machine: Option<&Machine>)
     }
 }
 
-/// What a run's row says when its setup does not reach what it is pointed
-/// at.
-pub const UNREACHED: &str = "not reached";
-
 /// The comment above the statement at this place among the project's
 /// statements. A surface or a curve with none of its own has the one
 /// above what it is made of: a surface its curve's, and a curve its
@@ -238,94 +228,97 @@ fn named(at: &[usize], setups: &[&str]) -> String {
 pub fn said(told: &Told, setups: &[&str]) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
     let reached = |at: Option<&[usize]>| match at {
-        None => "not known without the project's machine".to_string(),
-        Some([]) => NO_SETUP.to_string(),
+        None => words::facts::NOT_KNOWN_WITHOUT_THE_PROJECTS_MACHINE.to_string(),
+        Some([]) => words::facts::NO_SETUP.to_string(),
         Some(at) => named(at, setups),
     };
     let height = |low: f64, high: f64, below: f64| {
         let at = if (high - low).abs() < 1e-9 {
-            format!("at {} mm", length(low))
+            words::facts::at_mm(&length(low))
         } else {
-            format!("{} to {} mm", length(low), length(high))
+            words::facts::to_mm(&length(low), &length(high))
         };
-        format!("{at}, {} below the blank's top", length(below))
+        words::facts::below_the_blanks_top(&at, &length(below))
     };
     match &told.facts {
         Some(Facts::Surface(facts)) => {
-            rows.push(("setups", reached(facts.setups.as_deref())));
+            rows.push((words::facts::SETUPS, reached(facts.setups.as_deref())));
             let h = &facts.heights;
-            rows.push(("height", height(h.low, h.high, h.below_top)));
+            rows.push((words::facts::HEIGHT, height(h.low, h.high, h.below_top)));
             let corners = &facts.corners;
-            let sharp = (corners.sharp > 0)
-                .then(|| counted(corners.sharp, "sharp inside corner", "sharp inside corners"));
-            let round = corners.radius.map(|r| {
-                format!(
-                    "smallest inside radius {}: a tool of dia {} or less fits",
-                    length(r),
-                    length(2.0 * r)
+            let sharp = (corners.sharp > 0).then(|| {
+                counted(
+                    corners.sharp,
+                    words::facts::SHARP_INSIDE_CORNER,
+                    words::facts::SHARP_INSIDE_CORNERS,
                 )
             });
+            let round = corners.radius.map(|r| {
+                words::facts::smallest_inside_radius_a_tool_of(&length(r), &(length(2.0 * r)))
+            });
             let corners = match (sharp, round) {
-                (None, None) => "no inside corners".to_string(),
+                (None, None) => words::facts::NO_INSIDE_CORNERS.to_string(),
                 (Some(said), None) | (None, Some(said)) => said,
                 (Some(sharp), Some(round)) => format!("{sharp}; {round}"),
             };
-            rows.push(("corners", corners));
+            rows.push((words::facts::CORNERS, corners));
             let chord = if facts.chord {
-                "a run round it states one"
+                words::facts::A_RUN_ROUND_IT_STATES_ONE
             } else {
-                "not stated"
+                words::facts::NOT_STATED
             };
-            rows.push(("chord", chord.to_string()));
+            rows.push((words::facts::CHORD, chord.to_string()));
             if let Some(walls) = &facts.walls {
                 let mut said = vec![match walls.side {
-                    ToolSide::Inside => "tool inside".to_string(),
-                    ToolSide::Outside => "tool outside".to_string(),
+                    ToolSide::Inside => words::facts::TOOL_INSIDE.to_string(),
+                    ToolSide::Outside => words::facts::TOOL_OUTSIDE.to_string(),
                 }];
                 match walls.broken {
-                    Some(Break::Chamfer(width)) => said.push(format!("chamfer {}", length(width))),
-                    Some(Break::Round(radius)) => said.push(format!("round {}", length(radius))),
+                    Some(Break::Chamfer(width)) => said.push(words::facts::chamfer(&length(width))),
+                    Some(Break::Round(radius)) => said.push(words::facts::rounded(&length(radius))),
                     None => {}
                 }
                 if let Some(foot) = walls.foot_round {
-                    said.push(format!("foot round {}", length(foot)));
+                    said.push(words::facts::foot_round(&length(foot)));
                 }
-                rows.push(("walls", said.join(", ")));
+                rows.push((words::facts::WALLS, said.join(", ")));
             }
             if facts.islands > 0 {
-                rows.push(("islands", facts.islands.to_string()));
+                rows.push((words::facts::ISLANDS, facts.islands.to_string()));
             }
         }
         Some(Facts::Hole(facts)) => {
-            rows.push(("dia", format!("{} mm", length(facts.dia))));
+            rows.push((words::facts::DIA, words::facts::dia_mm(&length(facts.dia))));
             if let Some(thread) = &facts.thread {
-                rows.push(("thread", threaded(thread)));
+                rows.push((words::facts::THREAD, threaded(thread)));
             }
             let depth = match (facts.depth, facts.bottom) {
                 (Some(depth), Some(bottom)) => {
                     let bottom = match bottom {
-                        Bottom::Through => "through".to_string(),
-                        Bottom::Point(angle) => format!("to a point of {}\u{b0}", length(angle)),
-                        Bottom::Flat => "flat bottom".to_string(),
+                        Bottom::Through => words::facts::THROUGH.to_string(),
+                        Bottom::Point(angle) => words::facts::to_a_point_of(&length(angle)),
+                        Bottom::Flat => words::facts::FLAT_BOTTOM.to_string(),
                     };
-                    format!("{} mm, {bottom}", length(depth))
+                    words::facts::depth_and_bottom(&length(depth), &bottom)
                 }
-                _ => "no walls".to_string(),
+                _ => words::facts::NO_WALLS.to_string(),
             };
-            rows.push(("depth", depth));
+            rows.push((words::facts::DEPTH, depth));
             let alike = match facts.alike.len() {
-                0 => "no other hole".to_string(),
-                n => format!("{} like it", counted(n, "other hole", "other holes")),
+                0 => words::facts::NO_OTHER_HOLE.to_string(),
+                n => words::facts::like_it(
+                    &(counted(n, words::facts::OTHER_HOLE, words::facts::OTHER_HOLES)),
+                ),
             };
-            rows.push(("alike", alike));
-            rows.push(("setups", reached(facts.setups.as_deref())));
+            rows.push((words::facts::ALIKE, alike));
+            rows.push((words::facts::SETUPS, reached(facts.setups.as_deref())));
             let h = &facts.heights;
-            rows.push(("height", height(h.low, h.high, h.below_top)));
+            rows.push((words::facts::HEIGHT, height(h.low, h.high, h.below_top)));
         }
         None => {}
     }
     if !told.comment.is_empty() {
-        rows.push(("comment", told.comment.join("\n")));
+        rows.push((words::facts::COMMENT, told.comment.join("\n")));
     }
     rows
 }
@@ -333,7 +326,7 @@ pub fn said(told: &Told, setups: &[&str]) -> Vec<(&'static str, String)> {
 /// A hole's thread as its curve's `thread` is written, in millimetres:
 /// its diameter, and how far it goes along the hole in one turn.
 fn threaded(thread: &Thread) -> String {
-    format!("{} {} mm", length(thread.dia), length(thread.pitch))
+    words::facts::thread_mm(&length(thread.dia), &length(thread.pitch))
 }
 
 /// What the properties say of several statements chosen at once, by
@@ -368,26 +361,29 @@ pub fn said_of_all(told: &[&Told], setups: &[&str]) -> Vec<(&'static str, String
                 dias.push(said);
             }
         }
-        rows.push(("dia", format!("{} mm", dias.join(", "))));
+        rows.push((words::facts::DIA, words::facts::dias_mm(&(dias.join(", ")))));
         // Holes with no thread beside threaded ones are said to have none.
         let mut threads: Vec<String> = Vec::new();
         for hole in holes
             .iter()
             .filter(|_| holes.iter().any(|h| h.thread.is_some()))
         {
-            let said = hole.thread.as_ref().map_or("none".to_string(), threaded);
+            let said = hole
+                .thread
+                .as_ref()
+                .map_or(words::facts::NONE.to_string(), threaded);
             if !threads.contains(&said) {
                 threads.push(said);
             }
         }
         if !threads.is_empty() {
-            rows.push(("thread", threads.join(", ")));
+            rows.push((words::facts::THREAD, threads.join(", ")));
         }
     }
     // The setups that reach the first and each of the rest.
     let reach: Option<Vec<&[usize]>> = facts.iter().map(|facts| facts.setups()).collect();
     let setups = match reach {
-        None => "not known without the project's machine".to_string(),
+        None => words::facts::NOT_KNOWN_WITHOUT_THE_PROJECTS_MACHINE.to_string(),
         Some(reach) => {
             let all: Vec<usize> = reach[0]
                 .iter()
@@ -395,12 +391,12 @@ pub fn said_of_all(told: &[&Told], setups: &[&str]) -> Vec<(&'static str, String
                 .filter(|setup| reach.iter().all(|each| each.contains(setup)))
                 .collect();
             match &all[..] {
-                [] => "no setup reaches them all".to_string(),
+                [] => words::facts::NO_SETUP_REACHES_THEM_ALL.to_string(),
                 all => named(all, setups),
             }
         }
     };
-    rows.push(("setups", setups));
+    rows.push((words::facts::SETUPS, setups));
     rows
 }
 

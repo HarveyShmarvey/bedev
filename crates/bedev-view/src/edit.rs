@@ -31,6 +31,7 @@ use crate::import;
 use crate::outline::{self, Entry};
 use crate::panes::Kind;
 use crate::watch::Unplanned;
+use crate::words;
 use crate::{play, Message, Window};
 
 /// Where something is typed: over a value of the chosen statement, or
@@ -681,9 +682,6 @@ pub enum Act {
     Redo,
 }
 
-/// What is said of a field typed with no `=` in it.
-pub const NO_EQUALS: &str = "a field is written as its name, = and its value";
-
 /// The name the value being typed goes by among the widgets.
 pub fn input() -> Id {
     Id::new("value")
@@ -769,7 +767,7 @@ impl Window {
     /// The project's statements as the outline lists them: those of the
     /// text last read, whether or not it could be planned.
     pub(crate) fn entries(&self) -> &[Entry] {
-        match (&self.unplanned, self.part()) {
+        match (&self.project.unplanned, self.part()) {
             (Some(unplanned), _) => &unplanned.outline,
             (None, Some(part)) => &part.outline,
             (None, None) => &[],
@@ -779,7 +777,7 @@ impl Window {
     /// What the project's reader made of the text the file held when it
     /// last read.
     pub(crate) fn project(&self) -> Option<&Project> {
-        match &self.unplanned {
+        match &self.project.unplanned {
             Some(unplanned) => Some(&*unplanned.project),
             None => self.part().map(|part| &*part.project),
         }
@@ -787,7 +785,7 @@ impl Window {
 
     /// The project's text as the file held it when it last read.
     pub(crate) fn held(&self) -> Option<&str> {
-        match &self.unplanned {
+        match &self.project.unplanned {
             Some(unplanned) => Some(unplanned.text.text()),
             None => self.part().map(|part| part.text.text()),
         }
@@ -795,7 +793,7 @@ impl Window {
 
     /// Takes the job that has yet to be handed to whatever writes the file.
     pub(crate) fn take_job(&mut self) -> Option<Job> {
-        self.edits.asked.take()
+        self.project.edits.asked.take()
     }
 
     /// The operation that keeps the keyboard on the value being typed.
@@ -803,14 +801,14 @@ impl Window {
     /// [`Spot::NewField`] and a value that is offered something, which
     /// stay open so what is offered stays to be pressed.
     pub(crate) fn keep_typing(&mut self) -> Option<Box<dyn Operation>> {
-        let editing = self.edits.editing.as_mut()?;
+        let editing = self.project.edits.editing.as_mut()?;
         let offered = editing.offered.iter().any(Option::is_some);
         if editing.spot != Spot::NewField
             && !offered
             && editing.given
             && !editing.focused.load(Ordering::Relaxed)
         {
-            self.edits.editing = None;
+            self.project.edits.editing = None;
             return None;
         }
         let give = !std::mem::replace(&mut editing.given, true);
@@ -823,7 +821,7 @@ impl Window {
     /// keyboard: no key is the window's while something is typed.
     pub(crate) fn key(&self, key: &Key, modifiers: Modifiers, captured: bool) -> Option<Message> {
         let act = |act| Some(Message::Edit(act));
-        if let Some(editing) = &self.edits.editing {
+        if let Some(editing) = &self.project.edits.editing {
             let offered = editing.offered_here().is_some();
             return match key {
                 Key::Named(Named::Escape) => act(Act::Abandon),
@@ -837,7 +835,7 @@ impl Window {
                 _ => None,
             };
         }
-        if let Some(adding) = &self.adding {
+        if let Some(adding) = &self.project.adding {
             if let Some(act) = adding.key(key, modifiers) {
                 return Some(Message::Add(act));
             }
@@ -845,45 +843,45 @@ impl Window {
                 return None;
             }
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.shortcuts_open {
+        if matches!(key, Key::Named(Named::Escape)) && self.looking.shortcuts_open {
             return Some(Message::Shortcuts(false));
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.menu.is_some() {
+        if matches!(key, Key::Named(Named::Escape)) && self.looking.menu.is_some() {
             return Some(Message::Menu(crate::menu::Act::Close));
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.importing.is_some() {
+        if matches!(key, Key::Named(Named::Escape)) && self.project.importing.is_some() {
             return Some(Message::Import(import::Act::Abandon));
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.retarget.is_some() {
+        if matches!(key, Key::Named(Named::Escape)) && self.mode.retarget().is_some() {
             return Some(Message::Retarget(None));
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.facing {
+        if matches!(key, Key::Named(Named::Escape)) && self.mode.facing() {
             return Some(Message::Facing(false));
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.save_guard.is_some() {
+        if matches!(key, Key::Named(Named::Escape)) && self.project.save_guard.is_some() {
             return Some(Message::CancelSaveProgram);
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.views_open {
+        if matches!(key, Key::Named(Named::Escape)) && self.looking.views_open {
             return Some(Message::View(crate::views::Act::Panel(false)));
         }
-        if matches!(key, Key::Named(Named::Escape)) && !self.outline_filter.is_empty() {
+        if matches!(key, Key::Named(Named::Escape)) && !self.looking.outline_filter.is_empty() {
             return Some(Message::OutlineFilter(String::new()));
         }
         if matches!(key, Key::Named(Named::F1)) && modifiers.is_empty() {
-            return Some(Message::Shortcuts(!self.shortcuts_open));
+            return Some(Message::Shortcuts(!self.looking.shortcuts_open));
         }
         if captured {
             return None;
         }
         if matches!(key.as_ref(), Key::Character("?")) && !modifiers.command() && !modifiers.alt() {
-            return Some(Message::Shortcuts(!self.shortcuts_open));
+            return Some(Message::Shortcuts(!self.looking.shortcuts_open));
         }
         if modifiers.command() && !modifiers.shift() && !modifiers.alt() {
             if let Key::Character(c) = key.as_ref() {
-                if c.eq_ignore_ascii_case("o") && self.filing.is_none() {
+                if c.eq_ignore_ascii_case("o") && self.project.filing.is_none() {
                     return Some(Message::File(Want::Open));
                 }
-                if c.eq_ignore_ascii_case("n") && self.filing.is_none() {
+                if c.eq_ignore_ascii_case("n") && self.project.filing.is_none() {
                     return Some(Message::File(Want::New));
                 }
                 if c.eq_ignore_ascii_case("f") && self.part().is_some() {
@@ -894,23 +892,23 @@ impl Window {
         self.part()?;
         // A statement being put in is dropped whether or not it has the
         // keyboard, and is given it back.
-        if self.adding.is_some() {
+        if self.project.adding.is_some() {
             match key {
                 Key::Named(Named::Escape) => return Some(Message::Add(adding::Act::Abandon)),
                 Key::Named(Named::Tab) => return Some(Message::Add(adding::Act::Back)),
                 _ => {}
             }
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.proposing.is_some() {
+        if matches!(key, Key::Named(Named::Escape)) && self.project.proposing.is_some() {
             return Some(Message::Propose(crate::proposing::Act::Cancel));
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.chosen.is_some() {
+        if matches!(key, Key::Named(Named::Escape)) && self.looking.chosen.is_some() {
             return Some(Message::ClearChoice);
         }
         let alone = modifiers.is_empty();
         // The keys that play a run are the 3D view's: they are heard when
         // it is the pane that was last pressed.
-        if alone && self.head.is_some() && self.view_pressed() {
+        if alone && self.looking.head.is_some() && self.view_pressed() {
             let play = match key.as_ref() {
                 Key::Named(Named::Space) => Some(play::Act::Toggle),
                 Key::Named(Named::ArrowLeft) => Some(play::Act::Step { on: false }),
@@ -926,17 +924,26 @@ impl Window {
         match key.as_ref() {
             Key::Named(Named::ArrowUp) if modifiers.alt() => act(Act::Move { down: false }),
             Key::Named(Named::ArrowDown) if modifiers.alt() => act(Act::Move { down: true }),
-            Key::Named(Named::Delete) if alone && self.chosen.is_some() => act(Act::Remove),
+            Key::Named(Named::Delete) if alone && self.looking.chosen.is_some() => act(Act::Remove),
             Key::Named(Named::ArrowUp) if alone => {
-                let order =
-                    outline::visible_filtered(self.entries(), self.collapsed, &self.outline_filter);
-                let pos = order.iter().position(|&at| Some(at) == self.chosen)?;
+                let order = outline::visible_filtered(
+                    self.entries(),
+                    self.looking.collapsed,
+                    &self.looking.outline_filter,
+                );
+                let pos = order
+                    .iter()
+                    .position(|&at| Some(at) == self.looking.chosen)?;
                 order.get(pos.checked_sub(1)?).copied().map(Message::Choose)
             }
             Key::Named(Named::ArrowDown) if alone => {
-                let order =
-                    outline::visible_filtered(self.entries(), self.collapsed, &self.outline_filter);
+                let order = outline::visible_filtered(
+                    self.entries(),
+                    self.looking.collapsed,
+                    &self.looking.outline_filter,
+                );
                 match self
+                    .looking
                     .chosen
                     .and_then(|c| order.iter().position(|&at| at == c))
                 {
@@ -975,7 +982,7 @@ impl Window {
                     && self.part().is_some_and(|p| {
                         p.program.is_ok() && self.stale(Kind::Program).is_none()
                     })
-                    && self.filing.is_none() =>
+                    && self.project.filing.is_none() =>
             {
                 Some(Message::SaveProgram)
             }
@@ -1043,7 +1050,7 @@ impl Window {
     /// the project, between quotes as a machine's file is written.
     fn machines_offered(&self, files: Option<&[String]>) -> Offered {
         let mut offers: Vec<Offer> = Vec::new();
-        if let (Some(kept), Some(part)) = (self.kept.as_deref(), self.part()) {
+        if let (Some(kept), Some(part)) = (self.project.kept.as_deref(), self.part()) {
             let project = std::path::Path::new(&part.name);
             let machines = kept.library().map_or(&[][..], |library| &library.machines);
             let word = format!("{} ", Line::Machine.word());
@@ -1075,12 +1082,12 @@ impl Window {
     /// Takes in the machines' files beside the project, while a machine's
     /// file is typed over.
     pub(crate) fn machines_listed(&mut self, files: Vec<String>) {
-        let Some(spot) = self.edits.editing.as_ref().map(|e| e.spot.clone()) else {
+        let Some(spot) = self.project.edits.editing.as_ref().map(|e| e.spot.clone()) else {
             return;
         };
         if self.names_machine(&spot) {
             let offered = self.offered_at(&spot, Some(&files));
-            if let Some(editing) = &mut self.edits.editing {
+            if let Some(editing) = &mut self.project.edits.editing {
                 editing.offered = offered;
             }
         }
@@ -1089,7 +1096,7 @@ impl Window {
     /// Writes the name of a machine's file that now stands beside the
     /// project as the machine's, while a machine's file is typed over.
     pub(crate) fn machine_copied(&mut self, name: &str) {
-        let Some(editing) = &mut self.edits.editing else {
+        let Some(editing) = &mut self.project.edits.editing else {
             return;
         };
         let spot = editing.spot.clone();
@@ -1103,7 +1110,7 @@ impl Window {
     /// the value may name several or is typed with others: there the
     /// keyboard is given back to it.
     fn take(&mut self, offer: String) {
-        let Some(editing) = &mut self.edits.editing else {
+        let Some(editing) = &mut self.project.edits.editing else {
             return;
         };
         let Some(offered) = editing.offered_here() else {
@@ -1122,20 +1129,20 @@ impl Window {
 
     /// Asks for a change to `base`, unless one is still being made.
     pub(crate) fn ask(&mut self, base: Option<String>, change: Change) {
-        if self.edits.busy {
+        if self.project.edits.busy {
             return;
         }
         if let Some(base) = base {
-            self.edits.asked = Some(Job { base, change });
-            self.edits.busy = true;
-            self.edits.kept = None;
+            self.project.edits.asked = Some(Job { base, change });
+            self.project.edits.busy = true;
+            self.project.edits.kept = None;
         }
     }
 
     /// The text the file holds if nothing but the window has written it
     /// since it was read.
     fn ahead(&self) -> Option<String> {
-        match self.edits.written.last() {
+        match self.project.edits.written.last() {
             Some(text) => Some(text.clone()),
             None => self.held().map(str::to_string),
         }
@@ -1145,7 +1152,7 @@ impl Window {
     /// the kind, as the file has it.
     fn chosen_nth(&self) -> Option<(Line, usize)> {
         let placed = &self.entry()?.placed;
-        let nth = match self.edits.follow {
+        let nth = match self.project.edits.follow {
             Some(Follow::Nth(line, nth)) if line == placed.line => nth,
             _ => placed.index,
         };
@@ -1162,10 +1169,10 @@ impl Window {
             .iter()
             .map(|name| has(placed, name).unwrap_or_default().to_string())
             .collect();
-        self.edits.kept = None;
+        self.project.edits.kept = None;
         let mut editing = Editing::fields(names, values, at);
         editing.offered = self.offered_at(&editing.spot, None);
-        self.edits.editing = Some(editing);
+        self.project.edits.editing = Some(editing);
     }
 
     /// Where the field `name` is to say `value` and that alone is not
@@ -1203,7 +1210,7 @@ impl Window {
             .map(|field| *field != name && group.len() < 2 && has(placed, field).is_some())
             .collect();
         self.together(names, next);
-        if let Some(editing) = &mut self.edits.editing {
+        if let Some(editing) = &mut self.project.edits.editing {
             editing.values[at] = value.to_string();
             for (typed, cleared) in editing.values.iter_mut().zip(cleared) {
                 if cleared {
@@ -1235,7 +1242,7 @@ impl Window {
             })
             .collect();
         if fields.is_empty() {
-            self.edits.editing = None;
+            self.project.edits.editing = None;
             return;
         }
         let change = Change::SetFields { statement, fields };
@@ -1245,10 +1252,10 @@ impl Window {
     /// Asks for what is typed to be written, as the spot it is typed at
     /// says: over a value, or as something new.
     fn commit(&mut self) {
-        let Some(editing) = self.edits.editing.clone() else {
+        let Some(editing) = self.project.edits.editing.clone() else {
             return;
         };
-        if let (Spot::Fields(names), Some(statement)) = (&editing.spot, self.chosen) {
+        if let (Spot::Fields(names), Some(statement)) = (&editing.spot, self.looking.chosen) {
             self.commit_fields(statement, names, &editing.values);
             return;
         }
@@ -1268,16 +1275,16 @@ impl Window {
         if widened {
             return;
         }
-        let Some(editing) = &mut self.edits.editing else {
+        let Some(editing) = &mut self.project.edits.editing else {
             return;
         };
         let (spot, typed) = (editing.spot.clone(), editing.typed.clone());
         // Something new with nothing typed is nothing new.
         if spot.puts_in() && typed.trim().is_empty() {
-            self.edits.editing = None;
+            self.project.edits.editing = None;
             return;
         }
-        let change = match (&spot, self.chosen) {
+        let change = match (&spot, self.looking.chosen) {
             (_, None) => return,
             (Spot::NewField, Some(statement)) => match typed.split_once('=') {
                 Some((name, value)) => Change::InsertField {
@@ -1286,8 +1293,8 @@ impl Window {
                     value: value.trim().to_string(),
                 },
                 None => {
-                    editing.refused = Some(NO_EQUALS.to_string());
-                    self.edits.refused = true;
+                    editing.refused = Some(words::edit::NO_EQUALS.to_string());
+                    self.project.edits.refused = true;
                     return;
                 }
             },
@@ -1299,7 +1306,7 @@ impl Window {
             (_, Some(statement)) => {
                 let written = self.entry().and_then(|entry| spot.written(entry));
                 if written == Some(typed.as_str()) {
-                    self.edits.editing = None;
+                    self.project.edits.editing = None;
                     return;
                 }
                 Change::Set {
@@ -1313,7 +1320,7 @@ impl Window {
     }
 
     pub(crate) fn edit(&mut self, act: Act) {
-        self.edits.notice = None;
+        self.project.edits.notice = None;
         match act {
             Act::Open(spot) => {
                 let entry = self.entry();
@@ -1336,19 +1343,19 @@ impl Window {
                         return;
                     }
                 }
-                self.edits.kept = None;
+                self.project.edits.kept = None;
                 let mut editing = Editing::at(spot, typed);
                 editing.offered = self.offered_at(&editing.spot, None);
                 // The files a machine may name are listed off the thread
                 // that draws.
                 let machine = self.names_machine(&editing.spot);
-                self.edits.editing = Some(editing);
+                self.project.edits.editing = Some(editing);
                 if let Some(folder) = self.folder().filter(|_| machine) {
                     self.update(Message::File(Want::Machines(folder)));
                 }
             }
             Act::Typed(typed) => {
-                if let Some(editing) = &mut self.edits.editing {
+                if let Some(editing) = &mut self.project.edits.editing {
                     editing.typed = typed;
                     editing.refused = None;
                 }
@@ -1360,7 +1367,7 @@ impl Window {
                     self.together(group.to_vec(), at.unwrap_or(0));
                     return;
                 }
-                if let Some(editing) = &mut self.edits.editing {
+                if let Some(editing) = &mut self.project.edits.editing {
                     editing.typed = format!("{name}=");
                     editing.refused = None;
                     editing.given = false;
@@ -1368,7 +1375,7 @@ impl Window {
                 }
             }
             Act::TypedAt(at, typed) => {
-                if let Some(editing) = &mut self.edits.editing {
+                if let Some(editing) = &mut self.project.edits.editing {
                     if let Some(value) = editing.values.get_mut(at) {
                         *value = typed;
                     }
@@ -1377,7 +1384,7 @@ impl Window {
                 }
             }
             Act::Go { on } => {
-                if let Some(editing) = &mut self.edits.editing {
+                if let Some(editing) = &mut self.project.edits.editing {
                     let count = editing.values.len().max(1);
                     let at = editing.at.load(Ordering::Relaxed);
                     let next = if on { at + 1 } else { at + count - 1 } % count;
@@ -1387,7 +1394,7 @@ impl Window {
             }
             Act::Take(offer) => self.take(offer),
             Act::Offer { on } => {
-                if let Some(editing) = &mut self.edits.editing {
+                if let Some(editing) = &mut self.project.edits.editing {
                     let offered = editing.offered_here();
                     let typed = editing.typed_here().unwrap_or_default();
                     let now =
@@ -1403,9 +1410,9 @@ impl Window {
                 }
             }
             Act::Commit => self.commit(),
-            Act::Abandon => self.edits.editing = None,
+            Act::Abandon => self.project.edits.editing = None,
             Act::RemoveField(name) => {
-                let Some(statement) = self.chosen else {
+                let Some(statement) = self.looking.chosen else {
                     return;
                 };
                 // Fields that go together are taken out together.
@@ -1421,19 +1428,19 @@ impl Window {
                 self.ask(self.held().map(str::to_string), change);
             }
             Act::RemoveRow(index) => {
-                if let Some(statement) = self.chosen {
+                if let Some(statement) = self.looking.chosen {
                     let change = Change::RemoveRow { statement, index };
                     self.ask(self.held().map(str::to_string), change);
                 }
             }
             Act::Remove => {
-                if let Some(statement) = self.chosen {
+                if let Some(statement) = self.looking.chosen {
                     let change = Change::Remove { statement };
                     self.ask(self.held().map(str::to_string), change);
                 }
             }
             Act::Duplicate => {
-                if let Some(statement) = self.chosen {
+                if let Some(statement) = self.looking.chosen {
                     let change = Change::Duplicate { statement };
                     self.ask(self.held().map(str::to_string), change);
                 }
@@ -1453,18 +1460,18 @@ impl Window {
                     self.ask(self.ahead(), Change::Move { line, nth, to });
                 }
             }
-            Act::Undo => match self.edits.undo.last().cloned() {
+            Act::Undo => match self.project.edits.undo.last().cloned() {
                 Some(step) => self.ask(self.ahead(), Change::Undo(step)),
                 None => {
-                    self.edits.notice = Some("nothing to undo".to_string());
-                    self.show_toast("nothing to undo");
+                    self.project.edits.notice = Some(words::edit::NOTHING_TO_UNDO.to_string());
+                    self.show_toast(words::edit::NOTHING_TO_UNDO);
                 }
             },
-            Act::Redo => match self.edits.redo.last().cloned() {
+            Act::Redo => match self.project.edits.redo.last().cloned() {
                 Some(step) => self.ask(self.ahead(), Change::Redo(step)),
                 None => {
-                    self.edits.notice = Some("nothing to redo".to_string());
-                    self.show_toast("nothing to redo");
+                    self.project.edits.notice = Some(words::edit::NOTHING_TO_REDO.to_string());
+                    self.show_toast(words::edit::NOTHING_TO_REDO);
                 }
             },
         }
@@ -1474,7 +1481,7 @@ impl Window {
     /// window as it is now, such as one tried on a project it no longer
     /// shows, is nothing to it.
     pub(crate) fn done(&mut self, done: &Done) {
-        if !std::mem::take(&mut self.edits.busy) {
+        if !std::mem::take(&mut self.project.edits.busy) {
             return;
         }
         let Job { base, change } = &done.job;
@@ -1482,20 +1489,20 @@ impl Window {
             Ok(text) => text,
             // The text was not put back, so the fault is the file's.
             Err(_) if matches!(change, Change::PutBack(_)) => {
-                self.edits.putting_back = false;
+                self.project.edits.putting_back = false;
                 return;
             }
             Err(refused) => {
                 // Why is said where the change was asked for: where it
                 // was typed, on the value it would take out, or else at
                 // the outline's foot.
-                self.edits.refused = true;
-                if matches!(change, Change::Propose(_)) && self.proposing.is_some() {
+                self.project.edits.refused = true;
+                if matches!(change, Change::Propose(_)) && self.project.proposing.is_some() {
                     self.applied(Some(refused.to_string()));
                     return;
                 }
                 let saying = matches!(change, Change::Insert { .. } | Change::InsertAll { .. });
-                if let Some(adding) = self.adding.as_mut().filter(|_| saying) {
+                if let Some(adding) = self.project.adding.as_mut().filter(|_| saying) {
                     adding.refuse(refused);
                     return;
                 }
@@ -1511,7 +1518,7 @@ impl Window {
                     }
                     _ => refused.to_string(),
                 };
-                let typing = self.edits.editing.as_mut();
+                let typing = self.project.edits.editing.as_mut();
                 let same = |editing: &&mut Editing| match (&editing.spot, &typed_at) {
                     (Spot::Fields(_), Some(Spot::Fields(_))) => true,
                     (spot, at) => Some(spot) == at.as_ref(),
@@ -1531,8 +1538,8 @@ impl Window {
                         editing.focused.store(true, Ordering::Relaxed);
                     }
                     None => match change.taken_at() {
-                        Some(spot) => self.edits.kept = Some((spot, why)),
-                        None => self.edits.said = Some(why),
+                        Some(spot) => self.project.edits.kept = Some((spot, why)),
+                        None => self.project.edits.said = Some(why),
                     },
                 }
                 return;
@@ -1540,12 +1547,12 @@ impl Window {
         };
         if let Change::PutBack(_) = change {
             // The change that was refused is no change to go back from.
-            self.edits.undo.pop();
-            self.edits.written.push(text.clone());
+            self.project.edits.undo.pop();
+            self.project.edits.written.push(text.clone());
             return;
         }
-        self.edits.said = None;
-        self.edits.notice = None;
+        self.project.edits.said = None;
+        self.project.edits.notice = None;
         // What was typed is kept until the text it made is planned: a run
         // that cannot be is typed over again.
         let mut tried = Tried {
@@ -1555,13 +1562,13 @@ impl Window {
             adding: None,
         };
         if change.typed_at().is_some() {
-            tried.editing = self.edits.editing.take();
+            tried.editing = self.project.edits.editing.take();
         }
         if matches!(change, Change::Insert { .. } | Change::InsertAll { .. }) {
-            tried.adding = self.adding.take();
+            tried.adding = self.project.adding.take();
         }
         if let Change::Propose(applied) = change {
-            self.landing = Some(self.landing_of(applied, text));
+            self.project.landing = Some(self.landing_of(applied, text));
             self.applied(None);
         }
         if text == base {
@@ -1570,7 +1577,7 @@ impl Window {
         // A text that had a fault already may keep it whatever is typed,
         // so only a change to one that had none is tried.
         let typed = tried.editing.is_some() || tried.adding.is_some();
-        self.edits.tried = (typed && self.fault.is_none()).then_some(tried);
+        self.project.edits.tried = (typed && self.project.fault.is_none()).then_some(tried);
         let chosen = self.chosen_nth();
         let back = |chosen: Option<(Line, usize)>| Step {
             text: base.clone(),
@@ -1578,7 +1585,7 @@ impl Window {
         };
         let follow =
             |chosen: Option<(Line, usize)>| chosen.map(|(line, nth)| Follow::Nth(line, nth));
-        let edits = &mut self.edits;
+        let edits = &mut self.project.edits;
         match change {
             Change::Move { line, nth, to } => {
                 edits.undo.push(back(Some((*line, *nth))));
@@ -1620,7 +1627,7 @@ impl Window {
     /// what was typed stands to be typed over, saying why by the run's
     /// name. True when it was.
     pub(crate) fn refuse_tried(&mut self, fault: &bedev_project::PlanError) -> bool {
-        let Some(tried) = self.edits.tried.take() else {
+        let Some(tried) = self.project.edits.tried.take() else {
             return false;
         };
         let run = self.entry().filter(|entry| {
@@ -1637,13 +1644,13 @@ impl Window {
             editing.refused_at = None;
             editing.given = false;
             editing.focused.store(true, Ordering::Relaxed);
-            self.edits.editing = Some(editing);
+            self.project.edits.editing = Some(editing);
         } else if let Some(mut adding) = tried.adding {
             adding.refuse_saying(why);
-            self.adding = Some(adding);
+            self.project.adding = Some(adding);
         }
-        self.edits.refused = true;
-        self.edits.putting_back = true;
+        self.project.edits.refused = true;
+        self.project.edits.putting_back = true;
         let back = Step {
             text: tried.base,
             chosen,
@@ -1660,31 +1667,43 @@ impl Window {
         // The text already shown, read again, is no change from outside:
         // the machine's file changed, or the file was away and is back.
         if self.held() != Some(text) {
-            match self.edits.written.iter().position(|wrote| wrote == text) {
-                Some(at) => drop(self.edits.written.drain(..=at)),
-                None => self.edits.outside(),
+            match self
+                .project
+                .edits
+                .written
+                .iter()
+                .position(|wrote| wrote == text)
+            {
+                Some(at) => drop(self.project.edits.written.drain(..=at)),
+                None => self.project.edits.outside(),
             }
         }
-        let followed = self.edits.follow.take().and_then(|follow| match follow {
-            Follow::Nth(line, nth) => outline::nth(outline, line, nth),
-            Follow::Statement(at) => outline.len().checked_sub(1).map(|last| at.min(last)),
-        });
+        let followed = self
+            .project
+            .edits
+            .follow
+            .take()
+            .and_then(|follow| match follow {
+                Follow::Nth(line, nth) => outline::nth(outline, line, nth),
+                Follow::Statement(at) => outline.len().checked_sub(1).map(|last| at.min(last)),
+            });
         // A statement followed is chosen alone. Otherwise what is chosen
         // alongside is found again too, and what is no longer there goes.
-        self.also = match followed {
+        self.looking.also = match followed {
             Some(_) => Vec::new(),
-            None => again_all(self.entries(), &self.also, outline),
+            None => again_all(self.entries(), &self.looking.also, outline),
         };
-        self.chosen = followed.or_else(|| {
-            self.chosen
+        self.looking.chosen = followed.or_else(|| {
+            self.looking
+                .chosen
                 .and_then(|chosen| outline::again(self.entries(), chosen, outline))
         });
-        if self.chosen.is_none() {
-            self.edits.editing = None;
-            self.also.clear();
+        if self.looking.chosen.is_none() {
+            self.project.edits.editing = None;
+            self.looking.also.clear();
         }
         if let Some(stage) = followed.and_then(|at| outline[at].stage) {
-            self.stage = stage;
+            self.looking.stage = stage;
         }
     }
 
@@ -1693,27 +1712,28 @@ impl Window {
     /// changed.
     pub(crate) fn unplanned(&mut self, unplanned: Arc<Unplanned>) {
         self.read_again(unplanned.text.text(), &unplanned.outline);
-        self.unplanned = Some(unplanned);
-        self.unrevealed = Kind::LIT.to_vec();
+        self.project.unplanned = Some(unplanned);
+        self.looking.unrevealed = Kind::LIT.to_vec();
     }
 
     /// Takes in that the file holds a text that does not read: the
     /// statements shown are the last planned project's again.
     pub(crate) fn unread(&mut self) {
-        self.edits.outside();
-        self.edits.follow = None;
-        if let Some(unplanned) = self.unplanned.take() {
+        self.project.edits.outside();
+        self.project.edits.follow = None;
+        if let Some(unplanned) = self.project.unplanned.take() {
             let planned = self.part().map_or(&[][..], |part| &part.outline);
             let chosen = self
+                .looking
                 .chosen
                 .and_then(|chosen| outline::again(&unplanned.outline, chosen, planned));
             let also = match chosen {
-                Some(_) => again_all(&unplanned.outline, &self.also, planned),
+                Some(_) => again_all(&unplanned.outline, &self.looking.also, planned),
                 None => Vec::new(),
             };
-            (self.chosen, self.also) = (chosen, also);
-            self.edits.editing = None;
-            self.unrevealed = Kind::LIT.to_vec();
+            (self.looking.chosen, self.looking.also) = (chosen, also);
+            self.project.edits.editing = None;
+            self.looking.unrevealed = Kind::LIT.to_vec();
         }
     }
 }

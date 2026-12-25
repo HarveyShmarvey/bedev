@@ -7,10 +7,12 @@ use iced::widget::{button, column, container, row, scrollable, space, text, text
 use iced::{Center, Element, Fill, Font};
 
 use crate::clouds::Clouds;
+use crate::kit::STATUS;
 use crate::outline;
 use crate::palette::{Hex, Own, Palette, Role};
 use crate::theme::{Theme, THEMES};
-use crate::{Message, STATUS};
+use crate::words;
+use crate::Message;
 
 /// How panes and the window backdrop are surfaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -287,8 +289,18 @@ pub fn view<'a>(
     }
 
     let menu_bar = row![
-        switch("menu button", !look.menu_bar, Act::MenuBar(false), palette),
-        switch("menu bar", look.menu_bar, Act::MenuBar(true), palette),
+        switch(
+            words::look::MENU_BUTTON,
+            !look.menu_bar,
+            Act::MenuBar(false),
+            palette
+        ),
+        switch(
+            words::look::MENU_BAR,
+            look.menu_bar,
+            Act::MenuBar(true),
+            palette
+        ),
     ]
     .spacing(4);
 
@@ -302,7 +314,7 @@ pub fn view<'a>(
         ));
     }
     clouds = clouds.push(switch(
-        "drifting",
+        words::look::DRIFTING,
         look.drifting,
         Act::Drift(!look.drifting),
         palette,
@@ -318,7 +330,7 @@ pub fn view<'a>(
         };
         let wrong = typing.is_some_and(|t| !t.typed.is_empty() && Hex::read(&t.typed).is_none());
         let theirs = look.own.get(role).is_some();
-        let typed = text_input("the theme's", &written)
+        let typed = text_input(words::look::THE_THEMES, &written)
             .on_input(move |typed| Message::Look(Act::Typed(role, typed)))
             .font(Font::MONOSPACE)
             .size(STATUS)
@@ -337,41 +349,45 @@ pub fn view<'a>(
         .align_y(Center);
         if theirs {
             line = line.push(
-                button(text("theme's").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::Look(Act::Back(role)))
-                    .padding([2, 5])
-                    .style(move |_, status| palette.small(true, status)),
+                button(
+                    text(words::look::THEMES)
+                        .size(STATUS)
+                        .wrapping(Wrapping::None),
+                )
+                .on_press(Message::Look(Act::Back(role)))
+                .padding([2, 5])
+                .style(move |_, status| palette.small(true, status)),
             );
         }
         colours = colours.push(line);
     }
 
     let mut all = column![
-        heading("theme", palette),
+        heading(words::look::THEME, palette),
         themes,
         space::vertical().height(6),
-        heading("surface", palette),
+        heading(words::look::SURFACE, palette),
         backdrop.wrap().vertical_spacing(4),
         space::vertical().height(6),
-        heading("3d antialiasing", palette),
+        heading(words::look::ANTIALIASING_3D, palette),
         aa.wrap().vertical_spacing(4),
         space::vertical().height(6),
-        heading("ui scale", palette),
+        heading(words::look::UI_SCALE, palette),
         scale.wrap().vertical_spacing(4),
         space::vertical().height(6),
-        heading("menu", palette),
+        heading(words::look::MENU, palette),
         menu_bar.wrap().vertical_spacing(4),
     ]
     .spacing(6);
     if look.backdrop == Backdrop::Glass {
         all = all
             .push(space::vertical().height(6))
-            .push(heading("clouds", palette))
+            .push(heading(words::look::CLOUDS, palette))
             .push(clouds.wrap().vertical_spacing(4));
     }
     all = all
         .push(space::vertical().height(6))
-        .push(heading("colours", palette))
+        .push(heading(words::look::COLOURS, palette))
         .push(colours);
     scrollable(all)
         .id(crate::scrolled(crate::Kind::Look))

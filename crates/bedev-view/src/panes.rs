@@ -1,6 +1,7 @@
 //! The panes the window is divided into: their kinds, how they are
 //! arranged, and how they first stand.
 
+use crate::words;
 use iced::widget::pane_grid::{Axis, Configuration, Node, Pane, State};
 
 /// The kinds of pane. Each kind has its word here and its contents in
@@ -56,22 +57,28 @@ impl Kind {
     /// What the pane is called at its top.
     pub fn word(self) -> &'static str {
         match self {
-            Kind::Outline => "outline",
-            Kind::Properties => "properties",
-            Kind::View => "3D view",
-            Kind::Text => "text",
-            Kind::Program => "program",
-            Kind::Look => "look",
-            Kind::Report => "report",
-            Kind::Sheet => "sheet",
+            Kind::Outline => words::panes::OUTLINE,
+            Kind::Properties => words::panes::PROPERTIES,
+            Kind::View => words::panes::VIEW_3D,
+            Kind::Text => words::panes::TEXT,
+            Kind::Program => words::panes::PROGRAM,
+            Kind::Look => words::panes::LOOK,
+            Kind::Report => words::panes::REPORT,
+            Kind::Sheet => words::panes::SHEET,
         }
     }
 
     /// The word the kind is remembered by, which has no space in it.
     pub fn token(self) -> &'static str {
         match self {
+            Kind::Outline => "outline",
+            Kind::Properties => "properties",
             Kind::View => "view",
-            kind => kind.word(),
+            Kind::Text => "text",
+            Kind::Program => "program",
+            Kind::Look => "look",
+            Kind::Report => "report",
+            Kind::Sheet => "sheet",
         }
     }
 

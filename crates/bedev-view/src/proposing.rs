@@ -25,38 +25,15 @@ use iced::{Center, Element, Fill, Font};
 use crate::caught::Panicked;
 use crate::edit::Change;
 use crate::jobs::{Job, Order, To};
+use crate::kit::small;
+use crate::kit::STATUS;
 use crate::library::{self, Kept};
 use crate::misfit::Misfit;
 use crate::outline::{self, Entry};
 use crate::panes::Kind;
 use crate::program::{self, NoProgram};
-use crate::{facts, report, Message, Window, STATUS};
-
-/// What is pressed to have runs proposed.
-pub const PROPOSE: &str = "propose runs\u{2026}";
-
-/// What puts the runs kept in.
-const APPLY: &str = "apply";
-
-/// What drops what is proposed, or being proposed.
-const CANCEL: &str = "cancel";
-
-/// What asks for the proposal again, for the text as it now is.
-const AGAIN: &str = "propose again";
-
-/// What is said over a proposal made for a text the file no longer holds.
-const CHANGED: &str = "the project has changed since these were proposed";
-
-/// What is said where nothing is proposed and nothing left out.
-const NOTHING: &str = "nothing to propose: every surface and hole is cut";
-
-/// What stands before what a proposed run leaves standing, as the core
-/// writes it in a proposal's text.
-const LEAVES: &str = "leaves";
-
-/// What a run kept and one dropped are marked with.
-const KEEP: &str = "\u{2713}";
-const DROPPED: &str = " ";
+use crate::words;
+use crate::{facts, report, Message, Window};
 
 /// Why nothing can be proposed yet, and what to do about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,32 +339,41 @@ const LEFT_SAID: usize = 3;
 /// The most width what is said of what was put in is given.
 const LANDED: f32 = 560.0;
 
-/// What stops saying what was put in.
-const DISMISS: &str = "dismiss";
-
 /// What is said of what `apply` put in, in one line: the runs and tools,
 /// how long the core says the runs take, what was left out and why, and
 /// what the runs put in leave standing.
 pub fn landed_said(landing: &Landing, runs: usize, time: Option<&bedev_project::Time>) -> String {
-    let mut said = format!("added {}", facts::counted(runs, "run", "runs"));
+    let mut said = words::proposing::added(
+        &(facts::counted(runs, words::proposing::RUN, words::proposing::RUNS)),
+    );
     if landing.tools > 0 {
-        said += &format!(" and {}", facts::counted(landing.tools, "tool", "tools"));
+        said += &words::proposing::and_tools(
+            &(facts::counted(
+                landing.tools,
+                words::proposing::TOOL,
+                words::proposing::TOOLS,
+            )),
+        );
     }
     if let Some(time) = time {
         said += &format!(": {}: {}", time.whole_said(), time.parts_said());
     }
     if landing.dropped > 0 {
-        let dropped = facts::counted(landing.dropped, "run", "runs");
-        said += &format!("; {dropped} proposed dropped");
+        let dropped = facts::counted(
+            landing.dropped,
+            words::proposing::RUN,
+            words::proposing::RUNS,
+        );
+        said += &words::proposing::proposed_dropped(&dropped);
     }
     if landing.left.is_empty() {
-        said += "; nothing left out";
+        said += words::proposing::NOTHING_LEFT_OUT;
     } else {
         let whys = landing.left.iter().take(LEFT_SAID);
         let whys: Vec<String> = whys.map(|(name, why)| format!("{name}: {why}")).collect();
-        said += &format!("; left out: {}", whys.join("; "));
+        said += &words::proposing::left_out(&(whys.join("; ")));
         if let Some(more) = landing.left.len().checked_sub(LEFT_SAID).filter(|m| *m > 0) {
-            said += &format!("; and {more} more");
+            said += &words::proposing::and_more(&more);
         }
     }
     // What a run put in leaves standing is said as the core notes it.
@@ -400,7 +386,7 @@ pub fn landed_said(landing: &Landing, runs: usize, time: Option<&bedev_project::
         .checked_sub(LEFT_SAID)
         .filter(|m| *m > 0)
     {
-        said += &format!("; and {more} more left standing");
+        said += &words::proposing::and_more_left_standing(&more);
     }
     said
 }
@@ -422,7 +408,7 @@ pub fn materials(library: &Library) -> Vec<String> {
 /// What a scope is said as.
 pub fn scope_said(scope: &Scope) -> String {
     match scope {
-        Scope::Project => "the whole project".to_string(),
+        Scope::Project => words::proposing::THE_WHOLE_PROJECT.to_string(),
         Scope::Setup(name) => format!("{} {name}", Line::Setup.word()),
         Scope::Named(names) => report::listed(names),
     }
@@ -471,7 +457,7 @@ impl Window {
         if self.project()?.machine.is_none() {
             return Some(Cannot::NoMachine);
         }
-        let Some(kept) = self.kept.as_deref() else {
+        let Some(kept) = self.project.kept.as_deref() else {
             return Some(match bedev_project::library_place() {
                 Some(_) => Cannot::Reading,
                 None => Cannot::NoPlace,
@@ -490,16 +476,21 @@ impl Window {
     /// Asks for runs to be proposed for `scope`, with presets for
     /// `material`, of the text the file holds, or says why none can be.
     fn ask_proposal(&mut self, scope: Scope, material: Option<String>) {
-        self.looked = None;
+        self.looking.looked = None;
         let Some(text) = self.held().map(str::to_string) else {
             return;
         };
         let file = self.part().map(|part| PathBuf::from(&part.name));
-        let library = self.kept.as_deref().and_then(Kept::library).cloned();
+        let library = self
+            .project
+            .kept
+            .as_deref()
+            .and_then(Kept::library)
+            .cloned();
         let state = match (self.cannot(), file, library) {
             (Some(_), ..) => State::Cannot,
             (None, Some(file), Some(library)) => {
-                self.jobs.ask(Proposes {
+                self.project.jobs.ask(Proposes {
                     text: text.clone(),
                     file,
                     library,
@@ -514,10 +505,10 @@ impl Window {
             }
             _ => return,
         };
-        self.adding = None;
-        self.retarget = None;
-        self.edits.editing = None;
-        self.proposing = Some(Proposing {
+        self.project.adding = None;
+        self.mode.end_retarget();
+        self.project.edits.editing = None;
+        self.project.proposing = Some(Proposing {
             scope,
             material,
             text,
@@ -530,7 +521,7 @@ impl Window {
 
     /// Takes in a proposal that came. One that was dropped is nothing.
     fn proposed(&mut self, came: Came) {
-        let Some(proposing) = &mut self.proposing else {
+        let Some(proposing) = &mut self.project.proposing else {
             return;
         };
         if !matches!(proposing.state, State::Asked { .. }) {
@@ -564,16 +555,20 @@ impl Window {
     pub(crate) fn propose(&mut self, act: Act) {
         match act {
             Act::Ask(scope) => {
-                let material = self.proposing.as_ref().and_then(|p| p.material.clone());
+                let material = self
+                    .project
+                    .proposing
+                    .as_ref()
+                    .and_then(|p| p.material.clone());
                 self.ask_proposal(scope, material);
             }
             Act::Material(material) => {
-                if let Some(scope) = self.proposing.as_ref().map(|p| p.scope.clone()) {
+                if let Some(scope) = self.project.proposing.as_ref().map(|p| p.scope.clone()) {
                     self.ask_proposal(scope, material);
                 }
             }
             Act::Again => {
-                if let Some(p) = self.proposing.as_ref() {
+                if let Some(p) = self.project.proposing.as_ref() {
                     let (scope, material) = (p.scope.clone(), p.material.clone());
                     self.ask_proposal(scope, material);
                 }
@@ -614,7 +609,7 @@ impl Window {
                 self.look_why(at, statement, misfit);
             }
             Act::Apply => {
-                let Some(proposing) = &self.proposing else {
+                let Some(proposing) = &self.project.proposing else {
                     return;
                 };
                 // A proposal is put into the text it was made for, and
@@ -631,23 +626,23 @@ impl Window {
                 }
                 let base = proposing.text.clone();
                 self.ask(Some(base), Change::Propose(applied));
-                if let Some(proposing) = &mut self.proposing {
+                if let Some(proposing) = &mut self.project.proposing {
                     proposing.applying = true;
                     proposing.refused = None;
                 }
             }
             Act::Cancel => {
-                self.proposing = None;
-                self.jobs.forget::<Proposes>();
+                self.project.proposing = None;
+                self.project.jobs.forget::<Proposes>();
             }
-            Act::Dismiss => self.landed = None,
+            Act::Dismiss => self.project.landed = None,
         }
     }
 
     /// What `apply` puts into the text it writes as `text`, with what the
     /// proposal looked over left out.
     pub(crate) fn landing_of(&self, applied: &Applied, text: &str) -> Landing {
-        let review = match self.proposing.as_ref().map(|p| &p.state) {
+        let review = match self.project.proposing.as_ref().map(|p| &p.state) {
             Some(State::Came(review)) => Some(review),
             _ => None,
         };
@@ -690,12 +685,12 @@ impl Window {
         let Some((first, _)) = runs.first().copied() else {
             return;
         };
-        self.chosen = Some(first);
-        self.also.clear();
+        self.looking.chosen = Some(first);
+        self.looking.also.clear();
         if let Some(stage) = part.outline[first].stage {
-            self.stage = stage;
+            self.looking.stage = stage;
         }
-        if self.properties_auto_hidden {
+        if self.looking.properties_auto_hidden {
             self.bring_front(Kind::Properties);
         }
         // How long they take is the core's sum of what it says each
@@ -707,18 +702,22 @@ impl Window {
         let time = times.map(|times| bedev_project::Time::of(&times));
         let said = landed_said(landing, runs.len(), time.as_ref());
         crate::printed::print(format!("applied: {said}"));
-        self.landed = Some((landing.text.clone(), said));
+        self.project.landed = Some((landing.text.clone(), said));
     }
 
     /// What is said of what `apply` put in, over the top of the 3D view,
     /// with what stops saying it.
     pub(crate) fn landed_view(&self) -> Option<Element<'_, Message>> {
-        let palette = self.palette;
-        let (_, landed) = self.landed.as_ref()?;
-        let dismiss = button(text(DISMISS).size(STATUS).wrapping(Wrapping::None))
-            .on_press(Message::Propose(Act::Dismiss))
-            .padding([1, 8])
-            .style(move |_, status| palette.small(true, status));
+        let palette = self.looking.palette;
+        let (_, landed) = self.project.landed.as_ref()?;
+        let dismiss = button(
+            text(words::proposing::DISMISS)
+                .size(STATUS)
+                .wrapping(Wrapping::None),
+        )
+        .on_press(Message::Propose(Act::Dismiss))
+        .padding([1, 8])
+        .style(move |_, status| palette.small(true, status));
         let line = row![
             text(landed.clone())
                 .size(STATUS)
@@ -737,8 +736,15 @@ impl Window {
         ))
     }
 
+    /// True while what was asked to be proposed has yet to come: how
+    /// long it has been waited for is said by the second.
+    pub(crate) fn proposal_awaited(&self) -> bool {
+        let proposing = self.project.proposing.as_ref();
+        proposing.is_some_and(|proposing| matches!(proposing.state, State::Asked { .. }))
+    }
+
     fn review_mut(&mut self) -> Option<&mut Review> {
-        match &mut self.proposing.as_mut()?.state {
+        match &mut self.project.proposing.as_mut()?.state {
             State::Came(review) => Some(review),
             _ => None,
         }
@@ -748,9 +754,9 @@ impl Window {
     /// now, or why it was not put in.
     pub(crate) fn applied(&mut self, refused: Option<String>) {
         match refused {
-            None => self.proposing = None,
+            None => self.project.proposing = None,
             Some(why) => {
-                if let Some(proposing) = &mut self.proposing {
+                if let Some(proposing) = &mut self.project.proposing {
                     proposing.applying = false;
                     proposing.refused = Some(why);
                 }
@@ -761,13 +767,12 @@ impl Window {
     /// The proposal being asked for or looked over, in the place of the
     /// properties.
     pub(crate) fn proposal_view<'a>(&'a self, proposing: &'a Proposing) -> Element<'a, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let quiet = |said: String| {
             text(said)
                 .color(palette.quiet)
                 .wrapping(Wrapping::WordOrGlyph)
         };
-        let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
         let fault = |said: String| {
             text(said)
                 .color(palette.fault)
@@ -781,17 +786,17 @@ impl Window {
                 .style(move |_, status| palette.small(can, status))
         };
         let mut rows = column![row![
-            text("propose runs")
+            text(words::proposing::PROPOSE_RUNS)
                 .color(palette.quiet)
                 .width(crate::properties::NAMES)
                 .wrapping(Wrapping::None),
-            text(format!("for {}", scope_said(&proposing.scope)))
-                .font(crate::STRONG)
+            text(words::proposing::for_scope(&scope_said(&proposing.scope)))
+                .font(crate::kit::STRONG)
                 .wrapping(Wrapping::WordOrGlyph),
         ]
         .spacing(8)]
         .spacing(6);
-        let library = self.kept.as_deref().and_then(Kept::library);
+        let library = self.project.kept.as_deref().and_then(Kept::library);
         let materials = library.map(materials).unwrap_or_default();
         let asking = matches!(proposing.state, State::Asked { .. });
         if !materials.is_empty() {
@@ -799,7 +804,9 @@ impl Window {
             let offered = std::iter::once(None).chain(materials.into_iter().map(Some));
             for material in offered {
                 let on = material == proposing.material;
-                let said = material.clone().unwrap_or_else(|| "none".to_string());
+                let said = material
+                    .clone()
+                    .unwrap_or_else(|| words::proposing::NONE.to_string());
                 let act = (!on).then(|| Message::Propose(Act::Material(material)));
                 chips = chips.push(
                     button(small(said))
@@ -810,7 +817,7 @@ impl Window {
             }
             rows = rows.push(
                 row![
-                    text("material")
+                    text(words::proposing::MATERIAL)
                         .color(palette.quiet)
                         .width(crate::properties::NAMES)
                         .wrapping(Wrapping::None),
@@ -827,23 +834,22 @@ impl Window {
                     let machine = cannot == Cannot::NoMachine;
                     rows = rows.push(quiet(cannot.to_string()));
                     if machine {
-                        let add = button(small("add".to_string()))
+                        let add = button(small(words::proposing::ADD.to_string()))
                             .on_press(Message::Add(crate::adding::Act::Open))
                             .padding([2, 8])
                             .style(move |_, status| palette.small(true, status));
                         rows = rows.push(add);
                     }
                 }
-                None => rows = rows.push(does(AGAIN, Some(Act::Again))),
+                None => rows = rows.push(does(words::proposing::AGAIN, Some(Act::Again))),
             },
             State::Asked { since, .. } => {
                 let seconds = self.frame.last.saturating_duration_since(*since).as_secs();
                 rows = rows.push(
-                    text(format!("proposing\u{2026} {seconds} s")).wrapping(Wrapping::WordOrGlyph),
+                    text(words::proposing::proposing_s(&seconds)).wrapping(Wrapping::WordOrGlyph),
                 );
                 rows = rows.push(quiet(
-                    "each run is planned before it is proposed; the window may be used meanwhile"
-                        .to_string(),
+                    words::proposing::EACH_RUN_IS_PLANNED_BEFORE_IT.to_string(),
                 ));
             }
             State::Failed(why) => {
@@ -853,9 +859,12 @@ impl Window {
                 let stale = self.held() != Some(proposing.text.as_str());
                 if stale {
                     rows = rows.push(
-                        row![quiet(CHANGED.to_string()), does(AGAIN, Some(Act::Again))]
-                            .spacing(8)
-                            .align_y(Center),
+                        row![
+                            quiet(words::proposing::CHANGED.to_string()),
+                            does(words::proposing::AGAIN, Some(Act::Again))
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
                     );
                 }
                 rows = rows.push(self.reviewed(review, stale));
@@ -875,14 +884,19 @@ impl Window {
             .height(Fill);
         let mut foot = row![].spacing(4).align_y(Center);
         if let Some((free, kept, of)) = can_apply {
-            foot = foot.push(does(APPLY, free.then_some(Act::Apply)));
-            let said = format!("{kept} of {}", facts::counted(of, "run", "runs"));
-            foot = foot.push(does(CANCEL, Some(Act::Cancel)));
+            foot = foot.push(does(words::proposing::APPLY, free.then_some(Act::Apply)));
+            let said = words::proposing::kept_of(
+                &kept,
+                &(facts::counted(of, words::proposing::RUN, words::proposing::RUNS)),
+            );
+            foot = foot.push(does(words::proposing::CANCEL, Some(Act::Cancel)));
             foot = foot.push(small(said).color(palette.quiet));
         } else {
-            foot = foot.push(does(CANCEL, Some(Act::Cancel)));
+            foot = foot.push(does(words::proposing::CANCEL, Some(Act::Cancel)));
             if asking {
-                foot = foot.push(small("drops what comes".to_string()).color(palette.quiet));
+                foot = foot.push(
+                    small(words::proposing::DROPS_WHAT_COMES.to_string()).color(palette.quiet),
+                );
             }
         }
         column![contents, foot].spacing(8).into()
@@ -891,7 +905,7 @@ impl Window {
     /// What came, to be looked over: the tools to add, the runs to add by
     /// their setups, and what was left out.
     fn reviewed<'a>(&'a self, review: &'a Review, stale: bool) -> Element<'a, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let proposal = &review.drafted.proposal;
         let quiet = |said: String| {
             text(said)
@@ -901,14 +915,14 @@ impl Window {
         };
         let mut rows = column![].spacing(5);
         if proposal.runs.is_empty() && proposal.skipped.is_empty() {
-            rows = rows.push(quiet(NOTHING.to_string()));
+            rows = rows.push(quiet(words::proposing::NOTHING.to_string()));
         }
         if !proposal.tools.is_empty() {
-            rows = rows.push(report::heading("tools to add", palette));
+            rows = rows.push(report::heading(words::proposing::TOOLS_TO_ADD, palette));
             for (at, tool) in proposal.tools.iter().enumerate() {
                 let used = review.used(at);
                 let mut line = row![text(library::given_name(tool).to_string())
-                    .font(crate::STRONG)
+                    .font(crate::kit::STRONG)
                     .color(if used { palette.text } else { palette.quiet })
                     .wrapping(Wrapping::None)]
                 .spacing(8)
@@ -923,7 +937,7 @@ impl Window {
                 );
                 if !used {
                     line = line.push(
-                        text("no run kept uses it")
+                        text(words::proposing::NO_RUN_KEPT_USES_IT)
                             .size(STATUS)
                             .color(palette.quiet)
                             .wrapping(Wrapping::None),
@@ -934,7 +948,7 @@ impl Window {
         }
         if !proposal.runs.is_empty() {
             rows = rows.push(space::vertical().height(4));
-            rows = rows.push(report::heading("runs to add", palette));
+            rows = rows.push(report::heading(words::proposing::RUNS_TO_ADD, palette));
             let mut setup: Option<&str> = None;
             for (at, run) in proposal.runs.iter().enumerate() {
                 if setup != Some(run.setup.as_str()) {
@@ -951,7 +965,7 @@ impl Window {
         }
         if !proposal.skipped.is_empty() {
             rows = rows.push(space::vertical().height(4));
-            rows = rows.push(report::heading("left out", palette));
+            rows = rows.push(report::heading(words::proposing::LEFT_OUT, palette));
             for (at, skipped) in proposal.skipped.iter().enumerate() {
                 rows = rows.push(self.left_out(at, skipped));
             }
@@ -970,10 +984,14 @@ impl Window {
         run: &'a ProposedRun,
         stale: bool,
     ) -> Element<'a, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let kept = review.kept.get(at).copied().unwrap_or(false);
         let lit = review.lit == Some(at);
-        let mark = if kept { KEEP } else { DROPPED };
+        let mark = if kept {
+            words::proposing::KEEP
+        } else {
+            words::proposing::DROPPED
+        };
         let keeps = button(
             text(mark)
                 .size(STATUS)
@@ -989,7 +1007,7 @@ impl Window {
             text(run.kind).color(colour).wrapping(Wrapping::None),
             container(
                 text(run.surfaces.join(" "))
-                    .font(crate::STRONG)
+                    .font(crate::kit::STRONG)
                     .color(colour)
                     .wrapping(Wrapping::None)
             )
@@ -1013,9 +1031,9 @@ impl Window {
         // notes it: pressed, the thickest place of it is marked.
         for left in review.left_by(at) {
             let at = left.standing.deepest.map(|deepest| deepest.at);
-            let marked = at.is_some() && self.marked == at;
+            let marked = at.is_some() && self.looking.marked == at;
             let note = row![
-                text(LEAVES)
+                text(words::proposing::LEAVES)
                     .size(STATUS)
                     .color(palette.quiet)
                     .wrapping(Wrapping::None),
@@ -1056,11 +1074,11 @@ impl Window {
     /// What was left out, by its name, with why: pressed, it is chosen,
     /// and a hole is looked at.
     fn left_out<'a>(&'a self, at: usize, skipped: &'a Skipped) -> Element<'a, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let looked = self.looked() == Some(at);
         let line = column![
             text(skipped.name.clone())
-                .font(crate::STRONG)
+                .font(crate::kit::STRONG)
                 .wrapping(Wrapping::None),
             text(why(&skipped.why))
                 .size(STATUS)

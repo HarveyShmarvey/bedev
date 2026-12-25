@@ -11,7 +11,7 @@ use iced::{
     alignment, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Vector,
 };
 
-use crate::STATUS;
+use crate::kit::STATUS;
 
 /// What stands where a line is cut short.
 pub const CUT: &str = "…";

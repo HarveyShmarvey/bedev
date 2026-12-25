@@ -5,43 +5,47 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, opaque, row, shader, stack, text};
 use iced::{Center, Element, Fill, Padding};
 
-use crate::{import, outline, palette, part, viewport, views, Message, Show, Window, STATUS};
+use crate::kit::STATUS;
+use crate::words;
+use crate::{import, outline, palette, part, viewport, views, Message, Show, Window};
 
 impl Window {
     /// The camera aim we are at, or heading toward if a transition is running.
     pub(crate) fn target_aim(&self) -> views::Aim {
-        self.glide.map_or(self.aim, |glide| glide.to)
+        self.looking
+            .glide
+            .map_or(self.looking.aim, |glide| glide.to)
     }
 
     /// Starts a smooth ease-out transition to `to` over `duration` seconds.
     pub(crate) fn glide_to(&mut self, to: views::Aim, duration: f32) {
-        self.hovered = None;
-        if self.aim == to {
-            self.glide = None;
+        self.looking.hovered = None;
+        if self.looking.aim == to {
+            self.looking.glide = None;
             return;
         }
-        self.glide = Some(views::Glide::to(self.aim, to, duration));
+        self.looking.glide = Some(views::Glide::to(self.looking.aim, to, duration));
     }
 
     /// Flashes a brief informational toast over the 3D viewport.
     pub(crate) fn show_toast(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast::new(text));
+        self.looking.toast = Some(Toast::new(text));
     }
 
     /// Advances any active camera transition by `dt` seconds.
     pub(crate) fn glided(&mut self, dt: f32) {
-        if let Some(toast) = &mut self.toast {
+        if let Some(toast) = &mut self.looking.toast {
             if toast.step(dt) {
-                self.toast = None;
+                self.looking.toast = None;
             }
         }
-        let Some(mut glide) = self.glide else {
+        let Some(mut glide) = self.looking.glide else {
             return;
         };
         let (aim, done) = glide.step(dt);
-        self.aim = aim;
-        self.aim_epoch = self.aim_epoch.wrapping_add(1);
-        self.glide = (!done).then_some(glide);
+        self.looking.aim = aim;
+        self.looking.aim_epoch = self.looking.aim_epoch.wrapping_add(1);
+        self.looking.glide = (!done).then_some(glide);
     }
 
     /// A frame has come `dt` seconds after the one before: while a run
@@ -50,18 +54,18 @@ impl Window {
     /// left to that, and for a moment after a hand let it go. So is one
     /// that went to see a place that is marked.
     pub(crate) fn followed(&mut self, dt: f32) {
-        self.eye_held = (self.eye_held - dt.max(0.0)).max(0.0);
-        if self.eye_held > 0.0 || self.glide.is_some() || self.seeing() {
+        self.looking.eye_held = (self.looking.eye_held - dt.max(0.0)).max(0.0);
+        if self.looking.eye_held > 0.0 || self.looking.glide.is_some() || self.seeing() {
             return;
         }
         let Some(tip) = self.playing_tip() else {
             return;
         };
-        let to = self.aim.following(tip, dt);
-        if to != self.aim {
-            self.aim = to;
-            self.aim_epoch = self.aim_epoch.wrapping_add(1);
-            self.hovered = None;
+        let to = self.looking.aim.following(tip, dt);
+        if to != self.looking.aim {
+            self.looking.aim = to;
+            self.looking.aim_epoch = self.looking.aim_epoch.wrapping_add(1);
+            self.looking.hovered = None;
         }
     }
 
@@ -69,7 +73,7 @@ impl Window {
     /// part's centre, in the frame the shown stage holds the part in, as
     /// a share of the part's reach. Nothing while no run plays.
     fn playing_tip(&self) -> Option<[f32; 3]> {
-        let head = self.head.as_ref().filter(|head| head.playing)?;
+        let head = self.looking.head.as_ref().filter(|head| head.playing)?;
         self.off_centre(head.of.pose(head.at)?.tip)
     }
 
@@ -77,20 +81,21 @@ impl Window {
     /// playhead), transformed into the currently shown stage's held frame.
     pub(crate) fn normal_direction(&self) -> Option<[f32; 3]> {
         let part = self.part()?;
-        let stage = part.stages.get(self.stage);
+        let stage = part.stages.get(self.looking.stage);
         let part_dir = self
             .chosen_drawn()
             .and_then(|chosen| {
                 let entry = part.outline.get(chosen)?;
-                if entry.stage == Some(self.stage) {
-                    if let Some(pose) = self.head.as_ref().and_then(|h| h.of.pose(h.at)) {
+                if entry.stage == Some(self.looking.stage) {
+                    if let Some(pose) = self.looking.head.as_ref().and_then(|h| h.of.pose(h.at)) {
                         return Some([pose.axis.x as f32, pose.axis.y as f32, pose.axis.z as f32]);
                     }
                 }
                 part.normals.get(chosen).copied().flatten()
             })
             .or_else(|| {
-                self.head
+                self.looking
+                    .head
                     .as_ref()
                     .and_then(|h| h.of.pose(h.at))
                     .map(|p| [p.axis.x as f32, p.axis.y as f32, p.axis.z as f32])
@@ -122,16 +127,17 @@ impl Window {
 
     /// The 3D view pane.
     pub(crate) fn view_3d(&self) -> Element<'_, Message> {
-        let samples = self.look.aa.samples();
+        let samples = self.looking.look.aa.samples();
         // A STEP file being imported is shown in the place of the project.
         if let Some(scene) = self
+            .project
             .importing
             .as_ref()
-            .and_then(|importing| import::scene(importing, self.palette, samples))
+            .and_then(|importing| import::scene(importing, self.looking.palette, samples))
         {
             return scene;
         }
-        match &self.show {
+        match &self.project.show {
             Show::Solids(shapes) => {
                 let turning = shader(viewport::Turning {
                     shapes: shapes.clone(),
@@ -140,7 +146,7 @@ impl Window {
                         .last
                         .duration_since(self.frame.opened)
                         .as_secs_f32(),
-                    colours: self.palette.solids.map(palette::floats),
+                    colours: self.looking.palette.solids.map(palette::floats),
                     samples,
                 })
                 .width(Fill)
@@ -151,8 +157,8 @@ impl Window {
             Show::Part(part) => {
                 let view = shader(part::Showing {
                     part,
-                    shapes: self.shapes.as_ref().unwrap_or(&part.shapes),
-                    leftover: self.tinted.as_deref().map(|tinted| {
+                    shapes: self.project.shapes.as_ref().unwrap_or(&part.shapes),
+                    leftover: self.project.tinted.as_deref().map(|tinted| {
                         let shown = self.coloured().map(|coloured| &**coloured);
                         (
                             tinted,
@@ -160,22 +166,22 @@ impl Window {
                         )
                     }),
                     todo: self.todo().map(|todo| &**todo),
-                    faced: self.painted.as_deref().filter(|painted| {
+                    faced: self.project.painted.as_deref().filter(|painted| {
                         let shown = self.by_surface().map(|faced| &**faced);
                         shown.is_some_and(|shown| std::ptr::eq(shown, *painted))
                     }),
-                    misfit: self.stood.as_ref(),
-                    stage: self.stage,
-                    head: self.head.as_ref(),
+                    misfit: self.project.stood.as_ref(),
+                    stage: self.looking.stage,
+                    head: self.looking.head.as_ref(),
                     ladder: self.ladder(),
                     chosen: self.chosen_drawn(),
                     also: self.also_drawn(),
-                    aim: self.aim,
-                    aim_epoch: self.aim_epoch,
+                    aim: self.looking.aim,
+                    aim_epoch: self.looking.aim_epoch,
                     layers: self.shown_layers(),
-                    geometry: !self.collapsed.is(outline::Group::Geometry),
-                    marked: self.marked,
-                    palette: self.palette,
+                    geometry: !self.looking.collapsed.is(outline::Group::Geometry),
+                    marked: self.looking.marked,
+                    palette: self.looking.palette,
                     samples,
                     choose: Message::Pick,
                     choose_also: Message::Also,
@@ -183,37 +189,41 @@ impl Window {
                 })
                 .width(Fill)
                 .height(Fill);
-                let tip = self.hovered.and_then(|hover| {
+                let tip = self.looking.hovered.and_then(|hover| {
                     let label = self.hover_label(hover)?;
-                    Some(views::tooltip(label, hover, self.palette))
+                    Some(views::tooltip(label, hover, self.looking.palette))
                 });
-                let card = self.views_open.then(|| {
+                let card = self.looking.views_open.then(|| {
                     views::overlay(
                         self.shown_layers(),
-                        &self.saved_views,
-                        &self.view_draft,
-                        self.nudge,
-                        self.nudge_draft.as_deref(),
+                        &self.looking.saved_views,
+                        &self.looking.view_draft,
+                        self.looking.nudge,
+                        self.looking.nudge_draft.as_deref(),
                         self.normal_direction().is_some(),
-                        self.palette,
+                        self.looking.palette,
                     )
                 });
                 let actions = self.actions();
                 let has_actions = actions.is_some();
-                let banner = self.retarget.map(|retarget| {
-                    let palette = self.palette;
+                let banner = self.mode.retarget().map(|retarget| {
+                    let palette = self.looking.palette;
                     let kinds = retarget.names.kinds().join(" / ");
                     let bar = row![
-                        text(format!(
-                            "click a {kinds} surface to retarget `{}`",
-                            retarget.field
+                        text(words::camera::click_a_surface_to_retarget(
+                            &kinds,
+                            &retarget.field
                         ))
                         .size(STATUS)
                         .wrapping(Wrapping::None),
-                        button(text("cancel").size(STATUS).wrapping(Wrapping::None))
-                            .on_press(Message::Retarget(None))
-                            .padding([1, 7])
-                            .style(move |_, status| palette.small(true, status)),
+                        button(
+                            text(words::camera::CANCEL)
+                                .size(STATUS)
+                                .wrapping(Wrapping::None)
+                        )
+                        .on_press(Message::Retarget(None))
+                        .padding([1, 7])
+                        .style(move |_, status| palette.small(true, status)),
                     ]
                     .spacing(8)
                     .align_y(Center);
@@ -236,8 +246,8 @@ impl Window {
                         .width(Fill)
                         .align_x(Center)
                 });
-                let toast = self.toast.as_ref().map(|toast| {
-                    let palette = self.palette;
+                let toast = self.looking.toast.as_ref().map(|toast| {
+                    let palette = self.looking.palette;
                     let alpha = toast.alpha();
                     container(
                         container(text(&toast.text).size(STATUS).wrapping(Wrapping::None))
@@ -255,7 +265,7 @@ impl Window {
                     .align_x(Center)
                     .align_y(iced::Bottom)
                 });
-                let triad = container(crate::triad::view(self.aim, self.palette))
+                let triad = container(crate::triad::view(self.looking.aim, self.looking.palette))
                     .padding(10)
                     .width(Fill)
                     .height(Fill)
@@ -295,11 +305,11 @@ impl Window {
     pub(crate) fn camera(&mut self, act: views::Act) {
         match act {
             views::Act::Panel(open) => {
-                self.views_open = open;
+                self.looking.views_open = open;
                 if open {
-                    self.hovered = None;
+                    self.looking.hovered = None;
                 } else {
-                    self.nudge_draft = None;
+                    self.looking.nudge_draft = None;
                 }
             }
             views::Act::Preset(preset) => self.glide_to(preset.aim(), views::VIEW_GLIDE),
@@ -313,59 +323,60 @@ impl Window {
                 self.glide_to(whole, views::VIEW_GLIDE);
             }
             views::Act::Nudge(dir) => {
-                let target = self.target_aim().nudged(dir, self.nudge);
+                let target = self.target_aim().nudged(dir, self.looking.nudge);
                 self.glide_to(target, views::NUDGE_GLIDE);
             }
             views::Act::NudgeTyped(typed) => {
                 if let Some(deg) = views::parse_nudge(&typed) {
-                    if (self.nudge - deg).abs() > 1e-4 {
-                        self.nudge = deg;
-                        self.changed = true;
+                    if (self.looking.nudge - deg).abs() > 1e-4 {
+                        self.looking.nudge = deg;
+                        self.looking.changed = true;
                     }
                 }
-                self.nudge_draft = Some(typed);
+                self.looking.nudge_draft = Some(typed);
             }
             views::Act::Moved(aim) => {
-                self.aim = aim;
-                self.glide = None;
-                self.hovered = None;
-                self.eye_held = views::HELD;
+                self.looking.aim = aim;
+                self.looking.glide = None;
+                self.looking.hovered = None;
+                self.looking.eye_held = views::HELD;
             }
             views::Act::Layer(layer) => {
                 let runs = self.part().is_some_and(|part| part.runs > 0);
-                self.layers.toggle(layer, runs);
-                if layer == views::Layer::Drawing && !self.layers.drawing {
-                    self.hovered = None;
+                self.looking.layers.toggle(layer, runs);
+                if layer == views::Layer::Drawing && !self.looking.layers.drawing {
+                    self.looking.hovered = None;
                 }
-                self.changed = true;
+                self.looking.changed = true;
             }
             // What the part is coloured by is not remembered.
-            views::Act::Seen(seen) => self.layers.seen = seen,
-            views::Act::Typed(typed) => self.view_draft = typed,
+            views::Act::Seen(seen) => self.looking.layers.seen = seen,
+            views::Act::Typed(typed) => self.looking.view_draft = typed,
             views::Act::Save => {
-                if self.saved_views.len() < views::MAX_SAVED {
-                    let name = views::clean_name(&self.view_draft, &self.saved_views);
-                    self.saved_views.push(views::Saved {
+                if self.looking.saved_views.len() < views::MAX_SAVED {
+                    let name =
+                        views::clean_name(&self.looking.view_draft, &self.looking.saved_views);
+                    self.looking.saved_views.push(views::Saved {
                         name,
                         aim: self.target_aim(),
                     });
-                    self.view_draft.clear();
-                    self.changed = true;
+                    self.looking.view_draft.clear();
+                    self.looking.changed = true;
                 }
             }
             views::Act::Apply(index) => {
-                if let Some(saved) = self.saved_views.get(index) {
+                if let Some(saved) = self.looking.saved_views.get(index) {
                     self.glide_to(saved.aim, views::VIEW_GLIDE);
                 }
             }
             views::Act::Remove(index) => {
-                if index < self.saved_views.len() {
-                    self.saved_views.remove(index);
-                    self.changed = true;
+                if index < self.looking.saved_views.len() {
+                    self.looking.saved_views.remove(index);
+                    self.looking.changed = true;
                 }
             }
-            views::Act::Sized(size) => self.sight = size,
-            views::Act::Hover(hover) => self.hovered = hover,
+            views::Act::Sized(size) => self.looking.sight = size,
+            views::Act::Hover(hover) => self.looking.hovered = hover,
         }
     }
 }

@@ -26,12 +26,16 @@ use iced::{Center, Element, Fill, Rectangle};
 
 use crate::edit::{Change, Refused};
 use crate::file::Want;
+use crate::kit::small;
+use crate::kit::STATUS;
 use crate::library::{self, Kept};
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
 use crate::panes::Kind;
-use crate::properties::{self, BESIDE, INSET, NAMES, PUT, TAKE};
-use crate::{lines, scrolled, Message, Window, STATUS};
+use crate::properties::{self, BESIDE, INSET, NAMES};
+use crate::words;
+use crate::words::properties::{PUT, TAKE};
+use crate::{lines, scrolled, Message, Window};
 
 /// One thing that is typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,27 +109,13 @@ impl Given {
 fn hint(name: &str, holds: Holds) -> String {
     match holds {
         Holds::Words(words) => words.join(" / "),
-        Holds::Pair if name == "thread" => THREAD.to_string(),
-        Holds::Pair => properties::ROW.to_string(),
-        Holds::Triple => TRIPLE.to_string(),
-        Holds::Quoted => QUOTED.to_string(),
+        Holds::Pair if name == "thread" => words::adding::THREAD.to_string(),
+        Holds::Pair => words::properties::ROW.to_string(),
+        Holds::Triple => words::adding::TRIPLE.to_string(),
+        Holds::Quoted => words::adding::QUOTED.to_string(),
         Holds::Number | Holds::Count | Holds::Offset | Holds::Names(_) => String::new(),
     }
 }
-
-/// What stands where a circle's `thread` is typed until something is,
-/// as the project's reader says it is written.
-const THREAD: &str = "dia pitch";
-
-/// What stands where three numbers are typed until something is.
-const TRIPLE: &str = "x y z";
-
-/// What stands where text between quotes is typed until something is.
-const QUOTED: &str = "\"\u{2026}\"";
-
-/// What is pressed to have the person pick a machine's file, which is
-/// copied beside the project.
-const CHOOSE: &str = "choose a machine file\u{2026}";
 
 /// The kinds of statement a project that has these may be given: all but
 /// what a project has one of and has.
@@ -1343,7 +1333,7 @@ impl Adding {
                 self.refused = None;
                 self.give(part, true);
             }
-            None => self.refuse_at(Some(Part::More), format!("there is no `{name}` here")),
+            None => self.refuse_at(Some(Part::More), words::adding::there_is_no_here(&name)),
         }
     }
 
@@ -1420,10 +1410,10 @@ impl Adding {
             let name = match first {
                 Part::Field(name) => name,
                 Part::Value => form.takes.line.word(),
-                _ => NAME,
+                _ => words::adding::NAME,
             };
             self.lacking = lacking;
-            self.refuse_at(Some(first), format!("`{name}` is not given"));
+            self.refuse_at(Some(first), words::adding::is_not_given(&name));
             return None;
         }
         if let Some(crooked) = form.crooked() {
@@ -1455,10 +1445,10 @@ impl Window {
     /// Does something to the statement being put in.
     pub(crate) fn add(&mut self, act: Act) {
         if matches!(act, Act::Open) {
-            if self.part().is_some() && self.adding.is_none() {
-                self.edits.editing = None;
-                self.retarget = None;
-                self.adding = Some(Adding::begin(self.entries()));
+            if self.part().is_some() && self.project.adding.is_none() {
+                self.project.edits.editing = None;
+                self.mode.end_retarget();
+                self.project.adding = Some(Adding::begin(self.entries()));
                 self.update(Message::Front(Kind::Properties));
             }
             return;
@@ -1477,13 +1467,13 @@ impl Window {
                 target,
                 given,
             };
-            if self.part().is_some() && self.adding.is_none() {
+            if self.part().is_some() && self.project.adding.is_none() {
                 if let Some(mut adding) = Adding::begin_run_for(seed, run, self.entries()) {
                     adding.ask(self.project(), None);
                     adding.know(self.offsets());
-                    self.edits.editing = None;
-                    self.retarget = None;
-                    self.adding = Some(adding);
+                    self.project.edits.editing = None;
+                    self.mode.end_retarget();
+                    self.project.adding = Some(adding);
                     self.update(Message::Front(Kind::Properties));
                 }
             }
@@ -1491,14 +1481,14 @@ impl Window {
         }
         if let Act::SetupFacing(statement) = act {
             let given = self.facing_fields(statement);
-            if let (Some(given), None) = (given, &self.adding) {
+            if let (Some(given), None) = (given, &self.project.adding) {
                 if let Some(mut adding) = Adding::begin_setup(given, self.entries()) {
                     adding.ask(self.project(), None);
                     adding.know(self.offsets());
-                    self.edits.editing = None;
-                    self.retarget = None;
-                    self.facing = false;
-                    self.adding = Some(adding);
+                    self.project.edits.editing = None;
+                    self.mode.end_retarget();
+                    self.mode.end_facing();
+                    self.project.adding = Some(adding);
                     self.update(Message::Front(Kind::Properties));
                 }
             }
@@ -1506,19 +1496,19 @@ impl Window {
         }
         if matches!(act, Act::Kept) {
             if self.part().is_some() {
-                let mut adding = self.adding.take();
+                let mut adding = self.project.adding.take();
                 let run = self.tools_for(adding.as_ref());
                 let adding = adding.get_or_insert_with(|| Adding::begin(self.entries()));
                 adding.keep(run);
-                self.edits.editing = None;
-                self.retarget = None;
-                self.adding = Some(adding.clone());
+                self.project.edits.editing = None;
+                self.mode.end_retarget();
+                self.project.adding = Some(adding.clone());
                 self.retake();
                 self.update(Message::Front(Kind::Properties));
             }
             return;
         }
-        let Some(mut adding) = self.adding.take() else {
+        let Some(mut adding) = self.project.adding.take() else {
             return;
         };
         // What is filled in changes by these, and the project's reader is
@@ -1589,7 +1579,7 @@ impl Window {
             }
         }
         adding.know(self.offsets());
-        self.adding = Some(adding);
+        self.project.adding = Some(adding);
     }
 
     /// What Enter does at a part: where a kind is being chosen it chooses
@@ -1617,7 +1607,7 @@ impl Window {
     /// The statement each of the library's tools would be given to the
     /// project as, beside those `chosen`; or why none can be.
     fn given_tools(&self, chosen: &[usize]) -> Result<Vec<String>, String> {
-        let Some(kept) = &self.kept else {
+        let Some(kept) = &self.project.kept else {
             return Ok(Vec::new());
         };
         if let Some(fault) = kept.fault() {
@@ -1634,7 +1624,8 @@ impl Window {
     /// Says again what each of the library's tools would be given as,
     /// while they are being chosen: the library or the project changed.
     pub(crate) fn retake(&mut self) {
-        let Some(Stage::Kept(taking)) = self.adding.as_ref().map(|adding| &adding.stage) else {
+        let Some(Stage::Kept(taking)) = self.project.adding.as_ref().map(|adding| &adding.stage)
+        else {
             return;
         };
         let given = self.given_tools(&taking.chosen);
@@ -1642,7 +1633,9 @@ impl Window {
             given: given.clone(),
             ..taking.clone()
         });
-        if let Some(Stage::Kept(taking)) = self.adding.as_mut().map(|adding| &mut adding.stage) {
+        if let Some(Stage::Kept(taking)) =
+            self.project.adding.as_mut().map(|adding| &mut adding.stage)
+        {
             taking.given = given;
             taking.unfit = unfit;
         }
@@ -1687,7 +1680,7 @@ impl Window {
     fn unfit_tools(&self, taking: &Taking) -> Vec<Option<String>> {
         let asked = || {
             let (run, given) = (taking.run.as_ref()?, taking.given.as_ref().ok()?);
-            let (library, project) = (self.kept.as_ref()?.library()?, self.project()?);
+            let (library, project) = (self.project.kept.as_ref()?.library()?, self.project()?);
             let target = pointed(project, run.line, &run.targets)?;
             let unfit = library.tools.iter().zip(given).map(|(tool, given)| {
                 let mut named = tool.tool.clone();
@@ -1719,14 +1712,14 @@ impl Window {
         let Stage::Filling(form) = &adding.stage else {
             return;
         };
-        let (Some(kept), Some(part)) = (&self.kept, self.part()) else {
+        let (Some(kept), Some(part)) = (&self.project.kept, self.part()) else {
             return;
         };
         let Some(machine) = kept.library().and_then(|l| l.machines.get(at)) else {
             return;
         };
         let new = Library::machine_text(machine, &kept.place, std::path::Path::new(&part.name));
-        let after = under(form.takes, self.entries(), self.chosen);
+        let after = under(form.takes, self.entries(), self.looking.chosen);
         self.ask(
             self.held().map(str::to_string),
             Change::Insert { after, new },
@@ -1749,12 +1742,12 @@ impl Window {
             .filter_map(|at| given.get(*at).cloned())
             .collect();
         if new.is_empty() {
-            return adding.refuse_at(None, NONE_CHOSEN.to_string());
+            return adding.refuse_at(None, words::adding::NONE_CHOSEN.to_string());
         }
         let Some(tool) = TAKES.iter().find(|takes| takes.line == Line::Tool) else {
             return;
         };
-        let after = under(tool, self.entries(), self.chosen);
+        let after = under(tool, self.entries(), self.looking.chosen);
         self.ask(
             self.held().map(str::to_string),
             Change::InsertAll { after, new },
@@ -1770,8 +1763,8 @@ impl Window {
             return;
         };
         let after = match &adding.stage {
-            Stage::Choosing { .. } | Stage::Kept(_) => self.chosen,
-            Stage::Filling(form) => under(form.takes, self.entries(), self.chosen),
+            Stage::Choosing { .. } | Stage::Kept(_) => self.looking.chosen,
+            Stage::Filling(form) => under(form.takes, self.entries(), self.looking.chosen),
         };
         self.ask(
             self.held().map(str::to_string),
@@ -1780,34 +1773,9 @@ impl Window {
     }
 }
 
-/// What a statement's name goes by.
-const NAME: &str = "name";
-
-/// What is said when the library's tools are to be put in and none is
-/// chosen.
-const NONE_CHOSEN: &str = "no tool of the library is chosen";
-
 /// What opens the library's tools to choose from.
 /// The room the name the project would give a library's tool stands in.
 const GIVEN: f32 = 30.0;
-
-pub const FROM_LIBRARY: &str = "from library\u{2026}";
-
-/// What the library's machines and tools stand beside.
-const LIBRARY: &str = "library";
-
-/// What the presets for a run stand beside.
-const PRESETS: &str = "presets";
-
-/// What is said where the library keeps no tools.
-const NO_TOOLS: &str = "the library keeps no tools";
-
-/// What stands where a field is named until something is typed.
-const MAY: &str = "a field it may have";
-
-/// What stands beside a field that is needed because of what another
-/// field says.
-const NEEDED: &str = "needed";
 
 /// What is said of where a statement is put in: what it is to stand under.
 fn place(entry: &Entry) -> String {
@@ -1815,7 +1783,7 @@ fn place(entry: &Entry) -> String {
     let said = placed.value.as_ref().or(placed.kind.as_ref());
     let said = said.map(|said| said.text.as_str());
     let label = entry.label.as_deref().or(said).unwrap_or_default();
-    format!("under {} {label}", placed.line.word())
+    words::adding::under(&placed.line.word(), &label)
 }
 
 /// The width of a pane under which what is typed stands below its name and
@@ -1836,11 +1804,6 @@ fn named<'a>(
     } else {
         row![name.width(NAMES), what].spacing(BESIDE).into()
     }
-}
-
-/// Words as small as what stands at the window's foot.
-fn small<'a>(word: String) -> text::Text<'a, iced::Theme, iced::Renderer> {
-    text(word).size(STATUS).wrapping(Wrapping::None)
 }
 
 /// The statement being put in, in the place of the properties: the kinds
@@ -1889,8 +1852,8 @@ fn within<'a>(
     let stands = stands.and_then(|at| entries.get(at)).map(place);
     let stands = small(stands.unwrap_or_default()).color(palette.quiet);
     let foot = row![
-        does("add", Act::Put),
-        does("cancel", Act::Abandon),
+        does(words::adding::ADD, Act::Put),
+        does(words::adding::CANCEL, Act::Abandon),
         container(stands).width(Fill).clip(true),
     ]
     .spacing(4)
@@ -1961,7 +1924,14 @@ fn choosing<'a>(
         let offered = offered.wrap().vertical_spacing(4);
         rows = rows.push(named(word, offered.into(), narrow, palette));
     }
-    let (input, why) = typed(adding, Part::Whole, held, "a statement", false, palette);
+    let (input, why) = typed(
+        adding,
+        Part::Whole,
+        held,
+        words::adding::A_STATEMENT,
+        false,
+        palette,
+    );
     let whole = column![input].push(why).spacing(4);
     rows.push(container(whole).id(Part::Whole.around())).into()
 }
@@ -1978,7 +1948,7 @@ fn filling<'a>(
 ) -> Element<'a, Message> {
     let entries = around.entries;
     let takes = form.takes;
-    let kind = text(takes.kind.unwrap_or_default()).font(crate::STRONG);
+    let kind = text(takes.kind.unwrap_or_default()).font(crate::kit::STRONG);
     let kind = container(kind).padding([0.0, if narrow { 0.0 } else { INSET }]);
     let mut rows = column![named(takes.line.word(), kind.into(), narrow, palette)].spacing(6);
     rows = rows.push(shelved(form, around, narrow, palette));
@@ -1988,7 +1958,7 @@ fn filling<'a>(
             _ => None,
         };
         let name = match part {
-            Part::Name => NAME,
+            Part::Name => words::adding::NAME,
             Part::Value => takes.line.word(),
             Part::Field(name) => name,
             Part::More => PUT,
@@ -1996,8 +1966,8 @@ fn filling<'a>(
         };
         let hint = match (part, field) {
             (_, Some(field)) => &field.hint,
-            (Part::Row(0), _) => properties::ROW,
-            (Part::More, _) => MAY,
+            (Part::Row(0), _) => words::properties::ROW,
+            (Part::More, _) => words::adding::MAY,
             _ => "",
         };
         let held = form.typed(part).unwrap_or_default();
@@ -2010,7 +1980,9 @@ fn filling<'a>(
             // A field needed because of what another says stays while it
             // is, and says so where what takes it away would stand.
             Some(field) if form.needed(field.name) => {
-                let needed = text(NEEDED).color(palette.quiet).wrapping(Wrapping::None);
+                let needed = text(words::adding::NEEDED)
+                    .color(palette.quiet)
+                    .wrapping(Wrapping::None);
                 line = line.push(container(needed).padding([0, 6]));
             }
             Some(field) if form.droppable(field.name) => {
@@ -2078,11 +2050,15 @@ fn shelved<'a>(
                     line.wrap().vertical_spacing(4).into()
                 }
             };
-            (LIBRARY, what)
+            (words::adding::LIBRARY, what)
         }
         Line::Tool => (
-            LIBRARY,
-            chip(small(FROM_LIBRARY.to_string()).into(), Act::Kept).into(),
+            words::adding::LIBRARY,
+            chip(
+                small(words::adding::FROM_LIBRARY.to_string()).into(),
+                Act::Kept,
+            )
+            .into(),
         ),
         Line::Run => {
             let run = form.takes.kind?;
@@ -2090,7 +2066,7 @@ fn shelved<'a>(
                 (Some(fault), _) => quiet(fault).into(),
                 (None, library) => presets(form, run, library, around.project, palette),
             };
-            (PRESETS, what)
+            (words::adding::PRESETS, what)
         }
         _ => return None,
     };
@@ -2148,11 +2124,8 @@ fn presets<'a>(
         .filter_map(|at| Some((at, library?.presets.get(at)?)))
         .collect();
     if fits.is_empty() {
-        let with = tool.map(|named| format!(" with {named}"));
-        let said = format!(
-            "the library keeps none for a {run} run{}",
-            with.unwrap_or_default()
-        );
+        let with = tool.map(|named| words::adding::with_tool(&named));
+        let said = words::adding::the_library_keeps_none_for_a(&run, &with.unwrap_or_default());
         return small(said)
             .color(palette.quiet)
             .wrapping(Wrapping::WordOrGlyph)
@@ -2190,7 +2163,7 @@ fn keeping<'a>(
             .color(palette.quiet)
             .wrapping(Wrapping::WordOrGlyph)
     };
-    let kind = text(LIBRARY).font(crate::STRONG);
+    let kind = text(words::adding::LIBRARY).font(crate::kit::STRONG);
     let kind = container(kind).padding([0.0, if narrow { 0.0 } else { INSET }]);
     let mut rows = column![named(Line::Tool.word(), kind.into(), narrow, palette)].spacing(6);
     // What the library holds that was not read is said over its tools,
@@ -2210,7 +2183,7 @@ fn keeping<'a>(
                 let name = name.map_or("", |given| library::given_name(given));
                 let mut line = row![
                     text(name.to_string())
-                        .font(crate::STRONG)
+                        .font(crate::kit::STRONG)
                         .width(GIVEN)
                         .wrapping(Wrapping::None),
                     text(library::tool_told(library, at)).wrapping(Wrapping::None),
@@ -2243,7 +2216,7 @@ fn keeping<'a>(
                 );
             }
         }
-        (None, Ok(_), None) => rows = rows.push(quiet(NO_TOOLS.to_string())),
+        (None, Ok(_), None) => rows = rows.push(quiet(words::adding::NO_TOOLS.to_string())),
     }
     rows.into()
 }
@@ -2327,7 +2300,7 @@ impl Offering<'_, '_> {
         let quiet = |word: String| small(word).color(palette.quiet);
         let (typed, several) = (self.typed, self.several);
         if self.reach == Some(true) {
-            return Some(quiet(crate::facts::NO_SETUP_FOR_RUN.to_string()).into());
+            return Some(quiet(words::facts::NO_SETUP_FOR_RUN.to_string()).into());
         }
         if let Some(Some(why)) = &self.fit {
             let why = quiet(why.clone()).wrapping(Wrapping::WordOrGlyph);
@@ -2340,7 +2313,7 @@ impl Offering<'_, '_> {
                 [kind] => format!(" {kind}"),
                 _ => String::new(),
             };
-            let said = format!("no {}{kind} is declared", names.line.word());
+            let said = words::adding::no_is_declared(&names.line.word(), &kind);
             return Some(quiet(said).into());
         }
         let word = if several { last_word(typed).1 } else { typed };
@@ -2360,7 +2333,7 @@ impl Offering<'_, '_> {
         let mut line = row![].spacing(4).align_y(Center);
         // The values other statements have are said to be theirs.
         if self.used {
-            line = line.push(quiet("used".to_string()));
+            line = line.push(quiet(words::adding::USED.to_string()));
         }
         let choice = |said: Element<'a, Message>, message: Message, on: bool| {
             button(said)
@@ -2376,10 +2349,10 @@ impl Offering<'_, '_> {
             line = line.push(choice(said.into(), act(offer), on(offer)));
         }
         if shown.len() > MOST {
-            line = line.push(quiet(format!("{} more", shown.len() - MOST)));
+            line = line.push(quiet(words::adding::more_used(&(shown.len() - MOST))));
         }
         if let Some(chooses) = &self.chooses {
-            let said = small(CHOOSE.to_string()).into();
+            let said = small(words::adding::CHOOSE.to_string()).into();
             line = line.push(choice(said, chooses.clone(), false));
         }
         Some(line.wrap().vertical_spacing(4).into())

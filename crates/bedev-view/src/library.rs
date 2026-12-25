@@ -27,8 +27,10 @@ use iced::{Center, Element, Fill};
 use crate::caught::{caught, Panicked};
 use crate::file::FileError;
 use crate::jobs::{Job, Order, To};
+use crate::kit::STATUS;
 use crate::properties::{BESIDE, INSET};
-use crate::{report, Message, Window, STATUS};
+use crate::words;
+use crate::{report, Message, Window};
 
 /// How often the library's file is looked at.
 const POLL: Duration = Duration::from_millis(250);
@@ -465,26 +467,17 @@ pub(crate) struct Shelf {
     pub give: bool,
 }
 
-/// What is said of a tool kept in the library already.
-const KEPT_AS: &str = "kept in the library as";
-
-/// What saves a tool to the library.
-const SAVE_TOOL: &str = "save to library";
-
-/// What begins saving a run's values as a preset.
-const SAVE_PRESET: &str = "save as preset";
-
 impl Window {
     /// What the library keeps, when it reads and is there.
     pub(crate) fn library(&self) -> Option<&Library> {
-        self.kept.as_deref()?.library()
+        self.project.kept.as_deref()?.library()
     }
 
     /// What gives the preset's name the keyboard, with all it holds
     /// chosen, once it is begun.
     pub(crate) fn give_naming(&mut self) -> Vec<Box<dyn iced::advanced::widget::Operation>> {
         use iced::advanced::widget::operation::{focusable::focus, text_input::select_all};
-        if !std::mem::take(&mut self.shelf.give) {
+        if !std::mem::take(&mut self.project.shelf.give) {
             return Vec::new();
         }
         vec![Box::new(focus(naming())), Box::new(select_all(naming()))]
@@ -492,22 +485,22 @@ impl Window {
 
     /// Takes in what the library's file keeps now.
     pub(crate) fn kept(&mut self, kept: Arc<Kept>) {
-        self.kept = Some(kept);
+        self.project.kept = Some(kept);
         self.retake();
     }
 
     /// Asks for `text` to be written to the library, unless something is
     /// being written already.
     fn shelve(&mut self, base: Option<String>, text: String, done: String) {
-        let Some(kept) = &self.kept else {
+        let Some(kept) = &self.project.kept else {
             return;
         };
-        if self.shelf.busy {
+        if self.project.shelf.busy {
             return;
         }
-        self.shelf.busy = true;
-        self.shelf.said = None;
-        self.jobs.ask(Shelving {
+        self.project.shelf.busy = true;
+        self.project.shelf.said = None;
+        self.project.jobs.ask(Shelving {
             place: kept.place.clone(),
             base,
             text,
@@ -518,8 +511,8 @@ impl Window {
     /// The library to put something into for the project, and what its
     /// file must hold for that; or why nothing can be put into it.
     fn shelf_base(&self) -> Result<(Option<String>, Library), String> {
-        let Some(kept) = &self.kept else {
-            return Err(NO_PLACE.to_string());
+        let Some(kept) = &self.project.kept else {
+            return Err(words::library::NO_PLACE.to_string());
         };
         let project = self.project().ok_or_else(String::new)?;
         let (base, library) = kept.base(project.units)?;
@@ -536,8 +529,8 @@ impl Window {
     /// What the library keeps, for the properties to say: nothing where
     /// there is no file yet, or why nothing can be put into it.
     fn shelf_view(&self) -> Result<Option<&Library>, String> {
-        let Some(kept) = &self.kept else {
-            return Err(NO_PLACE.to_string());
+        let Some(kept) = &self.project.kept else {
+            return Err(words::library::NO_PLACE.to_string());
         };
         if let Some(fault) = kept.fault() {
             return Err(fault);
@@ -555,13 +548,13 @@ impl Window {
     }
 
     pub(crate) fn shelf_act(&mut self, act: Act) {
-        let Some(at) = self.chosen else {
+        let Some(at) = self.looking.chosen else {
             return;
         };
         match act {
             Act::SaveTool => {
                 if let Err(why) = self.save_tool(at) {
-                    self.shelf.said = Some((at, why));
+                    self.project.shelf.said = Some((at, why));
                 }
             }
             Act::Naming(true) => {
@@ -570,21 +563,21 @@ impl Window {
                 let run = self.entry().and_then(|e| e.placed.kind.as_ref());
                 let run = run.map_or("", |kind| kind.text.as_str());
                 let name = library.map(|l| preset_name(l, run)).unwrap_or_default();
-                self.shelf.naming = Some((at, name));
-                self.shelf.said = None;
-                self.shelf.give = true;
+                self.project.shelf.naming = Some((at, name));
+                self.project.shelf.said = None;
+                self.project.shelf.give = true;
             }
             Act::Naming(false) => {
-                self.shelf.naming = None;
-                self.shelf.said = None;
+                self.project.shelf.naming = None;
+                self.project.shelf.said = None;
             }
             Act::Name(name) => {
-                self.shelf.naming = Some((at, name));
-                self.shelf.said = None;
+                self.project.shelf.naming = Some((at, name));
+                self.project.shelf.said = None;
             }
             Act::SavePreset => {
                 if let Err(why) = self.save_preset(at) {
-                    self.shelf.said = Some((at, why));
+                    self.project.shelf.said = Some((at, why));
                 }
             }
         }
@@ -592,21 +585,21 @@ impl Window {
 
     /// Takes in what came of writing the library's file.
     fn shelved(&mut self, shelved: Result<String, Unshelved>) {
-        self.shelf.busy = false;
+        self.project.shelf.busy = false;
         match shelved {
             Ok(done) => {
-                self.shelf.naming = None;
+                self.project.shelf.naming = None;
                 self.show_toast(done);
             }
             // Said on the card of what is chosen, or at the window's foot
             // where that says nothing of the library.
             Err(why) => {
                 let card = self.entry().map(|entry| entry.placed.line);
-                match self.chosen {
+                match self.looking.chosen {
                     Some(at) if matches!(card, Some(Line::Tool | Line::Run)) => {
-                        self.shelf.said = Some((at, why.to_string()));
+                        self.project.shelf.said = Some((at, why.to_string()));
                     }
-                    _ => self.unopened = Some(Arc::new(FileError::Library(why))),
+                    _ => self.project.unopened = Some(Arc::new(FileError::Library(why))),
                 }
             }
         }
@@ -628,7 +621,7 @@ impl Window {
         let text = library
             .add_tool(&named, &kind.text, &fields, None)
             .map_err(|e| unlined(&e))?;
-        let done = format!("{} {named} saved to the library", kind.text);
+        let done = words::library::saved_to_the_library(&kind.text, &named);
         self.shelve(base, text, done);
         Ok(())
     }
@@ -637,7 +630,7 @@ impl Window {
     /// preset of the name typed.
     fn save_preset(&mut self, at: usize) -> Result<(), String> {
         let (base, library) = self.shelf_base()?;
-        let name = match &self.shelf.naming {
+        let name = match &self.project.shelf.naming {
             Some((naming, name)) if *naming == at => name.trim().to_string(),
             _ => return Ok(()),
         };
@@ -652,7 +645,7 @@ impl Window {
         let text = library
             .add_preset(&name, &values.run, None, values.tool.as_deref(), &fields)
             .map_err(|e| unlined(&e))?;
-        let done = format!("preset {name} saved to the library");
+        let done = words::library::preset_saved_to_the_library(&name);
         self.shelve(base, text, done);
         Ok(())
     }
@@ -662,8 +655,8 @@ impl Window {
     /// for a run what saves its values as a preset. Nothing for any other
     /// statement.
     pub(crate) fn shelf_section(&self) -> Option<Element<'_, Message>> {
-        let palette = self.palette;
-        let at = self.chosen?;
+        let palette = self.looking.palette;
+        let at = self.looking.chosen?;
         let entry = self.entries().get(at)?;
         let placed = &entry.placed;
         if !matches!(placed.line, Line::Tool | Line::Run) {
@@ -683,8 +676,8 @@ impl Window {
                 .padding([2, 8])
                 .style(move |_, status| palette.small(can, status))
         };
-        let mut section = column![report::heading(HEADING, palette)].spacing(5);
-        let free = !self.shelf.busy;
+        let mut section = column![report::heading(words::library::HEADING, palette)].spacing(5);
+        let free = !self.project.shelf.busy;
         // Nothing is cloned or read for a frame: a library that is not
         // there yet keeps nothing.
         let library = match self.shelf_view() {
@@ -698,21 +691,28 @@ impl Window {
                     keeps(library?, &tool.tool)
                 });
                 section = match tool {
-                    Some(kept) => section.push(quiet(format!("{KEPT_AS} {}", kept.tool.name))),
-                    None => section.push(small(SAVE_TOOL, free.then_some(Act::SaveTool))),
+                    Some(kept) => section.push(quiet(words::library::kept_as(&kept.tool.name))),
+                    None => section.push(small(
+                        words::library::SAVE_TOOL,
+                        free.then_some(Act::SaveTool),
+                    )),
                 };
             }
             _ => {
                 let values = Values::of(placed, project, library)?;
                 match self
+                    .project
                     .shelf
                     .naming
                     .as_ref()
                     .filter(|(naming, _)| *naming == at)
                 {
-                    None => section = section.push(small(SAVE_PRESET, Some(Act::Naming(true)))),
+                    None => {
+                        section = section
+                            .push(small(words::library::SAVE_PRESET, Some(Act::Naming(true))))
+                    }
                     Some((_, name)) => {
-                        let input = text_input(NAME, name)
+                        let input = text_input(words::library::NAME, name)
                             .id(naming())
                             .on_input(|typed| Message::Shelf(Act::Name(typed)))
                             .on_submit(Message::Shelf(Act::SavePreset))
@@ -721,8 +721,8 @@ impl Window {
                             .style(move |_, status| palette.input(false, status));
                         let line = row![
                             input,
-                            small(SAVE, free.then_some(Act::SavePreset)),
-                            small(CANCEL, Some(Act::Naming(false))),
+                            small(words::library::SAVE, free.then_some(Act::SavePreset)),
+                            small(words::library::CANCEL, Some(Act::Naming(false))),
                         ]
                         .spacing(BESIDE)
                         .align_y(Center);
@@ -731,11 +731,12 @@ impl Window {
                 }
             }
         }
-        let said = self.shelf.said.as_ref().filter(|(of, _)| *of == at);
+        let said = self.project.shelf.said.as_ref().filter(|(of, _)| *of == at);
         if let Some((_, why)) = said {
             section = section.push(crate::properties::kept(why, palette));
         }
         let unread = self
+            .project
             .kept
             .as_ref()
             .and_then(|kept| kept.unread_said(palette));
@@ -755,21 +756,6 @@ fn unlined(e: &LibraryError) -> String {
 pub(crate) fn naming() -> iced::advanced::widget::Id {
     iced::advanced::widget::Id::new("preset name")
 }
-
-/// What the properties' part about the library is headed.
-const HEADING: &str = "library";
-
-/// What stands where a preset's name is typed until it is.
-const NAME: &str = "name";
-
-/// What saves a preset of the name typed.
-const SAVE: &str = "save";
-
-/// What stops naming a preset.
-const CANCEL: &str = "cancel";
-
-/// What is said where the system names no place for the user's settings.
-const NO_PLACE: &str = "the system names no place for the library: give one with BEDEV_LIBRARY";
 
 #[cfg(test)]
 mod tests {
@@ -1053,9 +1039,16 @@ tool T5 Endmill(dia=0.375)
             .unwrap();
         bench.window.update(Message::Choose(tool));
         bench.window.update(Message::Shelf(Act::SaveTool));
-        let said = bench.window.shelf.said.clone().map(|(_, said)| said);
+        let said = bench
+            .window
+            .project
+            .shelf
+            .said
+            .clone()
+            .map(|(_, said)| said);
         let (_, job) = bench
             .window
+            .project
             .jobs
             .taken::<Shelving>()
             .unwrap_or_else(|| panic!("it is asked to be written: {said:?}"));
@@ -1076,30 +1069,30 @@ tool T5 Endmill(dia=3)
         let mut bench = crate::edit::tests::Bench::open("shelf-fails", text);
         let window = &mut bench.window;
         let ask = |window: &mut Window| {
-            window.jobs.ask(Shelving {
+            window.project.jobs.ask(Shelving {
                 place: PathBuf::from("library.txt"),
                 base: None,
                 text: String::new(),
                 done: String::new(),
             });
-            let (serial, _) = window.jobs.taken::<Shelving>().unwrap();
+            let (serial, _) = window.project.jobs.taken::<Shelving>().unwrap();
             Answer::of::<Shelving>(serial, Ok(Err(Unshelved::Changed)))
         };
         let tool = window
             .entries()
             .iter()
             .position(|e| e.placed.line == Line::Tool);
-        window.chosen = tool;
+        window.looking.chosen = tool;
         let (older, newer) = (ask(window), ask(window));
         window.answer(older);
-        let said = window.shelf.said.take();
+        let said = window.project.shelf.said.take();
         assert_eq!(said.map(|(at, _)| Some(at)), Some(tool));
         // Where no card says anything of the library, the window's foot
         // says it.
-        window.chosen = None;
+        window.looking.chosen = None;
         window.answer(newer);
         assert!(matches!(
-            window.unopened.as_deref(),
+            window.project.unopened.as_deref(),
             Some(FileError::Library(Unshelved::Changed))
         ));
     }
@@ -1133,6 +1126,7 @@ run Pocket(setup=Top, tool=T5, floor=Deck, stepover=4.0, stepdown=5, direction=c
         bench.window.update(Message::Shelf(Act::SaveTool));
         let (serial, job) = bench
             .window
+            .project
             .jobs
             .taken::<Shelving>()
             .expect("it is asked to be written");
@@ -1140,7 +1134,7 @@ run Pocket(setup=Top, tool=T5, floor=Deck, stepover=4.0, stepdown=5, direction=c
         assert_eq!(job.text, "version 1\nunits mm\ntool T5 Endmill(dia=10.0)\n");
         // One thing is written at a time.
         bench.window.update(Message::Shelf(Act::SaveTool));
-        assert!(bench.window.jobs.taken::<Shelving>().is_none());
+        assert!(bench.window.project.jobs.taken::<Shelving>().is_none());
         shelve(&job).unwrap();
         let written = Answer::of::<Shelving>(serial, Ok(Ok(job.done.clone())));
         bench.window.answer(written);
@@ -1151,15 +1145,27 @@ run Pocket(setup=Top, tool=T5, floor=Deck, stepover=4.0, stepdown=5, direction=c
         let run = at(&bench, Line::Run);
         bench.window.update(Message::Choose(run));
         bench.window.update(Message::Shelf(Act::Naming(true)));
-        let naming = bench.window.shelf.naming.clone().map(|(_, name)| name);
+        let naming = bench
+            .window
+            .project
+            .shelf
+            .naming
+            .clone()
+            .map(|(_, name)| name);
         assert_eq!(naming.as_deref(), Some("Pocket1"));
         // A name that is no name is refused where it was typed.
         bench
             .window
             .update(Message::Shelf(Act::Name("two words".to_string())));
         bench.window.update(Message::Shelf(Act::SavePreset));
-        assert!(bench.window.jobs.taken::<Shelving>().is_none());
-        let said = bench.window.shelf.said.clone().map(|(_, said)| said);
+        assert!(bench.window.project.jobs.taken::<Shelving>().is_none());
+        let said = bench
+            .window
+            .project
+            .shelf
+            .said
+            .clone()
+            .map(|(_, said)| said);
         assert!(
             said.as_ref()
                 .is_some_and(|said| said.starts_with("this is written `preset Name")),
@@ -1171,6 +1177,7 @@ run Pocket(setup=Top, tool=T5, floor=Deck, stepover=4.0, stepdown=5, direction=c
         bench.window.update(Message::Shelf(Act::SavePreset));
         let (_, job) = bench
             .window
+            .project
             .jobs
             .taken::<Shelving>()
             .expect("it is asked to be written");

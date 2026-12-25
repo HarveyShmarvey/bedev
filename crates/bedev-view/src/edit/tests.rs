@@ -10,6 +10,7 @@ use crate::program::NoProgram;
 use crate::remembered::Remembered;
 use crate::scene::Shapes;
 use crate::watch::LoadError;
+use crate::words;
 use crate::{write, Show};
 
 const HEAD: &str = "units mm\r
@@ -163,7 +164,7 @@ impl Bench {
     }
 
     fn typed(&self) -> Option<(&str, Option<&str>)> {
-        let editing = self.window.edits.editing.as_ref()?;
+        let editing = self.window.project.edits.editing.as_ref()?;
         Some((editing.typed.as_str(), editing.refused.as_deref()))
     }
 
@@ -189,7 +190,7 @@ fn three() -> String {
 #[test]
 fn a_value_committed_is_written_over_its_own_bytes_and_shows_once_read_again() {
     let mut bench = Bench::open("commit", &two());
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 1));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN + 1));
 
     // Typing begins from the value as it is written.
     bench.act(Act::Open(Spot::Field("stepover".to_string())));
@@ -213,7 +214,7 @@ fn a_value_committed_is_written_over_its_own_bytes_and_shows_once_read_again() {
     };
     assert_eq!(stepover(&bench).as_deref(), Some("4.0"));
     bench.reload();
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 1));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN + 1));
     assert_eq!(stepover(&bench).as_deref(), Some("3.25"));
 }
 
@@ -224,9 +225,9 @@ fn a_value_committed_as_it_stands_writes_nothing() {
     assert_eq!(bench.typed(), None);
     assert!(!bench.work());
     bench.act(Act::Undo);
-    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(bench.window.project.edits.said, None);
     assert_eq!(
-        bench.window.edits.notice.as_deref(),
+        bench.window.project.edits.notice.as_deref(),
         Some("nothing to undo")
     );
 }
@@ -308,7 +309,7 @@ fn a_run_moved_changes_places_in_the_file_and_stays_chosen() {
     assert_eq!(bench.disk(), [HEAD, CLEAR, SKIM, AGAIN].concat());
     bench.reload();
     assert_eq!(
-        (bench.window.chosen, bench.window.stage),
+        (bench.window.looking.chosen, bench.window.looking.stage),
         (Some(FIRST_RUN + 1), 2)
     );
 
@@ -318,7 +319,7 @@ fn a_run_moved_changes_places_in_the_file_and_stays_chosen() {
     assert_eq!(bench.disk(), [HEAD, CLEAR, AGAIN, SKIM].concat());
     bench.reload();
     assert_eq!(
-        (bench.window.chosen, bench.window.stage),
+        (bench.window.looking.chosen, bench.window.looking.stage),
         (Some(FIRST_RUN + 2), 3)
     );
     bench.act(Act::Move { down: true });
@@ -357,7 +358,7 @@ fn a_setup_moved_changes_places_among_the_setups_and_stays_chosen() {
     bench.reload();
     let chosen = bench.window.entry().and_then(|e| e.placed.name.clone());
     assert_eq!(chosen.as_deref(), Some("Back"));
-    assert_eq!(bench.window.chosen, Some(3));
+    assert_eq!(bench.window.looking.chosen, Some(3));
 
     // It is the first setup now, and goes no higher.
     bench.act(Act::Move { down: false });
@@ -368,13 +369,13 @@ fn a_setup_moved_changes_places_among_the_setups_and_stays_chosen() {
     assert!(bench.work());
     assert_eq!(bench.disk(), text);
     bench.reload();
-    assert_eq!(bench.window.chosen, Some(back));
+    assert_eq!(bench.window.looking.chosen, Some(back));
 }
 
 #[test]
 fn a_run_moved_twice_before_the_file_is_read_again_is_the_one_chosen() {
     let mut bench = Bench::open("twice", &three());
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 2));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN + 2));
 
     bench.act(Act::Move { down: false });
     // A second move asked for while the first is being made is dropped.
@@ -392,10 +393,10 @@ fn a_run_moved_twice_before_the_file_is_read_again_is_the_one_chosen() {
 
     bench.reload();
     assert_eq!(
-        (bench.window.chosen, bench.window.stage),
+        (bench.window.looking.chosen, bench.window.looking.stage),
         (Some(FIRST_RUN), 1)
     );
-    assert_eq!(bench.window.edits.undo.len(), 2);
+    assert_eq!(bench.window.project.edits.undo.len(), 2);
 }
 
 #[test]
@@ -411,14 +412,14 @@ fn undo_puts_back_what_the_window_wrote_over_and_redo_what_undo_did() {
     assert!(bench.work());
     bench.reload();
     let third = bench.disk();
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 1));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN + 1));
 
     // Back over the move: the run is chosen where it stood before.
     bench.act(Act::Undo);
     assert!(bench.work());
     assert_eq!(bench.disk(), second);
     bench.reload();
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 2));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN + 2));
 
     // Back over the value: the bytes the window was opened on.
     bench.act(Act::Undo);
@@ -427,9 +428,9 @@ fn undo_puts_back_what_the_window_wrote_over_and_redo_what_undo_did() {
     bench.reload();
     bench.act(Act::Undo);
     assert!(!bench.work());
-    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(bench.window.project.edits.said, None);
     assert_eq!(
-        bench.window.edits.notice.as_deref(),
+        bench.window.project.edits.notice.as_deref(),
         Some("nothing to undo")
     );
 
@@ -437,18 +438,18 @@ fn undo_puts_back_what_the_window_wrote_over_and_redo_what_undo_did() {
     bench.act(Act::Redo);
     assert!(bench.work());
     assert_eq!(bench.disk(), second);
-    assert_eq!(bench.window.edits.notice, None);
+    assert_eq!(bench.window.project.edits.notice, None);
     bench.reload();
     bench.act(Act::Redo);
     assert!(bench.work());
     assert_eq!(bench.disk(), third);
     bench.reload();
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 1));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN + 1));
     bench.act(Act::Redo);
     assert!(!bench.work());
-    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(bench.window.project.edits.said, None);
     assert_eq!(
-        bench.window.edits.notice.as_deref(),
+        bench.window.project.edits.notice.as_deref(),
         Some("nothing to redo")
     );
 
@@ -478,7 +479,7 @@ fn undo_is_refused_when_the_file_is_not_what_the_window_wrote() {
     bench.act(Act::Undo);
     assert!(bench.work());
     assert_eq!(
-        bench.window.edits.said.as_deref(),
+        bench.window.project.edits.said.as_deref(),
         Some("the file has changed since it was read")
     );
     assert_eq!(bench.disk(), outside);
@@ -504,21 +505,24 @@ fn a_text_that_reads_and_is_not_planned_shows_its_statements_to_be_changed() {
     bench.window.update(Message::Choose(pocket));
 
     // The watcher reads the text and cannot plan it.
-    let planned = match &bench.window.show {
+    let planned = match &bench.window.project.show {
         Show::Part(part) => part.clone(),
         Show::Solids(_) => unreachable!(),
     };
     let unplanned = Arc::new(Unplanned::of(&wide).unwrap());
     bench.window.update(Message::Unplanned(unplanned));
-    assert!(matches!(&bench.window.show, Show::Part(part) if Arc::ptr_eq(part, &planned)));
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 1));
+    assert!(matches!(&bench.window.project.show, Show::Part(part) if Arc::ptr_eq(part, &planned)));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN + 1));
     assert_eq!(bench.label(), Some("Pocket Pit"));
     assert_eq!(bench.window.held(), Some(wide.as_str()));
     // The program and the stages are the last planned project's.
-    assert_eq!((bench.window.lit_program(), bench.window.stage), (None, 2));
+    assert_eq!(
+        (bench.window.lit_program(), bench.window.looking.stage),
+        (None, 2)
+    );
     // What was drawn of the same statement is still looked at.
     bench.window.update(Message::Choose(1));
-    assert_eq!(bench.window.stage, 0);
+    assert_eq!(bench.window.looking.stage, 0);
     bench.window.update(Message::Choose(FIRST_RUN + 1));
 
     // The value is changed again from what the new text says.
@@ -530,7 +534,7 @@ fn a_text_that_reads_and_is_not_planned_shows_its_statements_to_be_changed() {
     assert!(bench.work());
     assert_eq!(bench.disk(), wide.replace("dia=70", "dia=8"));
     bench.reload();
-    assert!(bench.window.unplanned.is_none());
+    assert!(bench.window.project.unplanned.is_none());
     bench.window.update(Message::Choose(pocket));
     assert_eq!(bench.label(), Some("stage 2"));
 
@@ -557,7 +561,7 @@ fn a_text_that_does_not_read_shows_the_last_planned_statements_again() {
     bench
         .window
         .update(Message::Unplanned(Arc::new(Unplanned::of(&moved).unwrap())));
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN));
     assert_eq!(bench.label(), Some("Pocket Pit"));
 
     bench.window.update(Message::Choose(1));
@@ -567,8 +571,8 @@ fn a_text_that_does_not_read_shows_the_last_planned_statements_again() {
             line: 1,
             fault: Fault::Missing("lift"),
         }))));
-    assert!(bench.window.unplanned.is_none());
-    assert_eq!(bench.window.chosen, Some(1));
+    assert!(bench.window.project.unplanned.is_none());
+    assert_eq!(bench.window.looking.chosen, Some(1));
     assert_eq!(bench.window.held(), Some(three().as_str()));
     // Nothing the window wrote is gone back to over a text from outside.
     bench.act(Act::Undo);
@@ -743,7 +747,7 @@ fn a_field_is_put_in_as_it_is_typed_and_taken_out_again() {
     assert_eq!(bench.disk(), put);
     assert_eq!(bench.typed(), None);
     bench.reload();
-    assert_eq!(bench.window.chosen, Some(TOOL));
+    assert_eq!(bench.window.looking.chosen, Some(TOOL));
     assert_eq!(fields(&bench), ["dia", "flute_len"]);
 
     bench.act(Act::RemoveField("flute_len".to_string()));
@@ -772,7 +776,10 @@ fn a_field_refused_says_why_where_it_was_asked_for_and_writes_nothing() {
     bench.act(Act::Open(Spot::NewField));
     bench.act(Act::Typed("flute_len 6".to_string()));
     bench.act(Act::Commit);
-    assert_eq!(bench.typed(), Some(("flute_len 6", Some(NO_EQUALS))));
+    assert_eq!(
+        bench.typed(),
+        Some(("flute_len 6", Some(words::edit::NO_EQUALS)))
+    );
     assert!(!bench.work());
 
     // One the text does not take is refused in the text's words.
@@ -793,15 +800,15 @@ fn a_field_refused_says_why_where_it_was_asked_for_and_writes_nothing() {
     assert!(bench.work());
     let why = bedev_project::remove_field(&two(), TOOL, "dia").unwrap_err();
     assert_eq!(
-        bench.window.edits.kept,
+        bench.window.project.edits.kept,
         Some((Spot::Field("dia".to_string()), why.to_string()))
     );
-    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(bench.window.project.edits.said, None);
     assert_eq!(bench.disk(), two());
 
     // Asking for something else takes what was said away.
     bench.act(Act::Open(Spot::NewField));
-    assert_eq!(bench.window.edits.kept, None);
+    assert_eq!(bench.window.project.edits.kept, None);
 }
 
 #[test]
@@ -863,7 +870,7 @@ fn a_row_is_put_in_under_another_and_taken_out_again() {
     // A row that is not there is not taken out, and that is said on it.
     bench.act(Act::RemoveRow(9));
     assert!(bench.work());
-    let (spot, _) = bench.window.edits.kept.clone().unwrap();
+    let (spot, _) = bench.window.project.edits.kept.clone().unwrap();
     assert_eq!(spot, Spot::Row(9));
 
     // A statement with no bracket has nothing put into it.
@@ -891,15 +898,15 @@ fn a_statement_typed_is_put_in_under_the_chosen_one_and_chosen() {
     assert!(bench.work());
     let put = bedev_project::insert_after(&two(), FIRST_RUN, TYPED).unwrap();
     assert_eq!(bench.disk(), put);
-    assert!(bench.window.adding.is_none());
+    assert!(bench.window.project.adding.is_none());
     bench.reload();
     assert_eq!(
-        (bench.window.chosen, bench.window.stage),
+        (bench.window.looking.chosen, bench.window.looking.stage),
         (Some(FIRST_RUN + 1), 2)
     );
 
     // With nothing chosen it is put in at the text's end.
-    bench.window.chosen = None;
+    bench.window.looking.chosen = None;
     bench.whole(TYPED);
     assert!(bench.work());
     assert_eq!(
@@ -907,15 +914,15 @@ fn a_statement_typed_is_put_in_under_the_chosen_one_and_chosen() {
         bedev_project::insert_after(&put, FIRST_RUN + 2, TYPED).unwrap()
     );
     bench.reload();
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 3));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN + 3));
 
     // What does not read as a statement stays typed, with why.
     let held = bench.disk();
     bench.whole("run Nothing(");
     assert!(bench.work());
-    assert!(bench.window.adding.is_some());
+    assert!(bench.window.project.adding.is_some());
     assert_eq!(
-        (bench.disk(), bench.window.edits.said.clone()),
+        (bench.disk(), bench.window.project.edits.said.clone()),
         (held, None)
     );
 }
@@ -929,7 +936,7 @@ fn a_statement_is_taken_out_and_the_one_in_its_place_is_chosen() {
     assert!(bench.work());
     assert_eq!(bench.disk(), [HEAD, CLEAR, AGAIN].concat());
     bench.reload();
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN));
 
     // Where the last is taken out, the one before it is.
     bench.window.update(Message::Choose(FIRST_RUN + 1));
@@ -937,14 +944,14 @@ fn a_statement_is_taken_out_and_the_one_in_its_place_is_chosen() {
     assert!(bench.work());
     assert_eq!(bench.disk(), [HEAD, CLEAR].concat());
     bench.reload();
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN));
 
     // One that others name is not taken out, and why is said.
     bench.window.update(Message::Choose(TOOL));
     bench.act(Act::Remove);
     assert!(bench.work());
     let why = bedev_project::remove_statement(&[HEAD, CLEAR].concat(), TOOL).unwrap_err();
-    assert_eq!(bench.window.edits.said, Some(why.to_string()));
+    assert_eq!(bench.window.project.edits.said, Some(why.to_string()));
     assert_eq!(bench.disk(), [HEAD, CLEAR].concat());
 
     // Taking out is gone back from.
@@ -966,7 +973,7 @@ fixture Jaw Box(setup=Spare, w=10, l=10, h=10, x=-40, y=0, z=0)
     bench.window.update(Message::Choose(spare));
     bench.act(Act::Remove);
     assert!(bench.work());
-    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(bench.window.project.edits.said, None);
     assert_eq!(bench.disk(), two());
     assert_eq!(
         bedev_project::remove_setup(&text, spare).as_deref(),
@@ -983,7 +990,7 @@ fixture Jaw Box(setup=Spare, w=10, l=10, h=10, x=-40, y=0, z=0)
     bench.act(Act::Remove);
     assert!(bench.work());
     let why = bedev_project::remove_setup(&text, SETUP).unwrap_err();
-    assert_eq!(bench.window.edits.said, Some(why.to_string()));
+    assert_eq!(bench.window.project.edits.said, Some(why.to_string()));
     assert_eq!(bench.disk(), text);
 }
 
@@ -995,7 +1002,7 @@ fn a_statement_is_written_again_under_itself_and_the_new_one_chosen() {
     assert!(bench.work());
     bench.reload();
     assert_eq!(
-        (bench.window.chosen, bench.window.stage),
+        (bench.window.looking.chosen, bench.window.looking.stage),
         (Some(FIRST_RUN + 2), 3)
     );
     // Both say the same, field for field, and the text before is as it
@@ -1028,9 +1035,9 @@ fn a_job_the_window_did_not_ask_for_is_nothing_to_it() {
     bench.window.done(&done);
     bench.act(Act::Undo);
     assert!(!bench.work());
-    assert_eq!(bench.window.edits.said, None);
+    assert_eq!(bench.window.project.edits.said, None);
     assert_eq!(
-        bench.window.edits.notice.as_deref(),
+        bench.window.project.edits.notice.as_deref(),
         Some("nothing to undo")
     );
 }
@@ -1092,7 +1099,7 @@ fn what_is_not_what_the_file_holds_says_so() {
         read: Some(Arc::new(Unplanned::of(&moved).unwrap())),
         bare: None,
     });
-    bench.window.fault = Some(Arc::new(LoadError::Stock(
+    bench.window.project.fault = Some(Arc::new(LoadError::Stock(
         bedev_stock::StockError::NoVolume,
     )));
     assert_eq!(
@@ -1122,9 +1129,9 @@ fn what_is_not_what_the_file_holds_says_so() {
         ]
     );
     assert_eq!(bench.window.lit_text(), Some((3, 3)));
-    let chosen = bench.window.chosen;
+    let chosen = bench.window.looking.chosen;
     bench.window.update(Message::Line(1));
-    assert_eq!(bench.window.chosen, chosen);
+    assert_eq!(bench.window.looking.chosen, chosen);
 
     // A file that is gone leaves the text of the part, and says so.
     bench.window.faulted(Faulted {
@@ -1133,13 +1140,13 @@ fn what_is_not_what_the_file_holds_says_so() {
         read: None,
         bare: None,
     });
-    assert!(bench.window.faulty.is_none());
+    assert!(bench.window.project.faulty.is_none());
     assert!(stale(&bench).contains(&Kind::Text));
 
     // Mended, nothing says anything.
     bench.window.update(Message::Reloaded(part_of(&three())));
     assert_eq!(stale(&bench), []);
-    assert!(bench.window.faulty.is_none());
+    assert!(bench.window.project.faulty.is_none());
 }
 
 #[test]
@@ -1163,7 +1170,7 @@ fn a_press_in_the_view_chooses_the_statement_as_the_outline_lists_it() {
         .window
         .update(Message::Unplanned(Arc::new(Unplanned::of(&more).unwrap())));
     bench.window.update(Message::Pick(Some(FIRST_RUN + 1)));
-    assert_eq!(bench.window.chosen, Some(FIRST_RUN + 2));
+    assert_eq!(bench.window.looking.chosen, Some(FIRST_RUN + 2));
     assert_eq!(bench.label(), Some("Pocket Pit"));
     assert_eq!(bench.window.chosen_drawn(), Some(FIRST_RUN + 1));
     // The frame the part has not lights nothing in the view.
@@ -1209,19 +1216,25 @@ fn a_part_planned_at_last_is_looked_at_by_the_run_chosen() {
     // looked at; mended from outside, it is looked at as one just opened.
     let mut window = Window::new(Show::Part(bare(&three())), Remembered::default());
     window.faulted(fault(&three()));
-    assert_eq!((window.stage, window.chosen), (0, None));
-    assert!(window.fault.is_some());
+    assert_eq!((window.looking.stage, window.looking.chosen), (0, None));
+    assert!(window.project.fault.is_some());
     window.update(Message::Reloaded(part_of(&three())));
-    assert_eq!((window.stage, window.chosen), (3, Some(FIRST_RUN + 2)));
-    assert!(window.fault.is_none());
+    assert_eq!(
+        (window.looking.stage, window.looking.chosen),
+        (3, Some(FIRST_RUN + 2))
+    );
+    assert!(window.project.fault.is_none());
 
     // With a run chosen to be mended, that run's stage is looked at.
     let mut window = Window::new(Show::Part(bare(&three())), Remembered::default());
     window.faulted(fault(&three()));
     window.update(Message::Choose(FIRST_RUN + 1));
-    assert_eq!(window.stage, 0);
+    assert_eq!(window.looking.stage, 0);
     window.update(Message::Reloaded(part_of(&three())));
-    assert_eq!((window.stage, window.chosen), (2, Some(FIRST_RUN + 1)));
+    assert_eq!(
+        (window.looking.stage, window.looking.chosen),
+        (2, Some(FIRST_RUN + 1))
+    );
 }
 
 /// The setup of [`HEAD`].
@@ -1231,6 +1244,7 @@ const SETUP: usize = 3;
 fn together(bench: &Bench) -> Vec<(&'static str, &str)> {
     let editing = bench
         .window
+        .project
         .edits
         .editing
         .as_ref()
@@ -1259,7 +1273,13 @@ fn fields_that_go_together_are_put_in_turned_and_taken_out_as_one() {
             .unwrap();
     assert_eq!(bench.disk(), put);
     assert_eq!(
-        bench.window.edits.editing.as_ref().map(|e| e.names().len()),
+        bench
+            .window
+            .project
+            .edits
+            .editing
+            .as_ref()
+            .map(|e| e.names().len()),
         None
     );
     bench.reload();
@@ -1308,7 +1328,7 @@ fn a_field_typed_alone_that_needs_another_brings_it_up_and_writes_nothing() {
     bench.act(Act::TypedAt(1, "0 1 0".to_string()));
     bench.act(Act::Commit);
     assert!(bench.work());
-    let editing = bench.window.edits.editing.as_ref().unwrap();
+    let editing = bench.window.project.edits.editing.as_ref().unwrap();
     assert!(editing.refused.is_some());
     assert_eq!(bench.disk(), two());
 }
@@ -1317,7 +1337,7 @@ fn a_field_typed_alone_that_needs_another_brings_it_up_and_writes_nothing() {
 fn an_entry_turned_brings_up_what_it_needs_and_what_it_has_no_place_for() {
     let mut bench = Bench::open("entry", &two());
     let run = FIRST_RUN + 1;
-    assert_eq!(bench.window.chosen, Some(run));
+    assert_eq!(bench.window.looking.chosen, Some(run));
 
     // A helix needs a ramp, a diameter and, coming down as chords, a
     // chord: they come up empty under the entry, and nothing is written.
@@ -1335,7 +1355,7 @@ fn an_entry_turned_brings_up_what_it_needs_and_what_it_has_no_place_for() {
     // Left empty, they are refused under the first the reader names.
     bench.act(Act::Commit);
     assert!(bench.work());
-    let editing = bench.window.edits.editing.as_ref().unwrap();
+    let editing = bench.window.project.edits.editing.as_ref().unwrap();
     assert!(editing.refused.is_some());
     assert!(editing.refused_at.is_some());
     assert_eq!(bench.disk(), two());
@@ -1378,7 +1398,7 @@ fn an_entry_turned_brings_up_what_it_needs_and_what_it_has_no_place_for() {
 
 /// What is offered at the value typed over that has the keyboard.
 fn offered(bench: &Bench) -> Option<Vec<String>> {
-    let editing = bench.window.edits.editing.as_ref()?;
+    let editing = bench.window.project.edits.editing.as_ref()?;
     let offered = editing.offered.get(editing.typing_at())?.as_ref()?;
     Some(offered.offers.iter().map(|o| o.text.clone()).collect())
 }
@@ -1442,7 +1462,7 @@ fn a_value_pressed_that_needs_others_brings_them_up_with_what_is_offered_for_eac
         ]
     );
     // The entry is offered its words, and the numbers nothing.
-    let editing = bench.window.edits.editing.as_ref().unwrap();
+    let editing = bench.window.project.edits.editing.as_ref().unwrap();
     let offers: Vec<bool> = editing.offered.iter().map(Option::is_some).collect();
     assert_eq!(offers, [true, false, false, false]);
     // A word pressed among fields typed together is taken in, and written
@@ -1467,11 +1487,11 @@ fn a_setups_offset_is_offered_the_machines_offsets() {
     let machine = bedev_project::machine(machine).expect("the machine reads");
     part.machine = Some(Arc::new(machine));
     bench.window.update(Message::Reloaded(Arc::new(part)));
-    assert_eq!(bench.window.chosen, Some(SETUP));
+    assert_eq!(bench.window.looking.chosen, Some(SETUP));
     bench.act(Act::Open(Spot::Field("offset".to_string())));
     let offsets = ["G54", "G55", "G56", "G57", "G58", "G59"].map(String::from);
     assert_eq!(offered(&bench), Some(offsets.to_vec()));
-    let editing = bench.window.edits.editing.as_ref().unwrap();
+    let editing = bench.window.project.edits.editing.as_ref().unwrap();
     assert!(!editing.offered[0].as_ref().unwrap().used);
     bench.act(Act::Take("G55".to_string()));
     assert!(bench.work());
@@ -1500,7 +1520,7 @@ fn a_machines_file_is_offered_the_librarys_machines_and_those_beside_the_project
     // the project's folder, and is known by its name.
     let vmc = offered(&bench).unwrap().concat();
     assert!(vmc.ends_with("mills/vmc.machine\""), "{vmc}");
-    let editing = bench.window.edits.editing.as_ref().unwrap();
+    let editing = bench.window.project.edits.editing.as_ref().unwrap();
     let mill = &editing.offered[0].as_ref().unwrap().offers[0];
     assert_eq!(mill.beside.as_deref(), Some("Mill"));
     let files = ["arc.machine", "mill.machine"].map(String::from).to_vec();
@@ -1570,7 +1590,13 @@ fn a_setup_typed_that_does_not_reach_is_refused_under_the_field_and_nothing_is_w
     // core refuses the text before it is written, in its own words.
     assert!(typed(&mut bench, runs[0], "Under"));
     assert_eq!(bench.disk(), UNDERSIDE);
-    let editing = bench.window.edits.editing.as_ref().expect("still typed");
+    let editing = bench
+        .window
+        .project
+        .edits
+        .editing
+        .as_ref()
+        .expect("still typed");
     assert_eq!(editing.typed, "Under");
     assert_eq!(
         editing.refused.as_deref(),
@@ -1578,18 +1604,24 @@ fn a_setup_typed_that_does_not_reach_is_refused_under_the_field_and_nothing_is_w
             "run Face Deck: setup `Under` does not reach `Deck`: the machine cannot hold the tool along its axis there"
         )
     );
-    assert!(bench.window.edits.refused);
-    assert!(!bench.window.edits.can_undo());
+    assert!(bench.window.project.edits.refused);
+    assert!(!bench.window.project.edits.can_undo());
     // Typed over, it is said no longer.
     bench.act(Act::Typed("Top".to_string()));
-    let editing = bench.window.edits.editing.as_ref().expect("still typed");
+    let editing = bench
+        .window
+        .project
+        .edits
+        .editing
+        .as_ref()
+        .expect("still typed");
     assert!(editing.refused.is_none());
     bench.act(Act::Abandon);
     // The run that is in a setup that does not reach is put in the one
     // that does, though the text before it was one the core refuses.
     assert!(typed(&mut bench, runs[1], "Under"));
     assert!(bench.disk().contains("setup=Under, tool=T1, on=Belly"));
-    assert!(bench.window.edits.editing.is_none());
+    assert!(bench.window.project.edits.editing.is_none());
 }
 
 #[test]
@@ -1633,7 +1665,13 @@ fn a_runs_tool_is_offered_those_it_may_take_and_one_typed_that_it_may_not_is_ref
     let run = outline::nth(bench.window.entries(), Line::Run, 0).unwrap();
     bench.window.update(Message::Choose(run));
     bench.act(Act::Open(Spot::Field("tool".to_string())));
-    let editing = bench.window.edits.editing.as_ref().expect("typed over");
+    let editing = bench
+        .window
+        .project
+        .edits
+        .editing
+        .as_ref()
+        .expect("typed over");
     let offered = editing.offered[0].as_ref().expect("tools are offered");
     let names: Vec<&str> = offered.offers.iter().map(|o| o.text.as_str()).collect();
     assert_eq!(names, ["T3"]);
