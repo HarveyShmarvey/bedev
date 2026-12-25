@@ -778,8 +778,8 @@ pub fn overlay<'a>(
         .padding([3, 8])
         .style(move |_, status| palette.small(true, status));
 
-    let hint = text("drag orbit · right/middle/shift pan")
-        .size(10)
+    let hint = text("drag orbit \u{b7} right/middle/shift pan")
+        .size(STATUS)
         .color(palette.quiet)
         .wrapping(Wrapping::None);
 
@@ -804,7 +804,7 @@ pub fn overlay<'a>(
     )
     .width(CARD)
     .padding(10)
-    .style(move |_| palette.glass());
+    .style(move |_| palette.overlay());
 
     container(opaque(card))
         .width(Fill)

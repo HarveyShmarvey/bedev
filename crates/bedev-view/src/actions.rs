@@ -173,8 +173,8 @@ impl Window {
         Some(
             container(opaque(
                 container(strip)
-                    .padding([4, 8])
-                    .style(move |_| palette.card()),
+                    .padding([5, 9])
+                    .style(move |_| palette.overlay()),
             ))
             .padding(10)
             .width(Fill)

@@ -205,6 +205,13 @@ impl Window {
                 .style(move |_, status| palette.switch(auto, status));
             controls = controls.push(hinted(switch, hint::AUTO, Side::Under, palette));
         }
+        if tabs.shown() == Kind::Text && self.part().is_some() {
+            let copy = button(text("copy").size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::Copy(Kind::Text))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(true, status));
+            controls = controls.push(hinted(copy, hint::COPY, Side::Under, palette));
+        }
         if let (Kind::Program, Some(program)) = (tabs.shown(), self.part().map(|p| &p.program)) {
             // Of several setups' programs, it says whose it shows.
             let several = program.as_ref().is_ok_and(|p| p.setups.len() > 1);
@@ -216,6 +223,12 @@ impl Window {
                         .wrapping(Wrapping::None),
                 );
             }
+            let can_copy = self.shown_program().is_some();
+            let copy = button(text("copy").size(STATUS).wrapping(Wrapping::None))
+                .on_press_maybe(can_copy.then_some(Message::Copy(Kind::Program)))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(can_copy, status));
+            controls = controls.push(hinted(copy, hint::COPY, Side::Under, palette));
             // A program that is not the one of the text the file holds is
             // not written.
             let can = program.is_ok() && self.stale(Kind::Program).is_none();
@@ -237,6 +250,12 @@ impl Window {
                         .wrapping(Wrapping::None),
                 );
             }
+            let can_copy = self.shown_sheet().is_some();
+            let copy = button(text("copy").size(STATUS).wrapping(Wrapping::None))
+                .on_press_maybe(can_copy.then_some(Message::Copy(Kind::Sheet)))
+                .padding([2, 8])
+                .style(move |_, status| palette.small(can_copy, status));
+            controls = controls.push(hinted(copy, hint::COPY, Side::Under, palette));
             // A sheet that is not of the text the file holds is not
             // written.
             let can = self.sheets_to_write().is_some() && self.filing.is_none();
@@ -265,6 +284,10 @@ impl Window {
     ) -> pane_grid::Content<'_, Message> {
         let palette = self.palette;
         let kind = tabs.shown();
+        let active = match self.pressed {
+            Some(pressed) => pressed == pane,
+            None => kind == Kind::View,
+        };
         let body = match kind {
             Kind::Outline => self.outline(),
             Kind::Properties => self.properties(),
@@ -315,9 +338,29 @@ impl Window {
             .always_show_controls()
             .padding([3, 6]);
         if kind == Kind::View {
-            // Nothing stands between the 3D view and the glass but its
-            // top, which is what the pane is dragged by.
-            pane_grid::Content::new(body).title_bar(bar.style(move |_| palette.glass()))
+            // In solid backdrop mode the 3D view sits in its own bordered
+            // frame like any other pane; in glass mode only its title bar
+            // stands over the desktop blur.
+            if self.look.backdrop == crate::look::Backdrop::Solid {
+                pane_grid::Content::new(body)
+                    .title_bar(bar)
+                    .style(move |_| container::Style {
+                        background: Some(palette.behind.into()),
+                        border: iced::border::rounded(crate::palette::ROUND)
+                            .color(if active {
+                                iced::Color {
+                                    a: 0.45,
+                                    ..palette.accent
+                                }
+                            } else {
+                                palette.edge
+                            })
+                            .width(1),
+                        ..container::Style::default()
+                    })
+            } else {
+                pane_grid::Content::new(body).title_bar(bar.style(move |_| palette.pane(active)))
+            }
         } else {
             pane_grid::Content::new(container(body).padding(iced::Padding {
                 top: 4.0,
@@ -326,7 +369,7 @@ impl Window {
                 left: INSIDE,
             }))
             .title_bar(bar)
-            .style(move |_| palette.glass())
+            .style(move |_| palette.pane(active))
         }
     }
 

@@ -3,10 +3,11 @@
 //! their own.
 
 use iced::widget::{button, container, pane_grid, scrollable, slider, text_input};
-use iced::{Border, Color, Shadow};
+use iced::{Border, Color, Shadow, Vector};
 
 use crate::leftover::{Band, Thick};
-use crate::theme::{mix, readable, Theme};
+use crate::look::Backdrop;
+use crate::theme::{contrast, mix, readable, Theme};
 use crate::todo::Done;
 
 /// What a colour of the window is for. Each goes by a word, which is how a
@@ -217,6 +218,8 @@ pub struct Palette {
     pub quiet: Color,
     /// What a pane stands on.
     pub pane: Color,
+    /// A slightly raised neutral surface inside a pane: section headers, cards.
+    pub surface: Color,
     /// The line round a pane, and a divider the cursor is over.
     pub edge: Color,
     /// What marks the one thing attended to: the tab in front, what is
@@ -234,6 +237,8 @@ pub struct Palette {
     pub fault: Color,
     /// What is on its way to a fault and is none yet.
     pub warns: Color,
+    /// What checked cleanly.
+    pub ok: Color,
     /// The stock in the 3D view, and the finished part.
     pub stock: Color,
     /// How much of its cover the stock keeps while the finished part is
@@ -307,16 +312,40 @@ pub fn floats(colour: Color) -> [f32; 4] {
 }
 
 impl Palette {
-    /// The colours a theme gives, with the user's own in their places.
+    /// The colours a theme gives for the default solid backdrop, with the
+    /// user's own in their places.
     pub fn of(theme: &Theme, own: &Own) -> Self {
-        // A light pane lets less through, since what is behind the window
-        // is as often dark as not.
-        let (behind, pane) = if theme.dark {
-            (0.55, 0.88)
-        } else {
-            (0.60, 0.92)
+        Self::of_backdrop(theme, own, Backdrop::Solid)
+    }
+
+    /// The colours a theme gives for `backdrop`, with the user's own in
+    /// their places.
+    pub fn of_backdrop(theme: &Theme, own: &Own, backdrop: Backdrop) -> Self {
+        let (behind_cover, pane_cover, edge_cover) = match backdrop {
+            Backdrop::Solid => (1.0, 1.0, if theme.dark { 0.18 } else { 0.24 }),
+            Backdrop::Glass => (
+                if theme.dark { 0.55 } else { 0.60 },
+                if theme.dark { 0.88 } else { 0.92 },
+                if theme.dark { 0.13 } else { 0.20 },
+            ),
         };
         let soft = |colour: Color, cover: f32| Color { a: cover, ..colour };
+        // Keep pane wells visually distinct in solid mode even on themes
+        // whose base behind and pane share one hex value (e.g. Nord, Solarized Dark).
+        let behind_base = if backdrop == Backdrop::Solid && theme.behind == theme.pane {
+            mix(
+                theme.behind,
+                Color::BLACK,
+                if theme.dark { 0.24 } else { 0.06 },
+            )
+        } else {
+            theme.behind
+        };
+        let surface_base = mix(
+            theme.pane,
+            theme.text,
+            if theme.dark { 0.055 } else { 0.045 },
+        );
         let stock = mix(theme.pane, theme.text, if theme.dark { 0.42 } else { 0.25 });
         // On light themes, keep lines over stock clearly legible.
         let over_stock = |colour: Color| {
@@ -331,19 +360,23 @@ impl Palette {
         let tool = |colour: Color| soft(readable(colour, theme.text, stock, TOOL_APART), TOOL);
         let code = |colour: Color| readable(colour, theme.text, theme.pane, QUIET_APART);
         let quiet = readable(theme.quiet, theme.text, theme.pane, QUIET_APART);
+        let warns = readable(theme.orange, theme.text, theme.pane, FAULT_APART);
+        let ok = readable(theme.green, theme.text, theme.pane, FAULT_APART);
         let mut palette = Self {
-            behind: soft(theme.behind, behind),
+            behind: soft(behind_base, behind_cover),
             text: theme.text,
             quiet,
-            pane: soft(theme.pane, pane),
-            edge: soft(theme.text, if theme.dark { 0.13 } else { 0.20 }),
+            pane: soft(theme.pane, pane_cover),
+            surface: soft(surface_base, pane_cover),
+            edge: soft(theme.text, edge_cover),
             accent: theme.accent,
             chosen: soft(theme.accent, 0.18),
             hovered: soft(theme.text, 0.08),
             row: soft(theme.text, 0.04),
             lit: soft(theme.accent, 0.12),
             fault: theme.red,
-            warns: theme.orange,
+            warns,
+            ok,
             stock,
             glass: 0.22,
             cuts: over_stock(theme.yellow),
@@ -418,11 +451,20 @@ impl Palette {
         *palette.slot(role)
     }
 
-    /// A pane that stands on the glass.
-    pub fn glass(&self) -> container::Style {
+    /// A pane in the grid, with a subtle accent border when it holds keyboard
+    /// focus.
+    pub fn pane(&self, active: bool) -> container::Style {
+        let edge = if active {
+            Color {
+                a: 0.45,
+                ..self.accent
+            }
+        } else {
+            self.edge
+        };
         container::Style {
             background: Some(self.pane.into()),
-            border: iced::border::rounded(ROUND).color(self.edge).width(1),
+            border: iced::border::rounded(ROUND).color(edge).width(1),
             ..container::Style::default()
         }
     }
@@ -496,6 +538,79 @@ impl Palette {
         }
     }
 
+    /// A primary action button filled with the theme's accent and automatic
+    /// high-contrast ink.
+    pub fn primary(&self, can: bool, status: button::Status) -> button::Style {
+        if !can {
+            return self.small(false, status);
+        }
+        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = if over {
+            mix(self.accent, self.text, 0.14)
+        } else {
+            self.accent
+        };
+        let ink = if contrast(Color::BLACK, fill) >= contrast(Color::WHITE, fill) {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        };
+        button::Style {
+            background: Some(fill.into()),
+            text_color: ink,
+            border: iced::border::rounded(SMALL).color(self.accent).width(1),
+            ..button::Style::default()
+        }
+    }
+
+    /// A destructive small button (such as remove): quiet until hovered, then
+    /// tinted with the fault colour.
+    pub fn danger(&self, can: bool, status: button::Status) -> button::Style {
+        let over = can && matches!(status, button::Status::Hovered | button::Status::Pressed);
+        if !over {
+            return self.small(can, status);
+        }
+        button::Style {
+            background: Some(
+                Color {
+                    a: 0.18,
+                    ..self.fault
+                }
+                .into(),
+            ),
+            text_color: self.fault_said(0.18),
+            border: iced::border::rounded(SMALL)
+                .color(Color {
+                    a: 0.65,
+                    ..self.fault
+                })
+                .width(1),
+            ..button::Style::default()
+        }
+    }
+
+    /// Clean verification badge tinted with the theme's green status colour.
+    pub fn status_ok(&self, status: button::Status) -> button::Style {
+        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(
+                Color {
+                    a: if over { 0.22 } else { 0.13 },
+                    ..self.ok
+                }
+                .into(),
+            ),
+            text_color: self.ok,
+            border: iced::border::rounded(SMALL)
+                .color(Color {
+                    a: if over { 0.70 } else { 0.45 },
+                    ..self.ok
+                })
+                .width(1),
+            ..button::Style::default()
+        }
+    }
+
     /// Something that is switched on or off, or one of a few of which one
     /// is on.
     pub fn switch(&self, on: bool, status: button::Status) -> button::Style {
@@ -512,6 +627,72 @@ impl Palette {
                 .color(if on { self.accent } else { self.edge })
                 .width(1),
             ..button::Style::default()
+        }
+    }
+
+    /// A top-bar menu trigger (app logo menu button or inline File/Edit/View
+    /// menu item): clean and borderless at rest, highlighted when hovered or
+    /// open.
+    pub fn menu_trigger(&self, open: bool, status: button::Status) -> button::Style {
+        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = match (open, over) {
+            (true, _) => Some(self.chosen.into()),
+            (false, true) => Some(self.hovered.into()),
+            (false, false) => None,
+        };
+        let border_color = if open {
+            Color {
+                a: 0.45,
+                ..self.accent
+            }
+        } else {
+            Color::TRANSPARENT
+        };
+        button::Style {
+            background,
+            text_color: if open || over { self.text } else { self.quiet },
+            border: iced::border::rounded(SMALL).color(border_color).width(1),
+            ..button::Style::default()
+        }
+    }
+
+    /// The dropdown surface of an open menu.
+    pub fn menu(&self) -> container::Style {
+        container::Style {
+            background: Some(
+                Color {
+                    a: 0.98,
+                    ..self.pane
+                }
+                .into(),
+            ),
+            text_color: Some(self.text),
+            border: iced::border::rounded(ROUND).color(self.edge).width(1),
+            shadow: Shadow {
+                color: Color::from_rgba8(0, 0, 0, 0.36),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            },
+            ..container::Style::default()
+        }
+    }
+
+    /// One actionable row inside a dropdown menu.
+    pub fn menu_item(&self, enabled: bool, status: button::Status) -> button::Style {
+        let over = enabled && matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: over.then_some(self.chosen.into()),
+            text_color: if enabled { self.text } else { self.quiet },
+            border: iced::border::rounded(SMALL),
+            ..button::Style::default()
+        }
+    }
+
+    /// A thin horizontal separator inside a dropdown menu.
+    pub fn rule(&self) -> container::Style {
+        container::Style {
+            background: Some(self.edge.into()),
+            ..container::Style::default()
         }
     }
 
@@ -540,7 +721,7 @@ impl Palette {
         button::Style {
             background: lit.then_some(self.hovered.into()),
             text_color: self.text,
-            border: iced::border::rounded(4),
+            border: iced::border::rounded(SMALL),
             ..button::Style::default()
         }
     }
@@ -552,7 +733,7 @@ impl Palette {
         button::Style {
             background: over.then_some(self.hovered.into()),
             text_color: if over { self.text } else { self.quiet },
-            border: iced::border::rounded(4),
+            border: iced::border::rounded(SMALL),
             ..button::Style::default()
         }
     }
@@ -568,28 +749,50 @@ impl Palette {
                 }
                 .into(),
             ),
-            border: iced::border::rounded(4),
+            border: iced::border::rounded(SMALL),
             ..container::Style::default()
         }
     }
 
-    /// A floating tooltip over the 3D view.
+    /// A floating tooltip or popover.
     pub fn tooltip(&self) -> container::Style {
         container::Style {
             background: Some(
                 Color {
-                    a: 0.94,
+                    a: 0.96,
                     ..self.pane
                 }
                 .into(),
             ),
             text_color: Some(self.text),
-            border: iced::border::rounded(SMALL)
-                .color(Color {
-                    a: 0.55,
-                    ..self.accent
-                })
-                .width(1),
+            border: iced::border::rounded(SMALL).color(self.edge).width(1),
+            shadow: Shadow {
+                color: Color::from_rgba8(0, 0, 0, 0.28),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 8.0,
+            },
+            ..container::Style::default()
+        }
+    }
+
+    /// A floating card or banner overlaid on the 3D viewport: nearly opaque
+    /// so text stays crisp over stock, paths, and tools.
+    pub fn overlay(&self) -> container::Style {
+        container::Style {
+            background: Some(
+                Color {
+                    a: 0.96,
+                    ..self.pane
+                }
+                .into(),
+            ),
+            text_color: Some(self.text),
+            border: iced::border::rounded(ROUND).color(self.edge).width(1),
+            shadow: Shadow {
+                color: Color::from_rgba8(0, 0, 0, 0.30),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 10.0,
+            },
             ..container::Style::default()
         }
     }
@@ -599,43 +802,45 @@ impl Palette {
     /// over the window.
     pub fn invite(&self, lit: bool) -> container::Style {
         container::Style {
-            background: Some(self.pane.into()),
+            background: Some(
+                Color {
+                    a: 0.96,
+                    ..self.pane
+                }
+                .into(),
+            ),
             text_color: Some(self.text),
             border: iced::border::rounded(ROUND)
                 .color(if lit { self.accent } else { self.edge })
                 .width(if lit { 2 } else { 1 }),
+            shadow: Shadow {
+                color: Color::from_rgba8(0, 0, 0, 0.32),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 14.0,
+            },
             ..container::Style::default()
         }
     }
 
-    /// A contextual card inside properties (target link, machine summary).
+    /// A contextual card inside properties (target link, machine summary):
+    /// raised neutral surface so selected items keep the accent highlight.
     pub fn card(&self) -> container::Style {
         container::Style {
-            background: Some(self.chosen.into()),
+            background: Some(self.surface.into()),
             text_color: Some(self.text),
-            border: iced::border::rounded(SMALL)
-                .color(Color {
-                    a: 0.45,
-                    ..self.accent
-                })
-                .width(1),
+            border: iced::border::rounded(SMALL).color(self.edge).width(1),
             ..container::Style::default()
         }
     }
 
-    /// A collapsible section header in the outline: tinted with the accent so
-    /// sections stand out clearly when scanning uncolored item rows.
+    /// A collapsible section header in the outline: neutral raised surface so
+    /// sections group cleanly without competing with the chosen row's accent.
     pub fn section_header(&self, status: button::Status) -> button::Style {
         let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(if over { self.chosen } else { self.lit }.into()),
+            background: Some(if over { self.hovered } else { self.surface }.into()),
             text_color: self.text,
-            border: iced::border::rounded(SMALL)
-                .color(Color {
-                    a: if over { 0.50 } else { 0.28 },
-                    ..self.accent
-                })
-                .width(1),
+            border: iced::border::rounded(SMALL).color(self.edge).width(1),
             ..button::Style::default()
         }
     }
@@ -670,7 +875,7 @@ impl Palette {
         container::Style {
             background: Some(
                 Color {
-                    a: 0.88 * alpha,
+                    a: 0.94 * alpha,
                     ..self.pane
                 }
                 .into(),
@@ -681,8 +886,8 @@ impl Palette {
             }),
             border: iced::border::rounded(SMALL)
                 .color(Color {
-                    a: 0.40 * alpha,
-                    ..self.accent
+                    a: 0.50 * alpha,
+                    ..self.edge
                 })
                 .width(1),
             ..container::Style::default()
@@ -690,7 +895,7 @@ impl Palette {
     }
 
     /// A window caption button (minimize, maximize/restore, close) in the
-    /// custom top bar on Windows.
+    /// custom top bar on Windows: crisp full-height flush rectangle.
     pub fn caption(
         &self,
         close: bool,
@@ -705,7 +910,7 @@ impl Palette {
             (_, false) => (
                 None,
                 Color {
-                    a: 0.80,
+                    a: 0.85,
                     ..self.text
                 },
             ),
@@ -713,7 +918,7 @@ impl Palette {
         button::Style {
             background,
             text_color,
-            border: iced::border::rounded(SMALL),
+            border: iced::border::rounded(0),
             ..button::Style::default()
         }
     }
@@ -838,7 +1043,7 @@ impl Palette {
         button::Style {
             background: lit.then_some(self.hovered.into()),
             text_color: self.text,
-            border: iced::border::rounded(4).color(line).width(1),
+            border: iced::border::rounded(SMALL).color(line).width(1),
             ..button::Style::default()
         }
     }
@@ -874,7 +1079,7 @@ impl Palette {
     pub fn swatch(&self, colour: Color) -> container::Style {
         container::Style {
             background: Some(colour.into()),
-            border: iced::border::rounded(4).color(self.edge).width(1),
+            border: iced::border::rounded(SMALL).color(self.edge).width(1),
             ..container::Style::default()
         }
     }
@@ -913,7 +1118,7 @@ impl Palette {
             border: Border::default(),
             scroller: scrollable::Scroller {
                 background: if held { self.quiet } else { self.edge }.into(),
-                border: iced::border::rounded(3),
+                border: iced::border::rounded(SMALL),
             },
         };
         scrollable::Style {
@@ -932,10 +1137,10 @@ impl Palette {
 }
 
 /// How round the corners of a pane are, and of what is as large.
-pub const ROUND: u32 = 9;
+pub const ROUND: u32 = 4;
 
 /// How round the corners of a row are, and of what is as small.
-pub const SMALL: u32 = 6;
+pub const SMALL: u32 = 3;
 
 #[cfg(test)]
 mod tests {
@@ -1137,6 +1342,54 @@ mod tests {
                     theme.name
                 );
             }
+        }
+    }
+
+    #[test]
+    fn solid_backdrop_keeps_panes_opaque_and_distinct_from_behind_and_overlays_readable() {
+        for theme in &THEMES {
+            let solid = Palette::of_backdrop(theme, &Own::default(), Backdrop::Solid);
+            let glass = Palette::of_backdrop(theme, &Own::default(), Backdrop::Glass);
+            assert_eq!(solid.pane.a, 1.0, "{} solid pane", theme.name);
+            assert_eq!(solid.behind.a, 1.0, "{} solid behind", theme.name);
+            assert_ne!(
+                solid.behind, solid.pane,
+                "{} solid behind must differ from pane",
+                theme.name
+            );
+            assert!(glass.pane.a < 1.0, "{} glass pane", theme.name);
+            assert!(glass.behind.a < 1.0, "{} glass behind", theme.name);
+
+            let pane = Color {
+                a: 1.0,
+                ..solid.pane
+            };
+            assert!(
+                contrast(solid.ok, pane) >= FAULT_APART,
+                "{} ok contrast",
+                theme.name
+            );
+            assert!(
+                contrast(solid.warns, pane) >= FAULT_APART,
+                "{} warns contrast",
+                theme.name
+            );
+
+            let overlay = solid.overlay();
+            let Some(iced::Background::Color(bg)) = overlay.background else {
+                panic!("overlay must have a solid colour background");
+            };
+            assert!(bg.a >= 0.94, "{} overlay opacity {}", theme.name, bg.a);
+
+            let primary = solid.primary(true, button::Status::Active);
+            let Some(iced::Background::Color(fill)) = primary.background else {
+                panic!("primary must have a fill");
+            };
+            assert!(
+                contrast(primary.text_color, fill) >= 4.5,
+                "{} primary ink contrast",
+                theme.name
+            );
         }
     }
 }

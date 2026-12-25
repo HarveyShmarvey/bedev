@@ -122,11 +122,12 @@ impl Window {
 
     /// The 3D view pane.
     pub(crate) fn view_3d(&self) -> Element<'_, Message> {
+        let samples = self.look.aa.samples();
         // A STEP file being imported is shown in the place of the project.
         if let Some(scene) = self
             .importing
             .as_ref()
-            .and_then(|importing| import::scene(importing, self.palette))
+            .and_then(|importing| import::scene(importing, self.palette, samples))
         {
             return scene;
         }
@@ -140,6 +141,7 @@ impl Window {
                         .duration_since(self.frame.opened)
                         .as_secs_f32(),
                     colours: self.palette.solids.map(palette::floats),
+                    samples,
                 })
                 .width(Fill)
                 .height(Fill);
@@ -174,6 +176,7 @@ impl Window {
                     geometry: !self.collapsed.is(outline::Group::Geometry),
                     marked: self.marked,
                     palette: self.palette,
+                    samples,
                     choose: Message::Pick,
                     choose_also: Message::Also,
                     view: Message::View,
@@ -217,7 +220,7 @@ impl Window {
                     opaque(
                         container(bar)
                             .padding([5, 10])
-                            .style(move |_| palette.card()),
+                            .style(move |_| palette.overlay()),
                     )
                 });
                 // What is said over the view stands at its top, over the

@@ -346,7 +346,7 @@ pub fn card<'a>(todo: &Todo, palette: Palette) -> Element<'a, Message> {
         container(rows)
             .padding([6, 9])
             .max_width(260)
-            .style(move |_| palette.card()),
+            .style(move |_| palette.overlay()),
     )
 }
 

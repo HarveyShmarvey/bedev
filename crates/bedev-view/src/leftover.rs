@@ -296,7 +296,7 @@ pub fn legend<'a>(colouring: &'a Colouring, palette: Palette) -> Element<'a, Mes
         container(rows)
             .padding([6, 9])
             .max_width(260)
-            .style(move |_| palette.card()),
+            .style(move |_| palette.overlay()),
     )
 }
 

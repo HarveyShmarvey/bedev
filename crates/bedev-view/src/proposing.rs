@@ -733,7 +733,7 @@ impl Window {
             container(line)
                 .padding([5, 10])
                 .max_width(LANDED)
-                .style(move |_| palette.card()),
+                .style(move |_| palette.overlay()),
         ))
     }
 

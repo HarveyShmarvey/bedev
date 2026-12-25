@@ -186,6 +186,8 @@ pub struct Previewing<'a, Message> {
     pub centre: [f32; 3],
     pub reach: f32,
     pub palette: Palette,
+    /// MSAA sample count for the 3D viewport (1 or 4).
+    pub samples: u32,
     /// What a press on the view says: the triangle of the model pressed,
     /// or none.
     pub press: fn(Option<usize>) -> Message,
@@ -294,6 +296,7 @@ impl<Message> shader::Program<Message> for Previewing<'_, Message> {
             blocks: None,
             drawn,
             eye: self.eye(&camera.aim, bounds),
+            samples: self.samples,
         }
     }
 
@@ -436,6 +439,7 @@ pub(crate) mod tests {
             centre,
             reach,
             palette: Palette::default(),
+            samples: 4,
             press: |_| (),
         };
         let bounds = Rectangle::new(iced::Point::new(10.0, 20.0), iced::Size::new(400.0, 300.0));

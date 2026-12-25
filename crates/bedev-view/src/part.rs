@@ -1174,6 +1174,8 @@ pub struct Showing<'a, Message> {
     /// The place that is marked, if one is.
     pub marked: Option<P3>,
     pub palette: Palette,
+    /// MSAA sample count for the 3D viewport (1 or 4).
+    pub samples: u32,
     /// What a press on the 3D view says: the statement of the outline it
     /// chooses, or `None` when empty background is clicked.
     pub choose: fn(Option<usize>) -> Message,
@@ -1774,6 +1776,7 @@ impl<Message> shader::Program<Message> for Showing<'_, Message> {
             blocks,
             drawn,
             eye,
+            samples: self.samples,
         }
     }
 
@@ -2161,6 +2164,7 @@ setup Lean(offset=G56, sits=0 0 0, x=1 0 -1, z=1 0 1)
             geometry: false,
             marked: None,
             palette: Palette::default(),
+            samples: 4,
             choose: |_| (),
             choose_also: |_| (),
             view: |_| (),
@@ -2411,6 +2415,7 @@ fixture Jaw Box(setup=Top, w=150, l=30, h=40, x=-25, y=-30, z=-48)
                 geometry: false,
                 marked: None,
                 palette: Palette::default(),
+                samples: 4,
                 choose: |_| (),
                 choose_also: |_| (),
                 view: |_| (),
