@@ -102,6 +102,118 @@ pub fn replace(file: &Path, held: &str, text: &str) -> Result<(), NotWritten> {
     write_whole(&[(file, text)])
 }
 
+/// As [`write_whole`] for one file, whose folder is made when it is not
+/// there.
+pub fn write_making(file: &Path, text: &str) -> Result<(), NotWritten> {
+    make_folder(file)?;
+    write_whole(&[(file, text)])
+}
+
+/// Makes a file that is not there, whole, with the folder it is in. One
+/// that is there, though it was made a moment ago by another, is left as
+/// it is and said to have changed.
+pub fn create(file: &Path, bytes: &[u8]) -> Result<(), NotWritten> {
+    make_folder(file)?;
+    let new = beside(file);
+    let made = fill_new(&new, bytes).and_then(|()| put_new(&new, file));
+    let _ = std::fs::remove_file(&new);
+    made.map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => NotWritten::Changed(file.to_path_buf()),
+        _ => NotWritten::File(file.to_path_buf(), e),
+    })
+}
+
+/// Why a file was not copied into a folder.
+#[derive(Debug)]
+pub enum NotCopied {
+    /// The file, or the one of its name in the folder, could not be read.
+    Read(PathBuf, io::Error),
+    /// The folder has a file of that name that holds something else.
+    Taken(String),
+    /// The copy could not be written.
+    Write(PathBuf, io::Error),
+}
+
+impl fmt::Display for NotCopied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotCopied::Read(file, why) | NotCopied::Write(file, why) => {
+                write!(f, "{}: {why}", file.display())
+            }
+            NotCopied::Taken(name) => write!(
+                f,
+                "another {name} is there already, and it is not written over"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NotCopied {}
+
+/// Copies a file into a folder under its own name, whole, and gives the
+/// name. One that is there already with the same bytes is left as it is,
+/// and one with others is not written over.
+pub fn copy_into(file: &Path, folder: &Path) -> Result<String, NotCopied> {
+    let name = file.file_name().unwrap_or(file.as_os_str());
+    let name = name.to_string_lossy().into_owned();
+    let there = folder.join(&name);
+    let bytes = std::fs::read(file).map_err(|e| NotCopied::Read(file.to_path_buf(), e))?;
+    let same = |held: Vec<u8>| match held == bytes {
+        true => Ok(name.clone()),
+        false => Err(NotCopied::Taken(name.clone())),
+    };
+    match std::fs::read(&there) {
+        Ok(held) => same(held),
+        Err(e) if e.kind() == ErrorKind::NotFound => match create(&there, &bytes) {
+            Ok(()) => Ok(name),
+            // Another made it meanwhile.
+            Err(NotWritten::Changed(_)) => {
+                same(std::fs::read(&there).map_err(|e| NotCopied::Read(there.clone(), e))?)
+            }
+            Err(NotWritten::File(file, e)) => Err(NotCopied::Write(file, e)),
+        },
+        Err(e) => Err(NotCopied::Read(there, e)),
+    }
+}
+
+/// Makes the folder a file is in, when it is not there.
+fn make_folder(file: &Path) -> Result<(), NotWritten> {
+    match file.parent().filter(|f| !f.as_os_str().is_empty()) {
+        Some(folder) => {
+            std::fs::create_dir_all(folder).map_err(|e| NotWritten::File(folder.to_path_buf(), e))
+        }
+        None => Ok(()),
+    }
+}
+
+/// Makes a file with these bytes, all of them on the disk.
+fn fill_new(new: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut made = File::create(new)?;
+    made.write_all(bytes)?;
+    made.sync_all()
+}
+
+/// Gives a file that is whole a second name, where no file is, in one
+/// step. On a disk where a file has one name only, the name is taken
+/// first with nothing in it, and the file then put in its place.
+fn put_new(new: &Path, file: &Path) -> io::Result<()> {
+    match std::fs::hard_link(new, file) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => {}
+        linked => return linked,
+    }
+    take_name(new, file)
+}
+
+/// Takes a name no file has, with nothing in it, and puts a file that is
+/// whole in its place.
+fn take_name(new: &Path, file: &Path) -> io::Result<()> {
+    let mut taken = std::fs::OpenOptions::new();
+    drop(taken.write(true).create_new(true).open(file)?);
+    put(new, file).inspect_err(|_| {
+        let _ = std::fs::remove_file(file);
+    })
+}
+
 /// As [`write_whole`], with a text put into the file made for it by `fill`.
 fn write_with(
     files: &[(&Path, &str)],
@@ -329,6 +441,114 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_is_made_whole_with_its_folder_only_where_none_is() {
+        let dir = dir("create");
+        let file = dir.join("deeper").join("library.txt");
+        create(&file, b"units mm\r\n").unwrap();
+        let made = held(&dir.join("deeper"));
+        assert_eq!(made, holds(&[("library.txt", "units mm\r\n")]));
+        // It is there now, and is left as it is, with nothing beside it.
+        let refused = create(&file, b"units inch\n").unwrap_err();
+        assert!(matches!(&refused, NotWritten::Changed(f) if *f == file));
+        assert_eq!(held(&dir.join("deeper")), made);
+        // So is a folder in its place.
+        let refused = create(&dir.join("deeper"), b"units inch\n").unwrap_err();
+        assert!(matches!(&refused, NotWritten::Changed(_)), "{refused:?}");
+        assert_eq!(held(&dir.join("deeper")), made);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_made_by_many_at_once_holds_all_of_what_one_of_them_gave() {
+        let dir = dir("create-at-once");
+        let file = dir.join("library.txt");
+        let texts: Vec<String> = (0..8)
+            .map(|n| format!("tool T{n}\n").repeat(4000))
+            .collect();
+        let made: Vec<bool> = thread::scope(|scope| {
+            let making: Vec<_> = texts
+                .iter()
+                .map(|text| scope.spawn(|| create(&file, text.as_bytes()).is_ok()))
+                .collect();
+            making.into_iter().map(|one| one.join().unwrap()).collect()
+        });
+        let by: Vec<&String> = texts
+            .iter()
+            .zip(&made)
+            .filter(|(_, made)| **made)
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(by.len(), 1, "{made:?}");
+        assert_eq!(held(&dir), [("library.txt".to_string(), by[0].clone())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_text_is_written_whole_where_its_folder_is_not_there_yet() {
+        let dir = dir("making");
+        let file = dir.join("deeper").join("window.txt");
+        write_making(&file, "theme Nord\n").unwrap();
+        write_making(&file, "theme Dracula\r\n").unwrap();
+        let all = holds(&[("window.txt", "theme Dracula\r\n")]);
+        assert_eq!(held(&dir.join("deeper")), all);
+        // A file where its folder is to be is why it is not written.
+        let under = dir.join("deeper").join("window.txt").join("window.txt");
+        let refused = write_making(&under, "theme Nord\n").unwrap_err();
+        assert!(matches!(&refused, NotWritten::File(f, _) if *f == file));
+        assert_eq!(held(&dir.join("deeper")), all);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_is_copied_byte_for_byte_and_never_over_another() {
+        let dir = dir("copy");
+        let (away, folder) = (dir.join("away"), dir.join("project"));
+        std::fs::create_dir_all(&away).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        // No text: the bytes are copied as they are.
+        let bytes = [b'm', 0xff, b'\r', b'\n', 0x00];
+        let file = away.join("mill.machine");
+        std::fs::write(&file, bytes).unwrap();
+        assert_eq!(copy_into(&file, &folder).unwrap(), "mill.machine");
+        assert_eq!(std::fs::read(folder.join("mill.machine")).unwrap(), bytes);
+        let names = std::fs::read_dir(&folder).unwrap().count();
+        assert_eq!(names, 1);
+        // Again, and from where it now is, it is the file as it is.
+        assert_eq!(copy_into(&file, &folder).unwrap(), "mill.machine");
+        let copied = folder.join("mill.machine");
+        assert_eq!(copy_into(&copied, &folder).unwrap(), "mill.machine");
+        // Another of its name is not written over.
+        std::fs::write(&file, "another\n").unwrap();
+        let refused = copy_into(&file, &folder).unwrap_err();
+        assert!(matches!(&refused, NotCopied::Taken(name) if name == "mill.machine"));
+        assert_eq!(std::fs::read(&copied).unwrap(), bytes);
+        // One that is not there is not copied, and nothing is made.
+        let refused = copy_into(&away.join("lathe.machine"), &folder).unwrap_err();
+        assert!(matches!(&refused, NotCopied::Read(f, _) if f.ends_with("away/lathe.machine")));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_is_taken_for_a_whole_file_only_where_none_has_it() {
+        let dir = dir("take-name");
+        let (new, file) = (dir.join("new"), dir.join("library.txt"));
+        fill_new(&new, b"units mm\n").unwrap();
+        take_name(&new, &file).unwrap();
+        assert_eq!(held(&dir), holds(&[("library.txt", "units mm\n")]));
+        fill_new(&new, b"units inch\n").unwrap();
+        let refused = take_name(&new, &file).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::AlreadyExists);
+        let both = [("library.txt", "units mm\n"), ("new", "units inch\n")];
+        assert_eq!(held(&dir), holds(&both));
+        // What is not there to be put in its place leaves no name taken.
+        std::fs::remove_file(&file).unwrap();
+        take_name(&dir.join("none"), &file).unwrap_err();
+        assert_eq!(held(&dir), holds(&[("new", "units inch\n")]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

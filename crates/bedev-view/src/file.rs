@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use bedev_import::{Allowance, ImportError, Setup, Sidecar};
 use bedev_project::NEW;
-use bedev_session::{one_file_each, write_whole, NoFileName, NotWritten, OneFile, PROGRAM};
+use bedev_session::{
+    one_file_each, write_whole, NoFileName, NotCopied, NotWritten, OneFile, PROGRAM,
+};
 use iced::window::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WindowHandle,
@@ -513,20 +515,11 @@ fn place_sheets(
 /// already with the same bytes is left as it is, and one with others is
 /// not written over.
 fn beside(file: &Path, folder: &Path) -> Result<String, FileError> {
-    let name = file.file_name().unwrap_or(file.as_os_str());
-    let name = name.to_string_lossy().into_owned();
-    let there = folder.join(&name);
-    let read = |path: &Path| std::fs::read(path).map_err(|e| FileError::Read(path.into(), e));
-    match std::fs::read(&there) {
-        Ok(held) if held == read(file)? => Ok(name),
-        Ok(_) => Err(FileError::Taken(name)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let copied = std::fs::copy(file, &there);
-            copied.map_err(|e| FileError::Write(there, e))?;
-            Ok(name)
-        }
-        Err(e) => Err(FileError::Read(there, e)),
-    }
+    bedev_session::copy_into(file, folder).map_err(|why| match why {
+        NotCopied::Read(file, e) => FileError::Read(file, e),
+        NotCopied::Taken(name) => FileError::Taken(name),
+        NotCopied::Write(file, e) => FileError::Write(file, e),
+    })
 }
 
 /// Does what the window asked for. `ask` asks the person for the files,

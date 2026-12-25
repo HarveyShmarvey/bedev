@@ -185,6 +185,11 @@ none of the window's graphics.
   and setups that would share one are refused (`one_file_each`). What is
   written is written whole, every file or none (`write_whole`), and a
   project's text only while its file holds what was read (`replace`).
+  So is whatever else is written: a file that is not there is made whole
+  with its folder, and only where none is (`create`), as the library's
+  file first is; a machine's file is copied beside a project by it
+  (`copy_into`), never over another; and what the window remembers is
+  written by `write_making`, which makes the folder too.
   A project's file is followed from one look at it to the next
   (`Followed`), and its machine's by what it is stamped
   (`machine_stamp`). `Held` holds the last project that read, with its
@@ -194,7 +199,12 @@ none of the window's graphics.
   thread of their own, each handed over as it is planned (`Begun::wait`)
   and none planned once what was begun is let go; with every run planned
   it is held in the place of the one before (`Begun::whole`,
-  `Held::hold`). `Checking` measures what checking says of planned runs
+  `Held::hold`). The order of the work of watching the two files is
+  `Turns`': the text that is owed is planned, then the project's file is
+  looked at, and the machine's only while the project's holds the text
+  last read, so a text and a machine saved together are planned once and
+  no program is written of the text before. What is done with a text, a
+  part and a fault is the work of whoever watches (`Work`). `Checking` measures what checking says of planned runs
   a piece at a time, for as many threads as ask it for the next piece:
   each run's findings, what is left standing, where each run's tool
   above its flutes went, how much of the tool each put in the cut, and

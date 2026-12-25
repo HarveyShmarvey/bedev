@@ -9,7 +9,7 @@
 //! taken from one is copied into the project as text, to be seen there.
 
 use std::fmt;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -253,19 +253,10 @@ pub(crate) fn shelve(job: &Shelving) -> Result<(), Unshelved> {
     let place = &job.place;
     let failed = |e| Unshelved::File(place.clone(), e);
     let Some(held) = &job.base else {
-        if let Some(folder) = place.parent().filter(|f| !f.as_os_str().is_empty()) {
-            std::fs::create_dir_all(folder).map_err(|e| Unshelved::File(folder.into(), e))?;
-        }
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(place);
-        let mut file = match made {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(Unshelved::Changed),
-            Err(e) => return Err(failed(e)),
-        };
-        return file.write_all(job.text.as_bytes()).map_err(failed);
+        return bedev_session::create(place, job.text.as_bytes()).map_err(|why| match why {
+            NotWritten::Changed(_) => Unshelved::Changed,
+            NotWritten::File(file, e) => Unshelved::File(file, e),
+        });
     };
     bedev_session::replace(place, held, &job.text).map_err(|why| match why {
         NotWritten::File(_, e) if e.kind() != ErrorKind::NotFound => failed(e),

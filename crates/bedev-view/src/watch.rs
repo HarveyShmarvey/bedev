@@ -12,9 +12,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use bedev_project::{Line, Project, RunReport};
-use bedev_session::{Followed, Held, Look, SETTLE};
+use bedev_session::{Came, Followed, Held, Turns, SETTLE};
 
-use crate::caught::{caught, joined, Panicked};
+use crate::caught::{joined, Panicked};
 use crate::facts;
 use crate::file::FileError;
 use crate::jobs::Answer;
@@ -362,18 +362,6 @@ impl Loaded {
         self.part.clone()
     }
 
-    /// True when the machine's file is no longer what it was when the
-    /// program was written from it: it changed, was made or went.
-    pub(crate) fn machine_changed(&self) -> bool {
-        self.held.machine_changed()
-    }
-
-    /// Whether the machine's file, as it now is, changes whether the text
-    /// last read is refused for a run its setup does not reach.
-    fn reach_changed(&mut self) -> bool {
-        self.held.reach_changed()
-    }
-
     /// Writes the program again from the machine's file as it now is,
     /// and gives the part with it: the same stages and paths, so nothing
     /// played or found is lost. Nothing while no run is planned.
@@ -528,7 +516,6 @@ impl Loaded {
 /// A project file already read once, ready to be watched for saves.
 pub(crate) struct Source {
     file: Followed,
-    text: String,
     loaded: Loaded,
 }
 
@@ -541,10 +528,10 @@ impl Source {
     pub(crate) fn open(path: &Path) -> Result<Self, ViewError> {
         let at = || path.to_path_buf();
         let file = Followed::open(path).map_err(|e| ViewError::File(at(), e))?;
-        let text = file.text().unwrap_or_default().to_string();
+        let text = file.text().unwrap_or_default();
         let loaded =
-            Loaded::read(path.display().to_string(), &text).map_err(|e| unopened(e, at()))?;
-        Ok(Self { file, text, loaded })
+            Loaded::read(path.display().to_string(), text).map_err(|e| unopened(e, at()))?;
+        Ok(Self { file, loaded })
     }
 
     /// The project's part, with none of its runs planned.
@@ -582,32 +569,11 @@ impl Source {
             let told = flag.clone();
             let measurer =
                 Measurer::spawn(move |update| !told.load(Ordering::Relaxed) && send(update));
-            let mut turns = Turns {
-                file: self.file,
-                owed: Some(self.text),
-                current: false,
+            let mut work = Work {
                 loaded: self.loaded,
-                poll,
+                measurer: &measurer,
             };
-            while !flag.load(Ordering::Relaxed) {
-                let went = caught(|| turns.turn(&measurer, &flag));
-                let on = went.unwrap_or_else(|panicked| {
-                    // What it was reading is given up, and whatever the
-                    // file is next saved as is read.
-                    turns.current = false;
-                    turns.file.forget();
-                    let fault = Faulted {
-                        why: Arc::new(LoadError::Panicked(panicked)),
-                        unread: None,
-                        read: None,
-                        bare: None,
-                    };
-                    measurer.send(Update::Fault(fault))
-                });
-                if !on {
-                    break;
-                }
-            }
+            Turns::new(self.file, poll).run(&mut work, &flag);
         });
         Guard {
             stop,
@@ -616,102 +582,75 @@ impl Source {
     }
 }
 
-/// What the thread that watches a project's file keeps from one look at
-/// the file to the next.
-struct Turns {
-    /// The project's file, followed from one look at it to the next.
-    file: Followed,
+/// The work of the thread that watches a project's file, in the order
+/// `Turns` gives it: the project as it is shown, and what measures it
+/// and hands it over.
+struct Work<'a, S: FnMut(Update) -> bool + Send + 'static> {
     loaded: Loaded,
-    /// The text whose runs have yet to be planned.
-    owed: Option<String>,
-    /// True while the part handed over is of the text the file holds.
-    current: bool,
-    poll: Duration,
+    measurer: &'a Measurer<S>,
 }
 
-impl Turns {
-    /// Plans the text that is owed, or waits a moment, and then looks at
-    /// the machine's file and the project's. False once nothing more is
-    /// wanted.
-    fn turn<S>(&mut self, measurer: &Measurer<S>, flag: &AtomicBool) -> bool
-    where
-        S: FnMut(Update) -> bool + Send + 'static,
-    {
-        if let Some(text) = self.owed.take() {
-            let file = &self.file;
-            let reloaded = self.loaded.reload_while(&text, &mut |told| {
-                let wanted = told.is_none_or(|told| measurer.send(told));
-                wanted && !flag.load(Ordering::Relaxed) && file.unchanged()
-            });
-            self.current = matches!(reloaded, Ok(Some(_)));
-            let sent = match reloaded {
-                // The file has changed again, and what it holds now
-                // is read below: planned in the place of this, or
-                // this again when it is the same.
-                Ok(None) => {
-                    self.file.forget();
-                    true
-                }
-                // What is known of the runs that are what they were
-                // comes with the part.
-                Ok(Some((part, _))) => measurer.measure(part, self.loaded.sheet()),
-                Err(err) => measurer.send(Update::Fault(self.loaded.faulted(err, &text))),
-            };
-            if !sent {
-                return false;
+impl<S> bedev_session::Work for Work<'_, S>
+where
+    S: FnMut(Update) -> bool + Send + 'static,
+{
+    fn held(&mut self) -> &mut Held {
+        &mut self.loaded.held
+    }
+
+    fn plan(&mut self, text: &str, wanted: &dyn Fn() -> bool) -> Option<Came> {
+        let measurer = self.measurer;
+        let reloaded = self.loaded.reload_while(text, &mut |told| {
+            told.is_none_or(|told| measurer.send(told)) && wanted()
+        });
+        let (came, sent) = match reloaded {
+            Ok(None) => (Came::GivenUp, true),
+            // What is known of the runs that are what they were comes
+            // with the part.
+            Ok(Some((part, _))) => (Came::Whole, measurer.measure(part, self.loaded.sheet())),
+            Err(err) => {
+                let fault = Update::Fault(self.loaded.faulted(err, text));
+                (Came::Refused, measurer.send(fault))
             }
-        } else {
-            thread::park_timeout(self.poll);
-        }
-        if flag.load(Ordering::Relaxed) {
-            return false;
-        }
+        };
+        sent.then_some(came)
+    }
+
+    fn between(&mut self) -> bool {
         // The finished part is made after the part, and comes when
         // it is.
         if let Some(part) = self.loaded.finish() {
-            if !measurer.send(Update::Finished(part)) {
+            if !self.measurer.send(Update::Finished(part)) {
                 return false;
             }
         }
         // A finished part that was not made is said, and the part stands
         // without it.
-        if let Some(panicked) = self.loaded.finishing.failed.take() {
-            let why = Arc::new(FileError::Panicked(panicked));
-            if !measurer.send(Update::Unopened(why)) {
-                return false;
+        match self.loaded.finishing.failed.take() {
+            Some(panicked) => {
+                let why = Arc::new(FileError::Panicked(panicked));
+                self.measurer.send(Update::Unopened(why))
             }
+            None => true,
         }
-        // The machine's file is no part of the project's text, and
-        // the program is written from it: when it changes, is made
-        // or goes, the program is written again.
-        // Which setups reach what is the machine's to say too: a text
-        // it refuses or refuses no longer is read again.
-        if self.loaded.machine_changed() {
-            if self.loaded.reach_changed() {
-                self.owed = self.file.text().map(str::to_string);
-            } else if let Some(part) = self.loaded.reprogram().filter(|_| self.current) {
-                if !measurer.measure(part, self.loaded.sheet()) {
-                    return false;
-                }
-            }
+    }
+
+    fn reprogram(&mut self, current: bool) -> bool {
+        match self.loaded.reprogram().filter(|_| current) {
+            Some(part) => self.measurer.measure(part, self.loaded.sheet()),
+            None => true,
         }
-        match self.file.look(flag) {
-            Look::Same => {}
-            Look::Text(text) => self.owed = Some(text),
-            Look::Gone(why) => {
-                self.current = false;
-                let gone = Faulted {
-                    why: Arc::new(LoadError::File(why)),
-                    unread: None,
-                    read: None,
-                    bare: None,
-                };
-                if !measurer.send(Update::Fault(gone)) {
-                    return false;
-                }
-            }
-        }
-        true
+    }
+
+    fn fault(&mut self, why: LoadError) -> bool {
+        // Nothing of the file's text comes with it to show.
+        let fault = Faulted {
+            why: Arc::new(why),
+            unread: None,
+            read: None,
+            bare: None,
+        };
+        self.measurer.send(Update::Fault(fault))
     }
 }
 
