@@ -671,16 +671,6 @@ pub fn open(place: Option<PathBuf>, fresh: bool) -> (Remembered, Option<Saver>) 
 /// How long nothing more must come before what came last is written.
 const SETTLED: Duration = Duration::from_millis(400);
 
-/// Puts a text in a file's place whole, making the folder it is in.
-fn put(file: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let beside = file.with_extension("writing");
-    std::fs::write(&beside, text)?;
-    std::fs::rename(&beside, file)
-}
-
 /// What writes the file the window remembers in, off the thread that
 /// draws. Of texts that come one upon another only the last is written.
 pub struct Saver {
@@ -701,8 +691,8 @@ impl Saver {
                         Err(RecvTimeoutError::Disconnected) => open = false,
                     }
                 }
-                if let Err(why) = put(&file, &text) {
-                    eprintln!("bedev ui: {}: {why}", file.display());
+                if let Err(why) = bedev_session::write_making(&file, &text) {
+                    eprintln!("bedev ui: {why}");
                 }
                 if !open {
                     return;
