@@ -111,10 +111,12 @@ impl Stock {
     /// faces there.
     ///
     /// `solid` is the solid's signed distance, negative inside. It must
-    /// not change by more than the distance moved: cubes whose distance
-    /// at the centre puts all of them past the band are not measured.
-    pub fn surface_of(&self, solid: &(dyn Fn(P3) -> f64 + Sync)) -> Surface {
-        let held = self.holding(solid);
+    /// not change by more than the distance moved and `unsteady_by` more,
+    /// in millimetres: cubes whose distance at the centre puts all of
+    /// them past the band are not measured. The surface is closed where
+    /// `unsteady_by` is less than a cell.
+    pub fn surface_of(&self, solid: &(dyn Fn(P3) -> f64 + Sync), unsteady_by: f64) -> Surface {
+        let held = self.holding(solid, unsteady_by);
         // In the order of [`Stock::surface_pieces`], for the same numbering.
         let mut leaves = held.leaves();
         leaves.sort_unstable();
@@ -326,7 +328,7 @@ mod tests {
     fn the_surface_of_the_blank_as_a_solid_is_the_blanks() {
         let stock = Stock::new(block(), Some(0.5)).unwrap();
         let blank = stock.blank().clone();
-        assert!(stock.surface_of(&|p| blank.distance(p)) == stock.surface());
+        assert!(stock.surface_of(&|p| blank.distance(p), 0.0) == stock.surface());
     }
 
     #[test]
@@ -336,7 +338,7 @@ mod tests {
         // The block less a ball sunk into its top.
         let centre = P3::new(8.0, 6.0, 1.0);
         let solid = move |p: P3| blank.distance(p).max(4.0 - (p - centre).length());
-        let s = stock.surface_of(&solid);
+        let s = stock.surface_of(&solid, 0.0);
         assert_closed(&s);
         // The cap of the ball under the top: three high, of radius four.
         let cap = 27.0 * std::f64::consts::PI;
@@ -344,6 +346,37 @@ mod tests {
         assert!((taken - cap).abs() < 0.1 * cap, "{taken} taken for {cap}");
         for p in &s.verts {
             assert!(solid(*p).abs() <= stock.cell(), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_holds_an_unsteady_solid_at_every_cell_centre() {
+        let stock = Stock::new(block(), Some(0.5)).unwrap();
+        let (cell, band, cells) = (stock.cell(), stock.band(), stock.cells());
+        let aslant = V3::new(1.0, 1.0, 1.0).unit().unwrap();
+        for unsteady_by in [0.0, 0.6, 1.0] {
+            for back in 0..10 {
+                // All that lies to one side of a plane aslant through the
+                // field, said half of that nearer about each cell centre
+                // and half of it farther everywhere else, as at the
+                // centre of every cube.
+                let on = P3::new(8.0, 6.0, -4.0) + aslant * (0.25 * f64::from(back));
+                let solid = |p: P3| {
+                    let off = [p.x, p.y, p.z].map(|v| (v / cell - 0.5).round() - (v / cell - 0.5));
+                    let about = off.iter().all(|o| o.abs() < 0.25);
+                    (p - on).dot(aslant) + if about { -0.5 } else { 0.5 } * unsteady_by
+                };
+                let held = stock.holding(&solid, unsteady_by);
+                for k in 0..cells {
+                    for j in 0..cells {
+                        for i in 0..cells {
+                            let p = stock.cell_centre(i, j, k);
+                            let said = solid(p).clamp(-band, band) as f32;
+                            assert_eq!(held.value(p), said, "{unsteady_by} {back} at {i} {j} {k}");
+                        }
+                    }
+                }
+            }
         }
     }
 

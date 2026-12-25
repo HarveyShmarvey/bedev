@@ -312,6 +312,13 @@ pub struct Stock {
     cuts: usize,
 }
 
+/// A solid a field is to hold: its signed distance, negative inside, and
+/// the most that may change by over the distance moved, in millimetres.
+struct Solid<'a> {
+    distance: &'a (dyn Fn(P3) -> f64 + Sync),
+    unsteady_by: f64,
+}
+
 /// The stock a cut is made in, as the stock it leaves is built from it.
 struct Before {
     /// Where the cut changes it.
@@ -631,11 +638,17 @@ impl Stock {
     /// A field over this stock's cells that holds a solid's distance,
     /// clamped to the band, in place of the blank's and the sweeps'.
     /// Which cubes are bricks is settled first, and the bricks are then
-    /// measured side by side.
-    fn holding(&self, solid: &(dyn Fn(P3) -> f64 + Sync)) -> Stock {
+    /// measured side by side. The solid's distance changes by no more
+    /// than the distance moved and `unsteady_by` more.
+    fn holding(&self, solid: &(dyn Fn(P3) -> f64 + Sync), unsteady_by: f64) -> Stock {
         let mut bricks = Vec::new();
         let unmeasured = Arc::new([0f32; 512]);
-        let mut root = self.solid_node(self.origin, self.cells, solid, &unmeasured, &mut bricks);
+        let solid = Solid {
+            distance: solid,
+            unsteady_by,
+        };
+        let mut root = self.solid_node(self.origin, self.cells, &solid, &unmeasured, &mut bricks);
+        let solid = solid.distance;
         let measured = side_by_side(bricks.len(), |n| {
             let min = bricks[n];
             let mut brick = [0f32; 512];
@@ -666,23 +679,25 @@ impl Stock {
     /// The cube of `node_cells` cells from `min` of the field
     /// [`Stock::holding`] makes, its bricks all `unmeasured` and their
     /// least corners added to `bricks` in the order [`set_bricks`] meets
-    /// them. The solid's distance is 1-Lipschitz, so the value at the
-    /// centre and the half diagonal bracket every value in the cube.
+    /// them. No point of the cube is farther than the half diagonal from
+    /// its centre, so the value at the centre, the half diagonal and what
+    /// the solid's distance is unsteady by bracket every value in the
+    /// cube.
     fn solid_node(
         &self,
         min: [f64; 3],
         node_cells: usize,
-        solid: &(dyn Fn(P3) -> f64 + Sync),
+        solid: &Solid,
         unmeasured: &Arc<[f32; 512]>,
         bricks: &mut Vec<[f64; 3]>,
     ) -> Node {
         let side = node_cells as f64 * self.cell;
         let half_diag = side * 0.5 * 3f64.sqrt();
-        let centre = solid(to_point(min.map(|v| v + side * 0.5)));
-        if centre - half_diag > self.tau {
+        let centre = (solid.distance)(to_point(min.map(|v| v + side * 0.5)));
+        if centre - half_diag - solid.unsteady_by > self.tau {
             return Node::Air;
         }
-        if centre + half_diag < -self.tau {
+        if centre + half_diag + solid.unsteady_by < -self.tau {
             return Node::Material;
         }
         if node_cells == 8 {

@@ -117,6 +117,46 @@ fn the_cup_is_planned_and_checked() {
     assert_eq!(found, vec![vec![]]);
 }
 
+#[test]
+fn the_cup_is_drawn_from_walls_unsteady_by_no_less_than_they_are_found_to_be() {
+    let project = Project::read(CUP).expect("the cup reads");
+    let outer = &project.surfaces[0];
+    let walls = outer.ruled().expect("ruled walls");
+    // The round at its back turns through less at the top than at the
+    // foot.
+    assert!(!outer.steady());
+    let by = outer.unsteady_by();
+    assert!(by > 0.0 && by < 0.05, "{by}");
+    assert_eq!(project.surfaces[1].unsteady_by(), 0.0);
+    let mut state = 17_u64;
+    let mut some = move |low: f64, high: f64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        low + (high - low) * ((state >> 11) as f64 / (1u64 << 53) as f64)
+    };
+    // Pairs of points near and far, all through the blank and beside the
+    // walls: the distance from the part never changes by more than the
+    // way between two of them and what the walls are unsteady by.
+    for n in 0..60_000 {
+        let mut p = P3::new(some(-22.0, 22.0), some(-22.0, 22.0), some(-2.0, 34.0));
+        if n % 2 == 0 {
+            let piece = some(0.0, walls.pieces() as f64) as usize;
+            p = walls.point(piece, some(0.0, 1.0), some(0.0, 30.0));
+            p = p + V3::new(some(-0.5, 0.5), some(-0.5, 0.5), some(-0.5, 0.5)) * 0.02;
+        }
+        let way = V3::new(some(-0.5, 0.5), some(-0.5, 0.5), some(-0.5, 0.5));
+        let Some(way) = way.unit() else { continue };
+        let q = p + way * 10f64.ppowf(some(-4.0, 1.0));
+        let past = (project.finished(q) - project.finished(p)).abs() - (q - p).length();
+        assert!(
+            past <= by,
+            "{p:?} {q:?}: {past:e} past the way, over {by:e}"
+        );
+    }
+    assert_draws_the_finished_part(&project, &coarse(&project), CUP);
+}
+
 /// The outer walls of cad-demo-three, the tube the cup's walls are drawn
 /// from: 30 long, its ends open. Here it stands on one end in a blank 2
 /// wider all round than its foot, whose ends are the tube's, and the

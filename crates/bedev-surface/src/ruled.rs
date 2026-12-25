@@ -563,6 +563,18 @@ impl Ruled {
         self.pairs.iter().all(|pair| pair.even)
     }
 
+    /// The most `distance_tool_side` may change by over the distance
+    /// moved, in millimetres: nothing where the walls are steady.
+    ///
+    /// Measured on the loop itself the distance changes by no more than
+    /// the distance moved. Where two paired arcs turn through different
+    /// angles it is measured on arcs that are no farther from the loop
+    /// than half the slack, so at each end of a move it is within half
+    /// the slack of one that does.
+    pub fn unsteady_by(&self) -> f64 {
+        self.slack
+    }
+
     /// The signed distance from `p` to the space the tool's side of the
     /// walls takes, between the two loops' planes: all that lies inside
     /// the loop at a point's height for a tool inside, and all that lies
@@ -909,8 +921,9 @@ mod tests {
         most
     }
 
-    #[test]
-    fn walls_that_twist_and_lean_change_by_no_more_than_the_way_gone() {
+    /// Pairs of loops to rule walls between, some of arcs that turn
+    /// through different angles: a name, the low loop and the high one.
+    fn loops_that_twist_and_lean() -> Vec<(&'static str, Outline, Outline)> {
         let slice = |r: f64, half: f64, turn: f64| {
             let at = |a: f64| [r * (a + turn).pcos(), r * (a + turn).psin()];
             let centre = [0.0, 0.0];
@@ -965,6 +978,12 @@ mod tests {
                 loops.push(("arcs of any two sweeps", arcs.0, arcs.1));
             }
         }
+        loops
+    }
+
+    #[test]
+    fn walls_that_twist_and_lean_change_by_no_more_than_the_way_gone() {
+        let loops = loops_that_twist_and_lean();
         let mut said = Vec::new();
         let (mut steady, mut not) = (0, 0);
         for (name, low, high) in &loops {
@@ -992,6 +1011,36 @@ mod tests {
         }
         assert!(said.is_empty(), "{said:#?}");
         assert!(steady >= 32 && not >= 80, "{steady} steady, {not} not");
+    }
+
+    #[test]
+    fn uneven_walls_change_by_no_more_than_the_way_gone_and_what_they_are_unsteady_by() {
+        let (mut most, mut past_the_way) = (0.0_f64, 0);
+        for (name, low, high) in &loops_that_twist_and_lean() {
+            for height in [2.0, 10.0] {
+                for side in [ToolSide::Inside, ToolSide::Outside] {
+                    let (one, other) = frames(height);
+                    let ruled = Ruled::of(
+                        drawing(one, low.clone()),
+                        drawing(other, turned(high)),
+                        side,
+                    )
+                    .expect("ruled");
+                    if ruled.steady() {
+                        assert_eq!(ruled.unsteady_by(), 0.0, "{name}");
+                        continue;
+                    }
+                    let past = past_the_way_gone(&ruled, 5);
+                    let by = ruled.unsteady_by();
+                    assert!(past <= by, "{name} {height} {side:?}: {past:e} past {by:e}");
+                    most = most.max(past);
+                    past_the_way += usize::from(past > 1e-6);
+                }
+            }
+        }
+        // Some of them are past the way gone, by hundredths of a
+        // millimetre.
+        assert!(past_the_way >= 10 && most > 1e-2, "{past_the_way} {most:e}");
     }
 
     #[test]
