@@ -659,8 +659,11 @@ pub enum EmitError {
     SetupChange {
         path: usize,
     },
-    /// The program moves a joint farther, end to end, than the joint
-    /// travels.
+    /// The program moves a joint farther within one setup, end to end,
+    /// than the joint travels. A slide that moves the tool along the
+    /// spindle is measured at the spindle's gauge line, over the paths
+    /// whose tools state their length, and at the tip of one tool alone
+    /// where that tool states none.
     Travel {
         word: String,
         needs: f64,
@@ -1184,37 +1187,68 @@ fn follow_path(
     Ok(Solved { values, on_way })
 }
 
-/// Refuses a program whose written values of a joint spread farther
-/// within one setup than the joint travels: such a program fits
-/// nowhere on the machine, wherever the setup is. The values of two
-/// setups are measured from two places. Where each path takes a joint,
-/// as the machine counts it, is what [`reached`] says.
+/// Refuses a program that moves a joint farther within one setup than
+/// the joint travels: such a program fits nowhere on the machine,
+/// wherever the setup is. The values of two setups are measured from
+/// two places. Where each path takes a joint, as the machine counts it,
+/// is what [`reached`] says.
+///
+/// A joint's travel is of the spindle's gauge line, and a path's values
+/// are of its tool's tip, so along the spindle the values of two tools
+/// are measured from two places as well, as far apart as the tools
+/// differ in length. The paths whose tools state their length are held
+/// together, each moved by its own. A tool that states none is held
+/// alone, with every path of the setup it cuts, since nothing says where
+/// its values lie from another tool's. Only a slide that moves the tool
+/// along the spindle is judged so: any other joint's values are one
+/// measure for the whole setup.
 fn check_travel(machine: &Machine, runs: &[Run], values: &[Solved]) -> Result<(), EmitError> {
     let mut setups: Vec<_> = runs.iter().map(|run| run.path.setup).collect();
     setups.dedup();
+    // How far each path's tool puts the gauge line from the values the
+    // path is written with, for each joint.
+    let lengths: Vec<_> = runs
+        .iter()
+        .map(|run| machine.past_offset(P3::ORIGIN, run.gauge))
+        .collect();
     for (at, setup) in setups.iter().enumerate() {
         if setups[..at].contains(setup) {
             continue;
         }
+        let held = || (0..runs.len()).filter(|path| runs[*path].path.setup == *setup);
         for (j, joint) in machine.joints.iter().enumerate() {
-            let of_joint = || {
-                let held = runs
-                    .iter()
-                    .zip(values)
-                    .filter(|(r, _)| r.path.setup == *setup);
-                held.flat_map(|(_, solved)| {
-                    solved.values.iter().chain(solved.on_way.iter().flatten())
-                })
-                .map(|v| v[j])
-            };
-            let needs = of_joint().fold(f64::NEG_INFINITY, f64::max)
-                - of_joint().fold(f64::INFINITY, f64::min);
-            if needs > joint.travel() + SLACK {
-                return Err(EmitError::Travel {
-                    word: joint.word().to_string(),
-                    needs,
-                    has: joint.travel(),
-                });
+            // The paths measured from one place, and how far from it
+            // each one's values are.
+            let mut lots: Vec<Vec<(usize, f64)>> = Vec::new();
+            let known = held().filter_map(|path| Some((path, lengths[path][j]?)));
+            lots.push(known.collect());
+            for path in held().filter(|path| lengths[*path][j].is_none()) {
+                let tool = runs[path].path.tool;
+                match lots[1..]
+                    .iter_mut()
+                    .find(|lot| runs[lot[0].0].path.tool == tool)
+                {
+                    Some(lot) => lot.push((path, 0.0)),
+                    None => lots.push(vec![(path, 0.0)]),
+                }
+            }
+            for lot in &lots {
+                let of_joint = || {
+                    lot.iter().flat_map(|(path, length)| {
+                        let solved = &values[*path];
+                        let all = solved.values.iter().chain(solved.on_way.iter().flatten());
+                        all.map(move |v| v[j] + length)
+                    })
+                };
+                let needs = of_joint().fold(f64::NEG_INFINITY, f64::max)
+                    - of_joint().fold(f64::INFINITY, f64::min);
+                if needs > joint.travel() + SLACK {
+                    return Err(EmitError::Travel {
+                        word: joint.word().to_string(),
+                        needs,
+                        has: joint.travel(),
+                    });
+                }
             }
         }
     }

@@ -911,7 +911,13 @@ A program is held to the limits in two ways.
 
 - **What fits nowhere is refused.** Where the values a setup's program
   writes for a joint spread farther than from its `min` to its `max`, no
-  program is written, wherever the setup is.
+  program is written, wherever the setup is. A slide that moves the tool
+  along the spindle is measured at the spindle's gauge line: each
+  tool's values are moved by its `gauge_len` before they are held
+  together, so a long tool that cuts low and a short one that cuts high
+  may fit where their tips lie too far apart, and the other way about
+  may not fit where their tips lie near enough. A tool with no
+  `gauge_len` is held alone there, over every run of the setup it cuts.
 - **Where it goes is warned of.** Every value a setup's program writes
   for a slide is taken to the machine's count by where the setup `sits`
   and, for a slide that moves the tool along the spindle, by the tool's
