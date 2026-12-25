@@ -63,6 +63,9 @@ pub enum Act {
     ToggleMain,
     /// Toggle one inline menu-bar dropdown.
     ToggleBar(Section),
+    /// Switch active section while hovering an inline menu-bar item if one is
+    /// already open.
+    HoverBar(Section),
     /// Switch active section inside the unified flyout.
     Select(Section),
     /// Dismiss any open menu.
@@ -217,6 +220,11 @@ impl Window {
                     _ => Some(Open::Bar(section)),
                 };
             }
+            Act::HoverBar(section) => {
+                if matches!(self.menu, Some(Open::Bar(_))) {
+                    self.menu = Some(Open::Bar(section));
+                }
+            }
             Act::Select(section) => {
                 self.menu = Some(Open::Main(section));
             }
@@ -279,7 +287,7 @@ impl Window {
                 .on_press(Message::Menu(Act::ToggleBar(section)))
                 .padding([2, 8])
                 .style(move |_, status| palette.menu_trigger(open, status));
-            bar = bar.push(trigger);
+            bar = bar.push(mouse_area(trigger).on_enter(Message::Menu(Act::HoverBar(section))));
         }
         bar.into()
     }
@@ -399,6 +407,12 @@ impl Window {
                     ),
                     rule(palette),
                     menu_item(
+                        "Filter Outline",
+                        "Ctrl+F",
+                        has_project.then_some(Message::FocusOutlineFilter),
+                        palette,
+                    ),
+                    menu_item(
                         "Propose Runs\u{2026}",
                         "",
                         has_project.then_some(Message::Propose(proposing::Act::Ask(
@@ -417,6 +431,47 @@ impl Window {
                 } else {
                     &[Kind::Outline, Kind::Look]
                 };
+                let next_theme = (self.look.theme + 1) % crate::theme::THEMES.len();
+                let theme_name = crate::theme::THEMES
+                    .get(self.look.theme)
+                    .map_or("theme", |t| t.name);
+                let mut surface_row = row![
+                    text("Surface")
+                        .size(STATUS)
+                        .color(palette.quiet)
+                        .wrapping(Wrapping::None),
+                    space::horizontal(),
+                ]
+                .spacing(4)
+                .align_y(Center);
+                for backdrop in look::Backdrop::ALL {
+                    let on = self.look.backdrop == backdrop;
+                    surface_row = surface_row.push(
+                        button(text(backdrop.word()).size(STATUS).wrapping(Wrapping::None))
+                            .on_press(Message::Look(look::Act::Backdrop(backdrop)))
+                            .padding([1, 6])
+                            .style(move |_, status| palette.switch(on, status)),
+                    );
+                }
+                let mut scale_row = row![
+                    text("Scale")
+                        .size(STATUS)
+                        .color(palette.quiet)
+                        .wrapping(Wrapping::None),
+                    space::horizontal(),
+                ]
+                .spacing(3)
+                .align_y(Center);
+                for scale in look::Scale::ALL {
+                    let on = self.look.scale == scale;
+                    scale_row = scale_row.push(
+                        button(text(scale.word()).size(STATUS).wrapping(Wrapping::None))
+                            .on_press(Message::Look(look::Act::Scale(scale)))
+                            .padding([1, 5])
+                            .style(move |_, status| palette.switch(on, status)),
+                    );
+                }
+
                 let mut col = column![
                     check_item(
                         "Show Menu Bar",
@@ -426,10 +481,27 @@ impl Window {
                         palette,
                     ),
                     check_item(
+                        "Reference Grid",
+                        self.layers.grid,
+                        "",
+                        Message::View(views::Act::Layer(views::Layer::Grid)),
+                        palette,
+                    ),
+                    check_item(
                         "Frame Timing",
                         !self.frames_hidden,
                         "",
                         Message::ToggleFrames,
+                        palette,
+                    ),
+                    rule(palette),
+                    section_heading("display", palette),
+                    container(surface_row).padding([2, 8]),
+                    container(scale_row).padding([2, 8]),
+                    menu_item(
+                        format!("Theme: {theme_name}"),
+                        "next \u{25b8}",
+                        Some(Message::Look(look::Act::Theme(next_theme))),
                         palette,
                     ),
                     rule(palette),
@@ -454,15 +526,36 @@ impl Window {
                         Message::Timeline(crate::timeline::Act::Toggle),
                         palette,
                     ));
+                    let presets = [
+                        views::Preset::Iso,
+                        views::Preset::Top,
+                        views::Preset::Front,
+                        views::Preset::Right,
+                    ];
+                    let mut cam_row = row![].spacing(3).align_y(Center);
+                    for preset in presets {
+                        cam_row = cam_row.push(
+                            button(text(preset.word()).size(STATUS).wrapping(Wrapping::None))
+                                .on_press(Message::MenuRun(Box::new(Message::View(
+                                    views::Act::Preset(preset),
+                                ))))
+                                .padding([2, 6])
+                                .style(move |_, status| palette.small(true, status)),
+                        );
+                    }
+                    cam_row = cam_row.push(
+                        button(text("fit").size(STATUS).wrapping(Wrapping::None))
+                            .on_press(Message::MenuRun(Box::new(Message::View(views::Act::Fit))))
+                            .padding([2, 6])
+                            .style(move |_, status| palette.small(true, status)),
+                    );
+                    col = col
+                        .push(rule(palette))
+                        .push(section_heading("camera", palette))
+                        .push(container(cam_row).padding([2, 8]));
                 }
                 col = col
                     .push(rule(palette))
-                    .push(menu_item(
-                        "Fit 3D View",
-                        "F",
-                        has_project.then_some(Message::View(views::Act::Fit)),
-                        palette,
-                    ))
                     .push(menu_item(
                         "Views & Layers",
                         "",
@@ -473,6 +566,12 @@ impl Window {
                         "Reset Layout",
                         "",
                         Some(Message::Menu(Act::ResetLayout)),
+                        palette,
+                    ))
+                    .push(menu_item(
+                        "Keyboard Shortcuts\u{2026}",
+                        "?",
+                        Some(Message::Shortcuts(true)),
                         palette,
                     ));
                 col.into()
@@ -505,27 +604,35 @@ impl Window {
                             .wrapping(Wrapping::None),
                     ]
                     .align_y(Center);
-                    rail = rail.push(
-                        button(label)
-                            .on_press(Message::Menu(Act::Select(section)))
-                            .padding([4, 8])
-                            .width(Fill)
-                            .style(move |_, status| {
-                                if selected {
-                                    palette.switch(true, status)
-                                } else {
-                                    palette.menu_item(true, status)
-                                }
-                            }),
-                    );
+                    let item = button(label)
+                        .on_press(Message::Menu(Act::Select(section)))
+                        .padding([4, 8])
+                        .width(Fill)
+                        .style(move |_, status| {
+                            if selected {
+                                palette.switch(true, status)
+                            } else {
+                                palette.menu_item(true, status)
+                            }
+                        });
+                    rail =
+                        rail.push(mouse_area(item).on_enter(Message::Menu(Act::Select(section))));
                 }
-                rail = rail.push(rule(palette)).push(check_item(
-                    "Menu bar",
-                    self.look.menu_bar,
-                    "",
-                    Message::Look(look::Act::MenuBar(!self.look.menu_bar)),
-                    palette,
-                ));
+                rail = rail
+                    .push(rule(palette))
+                    .push(check_item(
+                        "Menu bar",
+                        self.look.menu_bar,
+                        "",
+                        Message::Look(look::Act::MenuBar(!self.look.menu_bar)),
+                        palette,
+                    ))
+                    .push(menu_item(
+                        "Shortcuts",
+                        "?",
+                        Some(Message::Shortcuts(true)),
+                        palette,
+                    ));
                 let divider = container(space::vertical().width(1).height(Fill))
                     .style(move |_| palette.rule());
                 let items = container(self.section_items(active)).width(MENU_WIDTH);

@@ -346,6 +346,9 @@ pub fn write(remembered: &Remembered) -> String {
     if let Some(on) = layers.finished {
         out.push_str(&format!("finished {}\n", switch(on)));
     }
+    if layers.grid {
+        out.push_str("grid on\n");
+    }
     let mut hidden = remembered.hidden.tokens();
     if remembered.timeline_closed {
         hidden.push(crate::timeline::WORD);
@@ -510,6 +513,7 @@ fn line(remembered: &mut Remembered, written: &str, words: &[&str]) -> Result<bo
         ["path", word] => remembered.layers.path = on(word)?,
         ["tool", word] => remembered.layers.tool = on(word)?,
         ["drawing", word] => remembered.layers.drawing = on(word)?,
+        ["grid", word] => remembered.layers.grid = on(word)?,
         ["nudge", word] => {
             remembered.nudge = views::parse_nudge(word).ok_or(Fault::Nudge)?;
         }
@@ -555,8 +559,8 @@ fn line(remembered: &mut Remembered, written: &str, words: &[&str]) -> Result<bo
             remembered.last_opened.push((path, at));
         }
         ["version" | "size" | "place" | "maximized" | "surface" | "clouds" | "drifting" | "aa"
-        | "scale" | "menu-bar" | "stock" | "finished" | "path" | "tool" | "drawing" | "nudge"
-        | "auto-properties" | "colour" | "recent" | "opened", ..] => {
+        | "scale" | "menu-bar" | "stock" | "finished" | "path" | "tool" | "drawing" | "grid"
+        | "nudge" | "auto-properties" | "colour" | "recent" | "opened", ..] => {
             return Err(Fault::Length);
         }
         _ => return Ok(false),
@@ -765,6 +769,7 @@ mod tests {
                 tool: true,
                 drawing: false,
                 fixtures: true,
+                grid: false,
                 seen: crate::views::Seen::Plain,
             },
             nudge: 5.5,

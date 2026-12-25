@@ -300,6 +300,19 @@ const FIELD: &str = "name=value";
 /// What stands where a curve's first row is typed until something is.
 pub const ROW: &str = "u v";
 
+/// True when a written field value looks numeric (number, signed coordinate,
+/// or space-separated numbers) so it aligns crisply in monospace.
+fn looks_numeric(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.split_whitespace().all(|tok| {
+        tok.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+' || c == '.')
+            && tok.chars().any(|c| c.is_ascii_digit())
+    })
+}
+
 /// A value at a spot: as it is written, to press; or, when it is the one
 /// typed over, what is typed, with why that was refused under it.
 fn written<'a>(
@@ -311,7 +324,11 @@ fn written<'a>(
     let Some(editing) = editing.filter(|editing| editing.spot == spot) else {
         // A value is broken between its words, and a pane too narrow for a
         // word cuts it off.
-        return button(text(value).wrapping(Wrapping::Word))
+        let mut shown = text(value).wrapping(Wrapping::Word);
+        if looks_numeric(value) {
+            shown = shown.font(Font::MONOSPACE);
+        }
+        return button(shown)
             .on_press(Message::Edit(Act::Open(spot)))
             .padding([0.0, INSET])
             .width(Fill)
@@ -377,6 +394,7 @@ fn offered<'a>(editing: &'a Editing, at: usize, palette: Palette) -> Option<Elem
 fn typing<'a>(editing: &'a Editing, hint: &'a str, palette: Palette) -> Element<'a, Message> {
     let typed = text_input(hint, &editing.typed)
         .id(edit::input())
+        .font(Font::MONOSPACE)
         .on_input(|typed| Message::Edit(Act::Typed(typed)))
         .on_submit(Message::Edit(Act::Commit))
         .padding([0.0, INSET])
@@ -397,6 +415,7 @@ fn new_field<'a>(
 ) -> Element<'a, Message> {
     let typed = text_input(FIELD, &editing.typed)
         .id(edit::input())
+        .font(Font::MONOSPACE)
         .on_input(|typed| Message::Edit(Act::Typed(typed)))
         .on_submit(Message::Edit(Act::Commit))
         .padding([0.0, INSET])
@@ -431,6 +450,7 @@ fn together<'a>(editing: &'a Editing, at: usize, palette: Palette) -> Element<'a
     let name = names[at];
     let typed = text_input("", &editing.values[at])
         .id(edit::field_input(name))
+        .font(Font::MONOSPACE)
         .on_input(move |typed| Message::Edit(Act::TypedAt(at, typed)))
         .on_submit(Message::Edit(Act::Commit))
         .padding([0.0, INSET])
@@ -512,18 +532,22 @@ fn run_target_card<'a>(
                 }))),
             )
         };
-        top = top.push(
-            button(text(word).size(STATUS).wrapping(Wrapping::None))
-                .on_press_maybe(msg)
-                .padding([1, 7])
-                .style(move |_, status| {
-                    if can_retarget {
-                        palette.switch(active, status)
-                    } else {
-                        palette.small(false, status)
-                    }
-                }),
-        );
+        let trigger = button(text(word).size(STATUS).wrapping(Wrapping::None))
+            .on_press_maybe(msg)
+            .padding([1, 7])
+            .style(move |_, status| {
+                if can_retarget {
+                    palette.switch(active, status)
+                } else {
+                    palette.small(false, status)
+                }
+            });
+        top = top.push(crate::hint::hinted(
+            trigger,
+            crate::hint::RETARGET,
+            crate::hint::Side::Over,
+            palette,
+        ));
     }
     let mut body = column![top].spacing(4);
     for name in target.names {
@@ -544,12 +568,16 @@ fn run_target_card<'a>(
         }
         line = line.push(space::horizontal());
         if let Some((stmt, _)) = found {
-            line = line.push(
-                button(text("inspect").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::Choose(stmt))
-                    .padding([1, 7])
-                    .style(move |_, status| palette.small(true, status)),
-            );
+            let inspect = button(text("inspect").size(STATUS).wrapping(Wrapping::None))
+                .on_press(Message::Choose(stmt))
+                .padding([1, 7])
+                .style(move |_, status| palette.small(true, status));
+            line = line.push(crate::hint::hinted(
+                inspect,
+                crate::hint::INSPECT,
+                crate::hint::Side::Over,
+                palette,
+            ));
         }
         body = body.push(line);
     }
@@ -670,10 +698,15 @@ fn facts_card<'a>(
                 .size(STATUS)
                 .color(palette.quiet)
                 .wrapping(Wrapping::None),
-            button(text("inspect").size(STATUS).wrapping(Wrapping::None))
-                .on_press(Message::Choose(at))
-                .padding([1, 7])
-                .style(move |_, status| palette.small(true, status)),
+            crate::hint::hinted(
+                button(text("inspect").size(STATUS).wrapping(Wrapping::None))
+                    .on_press(Message::Choose(at))
+                    .padding([1, 7])
+                    .style(move |_, status| palette.small(true, status)),
+                crate::hint::INSPECT,
+                crate::hint::Side::Over,
+                palette,
+            ),
         ]
         .spacing(6)
         .align_y(Center);
@@ -883,12 +916,15 @@ pub fn several<'a>(
                     .wrapping(Wrapping::None),
             )
             .push(space::horizontal())
-            .push(
+            .push(crate::hint::hinted(
                 button(text("inspect").size(STATUS).wrapping(Wrapping::None))
                     .on_press(Message::Choose(*at))
                     .padding([1, 7])
                     .style(move |_, status| palette.small(true, status)),
-            );
+                crate::hint::INSPECT,
+                crate::hint::Side::Over,
+                palette,
+            ));
         rows = rows.push(line);
     }
     let does = |word: String, act: Message| {

@@ -435,6 +435,8 @@ pub enum Layer {
     Drawing,
     /// What holds the part in the setup that is shown.
     Fixtures,
+    /// Optional reference grid lying under the stock on the XY plane.
+    Grid,
 }
 
 /// What the part in the 3D view is coloured by: one of these at a time.
@@ -463,13 +465,14 @@ impl Seen {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 6] = [
+    pub const ALL: [Layer; 7] = [
         Layer::Stock,
         Layer::Finished,
         Layer::Path,
         Layer::Tool,
         Layer::Drawing,
         Layer::Fixtures,
+        Layer::Grid,
     ];
 
     pub fn word(self) -> &'static str {
@@ -480,6 +483,19 @@ impl Layer {
             Layer::Tool => "tool",
             Layer::Drawing => "drawing",
             Layer::Fixtures => "fixtures",
+            Layer::Grid => "grid",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Layer::Stock => "show or hide the cut stock",
+            Layer::Finished => "show or hide the finished part",
+            Layer::Path => "show or hide the toolpath",
+            Layer::Tool => "show or hide the cutting tool",
+            Layer::Drawing => "show or hide surfaces, curves, and frames",
+            Layer::Fixtures => "show or hide fixtures holding the part",
+            Layer::Grid => "show or hide the XY reference grid",
         }
     }
 }
@@ -497,6 +513,8 @@ pub struct Layers {
     /// Whether what holds the part is shown. It is not remembered: a
     /// window opens with the fixtures shown.
     pub fixtures: bool,
+    /// Whether the XY reference grid is shown under the stock.
+    pub grid: bool,
     /// What the part is coloured by. It is not remembered: a window
     /// opens with the part plain.
     pub seen: Seen,
@@ -511,6 +529,7 @@ impl Default for Layers {
             tool: true,
             drawing: true,
             fixtures: true,
+            grid: false,
             seen: Seen::Plain,
         }
     }
@@ -536,6 +555,7 @@ impl Layers {
             Layer::Tool => self.tool,
             Layer::Drawing => self.drawing,
             Layer::Fixtures => self.fixtures,
+            Layer::Grid => self.grid,
         }
     }
 
@@ -547,6 +567,7 @@ impl Layers {
             Layer::Tool => self.tool = on,
             Layer::Drawing => self.drawing = on,
             Layer::Fixtures => self.fixtures = on,
+            Layer::Grid => self.grid = on,
         }
     }
 
@@ -723,17 +744,21 @@ pub fn overlay<'a>(
     let mut layer_row = row![].spacing(4);
     for layer in Layer::ALL {
         let on = layers.get(layer);
-        layer_row = layer_row.push(
-            button(
-                text(layer.word())
-                    .size(STATUS)
-                    .align_x(Center)
-                    .wrapping(Wrapping::None),
-            )
-            .on_press(Message::View(Act::Layer(layer)))
-            .padding([3, 6])
-            .style(move |_, status| palette.switch(on, status)),
-        );
+        let toggle = button(
+            text(layer.word())
+                .size(STATUS)
+                .align_x(Center)
+                .wrapping(Wrapping::None),
+        )
+        .on_press(Message::View(Act::Layer(layer)))
+        .padding([3, 6])
+        .style(move |_, status| palette.switch(on, status));
+        layer_row = layer_row.push(crate::hint::hinted(
+            toggle,
+            layer.hint(),
+            crate::hint::Side::Over,
+            palette,
+        ));
     }
     let layer_row = layer_row.wrap().vertical_spacing(4);
 

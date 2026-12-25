@@ -845,6 +845,9 @@ impl Window {
                 return None;
             }
         }
+        if matches!(key, Key::Named(Named::Escape)) && self.shortcuts_open {
+            return Some(Message::Shortcuts(false));
+        }
         if matches!(key, Key::Named(Named::Escape)) && self.menu.is_some() {
             return Some(Message::Menu(crate::menu::Act::Close));
         }
@@ -863,8 +866,17 @@ impl Window {
         if matches!(key, Key::Named(Named::Escape)) && self.views_open {
             return Some(Message::View(crate::views::Act::Panel(false)));
         }
+        if matches!(key, Key::Named(Named::Escape)) && !self.outline_filter.is_empty() {
+            return Some(Message::OutlineFilter(String::new()));
+        }
+        if matches!(key, Key::Named(Named::F1)) && modifiers.is_empty() {
+            return Some(Message::Shortcuts(!self.shortcuts_open));
+        }
         if captured {
             return None;
+        }
+        if matches!(key.as_ref(), Key::Character("?")) && !modifiers.command() && !modifiers.alt() {
+            return Some(Message::Shortcuts(!self.shortcuts_open));
         }
         if modifiers.command() && !modifiers.shift() && !modifiers.alt() {
             if let Key::Character(c) = key.as_ref() {
@@ -873,6 +885,9 @@ impl Window {
                 }
                 if c.eq_ignore_ascii_case("n") && self.filing.is_none() {
                     return Some(Message::File(Want::New));
+                }
+                if c.eq_ignore_ascii_case("f") && self.part().is_some() {
+                    return Some(Message::FocusOutlineFilter);
                 }
             }
         }
@@ -913,12 +928,14 @@ impl Window {
             Key::Named(Named::ArrowDown) if modifiers.alt() => act(Act::Move { down: true }),
             Key::Named(Named::Delete) if alone && self.chosen.is_some() => act(Act::Remove),
             Key::Named(Named::ArrowUp) if alone => {
-                let order = outline::visible(self.entries(), self.collapsed);
+                let order =
+                    outline::visible_filtered(self.entries(), self.collapsed, &self.outline_filter);
                 let pos = order.iter().position(|&at| Some(at) == self.chosen)?;
                 order.get(pos.checked_sub(1)?).copied().map(Message::Choose)
             }
             Key::Named(Named::ArrowDown) if alone => {
-                let order = outline::visible(self.entries(), self.collapsed);
+                let order =
+                    outline::visible_filtered(self.entries(), self.collapsed, &self.outline_filter);
                 match self
                     .chosen
                     .and_then(|c| order.iter().position(|&at| at == c))

@@ -255,7 +255,13 @@ impl Window {
                     .align_x(Center)
                     .align_y(iced::Bottom)
                 });
-                let mut scene = stack![view];
+                let triad = container(crate::triad::view(self.aim, self.palette))
+                    .padding(10)
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(iced::Right)
+                    .align_y(iced::Bottom);
+                let mut scene = stack![view, triad];
                 if let Some(actions) = actions {
                     scene = scene.push(actions);
                 }

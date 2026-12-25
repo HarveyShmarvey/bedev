@@ -48,6 +48,7 @@ mod report;
 mod revolved;
 mod scene;
 mod short;
+mod shortcuts;
 mod sight;
 mod solid;
 mod theme;
@@ -57,6 +58,7 @@ mod todo;
 mod topbar;
 mod transport;
 mod travel;
+mod triad;
 mod viewport;
 mod views;
 mod watch;
@@ -206,6 +208,12 @@ struct Window {
     shift: bool,
     /// Which sections of the grouped outline are collapsed.
     collapsed: outline::Collapsed,
+    /// Active quick-filter query narrowing the Outline pane.
+    outline_filter: String,
+    /// True when the Outline filter input should receive keyboard focus next frame.
+    focus_outline_filter: bool,
+    /// True while the Keyboard Shortcuts reference modal is open.
+    shortcuts_open: bool,
     /// Active surface retarget mode for a run, if one is in progress.
     retarget: Option<properties::Retarget>,
     /// True while the face that a new setup should hold up is asked for.
@@ -521,6 +529,12 @@ enum Message {
     MenuRun(Box<Message>),
     /// Copy the shown pane's text to the clipboard.
     Copy(Kind),
+    /// Update the Outline pane quick-filter query.
+    OutlineFilter(String),
+    /// Show the Outline pane and focus its quick-filter input (`Ctrl+F`).
+    FocusOutlineFilter,
+    /// Show or hide the keyboard shortcuts reference overlay (`?` / `F1`).
+    Shortcuts(bool),
 }
 
 impl Window {
@@ -603,6 +617,9 @@ impl Window {
             also: Vec::new(),
             shift: false,
             collapsed: outline::Collapsed::default(),
+            outline_filter: String::new(),
+            focus_outline_filter: false,
+            shortcuts_open: false,
             retarget: None,
             facing: false,
             toast: None,
@@ -807,6 +824,11 @@ impl Window {
     /// was refused.
     fn operations(&mut self) -> Vec<Box<dyn Operation>> {
         let mut operations: Vec<Box<dyn Operation>> = Vec::new();
+        if std::mem::take(&mut self.focus_outline_filter) {
+            operations.push(Box::new(
+                iced::advanced::widget::operation::focusable::focus::<()>(outline::filter_id()),
+            ));
+        }
         operations.extend(self.keep_typing());
         operations.extend(self.importing.as_mut().and_then(|asked| asked.give()));
         operations.extend(self.give_naming());
@@ -1018,6 +1040,23 @@ impl Window {
                 self.update(*inner);
             }
             Message::Copy(kind) => self.copy_pane(kind),
+            Message::OutlineFilter(query) => self.outline_filter = query,
+            Message::FocusOutlineFilter => {
+                if self.part().is_some() {
+                    if self.hidden.is(Kind::Outline) {
+                        self.toggle_pane(Kind::Outline);
+                    } else if self.bring_front(Kind::Outline) {
+                        self.changed = true;
+                    }
+                    self.focus_outline_filter = true;
+                }
+            }
+            Message::Shortcuts(open) => {
+                self.shortcuts_open = open;
+                if open {
+                    self.menu = None;
+                }
+            }
             Message::Unplanned(unplanned) => {
                 self.faulty = None;
                 self.unplanned(unplanned);
@@ -1108,6 +1147,7 @@ impl Window {
                 &self.also,
                 self.collapsed,
                 self.retarget,
+                &self.outline_filter,
                 self.palette,
             )),
             Show::Solids(_) => lines.push(no_project(self.palette)),
@@ -1428,6 +1468,11 @@ impl Window {
         let over: Element<'_, Message> = match self.menu_overlay() {
             Some(menu) => stack![over, menu].into(),
             None => over,
+        };
+        let over: Element<'_, Message> = if self.shortcuts_open {
+            stack![over, shortcuts::overlay(self.palette)].into()
+        } else {
+            over
         };
         match self.clouds() {
             Some(clouds) => stack![clouds, over].into(),
