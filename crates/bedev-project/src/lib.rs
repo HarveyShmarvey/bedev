@@ -434,6 +434,13 @@ impl Surface {
         self.ruled().is_none_or(Ruled::steady)
     }
 
+    /// The most `distance_tool_side` may change by over the distance
+    /// moved, in millimetres: nothing where it is steady
+    /// ([`Ruled::unsteady_by`]).
+    pub fn unsteady_by(&self) -> f64 {
+        self.ruled().map_or(0.0, Ruled::unsteady_by)
+    }
+
     /// The signed distance from a point to the space on the tool's side
     /// of the surface, negative inside that space. The finished part
     /// keeps none of it.
@@ -2354,7 +2361,10 @@ impl Project {
     /// blank is drawn with. With no surfaces it is the blank's mesh.
     pub fn finished_surface(&self, stock: &Stock) -> bedev_stock::Surface {
         let nearby = Nearby::new(self);
-        stock.surface_of(&|p| nearby.finished(p))
+        // The greatest of distances is no less steady than the least
+        // steady of them.
+        let unsteady_by = self.surfaces.iter().map(Surface::unsteady_by);
+        stock.surface_of(&|p| nearby.finished(p), unsteady_by.fold(0.0, f64::max))
     }
 
     /// Writes the runs' paths, as [`Project::plan`] gives them, as a
