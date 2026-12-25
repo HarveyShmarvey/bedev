@@ -501,7 +501,7 @@ where
             let Some(line) = self.text.line(at + 1) else {
                 break;
             };
-            let y = bounds.y + at as f32 * LINE;
+            let y = (bounds.y + at as f32 * LINE).round();
             let num_color = if self.active == Some(at + 1) {
                 self.palette.accent
             } else {
@@ -509,7 +509,7 @@ where
             };
             renderer.fill_text(
                 written((at + 1).to_string(), numbers, text::Alignment::Right),
-                Point::new(bounds.x + BEFORE_NUMBER + numbers, y),
+                Point::new((bounds.x + BEFORE_NUMBER + numbers).round(), y),
                 num_color,
                 seen,
             );
@@ -524,7 +524,7 @@ where
             for (col, slice, token) in spans {
                 renderer.fill_text(
                     written(slice.to_string(), bounds.width, text::Alignment::Left),
-                    Point::new(text_x + col as f32 * letter, y),
+                    Point::new((text_x + col as f32 * letter).round(), y),
                     token.color(&self.palette),
                     seen,
                 );

@@ -60,9 +60,18 @@ fn fragment(lit: Lit) -> @location(0) vec4<f32> {
     if dot(lit.normal, lit.normal) < 0.0625 {
         return vec4<f32>(scene.colour.rgb * cover, cover);
     }
-    let light = normalize(vec3<f32>(0.4, 0.7, 0.6));
-    let shade = 0.25 + 0.75 * max(dot(normalize(lit.normal), light), 0.0);
-    return vec4<f32>(scene.colour.rgb * shade * cover, cover);
+    let n = normalize(lit.normal);
+    let key = normalize(vec3<f32>(0.42, 0.68, 0.60));
+    let fill = normalize(vec3<f32>(-0.65, -0.35, 0.45));
+    let view = vec3<f32>(0.0, 0.0, 1.0);
+    let half_v = normalize(key + view);
+    let diff_key = max(dot(n, key), 0.0);
+    let diff_fill = max(dot(n, fill), 0.0);
+    let rim = pow(1.0 - max(dot(n, view), 0.0), 2.5);
+    let spec = pow(max(dot(n, half_v), 0.0), 32.0);
+    let shade = 0.16 + 0.72 * diff_key + 0.24 * diff_fill + 0.08 * rim;
+    let lit_rgb = clamp(scene.colour.rgb * shade + vec3<f32>(0.16 * spec), vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(lit_rgb * cover, cover);
 }
 ";
 
@@ -166,6 +175,8 @@ pub struct Turning {
     pub seconds: f32,
     /// The colour of the large solid, then of the small.
     pub colours: [[f32; 4]; 2],
+    /// MSAA sample count (1 or 4).
+    pub samples: u32,
 }
 
 impl<Message> shader::Program<Message> for Turning {
@@ -196,6 +207,7 @@ impl<Message> shader::Program<Message> for Turning {
                 near: 0.1,
                 far: 50.0,
             },
+            samples: self.samples,
         }
     }
 }
@@ -209,6 +221,8 @@ pub struct Frame {
     /// What of the shapes is shown, and where.
     pub drawn: Vec<Drawn>,
     pub eye: Eye,
+    /// MSAA sample count for this frame (1 or 4).
+    pub samples: u32,
 }
 
 /// The pictures one frame is drawn through, all of one size. They are
@@ -218,11 +232,13 @@ pub struct Frame {
 struct Pictures {
     width: u32,
     height: u32,
+    samples: u32,
     /// How much of them the view covers, across and down, in pixels.
     used: [u32; 2],
     /// The same, as the picture is laid over the window with it.
     used_buffer: wgpu::Buffer,
-    sampled: wgpu::TextureView,
+    /// Multisampled colour target when `samples > 1`; `None` when single-sampled.
+    sampled: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
     /// The samples of `sampled` brought to one colour a pixel, with how
     /// much of them is used.
@@ -299,9 +315,8 @@ impl Uploaded {
     }
 }
 
-/// What the view keeps on the graphics card between frames.
-pub struct Kept {
-    format: wgpu::TextureFormat,
+/// The 3D render pipelines for one MSAA sample count (1 or 4).
+struct Pipelines {
     solid: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     /// Triangles that are seen through, behind what hides them and then
@@ -313,6 +328,13 @@ pub struct Kept {
     /// Lit triangles that are seen through, behind what hides them and
     /// from outside only.
     glass: wgpu::RenderPipeline,
+}
+
+/// What the view keeps on the graphics card between frames.
+pub struct Kept {
+    format: wgpu::TextureFormat,
+    single: Pipelines,
+    multi: Pipelines,
     solid_layout: wgpu::BindGroupLayout,
     over: wgpu::RenderPipeline,
     over_layout: wgpu::BindGroupLayout,
@@ -335,6 +357,16 @@ pub struct Kept {
     drawn: bool,
     /// Where in the window the view stands, in physical pixels.
     place: [f32; 4],
+}
+
+impl Kept {
+    fn pipelines(&self, samples: u32) -> &Pipelines {
+        if samples > 1 {
+            &self.multi
+        } else {
+            &self.single
+        }
+    }
 }
 
 impl shader::Pipeline for Kept {
@@ -443,9 +475,15 @@ impl shader::Pipeline for Kept {
         };
 
         let shaded = module("bedev solid", SOLID);
+        let strips = module("bedev lines", LINE);
         let vertex = [wgpu::VertexBufferLayout {
             array_stride: (FLOATS * 4) as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        }];
+        let segment = [wgpu::VertexBufferLayout {
+            array_stride: (SEGMENT * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
         }];
         let depth = |depth_write_enabled, depth_compare| {
@@ -458,61 +496,68 @@ impl shader::Pipeline for Kept {
             })
         };
         let hides = || depth(true, wgpu::CompareFunction::Less);
-        let solid = pipeline(
-            "bedev solid",
-            &solid_layout,
-            &shaded,
-            &vertex,
-            wgpu::PrimitiveTopology::TriangleList,
-            None,
-            hides(),
-            Some(wgpu::Face::Back),
-            SAMPLES,
-        );
-        let strips = module("bedev lines", LINE);
-        let segment = [wgpu::VertexBufferLayout {
-            array_stride: (SEGMENT * 4) as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-        }];
-        let lines = pipeline(
-            "bedev lines",
-            &solid_layout,
-            &strips,
-            &segment,
-            wgpu::PrimitiveTopology::TriangleList,
-            None,
-            hides(),
-            None,
-            SAMPLES,
-        );
-        // What is seen through is drawn over the picture and hides nothing
-        // that comes after it.
-        let seen_through = |label, module, buffers, compare, cull_mode| {
-            pipeline(
-                label,
+        let build_set = |count| {
+            let solid = pipeline(
+                "bedev solid",
                 &solid_layout,
-                module,
-                buffers,
+                &shaded,
+                &vertex,
                 wgpu::PrimitiveTopology::TriangleList,
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                depth(false, compare),
-                cull_mode,
-                SAMPLES,
-            )
+                None,
+                hides(),
+                Some(wgpu::Face::Back),
+                count,
+            );
+            let lines = pipeline(
+                "bedev lines",
+                &solid_layout,
+                &strips,
+                &segment,
+                wgpu::PrimitiveTopology::TriangleList,
+                None,
+                hides(),
+                None,
+                count,
+            );
+            // What is seen through is drawn over the picture and hides nothing
+            // that comes after it.
+            let seen_through = |label, module, buffers, compare, cull_mode| {
+                pipeline(
+                    label,
+                    &solid_layout,
+                    module,
+                    buffers,
+                    wgpu::PrimitiveTopology::TriangleList,
+                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    depth(false, compare),
+                    cull_mode,
+                    count,
+                )
+            };
+            let behind = wgpu::CompareFunction::Less;
+            let always = wgpu::CompareFunction::Always;
+            let faces = seen_through("bedev faces", &shaded, &vertex, behind, None);
+            let faces_through = seen_through("bedev faces through", &shaded, &vertex, always, None);
+            let lines_through =
+                seen_through("bedev lines through", &strips, &segment, always, None);
+            let glass = seen_through(
+                "bedev glass",
+                &shaded,
+                &vertex,
+                behind,
+                Some(wgpu::Face::Back),
+            );
+            Pipelines {
+                solid,
+                lines,
+                faces,
+                faces_through,
+                lines_through,
+                glass,
+            }
         };
-        let behind = wgpu::CompareFunction::Less;
-        let always = wgpu::CompareFunction::Always;
-        let faces = seen_through("bedev faces", &shaded, &vertex, behind, None);
-        let faces_through = seen_through("bedev faces through", &shaded, &vertex, always, None);
-        let lines_through = seen_through("bedev lines through", &strips, &segment, always, None);
-        let glass = seen_through(
-            "bedev glass",
-            &shaded,
-            &vertex,
-            behind,
-            Some(wgpu::Face::Back),
-        );
+        let single = build_set(1);
+        let multi = build_set(SAMPLES);
         // The picture holds colour already multiplied by its cover, so it is
         // laid over the window without multiplying again.
         let over = pipeline(
@@ -529,12 +574,8 @@ impl shader::Pipeline for Kept {
 
         Self {
             format,
-            solid,
-            lines,
-            faces,
-            faces_through,
-            lines_through,
-            glass,
+            single,
+            multi,
             solid_layout,
             over,
             over_layout,
@@ -723,8 +764,9 @@ impl Kept {
         (index * self.stride) as u32
     }
 
-    /// Pictures the view, `width` by `height` pixels, can be drawn in.
-    fn pictures(&self, device: &wgpu::Device, width: u32, height: u32) -> Pictures {
+    /// Pictures the view, `width` by `height` pixels, can be drawn in at `samples` MSAA.
+    fn pictures(&self, device: &wgpu::Device, width: u32, height: u32, samples: u32) -> Pictures {
+        let samples = if samples > 1 { SAMPLES } else { 1 };
         let (width, height) = (
             width.next_multiple_of(SLACK),
             height.next_multiple_of(SLACK),
@@ -754,6 +796,7 @@ impl Kept {
             1,
             drawn | wgpu::TextureUsages::TEXTURE_BINDING,
         );
+        let sampled = (samples > 1).then(|| picture("bedev sampled", self.format, samples, drawn));
         let used_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("bedev used"),
             size: USED,
@@ -763,9 +806,10 @@ impl Kept {
         Pictures {
             width,
             height,
+            samples,
             used: [0; 2],
-            sampled: picture("bedev sampled", self.format, SAMPLES, drawn),
-            depth: picture("bedev depth", DEPTH, SAMPLES, drawn),
+            sampled,
+            depth: picture("bedev depth", DEPTH, samples, drawn),
             resolved: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("bedev over"),
                 layout: &self.over_layout,
@@ -800,25 +844,25 @@ impl shader::Primitive for Frame {
     ) {
         let _timed = crate::timing::Shapes::begin();
         let scale = viewport.scale_factor();
-        kept.place = [
-            bounds.x * scale,
-            bounds.y * scale,
-            bounds.width * scale,
-            bounds.height * scale,
-        ];
-        let (width, height) = (kept.place[2].round() as u32, kept.place[3].round() as u32);
+        let x = (bounds.x * scale).round();
+        let y = (bounds.y * scale).round();
+        let width = (bounds.width * scale).round().max(0.0) as u32;
+        let height = (bounds.height * scale).round().max(0.0) as u32;
+        kept.place = [x, y, width as f32, height as f32];
         if width == 0 || height == 0 {
             kept.pictures = None;
             return;
         }
+        let samples = if self.samples > 1 { SAMPLES } else { 1 };
         // Pictures that would cover the view twice over are made again, so
         // that a view made small does not keep the room it had.
         let fits = |p: &Pictures| {
-            (width..width * 2 + SLACK).contains(&p.width)
+            p.samples == samples
+                && (width..width * 2 + SLACK).contains(&p.width)
                 && (height..height * 2 + SLACK).contains(&p.height)
         };
         if !kept.pictures.as_ref().is_some_and(fits) {
-            kept.pictures = Some(kept.pictures(device, width, height));
+            kept.pictures = Some(kept.pictures(device, width, height, samples));
         }
 
         let mut most = SENT;
@@ -959,15 +1003,24 @@ impl shader::Primitive for Frame {
             return;
         };
         if kept.drawn {
+            let pipelines = kept.pipelines(pictures.samples);
+            let (color_view, resolve_target, store) = match &pictures.sampled {
+                Some(sampled) => (
+                    sampled,
+                    Some(&pictures.resolved_view),
+                    wgpu::StoreOp::Discard,
+                ),
+                None => (&pictures.resolved_view, None, wgpu::StoreOp::Store),
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("bedev solids"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &pictures.sampled,
+                    view: color_view,
                     depth_slice: None,
-                    resolve_target: Some(&pictures.resolved_view),
+                    resolve_target,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Discard,
+                        store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -985,9 +1038,9 @@ impl shader::Primitive for Frame {
             pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
             let blocks = |pass: &mut wgpu::RenderPass<'_>, blocks: &Blocks| {
                 pass.set_pipeline(if blocks.colour[3] < 1.0 {
-                    &kept.glass
+                    &pipelines.glass
                 } else {
-                    &kept.solid
+                    &pipelines.solid
                 });
                 let offset = kept.offset(self.drawn.len());
                 pass.set_bind_group(0, &uniforms.group, &[offset]);
@@ -1014,12 +1067,12 @@ impl shader::Primitive for Frame {
                     continue;
                 };
                 pass.set_pipeline(match (drawn.through, shape.indices.is_none()) {
-                    (true, true) => &kept.lines_through,
-                    (true, false) => &kept.faces_through,
-                    (false, true) => &kept.lines,
-                    (false, false) if drawn.colour[3] < 1.0 && shape.lit => &kept.glass,
-                    (false, false) if drawn.colour[3] < 1.0 => &kept.faces,
-                    (false, false) => &kept.solid,
+                    (true, true) => &pipelines.lines_through,
+                    (true, false) => &pipelines.faces_through,
+                    (false, true) => &pipelines.lines,
+                    (false, false) if drawn.colour[3] < 1.0 && shape.lit => &pipelines.glass,
+                    (false, false) if drawn.colour[3] < 1.0 => &pipelines.faces,
+                    (false, false) => &pipelines.solid,
                 });
                 pass.set_bind_group(0, &uniforms.group, &[kept.offset(index)]);
                 pass.set_vertex_buffer(0, shape.vertices.slice(..));

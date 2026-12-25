@@ -459,7 +459,7 @@ const UP: &str = "\u{2191}";
 const DOWN: &str = "\u{2193}";
 
 /// The size of the number of the line a statement begins on.
-const NUMBER: f32 = 11.0;
+const NUMBER: f32 = 12.0;
 
 /// How far in from its setup's row a fixture's row begins.
 const UNDER: f32 = 8.0;
@@ -753,6 +753,7 @@ pub fn view<'a>(
             line = line.push(
                 text(entry.placed.first)
                     .size(NUMBER)
+                    .font(iced::Font::MONOSPACE)
                     .color(beside)
                     .wrapping(Wrapping::None),
             );
@@ -788,7 +789,13 @@ pub fn view<'a>(
             if let Some(setup) = setup {
                 line = line.push(propose_for(setup, palette));
             }
-            rows = rows.push(line.push(doing(TAKE, Some(Act::Remove), crate::hint::TAKE, palette)));
+            let remove = button(text(TAKE).wrapping(Wrapping::None))
+                .on_press(Message::Edit(Act::Remove))
+                .padding([3, 6])
+                .style(move |_, status| palette.danger(true, status));
+            let remove =
+                crate::hint::hinted(remove, crate::hint::TAKE, crate::hint::Side::Under, palette);
+            rows = rows.push(line.push(remove));
         } else {
             rows = rows.push(chooses);
         }

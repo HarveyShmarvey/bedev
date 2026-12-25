@@ -248,23 +248,29 @@ neither reads what is remembered nor writes it.
   pane dropped on the middle of another is merged into it, a tab pressed
   comes to the front, and `split out` at a pane's top makes the tab in
   front a pane of its own again. A pane's top is dragged by what of it is
-  not a tab. The slim top bar holds the file crumb, file actions,
-  disambiguated recent projects, `undo`/`redo`, show/hide toggles for
-  every non-view pane (preserving the full arrangement so hidden panes
-  return to their place), and a verification status badge that opens the
-  report. Clicking empty space in the 3D view or pressing Escape clears
-  the chosen statement and, when `auto` is on in Properties, collapses
-  Properties until another statement is chosen. The bottom strip stays
-  clean for frame timing, glass status, and transient notices.
-- **The look is the user's.** `look.rs` holds which theme the window has,
-  which clouds, and the colours the user gave of their own, and the look
-  pane changes each. None of it is the project's. On Windows, `chrome.rs`
+  not a tab. The slim top bar holds the app logo menu button (opening
+  `File`, `Edit`, and `View` with recent projects and layout reset, or
+  expanded into an inline menu bar when toggled on), the file crumb,
+  `undo`/`redo`, show/hide toggles for every non-view pane (preserving
+  the full arrangement so hidden panes return to their place), and a
+  verification status badge that opens the report. Clicking empty space
+  in the 3D view or pressing Escape clears the chosen statement (after
+  dismissing any open menu) and, when `auto` is on in Properties,
+  collapses Properties until another statement is chosen. The bottom
+  strip stays clean for frame timing, glass status, and transient
+  notices.
+- **The look is the user's.** `look.rs` holds which theme the window
+  has, whether panes sit on a crisp opaque `solid` surface (default) or
+  translucent `glass` with clouds, 3D viewport antialiasing (`4×` MSAA
+  or `off`), UI scale (`90%`–`125%`), whether the inline menu bar is
+  shown, and the colours the user gave of their own, and the look pane
+  changes each. None of it is the project's. On Windows, `chrome.rs`
   subclasses the HWND (`WM_NCCALCSIZE`, `WM_NCHITTEST`) to drop the OS
   titlebar while keeping native Windows 11 rounded corners, drop shadow,
   Aero Snap, resize borders, and Snap Layouts on the maximize button,
-  folding minimize/maximize/close into the top bar; `glass.rs` syncs dark
-  mode and caption colour to the active theme. Other platforms keep native
-  decorations.
+  folding flush minimize/maximize/close buttons into the top bar;
+  `glass.rs` syncs dark mode and caption colour to the active theme.
+  Other platforms keep native decorations.
 - **What is looked at is remembered.** `remembered.rs` writes the look,
   which 3D layers are shown, any saved camera views, hidden panes,
   whether Properties auto-collapses, how the panes of a window on a

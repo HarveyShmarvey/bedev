@@ -1,6 +1,6 @@
 use super::*;
 use crate::camera::{TOAST_FADE, TOAST_HOLD};
-use crate::topbar::{recent_labels, TopbarFit, RECENT_SHOWN};
+use crate::topbar::{recent_labels, TopbarFit};
 use bedev_math::P3;
 use bedev_project::{Fault, Placed, Project, ProjectError};
 use bedev_verify::Finding;
@@ -2099,39 +2099,127 @@ fn a_warning_that_names_a_run_is_pressed_to_choose_it() {
 
 #[test]
 fn topbar_progressively_trims_optional_controls_as_window_narrows() {
-    let wide = TopbarFit::for_width(1320.0, true, true);
-    assert_eq!(wide, TopbarFit::for_width(1302.0, true, true));
+    let wide = TopbarFit::for_width(1100.0, true, true, false);
     assert_eq!(
         wide,
         TopbarFit {
-            recents: RECENT_SHOWN,
-            file_actions: true,
             history: true,
             panes: true,
             badge: true,
         }
     );
 
-    let default_w = TopbarFit::for_width(1150.0, true, true);
-    assert_eq!(default_w.recents, 1);
-    assert!(default_w.file_actions && default_w.history && default_w.panes && default_w.badge);
+    // Inline menu bar reserves horizontal room so history trims earlier.
+    let bar_mid = TopbarFit::for_width(940.0, true, true, true);
+    assert!(!bar_mid.history && bar_mid.panes && bar_mid.badge);
 
-    let compact = TopbarFit::for_width(766.0, true, true);
-    assert_eq!(compact.recents, 0);
-    assert!(!compact.history && !compact.file_actions);
-    assert!(compact.panes && compact.badge);
+    let compact = TopbarFit::for_width(700.0, true, true, false);
+    assert!(!compact.history && !compact.panes && compact.badge);
 
-    let tiny = TopbarFit::for_width(360.0, true, true);
+    let tiny = TopbarFit::for_width(360.0, true, true, false);
     assert_eq!(
         tiny,
         TopbarFit {
-            recents: 0,
-            file_actions: false,
             history: false,
             panes: false,
             badge: false,
         }
     );
+}
+
+#[test]
+fn ide_menu_button_and_menu_bar_toggle_and_reset_layout() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+
+    let mut window = opened(Show::Part(programmed("a.part", 1)));
+    // Starts with logo menu button (menu bar collapsed) and no menu open.
+    assert!(!window.look.menu_bar);
+    assert_eq!(window.menu, None);
+
+    // Clicking the logo menu button opens the unified flyout on File.
+    window.update(Message::Menu(menu::Act::ToggleMain));
+    assert_eq!(window.menu, Some(menu::Open::Main(menu::Section::File)));
+
+    // Switching category keeps the flyout open on the new section.
+    window.update(Message::Menu(menu::Act::Select(menu::Section::View)));
+    assert_eq!(window.menu, Some(menu::Open::Main(menu::Section::View)));
+
+    // Escape closes the open menu without clearing the selected statement.
+    let before = window.chosen;
+    let esc = window.key(&Key::Named(Named::Escape), Modifiers::empty(), false);
+    assert!(matches!(esc, Some(Message::Menu(menu::Act::Close))));
+    window.update(esc.unwrap());
+    assert_eq!(window.menu, None);
+    assert_eq!(window.chosen, before);
+
+    // MenuRun closes the menu and dispatches the inner toggle for menu bar.
+    window.update(Message::Menu(menu::Act::ToggleMain));
+    window.update(Message::MenuRun(Box::new(Message::Look(
+        look::Act::MenuBar(true),
+    ))));
+    assert_eq!(window.menu, None);
+    assert!(window.look.menu_bar);
+
+    // Inline menu bar opens single-section dropdowns and toggles off on second click.
+    window.update(Message::Menu(menu::Act::ToggleBar(menu::Section::Edit)));
+    assert_eq!(window.menu, Some(menu::Open::Bar(menu::Section::Edit)));
+    window.update(Message::Menu(menu::Act::ToggleBar(menu::Section::Edit)));
+    assert_eq!(window.menu, None);
+
+    // Hiding panes then running ResetLayout restores the full default grid.
+    window.update(Message::TogglePane(Kind::Text));
+    assert!(window.hidden.is(Kind::Text));
+    window.update(Message::Menu(menu::Act::ResetLayout));
+    assert!(!window.hidden.is(Kind::Text));
+    assert!(!window.timeline_closed);
+}
+
+#[test]
+fn desktop_shortcuts_and_pane_copy_work() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+
+    // Ctrl+O and Ctrl+N work even with no project open.
+    let empty = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    assert!(matches!(
+        empty.key(&Key::Character("o".into()), Modifiers::COMMAND, false),
+        Some(Message::File(file::Want::Open))
+    ));
+    assert!(matches!(
+        empty.key(&Key::Character("n".into()), Modifiers::COMMAND, false),
+        Some(Message::File(file::Want::New))
+    ));
+
+    // Ctrl+S, Ctrl+D, and Delete work on an active project.
+    let mut part = unshared(programmed("a.part", 1));
+    part.text = Numbered::of("units mm\nstock 100 100 20\n".to_string());
+    if let Ok(program) = &mut part.program {
+        program.setups[0].text = Numbered::of("G90 G21\nM30\n".to_string());
+    }
+    let mut window = opened(Show::Part(Arc::new(part)));
+    assert!(matches!(
+        window.key(&Key::Character("s".into()), Modifiers::COMMAND, false),
+        Some(Message::SaveProgram)
+    ));
+    assert!(matches!(
+        window.key(&Key::Character("d".into()), Modifiers::COMMAND, false),
+        Some(Message::Edit(edit::Act::Duplicate))
+    ));
+    assert!(matches!(
+        window.key(&Key::Named(Named::Delete), Modifiers::empty(), false),
+        Some(Message::Edit(edit::Act::Remove))
+    ));
+
+    // Copy queues the pane's text for the host clipboard and flashes a toast.
+    window.update(Message::Copy(Kind::Text));
+    assert_eq!(
+        window.take_copy().as_deref(),
+        Some("units mm\nstock 100 100 20\n")
+    );
+    assert!(window.take_copy().is_none());
+    assert!(window.toast.is_some());
+
+    window.update(Message::Copy(Kind::Program));
+    assert_eq!(window.take_copy().as_deref(), Some("G90 G21\nM30\n"));
 }
 
 #[test]

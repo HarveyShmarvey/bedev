@@ -370,7 +370,7 @@ fn stand(
 
 impl Standing {
     fn scale(&self) -> f32 {
-        self.shown.scale_factor() as f32
+        self.shown.scale_factor() as f32 * self.window.look.scale.factor()
     }
 
     /// Has the window remember how large it stands and where. Maximized,
@@ -511,6 +511,10 @@ impl Standing {
         self.window.places = places;
         for message in messages {
             self.window.update(message);
+        }
+        if let Some(copied) = self.window.take_copy() {
+            self.clipboard
+                .write(iced::advanced::clipboard::Kind::Standard, copied);
         }
         lap(&mut self.timing, Part::Messages);
         let next_chrome = chrome_key(&self.window);

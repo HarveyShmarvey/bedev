@@ -250,7 +250,7 @@ impl Window {
             let said = text(warning.to_string())
                 .color(match voice {
                     Voice::Loud => palette.fault,
-                    Voice::Plain => palette.text,
+                    Voice::Plain => palette.warns,
                     Voice::Quiet => palette.quiet,
                 })
                 .wrapping(Wrapping::WordOrGlyph);

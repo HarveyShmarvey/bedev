@@ -10,16 +10,118 @@ use crate::clouds::Clouds;
 use crate::outline;
 use crate::palette::{Hex, Own, Palette, Role};
 use crate::theme::{Theme, THEMES};
-use crate::Message;
+use crate::{Message, STATUS};
+
+/// How panes and the window backdrop are surfaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backdrop {
+    /// Crisp opaque panes over a solid neutral backdrop.
+    #[default]
+    Solid,
+    /// Translucent panes over blurred desktop glass and optional clouds.
+    Glass,
+}
+
+impl Backdrop {
+    pub const ALL: [Backdrop; 2] = [Backdrop::Solid, Backdrop::Glass];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Backdrop::Solid => "solid",
+            Backdrop::Glass => "glass",
+        }
+    }
+
+    pub fn named(word: &str) -> Option<Backdrop> {
+        Backdrop::ALL.into_iter().find(|b| b.word() == word)
+    }
+}
+
+/// Multisample antialiasing for the 3D viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Aa {
+    /// Single-sampled 3D rendering: sharpest pixel edges, lowest GPU cost.
+    Off,
+    /// 4x MSAA on 3D geometry and lines.
+    #[default]
+    Msaa4,
+}
+
+impl Aa {
+    pub const ALL: [Aa; 2] = [Aa::Off, Aa::Msaa4];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Aa::Off => "off",
+            Aa::Msaa4 => "4x",
+        }
+    }
+
+    pub fn samples(self) -> u32 {
+        match self {
+            Aa::Off => 1,
+            Aa::Msaa4 => 4,
+        }
+    }
+
+    pub fn named(word: &str) -> Option<Aa> {
+        Aa::ALL.into_iter().find(|a| a.word() == word)
+    }
+}
+
+/// User-selectable UI scale multiplier applied on top of the monitor's DPI scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scale {
+    Small,
+    #[default]
+    Default,
+    Large,
+    Larger,
+}
+
+impl Scale {
+    pub const ALL: [Scale; 4] = [Scale::Small, Scale::Default, Scale::Large, Scale::Larger];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Scale::Small => "90%",
+            Scale::Default => "100%",
+            Scale::Large => "110%",
+            Scale::Larger => "125%",
+        }
+    }
+
+    pub fn factor(self) -> f32 {
+        match self {
+            Scale::Small => 0.9,
+            Scale::Default => 1.0,
+            Scale::Large => 1.1,
+            Scale::Larger => 1.25,
+        }
+    }
+
+    pub fn named(word: &str) -> Option<Scale> {
+        Scale::ALL.into_iter().find(|s| s.word() == word)
+    }
+}
 
 /// How the window looks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     /// Which of the themes its colours are made from.
     pub theme: usize,
+    /// Whether panes are opaque solid surfaces or translucent over desktop glass.
+    pub backdrop: Backdrop,
     pub clouds: Clouds,
     /// True when the clouds drift.
     pub drifting: bool,
+    /// 3D viewport antialiasing sample count.
+    pub aa: Aa,
+    /// UI scale multiplier on top of the display scale.
+    pub scale: Scale,
+    /// True when the classic File / Edit / View menu bar is shown inline in the
+    /// top bar; false keeps menus tucked behind the app logo menu button.
+    pub menu_bar: bool,
     /// The colours the user gave of their own.
     pub own: Own,
 }
@@ -28,8 +130,12 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             theme: 0,
+            backdrop: Backdrop::Solid,
             clouds: Clouds::Billows,
             drifting: true,
+            aa: Aa::Msaa4,
+            scale: Scale::Default,
+            menu_bar: false,
             own: Own::default(),
         }
     }
@@ -42,7 +148,7 @@ impl Look {
 
     /// Every colour the window draws, as this look has them.
     pub fn palette(&self) -> Palette {
-        Palette::of(self.theme(), &self.own)
+        Palette::of_backdrop(self.theme(), &self.own, self.backdrop)
     }
 }
 
@@ -51,8 +157,12 @@ impl Look {
 pub enum Act {
     /// Take this one of the themes.
     Theme(usize),
+    Backdrop(Backdrop),
     Clouds(Clouds),
     Drift(bool),
+    Aa(Aa),
+    Scale(Scale),
+    MenuBar(bool),
     /// This was typed as a role's colour.
     Typed(Role, String),
     /// Give a role back the theme's colour.
@@ -74,8 +184,12 @@ impl Look {
         match act {
             Act::Theme(theme) if theme < THEMES.len() => self.theme = theme,
             Act::Theme(_) => {}
+            Act::Backdrop(backdrop) => self.backdrop = backdrop,
             Act::Clouds(clouds) => self.clouds = clouds,
             Act::Drift(drifting) => self.drifting = drifting,
+            Act::Aa(aa) => self.aa = aa,
+            Act::Scale(scale) => self.scale = scale,
+            Act::MenuBar(menu_bar) => self.menu_bar = menu_bar,
             Act::Typed(role, typed) => {
                 let typed = typed.trim().to_string();
                 match Hex::read(&typed) {
@@ -91,9 +205,6 @@ impl Look {
     }
 }
 
-/// The size of the words over each part of the look.
-const HEADING: f32 = 11.0;
-
 /// How wide the column of the roles' words is.
 const ROLES: f32 = 112.0;
 
@@ -102,7 +213,7 @@ const PATCH: f32 = 16.0;
 
 fn heading<'a>(word: &'a str, palette: Palette) -> Element<'a, Message> {
     text(word.to_uppercase())
-        .size(HEADING)
+        .size(STATUS)
         .color(palette.quiet)
         .wrapping(Wrapping::None)
         .into()
@@ -115,15 +226,16 @@ fn patch<'a>(colour: iced::Color, size: f32, palette: Palette) -> Element<'a, Me
 }
 
 fn switch<'a>(word: &'a str, on: bool, act: Act, palette: Palette) -> Element<'a, Message> {
-    button(text(word).wrapping(Wrapping::None))
+    button(text(word).size(STATUS).wrapping(Wrapping::None))
         .on_press(Message::Look(act))
         .padding([3, 10])
         .style(move |_, status| palette.switch(on, status))
         .into()
 }
 
-/// The look pane: the themes to pick from, the clouds, and every role
-/// with its colour, which is typed over to give it one of the user's own.
+/// The look pane: the themes to pick from, graphics and display settings,
+/// backdrop clouds, and every role with its colour, which is typed over to
+/// give it one of the user's own.
 pub fn view<'a>(
     look: &'a Look,
     typing: Option<&'a Typing>,
@@ -148,6 +260,37 @@ pub fn view<'a>(
                 .style(move |_, status| palette.row(at == look.theme, status)),
         );
     }
+
+    let mut backdrop = row![].spacing(4);
+    for kind in Backdrop::ALL {
+        backdrop = backdrop.push(switch(
+            kind.word(),
+            look.backdrop == kind,
+            Act::Backdrop(kind),
+            palette,
+        ));
+    }
+
+    let mut aa = row![].spacing(4);
+    for mode in Aa::ALL {
+        aa = aa.push(switch(mode.word(), look.aa == mode, Act::Aa(mode), palette));
+    }
+
+    let mut scale = row![].spacing(4);
+    for preset in Scale::ALL {
+        scale = scale.push(switch(
+            preset.word(),
+            look.scale == preset,
+            Act::Scale(preset),
+            palette,
+        ));
+    }
+
+    let menu_bar = row![
+        switch("menu button", !look.menu_bar, Act::MenuBar(false), palette),
+        switch("menu bar", look.menu_bar, Act::MenuBar(true), palette),
+    ]
+    .spacing(4);
 
     let mut clouds = row![].spacing(4);
     for kind in Clouds::ALL {
@@ -178,9 +321,9 @@ pub fn view<'a>(
         let typed = text_input("the theme's", &written)
             .on_input(move |typed| Message::Look(Act::Typed(role, typed)))
             .font(Font::MONOSPACE)
-            .size(12)
+            .size(STATUS)
             .padding([2, 5])
-            .width(82)
+            .width(86)
             .style(move |_, status| palette.input(wrong, status));
         let mut line = row![
             text(role.word().replace('-', " "))
@@ -194,7 +337,7 @@ pub fn view<'a>(
         .align_y(Center);
         if theirs {
             line = line.push(
-                button(text("theme's").size(HEADING).wrapping(Wrapping::None))
+                button(text("theme's").size(STATUS).wrapping(Wrapping::None))
                     .on_press(Message::Look(Act::Back(role)))
                     .padding([2, 5])
                     .style(move |_, status| palette.small(true, status)),
@@ -203,17 +346,33 @@ pub fn view<'a>(
         colours = colours.push(line);
     }
 
-    let all = column![
+    let mut all = column![
         heading("theme", palette),
         themes,
         space::vertical().height(6),
-        heading("clouds", palette),
-        clouds.wrap().vertical_spacing(4),
+        heading("surface", palette),
+        backdrop.wrap().vertical_spacing(4),
         space::vertical().height(6),
-        heading("colours", palette),
-        colours,
+        heading("3d antialiasing", palette),
+        aa.wrap().vertical_spacing(4),
+        space::vertical().height(6),
+        heading("ui scale", palette),
+        scale.wrap().vertical_spacing(4),
+        space::vertical().height(6),
+        heading("menu", palette),
+        menu_bar.wrap().vertical_spacing(4),
     ]
     .spacing(6);
+    if look.backdrop == Backdrop::Glass {
+        all = all
+            .push(space::vertical().height(6))
+            .push(heading("clouds", palette))
+            .push(clouds.wrap().vertical_spacing(4));
+    }
+    all = all
+        .push(space::vertical().height(6))
+        .push(heading("colours", palette))
+        .push(colours);
     scrollable(all)
         .id(crate::scrolled(crate::Kind::Look))
         .direction(scrollable::Direction::Vertical(outline::bar()))
@@ -268,5 +427,17 @@ mod tests {
         look.act(Act::Clouds(Clouds::Glows));
         look.act(Act::Drift(false));
         assert_eq!((look.clouds, look.drifting), (Clouds::Glows, false));
+
+        look.act(Act::Backdrop(Backdrop::Glass));
+        look.act(Act::Aa(Aa::Off));
+        look.act(Act::Scale(Scale::Large));
+        look.act(Act::MenuBar(true));
+        assert_eq!(look.backdrop, Backdrop::Glass);
+        assert_eq!(look.aa, Aa::Off);
+        assert_eq!(look.aa.samples(), 1);
+        assert_eq!(look.scale, Scale::Large);
+        assert!((look.scale.factor() - 1.1).abs() < 1e-6);
+        assert!(look.menu_bar);
+        assert!(look.palette().pane.a < 1.0);
     }
 }

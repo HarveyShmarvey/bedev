@@ -413,7 +413,11 @@ const FACE_UP: &str = "make this face up";
 /// The 3D view while a STEP file is being imported: the solid as it would
 /// be, turned and inside its blank, and the face pressed with what it
 /// offers. Nothing until there is something to show of the file.
-pub fn scene(importing: &Importing, palette: Palette) -> Option<Element<'_, Message>> {
+pub fn scene(
+    importing: &Importing,
+    palette: Palette,
+    samples: u32,
+) -> Option<Element<'_, Message>> {
     let small = |word: String| text(word).size(STATUS).wrapping(Wrapping::None);
     let name = importing.step.file_name();
     let name = name.unwrap_or(importing.step.as_os_str()).to_string_lossy();
@@ -421,8 +425,8 @@ pub fn scene(importing: &Importing, palette: Palette) -> Option<Element<'_, Mess
     let card = |inside: Element<'static, Message>, bottom: bool| {
         container(opaque(
             container(inside)
-                .padding([4, 8])
-                .style(move |_| palette.card()),
+                .padding([5, 9])
+                .style(move |_| palette.overlay()),
         ))
         .padding(10)
         .width(Fill)
@@ -445,6 +449,7 @@ pub fn scene(importing: &Importing, palette: Palette) -> Option<Element<'_, Mess
         centre,
         reach,
         palette,
+        samples,
         press: |triangle| Message::Import(Act::Pressed(triangle)),
     })
     .width(Fill)

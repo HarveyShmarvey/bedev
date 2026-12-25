@@ -81,7 +81,13 @@ impl Window {
         let palette = self.palette;
         // Nothing more is asked for while something is.
         let free = self.filing.is_none();
-        let large = |word: &'static str, want: file::Want| {
+        let primary = |word: &'static str, want: file::Want| {
+            button(text(word).size(LARGE).wrapping(Wrapping::None))
+                .on_press_maybe(free.then_some(Message::File(want)))
+                .padding([6, 18])
+                .style(move |_, status| palette.primary(free, status))
+        };
+        let secondary = |word: &'static str, want: file::Want| {
             button(text(word).size(LARGE).wrapping(Wrapping::None))
                 .on_press_maybe(free.then_some(Message::File(want)))
                 .padding([6, 18])
@@ -91,8 +97,8 @@ impl Window {
         let mut all = column![
             text(says).size(LARGE).font(STRONG).wrapping(Wrapping::None),
             row![
-                large("open\u{2026}", file::Want::Open),
-                large("import STEP\u{2026}", file::Want::Model),
+                primary("open\u{2026}", file::Want::Open),
+                secondary("import STEP\u{2026}", file::Want::Model),
             ]
             .spacing(10),
         ]

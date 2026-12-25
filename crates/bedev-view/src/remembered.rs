@@ -16,7 +16,7 @@ use std::time::Duration;
 use iced::widget::pane_grid::Axis;
 
 use crate::clouds::Clouds;
-use crate::look::Look;
+use crate::look::{Aa, Backdrop, Look, Scale};
 use crate::palette::{Hex, Role};
 use crate::panes::{Arrangement, Hidden, Kind, Tabs};
 use crate::theme;
@@ -224,6 +224,12 @@ pub enum Fault {
     View,
     /// A camera nudge increment is not a positive angle up to 180 degrees.
     Nudge,
+    /// There is no such surface backdrop.
+    Backdrop,
+    /// There is no such antialiasing setting.
+    Aa,
+    /// There is no such UI scale preset.
+    Scale,
     /// When a project was opened is no whole number of seconds.
     Opened,
 }
@@ -248,6 +254,9 @@ impl std::fmt::Display for Unread {
             Fault::Panes => "is where a place has no tab or a kind of pane stands twice",
             Fault::View => "gives a saved view that is not six numbers and a name",
             Fault::Nudge => "gives a nudge that is not a positive angle up to 180 degrees",
+            Fault::Backdrop => "names a surface there is not",
+            Fault::Aa => "names an antialiasing mode there is not",
+            Fault::Scale => "names a UI scale there is not",
             Fault::Opened => "says a project was opened at what is no whole number of seconds",
         };
         write!(f, "line {} {what}", self.line)
@@ -318,10 +327,14 @@ pub fn write(remembered: &Remembered) -> String {
         out.push_str("maximized on\n");
     }
     out += &format!(
-        "theme {}\nclouds {}\ndrifting {}\nstock {}\npath {}\ntool {}\ndrawing {}\nnudge {}\nauto-properties {}\n",
+        "theme {}\nsurface {}\nclouds {}\ndrifting {}\naa {}\nscale {}\nmenu-bar {}\nstock {}\npath {}\ntool {}\ndrawing {}\nnudge {}\nauto-properties {}\n",
         look.theme().name,
+        look.backdrop.word(),
         look.clouds.word(),
         switch(look.drifting),
+        look.aa.word(),
+        look.scale.word(),
+        switch(look.menu_bar),
         switch(layers.stock),
         switch(layers.path),
         switch(layers.tool),
@@ -478,10 +491,20 @@ fn line(remembered: &mut Remembered, written: &str, words: &[&str]) -> Result<bo
             let name = written.trim().strip_prefix("theme").unwrap_or("").trim();
             remembered.look.theme = theme::named(name).ok_or(Fault::Theme)?;
         }
+        ["surface", word] => {
+            remembered.look.backdrop = Backdrop::named(word).ok_or(Fault::Backdrop)?;
+        }
         ["clouds", word] => {
             remembered.look.clouds = Clouds::named(word).ok_or(Fault::Clouds)?;
         }
         ["drifting", word] => remembered.look.drifting = on(word)?,
+        ["aa", word] => {
+            remembered.look.aa = Aa::named(word).ok_or(Fault::Aa)?;
+        }
+        ["scale", word] => {
+            remembered.look.scale = Scale::named(word).ok_or(Fault::Scale)?;
+        }
+        ["menu-bar", word] => remembered.look.menu_bar = on(word)?,
         ["stock", word] => remembered.layers.stock = on(word)?,
         ["finished", word] => remembered.layers.finished = Some(on(word)?),
         ["path", word] => remembered.layers.path = on(word)?,
@@ -531,9 +554,9 @@ fn line(remembered: &mut Remembered, written: &str, words: &[&str]) -> Result<bo
             remembered.last_opened.retain(|(other, _)| *other != path);
             remembered.last_opened.push((path, at));
         }
-        ["version" | "size" | "place" | "maximized" | "clouds" | "drifting" | "stock"
-        | "finished" | "path" | "tool" | "drawing" | "nudge" | "auto-properties" | "colour"
-        | "recent" | "opened", ..] => {
+        ["version" | "size" | "place" | "maximized" | "surface" | "clouds" | "drifting" | "aa"
+        | "scale" | "menu-bar" | "stock" | "finished" | "path" | "tool" | "drawing" | "nudge"
+        | "auto-properties" | "colour" | "recent" | "opened", ..] => {
             return Err(Fault::Length);
         }
         _ => return Ok(false),
@@ -801,8 +824,12 @@ size 1400 900
 place -1200 40
 maximized on
 theme Tokyo Night
+surface solid
 clouds glows
 drifting off
+aa 4x
+scale 100%
+menu-bar off
 stock on
 path off
 tool on
@@ -1045,7 +1072,7 @@ tabs text program* sheet report
             .replace("hidden text report", "hidden text door");
         let (read, faults) = read(&text);
         let lines: Vec<usize> = faults.iter().map(|fault| fault.line).collect();
-        assert_eq!(lines, [5, 12, 15]);
+        assert_eq!(lines, [5, 16, 19]);
         let whole = arranged();
         let expected = Remembered {
             look: Look {
@@ -1163,5 +1190,25 @@ tabs text program* sheet report
         std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(load(&file), Remembered::default());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn graphics_and_menu_settings_round_trip_and_reject_bad_words() {
+        let mut rem = Remembered::default();
+        rem.look.backdrop = Backdrop::Glass;
+        rem.look.aa = Aa::Off;
+        rem.look.scale = Scale::Larger;
+        rem.look.menu_bar = true;
+        let written = write(&rem);
+        let (read_back, faults) = read(&written);
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(read_back.look, rem.look);
+
+        let (_, faults) = read("surface fog\naa 8x\nscale 200%\nmenu-bar maybe\n");
+        let kinds: Vec<Fault> = faults.into_iter().map(|u| u.fault).collect();
+        assert_eq!(
+            kinds,
+            vec![Fault::Backdrop, Fault::Aa, Fault::Scale, Fault::Switch]
+        );
     }
 }

@@ -185,7 +185,7 @@ impl Window {
         Some(opaque(
             container(bar)
                 .padding([5, 10])
-                .style(move |_| palette.card()),
+                .style(move |_| palette.overlay()),
         ))
     }
 }

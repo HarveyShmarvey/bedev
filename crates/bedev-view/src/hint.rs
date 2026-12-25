@@ -12,11 +12,11 @@ use crate::{Message, STATUS};
 /// How long the pointer rests on a control before it says what it does.
 const RESTS: Duration = Duration::from_millis(450);
 
+pub const MENU: &str = "menu (File, Edit, View)";
 pub const UNDO: &str = "take back the last change (Ctrl+Z)";
 pub const REDO: &str = "put back the change taken back (Ctrl+Y)";
 pub const PANE: &str = "show or hide this pane";
 pub const TIMELINE: &str = "show or hide the timeline";
-pub const FRAMES: &str = "show or hide the frames a second and the longest wait";
 pub const FIRST: &str = "to the run's first step (Home)";
 pub const BACK: &str = "back one step (Left)";
 pub const PLAY: &str = "play or pause the run (Space)";
@@ -31,15 +31,16 @@ pub const TODO_COUNT: &str = "open the report, a surface at a time";
 pub const FIT: &str = "see the whole project (F)";
 pub const VIEWS: &str = "the views to look from";
 pub const AUTO: &str = "open properties when a statement is chosen, close it when none is";
-pub const SAVE: &str = "write each setup's program to a file";
+pub const SAVE: &str = "write each setup's program to a file (Ctrl+S)";
 pub const SAVE_SHEET: &str = "write each setup's sheet to a file";
+pub const COPY: &str = "copy text to the clipboard";
 pub const SPLIT: &str = "give this tab a pane of its own";
 pub const ADD: &str = "put a new statement in (+)";
-pub const DUPLICATE: &str = "write the chosen run again";
+pub const DUPLICATE: &str = "write the chosen run again (Ctrl+D)";
 pub const PROPOSE: &str = "propose runs for what is not yet cut";
 pub const UP: &str = "move it earlier (Alt+Up)";
 pub const DOWN: &str = "move it later (Alt+Down)";
-pub const TAKE: &str = "take it out of the project";
+pub const TAKE: &str = "take it out of the project (Del)";
 
 /// Which side of a control what it says floats on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

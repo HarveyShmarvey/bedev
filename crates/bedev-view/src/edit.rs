@@ -845,6 +845,9 @@ impl Window {
                 return None;
             }
         }
+        if matches!(key, Key::Named(Named::Escape)) && self.menu.is_some() {
+            return Some(Message::Menu(crate::menu::Act::Close));
+        }
         if matches!(key, Key::Named(Named::Escape)) && self.importing.is_some() {
             return Some(Message::Import(import::Act::Abandon));
         }
@@ -860,9 +863,20 @@ impl Window {
         if matches!(key, Key::Named(Named::Escape)) && self.views_open {
             return Some(Message::View(crate::views::Act::Panel(false)));
         }
-        if captured || self.part().is_none() {
+        if captured {
             return None;
         }
+        if modifiers.command() && !modifiers.shift() && !modifiers.alt() {
+            if let Key::Character(c) = key.as_ref() {
+                if c.eq_ignore_ascii_case("o") && self.filing.is_none() {
+                    return Some(Message::File(Want::Open));
+                }
+                if c.eq_ignore_ascii_case("n") && self.filing.is_none() {
+                    return Some(Message::File(Want::New));
+                }
+            }
+        }
+        self.part()?;
         // A statement being put in is dropped whether or not it has the
         // keyboard, and is given it back.
         if self.adding.is_some() {
@@ -897,6 +911,7 @@ impl Window {
         match key.as_ref() {
             Key::Named(Named::ArrowUp) if modifiers.alt() => act(Act::Move { down: false }),
             Key::Named(Named::ArrowDown) if modifiers.alt() => act(Act::Move { down: true }),
+            Key::Named(Named::Delete) if alone && self.chosen.is_some() => act(Act::Remove),
             Key::Named(Named::ArrowUp) if alone => {
                 let order = outline::visible(self.entries(), self.collapsed);
                 let pos = order.iter().position(|&at| Some(at) == self.chosen)?;
@@ -927,6 +942,25 @@ impl Window {
             }
             Key::Character(c) if modifiers.command() && c.eq_ignore_ascii_case("y") => {
                 act(Act::Redo)
+            }
+            Key::Character(c)
+                if modifiers.command()
+                    && !modifiers.shift()
+                    && c.eq_ignore_ascii_case("d")
+                    && self.entry().is_some_and(|e| e.placed.line == Line::Run) =>
+            {
+                act(Act::Duplicate)
+            }
+            Key::Character(c)
+                if modifiers.command()
+                    && !modifiers.shift()
+                    && c.eq_ignore_ascii_case("s")
+                    && self.part().is_some_and(|p| {
+                        p.program.is_ok() && self.stale(Kind::Program).is_none()
+                    })
+                    && self.filing.is_none() =>
+            {
+                Some(Message::SaveProgram)
             }
             _ => None,
         }

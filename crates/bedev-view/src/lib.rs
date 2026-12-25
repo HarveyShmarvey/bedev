@@ -29,6 +29,7 @@ mod lines;
 mod listing;
 mod look;
 mod measure;
+mod menu;
 mod misfit;
 mod outline;
 mod palette;
@@ -382,6 +383,10 @@ struct Window {
     frames_hidden: bool,
     /// The run whose block of the timeline the cursor is over.
     timeline_over: Option<usize>,
+    /// Currently open top-bar menu dropdown, if any.
+    menu: Option<menu::Open>,
+    /// Text queued to be written to the OS clipboard by the host.
+    pending_copy: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -446,8 +451,8 @@ enum Message {
     /// Choose the statement of the part shown that something drawn in the
     /// 3D view is of, or `None` when empty background is clicked.
     Pick(Option<usize>),
-    /// Put the statement of the part shown that something drawn in the 3D
-    /// view is of among those chosen alongside the chosen one, or take it
+    /// Put the statement of the part shown that something drawn in the
+    /// 3D view is of among those chosen alongside the chosen one, or take it
     /// from them: it was pressed with Shift held.
     Also(usize),
     /// Change the project, or take in a change that was tried.
@@ -510,6 +515,12 @@ enum Message {
     /// Open or close the timeline, move its bar, or take in what the
     /// cursor is over on it.
     Timeline(timeline::Act),
+    /// Open, switch, or close the top-bar application menu.
+    Menu(menu::Act),
+    /// Dismiss the open menu and run the selected action.
+    MenuRun(Box<Message>),
+    /// Copy the shown pane's text to the clipboard.
+    Copy(Kind),
 }
 
 impl Window {
@@ -585,6 +596,8 @@ impl Window {
             timeline_closed: remembered.timeline_closed,
             frames_hidden: remembered.frames_hidden,
             timeline_over: None,
+            menu: None,
+            pending_copy: None,
             stage,
             chosen,
             also: Vec::new(),
@@ -690,6 +703,28 @@ impl Window {
 
     pub(crate) fn take_chrome_act(&mut self) -> Option<chrome::Act> {
         self.frame.chrome_act.take()
+    }
+
+    pub(crate) fn take_copy(&mut self) -> Option<String> {
+        self.pending_copy.take()
+    }
+
+    fn copy_pane(&mut self, kind: Kind) {
+        let copied = match kind {
+            Kind::Text => match (&self.faulty, &self.unplanned, self.part()) {
+                (Some(faulty), _, _) => Some(faulty.text().to_string()),
+                (None, Some(unplanned), _) => Some(unplanned.text.text().to_string()),
+                (None, None, Some(part)) => Some(part.text.text().to_string()),
+                _ => None,
+            },
+            Kind::Program => self.shown_program().map(|p| p.text.text().to_string()),
+            Kind::Sheet => self.shown_sheet().map(|s| s.text.text().to_string()),
+            _ => None,
+        };
+        if let Some(text) = copied.filter(|t| !t.is_empty()) {
+            self.pending_copy = Some(text);
+            self.show_toast(format!("copied {} to clipboard", kind.word()));
+        }
     }
 
     /// The part shown, if a project is.
@@ -977,6 +1012,12 @@ impl Window {
             Message::Shelf(act) => self.shelf_act(act),
             Message::Propose(act) => self.propose(act),
             Message::Timeline(act) => self.timeline_act(act),
+            Message::Menu(act) => self.menu_act(act),
+            Message::MenuRun(inner) => {
+                self.menu = None;
+                self.update(*inner);
+            }
+            Message::Copy(kind) => self.copy_pane(kind),
             Message::Unplanned(unplanned) => {
                 self.faulty = None;
                 self.unplanned(unplanned);
@@ -1332,7 +1373,7 @@ impl Window {
 
     /// The clouds behind the panes, if there are any.
     fn clouds(&self) -> Option<Element<'_, Message>> {
-        if self.look.clouds == Clouds::None {
+        if self.look.backdrop == look::Backdrop::Solid || self.look.clouds == Clouds::None {
             return None;
         }
         let drifted = if self.look.drifting {
@@ -1359,7 +1400,7 @@ impl Window {
             .min_size(SMALLEST)
             .on_click(Message::Pressed)
             .on_drag(Message::Dragged)
-            .on_resize(GAP, Message::Resized)
+            .on_resize(6.0, Message::Resized)
             .style(move |_| palette.grid());
         let over: Element<'_, Message> = if self.frame.custom_chrome {
             let under = column![grid].push(self.timeline()).push(self.status());
@@ -1382,6 +1423,10 @@ impl Window {
         });
         let over: Element<'_, Message> = match laid {
             Some(laid) => stack![over, laid].into(),
+            None => over,
+        };
+        let over: Element<'_, Message> = match self.menu_overlay() {
+            Some(menu) => stack![over, menu].into(),
             None => over,
         };
         match self.clouds() {
@@ -1417,21 +1462,21 @@ fn scrolled(kind: Kind) -> Id {
 
 /// The size of the words the window's own text is written in, when
 /// nothing says otherwise.
-pub(crate) const WORDS: f32 = 13.0;
+pub(crate) const WORDS: f32 = 13.5;
 
 /// The size of the lines that say how the window itself is doing, and of
 /// what stands at the right of a pane's top.
-const STATUS: f32 = 11.0;
+const STATUS: f32 = 12.0;
 
 /// The size of a tab's word, and the letters it is written in.
-const TAB: f32 = 11.0;
+const TAB: f32 = 12.0;
 pub(crate) const STRONG: Font = Font {
     weight: iced::font::Weight::Semibold,
     ..Font::DEFAULT
 };
 
 /// The width of the gap between two panes, and round them all.
-const GAP: f32 = 8.0;
+const GAP: f32 = 4.0;
 
 /// How far a pane's contents stand inside it.
 const INSIDE: f32 = 10.0;
