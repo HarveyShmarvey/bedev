@@ -3,6 +3,7 @@ use crate::machine;
 use bedev_ops::OpsError;
 
 mod holes;
+mod places;
 
 /// A mill with three slides, wide enough for anything here.
 const MILL: &str = "\

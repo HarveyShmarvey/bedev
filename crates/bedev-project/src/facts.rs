@@ -264,25 +264,64 @@ impl InsideCorners {
     /// Counts in the corners of a loop that runs counter-clockwise, with
     /// the tool inside it or outside.
     fn add(&mut self, outline: &Outline, tool: ToolSide) {
-        let inside = tool == ToolSide::Inside;
-        let n = outline.corners().len();
-        for i in 0..n {
-            let (arrives, leaves) = (outline.piece((i + n - 1) % n), outline.piece(i));
-            // An arc counter-clockwise round a loop that runs that way
-            // curves round a tool inside the loop, and one clockwise
-            // round a tool outside it.
-            if matches!(leaves.edge, Edge::Arc { ccw, .. } if ccw == inside) {
-                let r = leaves.radius();
-                self.radius = Some(self.radius.map_or(r, |least| least.min(r)));
-            }
-            let (a, b) = (arrives.arrives(), leaves.leaves());
-            let turn = cross(a, b).patan2(dot(a, b));
-            let toward = if inside { turn } else { -turn };
-            if toward > SHARP {
-                self.sharp += 1;
+        for corner in inside(outline, tool) {
+            match corner {
+                Inside::Arc { radius, .. } => {
+                    self.radius = Some(self.radius.map_or(radius, |least| least.min(radius)));
+                }
+                Inside::Sharp { .. } => self.sharp += 1,
             }
         }
     }
+}
+
+/// A corner of a loop that a tool beside it goes into, and where on the
+/// loop it is, along the two directions the loop is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Inside {
+    /// An arc that curves round the tool: its radius, in millimetres,
+    /// and the point half way along it.
+    Arc { radius: f64, middle: [f64; 2] },
+    /// A corner that turns toward the tool with no arc between its two
+    /// sides.
+    Sharp { at: [f64; 2] },
+}
+
+/// The corners of a loop that runs counter-clockwise that a tool inside
+/// it or outside goes into, in the order the loop has them: at each of
+/// its corners the arc that leaves it, where that curves round the tool,
+/// and then the corner itself where it is sharp.
+pub(crate) fn inside(outline: &Outline, tool: ToolSide) -> Vec<Inside> {
+    let inside = tool == ToolSide::Inside;
+    let n = outline.corners().len();
+    let mut found = Vec::new();
+    for i in 0..n {
+        let (arrives, leaves) = (outline.piece((i + n - 1) % n), outline.piece(i));
+        // An arc counter-clockwise round a loop that runs that way
+        // curves round a tool inside the loop, and one clockwise
+        // round a tool outside it.
+        if let Edge::Arc { centre, ccw } = leaves.edge {
+            if ccw == inside {
+                let half = leaves.sweep() / 2.0;
+                let (sin, cos) = (if ccw { half } else { -half }).psin_cos();
+                let d = [leaves.from[0] - centre[0], leaves.from[1] - centre[1]];
+                found.push(Inside::Arc {
+                    radius: leaves.radius(),
+                    middle: [
+                        centre[0] + d[0] * cos - d[1] * sin,
+                        centre[1] + d[0] * sin + d[1] * cos,
+                    ],
+                });
+            }
+        }
+        let (a, b) = (arrives.arrives(), leaves.leaves());
+        let turn = cross(a, b).patan2(dot(a, b));
+        let toward = if inside { turn } else { -turn };
+        if toward > SHARP {
+            found.push(Inside::Sharp { at: leaves.from });
+        }
+    }
+    found
 }
 
 impl Surface {
