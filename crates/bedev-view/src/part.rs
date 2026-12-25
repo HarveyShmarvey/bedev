@@ -28,6 +28,7 @@ use crate::scene::{Blocks, Drawn, Eye, Matrix, Shape, Shapes};
 use crate::todo::{Done, Faced, Todo};
 use crate::viewport::Frame;
 use crate::views::{self, Aim, Hover, Layers};
+use crate::words;
 
 /// What a shape of a stage is, which says the colour it is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -657,7 +658,7 @@ impl Part {
             .unwrap_or_else(|| Arc::new(surface(blank)));
         let mut shapes = vec![blank_shape];
         let mut stages = vec![Stage {
-            label: "blank".to_string(),
+            label: words::part::BLANK.to_string(),
             drawn: vec![(0, Paint::Stock)],
             ..Stage::default()
         }];

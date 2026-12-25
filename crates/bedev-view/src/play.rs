@@ -1,6 +1,7 @@
 //! A run played through time: where the tool is at each moment of its
 //! path, and where along it the window is looking.
 
+use crate::words;
 use std::sync::Arc;
 
 use bedev_math::P3;
@@ -484,13 +485,8 @@ fn room(path: &Path) -> [usize; 2] {
 /// frame, so narrow views can wrap them cleanly without clipping.
 pub fn pose_readout(pose: Pose) -> (String, String) {
     (
-        format!(
-            "tip ({:.2}, {:.2}, {:.2})",
-            clean(pose.tip.x),
-            clean(pose.tip.y),
-            clean(pose.tip.z),
-        ),
-        format!("axis {}", axis_label(pose.axis)),
+        words::play::tip(&clean(pose.tip.x), &clean(pose.tip.y), &clean(pose.tip.z)),
+        words::play::axis(&axis_label(pose.axis)),
     )
 }
 

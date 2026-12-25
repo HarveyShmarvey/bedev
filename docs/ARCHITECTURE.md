@@ -228,6 +228,32 @@ neither reads what is remembered nor writes it.
   surface and hands Iced each frame to lay the widgets out and draw them.
   Iced's own event loop is not used, because it cannot make a window whose
   see-through surface a screen capture shows as the screen does.
+- **A frame is drawn only when it would differ.** A frame is asked for
+  when something happens to the window, when it is handed something from
+  another thread, and at the time a widget asks for one; after it come as
+  many more as show what it changed. Then the window rests until the next
+  thing happens. While what it shows changes with time alone
+  (`Window::moving`: solids turning, clouds drifting, a run playing, the
+  eye gliding, a notice fading, a ladder or a large part's shapes on
+  their way to the graphics card, a proposal waited for) every frame asks
+  for the next. The frames a second the window prints are those it drew
+  in that second, so few of them while it rests is as it should be. The
+  wait it prints is between two frames that follow each other, and for a
+  frame after a rest from when it was asked for until it is shown.
+- **`Window` is three things and a mode.** `project` is what the window
+  has of the project and of what is being done to it: what its text gave
+  through `bedev-project`, what is asked of its files and the library,
+  and what is on its way into its text. `looking` is how it is looked
+  at. `frame` is how the frames come and the edge the system puts round
+  them. `mode` is what a press on a surface is for: choosing it,
+  pointing a run at it, or saying it is the face a new setup holds up.
+- **The small widgets and the wording are each in one place.** `kit.rs`
+  holds the widgets the panes share and the sizes and spacings they are
+  laid out by. `words.rs` holds what the window itself says, a module to
+  each file that says it: a word is a constant and a sentence a
+  function. What a project's files say, what a typed error says of
+  itself, the lines printed on the terminal, and the words also written
+  in the text the window is remembered by are not in it.
 - **What the thread that draws lets go of is freed elsewhere.** A part,
   what checking said of it, the blocks of a ladder, and the shapes and
   room the graphics card held of them are handed, as the window lets go
@@ -243,7 +269,9 @@ neither reads what is remembered nor writes it.
   wait between two frames longer than the milliseconds it holds, or 12,
   is printed with how long each part of the frame before it took, the 3D
   view's share of rendering, and what the window was handed between the
-  two (`timing.rs`).
+  two (`timing.rs`). A frame after a rest is waited for from when it was
+  asked for, and one that is long in being shown before a rest is said
+  as it ends.
 - **Widgets are Iced's.** Panes, lists and text are Iced widgets built in
   `Window::view` from the window's own values, and they answer with
   messages that `Window::update` takes.

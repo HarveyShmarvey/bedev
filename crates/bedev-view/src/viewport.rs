@@ -2,6 +2,7 @@
 //! picture of its own, which is then laid over what the window has drawn.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use iced::wgpu;
@@ -255,6 +256,16 @@ const SLACK: u32 = 256;
 
 /// The most bytes of shapes sent to the graphics card in one frame.
 const SENT: usize = 1 << 20;
+
+/// True when a view drawn since this was last asked has shapes the
+/// graphics card has yet to be sent: a frame more sends more of them.
+static UNSENT: AtomicBool = AtomicBool::new(false);
+
+/// Whether a view drawn since this was last asked has shapes the graphics
+/// card has yet to be sent.
+pub(crate) fn take_unsent() -> bool {
+    UNSENT.swap(false, Ordering::Relaxed)
+}
 
 /// How many bytes making room for a shape counts as, so that a frame does
 /// not make room for many small ones.
@@ -929,6 +940,9 @@ impl shader::Primitive for Frame {
             uploaded.whole = ready
                 && (0..uploaded.entries.len())
                     .all(|shape| uploaded.send(device, queue, pool, shape, &mut most));
+        }
+        if kept.held.as_ref().is_some_and(|uploaded| !uploaded.whole) {
+            UNSENT.store(true, Ordering::Relaxed);
         }
         if let Some(pictures) = &mut kept.pictures {
             // A view of another size is drawn anew, whether or not all it

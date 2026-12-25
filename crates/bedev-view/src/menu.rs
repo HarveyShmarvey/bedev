@@ -10,13 +10,15 @@ use iced::{Center, Element, Fill, Font, Padding};
 
 use crate::edit;
 use crate::file;
-use crate::hint::{self, hinted, Side};
+use crate::hint::{hinted, Side};
+use crate::kit::{STATUS, STRONG};
 use crate::look;
 use crate::panes::{self, Kind};
 use crate::proposing;
 use crate::topbar::{recent_labels, TOPBAR_HEIGHT};
 use crate::views;
-use crate::{adding, Message, Window, STATUS, STRONG};
+use crate::words;
+use crate::{adding, Message, Window};
 
 /// Top-level sections of the application menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,9 +33,9 @@ impl Section {
 
     pub fn word(self) -> &'static str {
         match self {
-            Section::File => "File",
-            Section::Edit => "Edit",
-            Section::View => "View",
+            Section::File => words::menu::FILE,
+            Section::Edit => words::menu::EDIT,
+            Section::View => words::menu::VIEW,
         }
     }
 
@@ -209,28 +211,28 @@ impl Window {
     pub(crate) fn menu_act(&mut self, act: Act) {
         match act {
             Act::ToggleMain => {
-                self.menu = match self.menu {
+                self.looking.menu = match self.looking.menu {
                     Some(Open::Main(_)) => None,
                     _ => Some(Open::Main(Section::File)),
                 };
             }
             Act::ToggleBar(section) => {
-                self.menu = match self.menu {
+                self.looking.menu = match self.looking.menu {
                     Some(Open::Bar(open)) if open == section => None,
                     _ => Some(Open::Bar(section)),
                 };
             }
             Act::HoverBar(section) => {
-                if matches!(self.menu, Some(Open::Bar(_))) {
-                    self.menu = Some(Open::Bar(section));
+                if matches!(self.looking.menu, Some(Open::Bar(_))) {
+                    self.looking.menu = Some(Open::Bar(section));
                 }
             }
             Act::Select(section) => {
-                self.menu = Some(Open::Main(section));
+                self.looking.menu = Some(Open::Main(section));
             }
-            Act::Close => self.menu = None,
+            Act::Close => self.looking.menu = None,
             Act::ResetLayout => {
-                self.menu = None;
+                self.looking.menu = None;
                 self.reset_layout();
             }
         }
@@ -239,25 +241,26 @@ impl Window {
     /// Restores the default pane arrangement and unhides all panes.
     pub(crate) fn reset_layout(&mut self) {
         let project = self.part().is_some();
-        self.layout = panes::Arrangement::first(project);
-        self.hidden = panes::Hidden::default();
-        self.properties_auto_hidden = project && self.auto_properties && self.chosen.is_none();
-        self.timeline_closed = false;
+        self.looking.layout = panes::Arrangement::first(project);
+        self.looking.hidden = panes::Hidden::default();
+        self.looking.properties_auto_hidden =
+            project && self.looking.auto_properties && self.looking.chosen.is_none();
+        self.looking.timeline_closed = false;
         self.rebuild_panes();
-        self.unrevealed = Kind::LIT.to_vec();
-        self.changed = true;
-        self.show_toast("layout reset");
+        self.looking.unrevealed = Kind::LIT.to_vec();
+        self.looking.changed = true;
+        self.show_toast(words::menu::LAYOUT_RESET);
     }
 
     /// Leftmost top-bar menu controls: either the placeholder app logo button
     /// (IDE mode) or the logo plus inline `File  Edit  View` triggers.
     pub(crate) fn menu_triggers(&self) -> Element<'_, Message> {
-        let palette = self.palette;
-        let main_open = matches!(self.menu, Some(Open::Main(_)));
-        if !self.look.menu_bar {
+        let palette = self.looking.palette;
+        let main_open = matches!(self.looking.menu, Some(Open::Main(_)));
+        if !self.looking.look.menu_bar {
             let content = row![
                 logo(palette),
-                text("\u{25be}")
+                text(words::menu::OPEN_MARK)
                     .size(STATUS)
                     .color(if main_open {
                         palette.text
@@ -272,7 +275,7 @@ impl Window {
                 .on_press(Message::Menu(Act::ToggleMain))
                 .padding([2, 6])
                 .style(move |_, status| palette.menu_trigger(main_open, status));
-            return hinted(trigger, hint::MENU, Side::Under, palette);
+            return hinted(trigger, words::hint::MENU, Side::Under, palette);
         }
 
         let mut bar = row![].spacing(2).align_y(Center);
@@ -280,9 +283,9 @@ impl Window {
             .on_press(Message::Menu(Act::ToggleMain))
             .padding([2, 4])
             .style(move |_, status| palette.menu_trigger(main_open, status));
-        bar = bar.push(hinted(logo_btn, hint::MENU, Side::Under, palette));
+        bar = bar.push(hinted(logo_btn, words::hint::MENU, Side::Under, palette));
         for section in Section::ALL {
-            let open = self.menu == Some(Open::Bar(section));
+            let open = self.looking.menu == Some(Open::Bar(section));
             let trigger = button(text(section.word()).size(STATUS).wrapping(Wrapping::None))
                 .on_press(Message::Menu(Act::ToggleBar(section)))
                 .padding([2, 8])
@@ -294,26 +297,26 @@ impl Window {
 
     /// Actions inside one menu section (`File`, `Edit`, or `View`).
     fn section_items(&self, section: Section) -> Element<'_, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let has_project = self.part().is_some();
-        let free = self.filing.is_none();
+        let free = self.project.filing.is_none();
         match section {
             Section::File => {
                 let mut col = column![
                     menu_item(
-                        "Open\u{2026}",
-                        "Ctrl+O",
+                        words::menu::OPEN,
+                        words::menu::CTRL_O,
                         free.then_some(Message::File(file::Want::Open)),
                         palette,
                     ),
                     menu_item(
-                        "New\u{2026}",
-                        "Ctrl+N",
+                        words::menu::NEW,
+                        words::menu::CTRL_N,
                         free.then_some(Message::File(file::Want::New)),
                         palette,
                     ),
                     menu_item(
-                        "Import STEP\u{2026}",
+                        words::menu::IMPORT_STEP,
                         "",
                         free.then_some(Message::File(file::Want::Model)),
                         palette,
@@ -329,13 +332,13 @@ impl Window {
                 col = col
                     .push(rule(palette))
                     .push(menu_item(
-                        "Save Program\u{2026}",
-                        "Ctrl+S",
+                        words::menu::SAVE_PROGRAM,
+                        words::menu::CTRL_S,
                         can_save_program.then_some(Message::SaveProgram),
                         palette,
                     ))
                     .push(menu_item(
-                        "Save Sheet\u{2026}",
+                        words::menu::SAVE_SHEET,
                         "",
                         can_save_sheet.then_some(Message::SaveSheet),
                         palette,
@@ -343,6 +346,7 @@ impl Window {
 
                 let shown = self.part().map(|part| file::whole(Path::new(&part.name)));
                 let others: Vec<&PathBuf> = self
+                    .looking
                     .recent
                     .iter()
                     .filter(|path| Some(*path) != shown.as_ref())
@@ -351,7 +355,7 @@ impl Window {
                 if !others.is_empty() {
                     col = col
                         .push(rule(palette))
-                        .push(section_heading("recent", palette));
+                        .push(section_heading(words::menu::RECENT, palette));
                     let path_refs: Vec<&Path> = others.iter().map(|p| p.as_path()).collect();
                     for (path, label) in others.into_iter().zip(recent_labels(&path_refs)) {
                         col = col.push(menu_item(
@@ -365,55 +369,55 @@ impl Window {
                 col.into()
             }
             Section::Edit => {
-                let can_undo = has_project && self.edits.can_undo();
-                let can_redo = has_project && self.edits.can_redo();
-                let can_add = has_project && self.adding.is_none();
+                let can_undo = has_project && self.project.edits.can_undo();
+                let can_redo = has_project && self.project.edits.can_redo();
+                let can_add = has_project && self.project.adding.is_none();
                 let can_dup = has_project
                     && self
                         .entry()
                         .is_some_and(|e| e.placed.line == bedev_project::Line::Run);
-                let can_remove = has_project && self.chosen.is_some();
+                let can_remove = has_project && self.looking.chosen.is_some();
                 column![
                     menu_item(
-                        "Undo",
-                        "Ctrl+Z",
+                        words::menu::UNDO,
+                        words::menu::CTRL_Z,
                         can_undo.then_some(Message::Edit(edit::Act::Undo)),
                         palette,
                     ),
                     menu_item(
-                        "Redo",
-                        "Ctrl+Y",
+                        words::menu::REDO,
+                        words::menu::CTRL_Y,
                         can_redo.then_some(Message::Edit(edit::Act::Redo)),
                         palette,
                     ),
                     rule(palette),
                     menu_item(
-                        "Add Statement",
-                        "+",
+                        words::menu::ADD_STATEMENT,
+                        words::menu::ADD_KEY,
                         can_add.then_some(Message::Add(adding::Act::Open)),
                         palette,
                     ),
                     menu_item(
-                        "Duplicate Run",
-                        "Ctrl+D",
+                        words::menu::DUPLICATE_RUN,
+                        words::menu::CTRL_D,
                         can_dup.then_some(Message::Edit(edit::Act::Duplicate)),
                         palette,
                     ),
                     menu_item(
-                        "Remove Selected",
-                        "Del",
+                        words::menu::REMOVE_SELECTED,
+                        words::menu::DEL,
                         can_remove.then_some(Message::Edit(edit::Act::Remove)),
                         palette,
                     ),
                     rule(palette),
                     menu_item(
-                        "Filter Outline",
-                        "Ctrl+F",
+                        words::menu::FILTER_OUTLINE,
+                        words::menu::CTRL_F,
                         has_project.then_some(Message::FocusOutlineFilter),
                         palette,
                     ),
                     menu_item(
-                        "Propose Runs\u{2026}",
+                        words::menu::PROPOSE_RUNS,
                         "",
                         has_project.then_some(Message::Propose(proposing::Act::Ask(
                             bedev_project::Scope::Project,
@@ -431,12 +435,12 @@ impl Window {
                 } else {
                     &[Kind::Outline, Kind::Look]
                 };
-                let next_theme = (self.look.theme + 1) % crate::theme::THEMES.len();
+                let next_theme = (self.looking.look.theme + 1) % crate::theme::THEMES.len();
                 let theme_name = crate::theme::THEMES
-                    .get(self.look.theme)
-                    .map_or("theme", |t| t.name);
+                    .get(self.looking.look.theme)
+                    .map_or(words::menu::THEME, |t| t.name);
                 let mut surface_row = row![
-                    text("Surface")
+                    text(words::menu::SURFACE)
                         .size(STATUS)
                         .color(palette.quiet)
                         .wrapping(Wrapping::None),
@@ -445,7 +449,7 @@ impl Window {
                 .spacing(4)
                 .align_y(Center);
                 for backdrop in look::Backdrop::ALL {
-                    let on = self.look.backdrop == backdrop;
+                    let on = self.looking.look.backdrop == backdrop;
                     surface_row = surface_row.push(
                         button(text(backdrop.word()).size(STATUS).wrapping(Wrapping::None))
                             .on_press(Message::Look(look::Act::Backdrop(backdrop)))
@@ -454,7 +458,7 @@ impl Window {
                     );
                 }
                 let mut scale_row = row![
-                    text("Scale")
+                    text(words::menu::SCALE)
                         .size(STATUS)
                         .color(palette.quiet)
                         .wrapping(Wrapping::None),
@@ -463,7 +467,7 @@ impl Window {
                 .spacing(3)
                 .align_y(Center);
                 for scale in look::Scale::ALL {
-                    let on = self.look.scale == scale;
+                    let on = self.looking.look.scale == scale;
                     scale_row = scale_row.push(
                         button(text(scale.word()).size(STATUS).wrapping(Wrapping::None))
                             .on_press(Message::Look(look::Act::Scale(scale)))
@@ -474,42 +478,42 @@ impl Window {
 
                 let mut col = column![
                     check_item(
-                        "Show Menu Bar",
-                        self.look.menu_bar,
+                        words::menu::SHOW_MENU_BAR,
+                        self.looking.look.menu_bar,
                         "",
-                        Message::Look(look::Act::MenuBar(!self.look.menu_bar)),
+                        Message::Look(look::Act::MenuBar(!self.looking.look.menu_bar)),
                         palette,
                     ),
                     check_item(
-                        "Reference Grid",
-                        self.layers.grid,
+                        words::menu::REFERENCE_GRID,
+                        self.looking.layers.grid,
                         "",
                         Message::View(views::Act::Layer(views::Layer::Grid)),
                         palette,
                     ),
                     check_item(
-                        "Frame Timing",
-                        !self.frames_hidden,
+                        words::menu::FRAME_TIMING,
+                        !self.looking.frames_hidden,
                         "",
                         Message::ToggleFrames,
                         palette,
                     ),
                     rule(palette),
-                    section_heading("display", palette),
+                    section_heading(words::menu::DISPLAY, palette),
                     container(surface_row).padding([2, 8]),
                     container(scale_row).padding([2, 8]),
                     menu_item(
-                        format!("Theme: {theme_name}"),
-                        "next \u{25b8}",
+                        words::menu::theme_named(&theme_name),
+                        words::menu::NEXT,
                         Some(Message::Look(look::Act::Theme(next_theme))),
                         palette,
                     ),
                     rule(palette),
-                    section_heading("panes", palette),
+                    section_heading(words::menu::PANES, palette),
                 ]
                 .spacing(2);
                 for &kind in kinds {
-                    let shown = !eff_hidden.is(kind) && panes::is_shown(&self.panes, kind);
+                    let shown = !eff_hidden.is(kind) && panes::is_shown(&self.looking.panes, kind);
                     col = col.push(check_item(
                         kind.word(),
                         shown,
@@ -520,7 +524,7 @@ impl Window {
                 }
                 if has_project {
                     col = col.push(check_item(
-                        crate::timeline::WORD,
+                        words::timeline::WORD,
                         self.timeline_open(),
                         "",
                         Message::Timeline(crate::timeline::Act::Toggle),
@@ -544,32 +548,33 @@ impl Window {
                         );
                     }
                     cam_row = cam_row.push(
-                        button(text("fit").size(STATUS).wrapping(Wrapping::None))
+                        button(text(words::menu::FIT).size(STATUS).wrapping(Wrapping::None))
                             .on_press(Message::MenuRun(Box::new(Message::View(views::Act::Fit))))
                             .padding([2, 6])
                             .style(move |_, status| palette.small(true, status)),
                     );
                     col = col
                         .push(rule(palette))
-                        .push(section_heading("camera", palette))
+                        .push(section_heading(words::menu::CAMERA, palette))
                         .push(container(cam_row).padding([2, 8]));
                 }
                 col = col
                     .push(rule(palette))
                     .push(menu_item(
-                        "Views & Layers",
+                        words::menu::VIEWS_LAYERS,
                         "",
-                        has_project.then_some(Message::View(views::Act::Panel(!self.views_open))),
+                        has_project
+                            .then_some(Message::View(views::Act::Panel(!self.looking.views_open))),
                         palette,
                     ))
                     .push(menu_item(
-                        "Reset Layout",
+                        words::menu::RESET_LAYOUT,
                         "",
                         Some(Message::Menu(Act::ResetLayout)),
                         palette,
                     ))
                     .push(menu_item(
-                        "Keyboard Shortcuts\u{2026}",
+                        words::menu::KEYBOARD_SHORTCUTS,
                         "?",
                         Some(Message::Shortcuts(true)),
                         palette,
@@ -581,8 +586,8 @@ impl Window {
 
     /// Floating menu dropdown overlay rendered above the pane grid when open.
     pub(crate) fn menu_overlay(&self) -> Option<Element<'_, Message>> {
-        let open = self.menu?;
-        let palette = self.palette;
+        let open = self.looking.menu?;
+        let palette = self.looking.palette;
         let (panel, left_offset): (Element<'_, Message>, f32) = match open {
             Open::Main(active) => {
                 let mut rail = column![].spacing(2).width(RAIL_WIDTH);
@@ -594,7 +599,7 @@ impl Window {
                             .font(if selected { STRONG } else { Font::DEFAULT })
                             .wrapping(Wrapping::None),
                         space::horizontal(),
-                        text("\u{25b8}")
+                        text(words::menu::NEXT_MARK)
                             .size(STATUS)
                             .color(if selected {
                                 palette.accent
@@ -621,15 +626,15 @@ impl Window {
                 rail = rail
                     .push(rule(palette))
                     .push(check_item(
-                        "Menu bar",
-                        self.look.menu_bar,
+                        words::menu::MENU_BAR,
+                        self.looking.look.menu_bar,
                         "",
-                        Message::Look(look::Act::MenuBar(!self.look.menu_bar)),
+                        Message::Look(look::Act::MenuBar(!self.looking.look.menu_bar)),
                         palette,
                     ))
                     .push(menu_item(
-                        "Shortcuts",
-                        "?",
+                        words::menu::SHORTCUTS,
+                        words::menu::SHORTCUTS_KEY,
                         Some(Message::Shortcuts(true)),
                         palette,
                     ));

@@ -22,6 +22,7 @@ mod host;
 mod import;
 mod invite;
 mod jobs;
+mod kit;
 mod ladder;
 mod leftover;
 mod library;
@@ -62,6 +63,7 @@ mod triad;
 mod viewport;
 mod views;
 mod watch;
+mod words;
 mod write;
 
 use std::path::{Path, PathBuf};
@@ -73,11 +75,12 @@ use bedev_stock::StockError;
 use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, pane_grid, row, shader, space, stack, text};
-use iced::{Center, Element, Fill, Font};
+use iced::{Center, Element, Fill};
 
 use away::away;
 use camera::Toast;
 use clouds::Clouds;
+use kit::{no_project, said, small, GAP, SMALLEST, STATUS};
 use ladder::Ladder;
 use look::Look;
 use palette::Palette;
@@ -139,6 +142,12 @@ struct Frame {
     opened: Instant,
     /// When the frame before this one came.
     last: Instant,
+    /// When the last frame was asked for, if none was on its way then,
+    /// and else when it came.
+    since: Instant,
+    /// When a frame was asked for after none was on its way, until it
+    /// comes.
+    asked: Option<Instant>,
     /// When the second being counted began.
     began: Instant,
     counting: Second,
@@ -152,6 +161,8 @@ struct Frame {
     max_hovered: bool,
     /// Pending window caption action to execute in the host.
     chrome_act: Option<chrome::Act>,
+    /// Text queued to be written to the OS clipboard by the host.
+    pending_copy: Option<String>,
 }
 
 impl Frame {
@@ -159,6 +170,8 @@ impl Frame {
         Self {
             opened: now,
             last: now,
+            since: now,
+            asked: None,
             began: now,
             counting: Second::default(),
             counted: None,
@@ -167,6 +180,7 @@ impl Frame {
             maximized: false,
             max_hovered: false,
             chrome_act: None,
+            pending_copy: None,
         }
     }
 }
@@ -193,9 +207,98 @@ enum Under {
     Adding,
 }
 
-struct Window {
+/// What the window has of the project and of what is being done to it:
+/// what its text gave through `bedev-project`, what is asked of its files
+/// and of the library, and what is on its way into its text. None of it
+/// is the project's own: the text is, and this is read from it again.
+struct OfProject {
     show: Show,
-    frame: Frame,
+    /// Why the latest save of the file could not be read or planned, if so.
+    fault: Option<Arc<LoadError>>,
+    /// How many runs of the text the file holds are planned, and of how
+    /// many, while they are being planned.
+    planning: Option<(usize, usize)>,
+    /// The text the file holds, when it reads and is not planned: it is
+    /// being planned, or could not be.
+    unplanned: Option<Arc<Unplanned>>,
+    /// The text the file holds, when it does not read.
+    faulty: Option<Arc<lines::Numbered>>,
+    /// What is kept while the project is changed from the window.
+    edits: edit::Edits,
+    /// The statement being put into the project, until it is.
+    adding: Option<adding::Adding>,
+    /// The ladders of the runs that have been played, the latest last.
+    ladders: Vec<Ladder>,
+    /// The part's shapes, and after them the blocks of the shown run's
+    /// ladder that are handed to the graphics card. Between them stands
+    /// the stock coloured, or the finished part in the order of its
+    /// surfaces, when one is shown. Nothing while the part's shapes are
+    /// all there is to draw from.
+    shapes: Option<Arc<Shapes>>,
+    /// The stock of a stage being coloured by how far it stands off the
+    /// finished part, or coloured, while the leftover is shown.
+    leftover: Option<leftover::Colouring>,
+    /// The stock coloured that stands among `shapes`, when one does.
+    tinted: Option<Arc<leftover::Coloured>>,
+    /// How far each surface and hole of the part shown is done, while
+    /// the part is shown as its to-do list.
+    listed: Option<todo::Listed>,
+    /// The finished part being put in the order of its surfaces, or put,
+    /// while the part is shown as its to-do list.
+    painting: Option<todo::Painting>,
+    /// The finished part in that order that stands among `shapes`, when
+    /// one does.
+    painted: Option<Arc<todo::Faced>>,
+    /// The tool that does not fit that stands among `shapes`, when one
+    /// does.
+    stood: Option<misfit::Standing>,
+    /// What is to be done off the thread that draws, and what of it is
+    /// still wanted.
+    jobs: jobs::Jobs,
+    /// What checking says of the part, as far as it is known.
+    checked: Option<Arc<Checked>>,
+    /// What has yet to be asked for of a file.
+    want: Option<file::Want>,
+    /// A project that was opened and has yet to be watched and shown.
+    opening: Option<Box<file::Opened>>,
+    /// How the STEP file that was picked is to be imported, until it is.
+    importing: Option<import::Importing>,
+    /// What is being done of what was asked for of a file, while it is:
+    /// nothing said while the person is asked for a file.
+    filing: Option<String>,
+    /// True when what was last asked for of a file is to save programs or
+    /// sheets.
+    saving: bool,
+    /// How many projects were opened in the place of the first.
+    shown_nth: u64,
+    /// Why what was last asked for of a file was not done, or what else
+    /// failed that no card or pane says.
+    unopened: Option<Arc<file::FileError>>,
+    /// The files the setups' programs were last written to, while the
+    /// programs are still the ones that were written.
+    wrote: Vec<PathBuf>,
+    /// Confirmation warning when `save…` is clicked while checks are running
+    /// or have findings/touches/leftover.
+    save_guard: Option<String>,
+    /// What the import the project came from could not say of the model.
+    unsaid: Vec<String>,
+    /// What the user's library keeps, once its file has been read.
+    kept: Option<Arc<library::Kept>>,
+    /// What is kept while something is saved to the library.
+    shelf: library::Shelf,
+    /// Runs asked to be proposed, while they are being proposed or looked
+    /// over.
+    proposing: Option<proposing::Proposing>,
+    /// What `apply` put in, from when its text is written until it is
+    /// planned.
+    landing: Option<proposing::Landing>,
+    /// What is said of what `apply` put in, and the text it is said of.
+    landed: Option<(String, String)>,
+}
+
+/// How the project is looked at: what is chosen, where the eye is, which
+/// panes are open and how the window looks.
+struct Looking {
     /// Which stage of the part the 3D view shows.
     stage: usize,
     /// Which statement of the part's outline is chosen, if one is.
@@ -214,10 +317,6 @@ struct Window {
     focus_outline_filter: bool,
     /// True while the Keyboard Shortcuts reference modal is open.
     shortcuts_open: bool,
-    /// Active surface retarget mode for a run, if one is in progress.
-    retarget: Option<properties::Retarget>,
-    /// True while the face that a new setup should hold up is asked for.
-    facing: bool,
     /// Brief fading notice flashed over the 3D viewport (e.g. "nothing to undo").
     toast: Option<Toast>,
     /// The kinds of pane the chosen statement has yet to be brought into
@@ -279,59 +378,15 @@ struct Window {
     /// True when what the window remembers has changed since it was last
     /// taken to be written.
     changed: bool,
-    /// Why the latest save of the file could not be read or planned, if so.
-    fault: Option<Arc<LoadError>>,
-    /// How many runs of the text the file holds are planned, and of how
-    /// many, while they are being planned.
-    planning: Option<(usize, usize)>,
-    /// The text the file holds, when it reads and is not planned: it is
-    /// being planned, or could not be.
-    unplanned: Option<Arc<Unplanned>>,
-    /// The text the file holds, when it does not read.
-    faulty: Option<Arc<lines::Numbered>>,
-    /// What is kept while the project is changed from the window.
-    edits: edit::Edits,
-    /// The statement being put into the project, until it is.
-    adding: Option<adding::Adding>,
     /// Where along the run of the stage shown the 3D view is looking. A
     /// stage that is no run's has none.
     head: Option<Playhead>,
     /// Which of the speeds a run is played at.
     speed: usize,
-    /// The ladders of the runs that have been played, the latest last.
-    ladders: Vec<Ladder>,
-    /// The part's shapes, and after them the blocks of the shown run's
-    /// ladder that are handed to the graphics card. Between them stands
-    /// the stock coloured, or the finished part in the order of its
-    /// surfaces, when one is shown. Nothing while the part's shapes are
-    /// all there is to draw from.
-    shapes: Option<Arc<Shapes>>,
-    /// The stock of a stage being coloured by how far it stands off the
-    /// finished part, or coloured, while the leftover is shown.
-    leftover: Option<leftover::Colouring>,
-    /// The stock coloured that stands among `shapes`, when one does.
-    tinted: Option<Arc<leftover::Coloured>>,
-    /// How far each surface and hole of the part shown is done, while
-    /// the part is shown as its to-do list.
-    listed: Option<todo::Listed>,
-    /// The finished part being put in the order of its surfaces, or put,
-    /// while the part is shown as its to-do list.
-    painting: Option<todo::Painting>,
-    /// The finished part in that order that stands among `shapes`, when
-    /// one does.
-    painted: Option<Arc<todo::Faced>>,
     /// The row of what a proposal left out that is looked at, if one is.
     looked: Option<misfit::Looked>,
-    /// The tool that does not fit that stands among `shapes`, when one
-    /// does.
-    stood: Option<misfit::Standing>,
-    /// What is to be done off the thread that draws, and what of it is
-    /// still wanted.
-    jobs: jobs::Jobs,
     /// The pane that was last pressed, if one has been.
     pressed: Option<pane_grid::Pane>,
-    /// What checking says of the part, as far as it is known.
-    checked: Option<Arc<Checked>>,
     /// The place marked in the 3D view, if one is.
     marked: Option<bedev_math::P3>,
     /// The projects last opened, the latest first.
@@ -345,45 +400,8 @@ struct Window {
     /// The lines of what is remembered that another build wrote, and the
     /// version it wrote them as, kept to be written again.
     unknown: (Vec<String>, u32),
-    /// What has yet to be asked for of a file.
-    want: Option<file::Want>,
-    /// A project that was opened and has yet to be watched and shown.
-    opening: Option<Box<file::Opened>>,
-    /// How the STEP file that was picked is to be imported, until it is.
-    importing: Option<import::Importing>,
-    /// What is being done of what was asked for of a file, while it is:
-    /// nothing said while the person is asked for a file.
-    filing: Option<String>,
-    /// True when what was last asked for of a file is to save programs or
-    /// sheets.
-    saving: bool,
-    /// How many projects were opened in the place of the first.
-    shown_nth: u64,
-    /// Why what was last asked for of a file was not done, or what else
-    /// failed that no card or pane says.
-    unopened: Option<Arc<file::FileError>>,
-    /// The files the setups' programs were last written to, while the
-    /// programs are still the ones that were written.
-    wrote: Vec<PathBuf>,
-    /// Confirmation warning when `save…` is clicked while checks are running
-    /// or have findings/touches/leftover.
-    save_guard: Option<String>,
     /// Last active playhead G-code line revealed in the Program pane.
     last_program_line: Option<usize>,
-    /// What the import the project came from could not say of the model.
-    unsaid: Vec<String>,
-    /// What the user's library keeps, once its file has been read.
-    kept: Option<Arc<library::Kept>>,
-    /// What is kept while something is saved to the library.
-    shelf: library::Shelf,
-    /// Runs asked to be proposed, while they are being proposed or looked
-    /// over.
-    proposing: Option<proposing::Proposing>,
-    /// What `apply` put in, from when its text is written until it is
-    /// planned.
-    landing: Option<proposing::Landing>,
-    /// What is said of what `apply` put in, and the text it is said of.
-    landed: Option<(String, String)>,
     /// True while the timeline along the window's bottom is closed.
     timeline_closed: bool,
     /// True while the strip along the window's bottom does not say how
@@ -393,8 +411,61 @@ struct Window {
     timeline_over: Option<usize>,
     /// Currently open top-bar menu dropdown, if any.
     menu: Option<menu::Open>,
-    /// Text queued to be written to the OS clipboard by the host.
-    pending_copy: Option<String>,
+}
+
+/// What a press on a surface is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Choosing it.
+    Choosing,
+    /// Pointing a run at it in the place of the surface it cuts.
+    Retargeting(properties::Retarget),
+    /// Saying it is the face a new setup should hold up.
+    Facing,
+}
+
+impl Mode {
+    /// The run being pointed at another surface, while one is.
+    fn retarget(self) -> Option<properties::Retarget> {
+        match self {
+            Mode::Retargeting(retarget) => Some(retarget),
+            Mode::Choosing | Mode::Facing => None,
+        }
+    }
+
+    /// True while the face a new setup should hold up is asked for.
+    fn facing(self) -> bool {
+        self == Mode::Facing
+    }
+
+    /// No run is pointed at another surface any longer.
+    fn end_retarget(&mut self) {
+        self.take_retarget();
+    }
+
+    /// The run that was being pointed at another surface, which no
+    /// longer is.
+    fn take_retarget(&mut self) -> Option<properties::Retarget> {
+        let retarget = self.retarget();
+        if retarget.is_some() {
+            *self = Mode::Choosing;
+        }
+        retarget
+    }
+
+    /// No face is asked for any longer.
+    fn end_facing(&mut self) {
+        if self.facing() {
+            *self = Mode::Choosing;
+        }
+    }
+}
+
+struct Window {
+    project: OfProject,
+    looking: Looking,
+    frame: Frame,
+    mode: Mode,
 }
 
 #[derive(Debug, Clone)]
@@ -570,92 +641,94 @@ impl Window {
             .visible(eff_hidden)
             .unwrap_or_else(|| arrangement.clone());
         Self {
+            project: OfProject {
+                ladders: Vec::new(),
+                shapes: None,
+                leftover: None,
+                tinted: None,
+                listed: None,
+                painting: None,
+                painted: None,
+                stood: None,
+                jobs: jobs::Jobs::default(),
+                checked: None,
+                want: None,
+                opening: None,
+                importing: None,
+                filing: None,
+                saving: false,
+                shown_nth: 0,
+                unopened: None,
+                wrote: Vec::new(),
+                save_guard: None,
+                unsaid: Vec::new(),
+                kept: None,
+                shelf: library::Shelf::default(),
+                proposing: None,
+                landing: None,
+                landed: None,
+                show,
+                fault: None,
+                planning: None,
+                unplanned: None,
+                faulty: None,
+                edits: edit::Edits::default(),
+                adding: None,
+            },
+            looking: Looking {
+                head,
+                speed: play::FIRST_SPEED,
+                looked: None,
+                pressed: None,
+                marked: None,
+                recent: remembered.recent,
+                last_opened: remembered.last_opened,
+                hovering: false,
+                bounds: remembered.bounds,
+                unknown: (remembered.unknown, remembered.version),
+                last_program_line: None,
+                timeline_closed: remembered.timeline_closed,
+                frames_hidden: remembered.frames_hidden,
+                timeline_over: None,
+                menu: None,
+                stage,
+                chosen,
+                also: Vec::new(),
+                shift: false,
+                collapsed: outline::Collapsed::default(),
+                outline_filter: String::new(),
+                focus_outline_filter: false,
+                shortcuts_open: false,
+                toast: None,
+                unrevealed: Kind::LIT.to_vec(),
+                places: lines::Places::default(),
+                replaced: false,
+                aim: views::Aim::default(),
+                aim_epoch: 0,
+                sight: iced::Size::new(1000.0, 1000.0),
+                went: None,
+                glide: None,
+                eye_held: 0.0,
+                nudge: remembered.nudge,
+                nudge_draft: None,
+                layers: remembered.layers,
+                saved_views: remembered.saved_views,
+                views_open: false,
+                view_draft: String::new(),
+                hovered: None,
+                panes: visible.state(),
+                layout: arrangement,
+                hidden,
+                auto_properties,
+                properties_auto_hidden,
+                arranged: remembered.arrangement.filter(|_| !project),
+                palette: remembered.look.palette(),
+                look: remembered.look,
+                typing: None,
+                changed: false,
+            },
             frame: Frame::new(Instant::now()),
-            head,
-            speed: play::FIRST_SPEED,
-            ladders: Vec::new(),
-            shapes: None,
-            leftover: None,
-            tinted: None,
-            listed: None,
-            painting: None,
-            painted: None,
-            looked: None,
-            stood: None,
-            jobs: jobs::Jobs::default(),
-            pressed: None,
-            checked: None,
-            marked: None,
-            recent: remembered.recent,
-            last_opened: remembered.last_opened,
-            hovering: false,
-            bounds: remembered.bounds,
-            unknown: (remembered.unknown, remembered.version),
-            want: None,
-            opening: None,
-            importing: None,
-            filing: None,
-            saving: false,
-            shown_nth: 0,
-            unopened: None,
-            wrote: Vec::new(),
-            save_guard: None,
-            last_program_line: None,
-            unsaid: Vec::new(),
-            kept: None,
-            shelf: library::Shelf::default(),
-            proposing: None,
-            landing: None,
-            landed: None,
-            timeline_closed: remembered.timeline_closed,
-            frames_hidden: remembered.frames_hidden,
-            timeline_over: None,
-            menu: None,
-            pending_copy: None,
-            stage,
-            chosen,
-            also: Vec::new(),
-            shift: false,
-            collapsed: outline::Collapsed::default(),
-            outline_filter: String::new(),
-            focus_outline_filter: false,
-            shortcuts_open: false,
-            retarget: None,
-            facing: false,
-            toast: None,
-            unrevealed: Kind::LIT.to_vec(),
-            places: lines::Places::default(),
-            replaced: false,
-            aim: views::Aim::default(),
-            aim_epoch: 0,
-            sight: iced::Size::new(1000.0, 1000.0),
-            went: None,
-            glide: None,
-            eye_held: 0.0,
-            nudge: remembered.nudge,
-            nudge_draft: None,
-            layers: remembered.layers,
-            saved_views: remembered.saved_views,
-            views_open: false,
-            view_draft: String::new(),
-            hovered: None,
-            panes: visible.state(),
-            layout: arrangement,
-            hidden,
-            auto_properties,
-            properties_auto_hidden,
-            arranged: remembered.arrangement.filter(|_| !project),
-            show,
-            palette: remembered.look.palette(),
-            look: remembered.look,
-            typing: None,
-            changed: false,
-            fault: None,
-            planning: None,
-            unplanned: None,
-            faulty: None,
-            edits: edit::Edits::default(),
-            adding: None,
+            mode: Mode::Choosing,
         }
     }
 
@@ -665,12 +738,65 @@ impl Window {
         self.frame.counting = Second::default();
     }
 
+    /// A frame is asked for at `now`, after none was: the wait for it is
+    /// counted from now, since nothing was waited for before. A second
+    /// that was being counted and is long over is said first.
+    pub(crate) fn woke(&mut self, now: Instant) {
+        self.frame.last = now;
+        self.frame.asked = Some(now);
+        if now.duration_since(self.frame.began) >= Duration::from_secs(1) {
+            if self.frame.counting.frames > 0 {
+                self.say_second();
+            }
+            self.frame.began = now;
+        }
+    }
+
+    /// The last frame is shown at `now` and no other is on its way: how
+    /// long it took to show, from when it was asked for, is a wait as
+    /// one between two frames is.
+    pub(crate) fn rested(&mut self, now: Instant) {
+        let waited = now.duration_since(self.frame.since).as_secs_f32() * 1000.0;
+        self.frame.counting.longest = self.frame.counting.longest.max(waited);
+    }
+
+    /// Says how the frames of the second that was counted came, and
+    /// begins to count the next.
+    fn say_second(&mut self) {
+        let second = std::mem::take(&mut self.frame.counting);
+        printed::print(format!(
+            "frames: {} in the last second, the longest wait {:.1} ms",
+            second.frames, second.longest
+        ));
+        self.frame.counted = Some(second);
+    }
+
+    /// True while what the window shows changes with time alone, so that
+    /// the next frame differs from this one though nothing happened to
+    /// the window: something turns, drifts, plays, glides or fades, the
+    /// graphics card is being handed a ladder, or the seconds a proposal
+    /// has been waited for are counted.
+    pub(crate) fn moving(&self) -> bool {
+        let look = &self.looking.look;
+        let drifting =
+            look.drifting && look.backdrop != look::Backdrop::Solid && look.clouds != Clouds::None;
+        let playing = self.looking.head.as_ref().is_some_and(|head| head.playing);
+        matches!(self.project.show, Show::Solids(_))
+            || drifting
+            || playing
+            || self.looking.glide.is_some()
+            || self.looking.toast.is_some()
+            || self.looking.eye_held > 0.0
+            || self.handing()
+            || self.proposal_awaited()
+    }
+
     /// What the window is called by the system: the project's file by
     /// its own name, and the program's.
     pub(crate) fn title(&self) -> String {
         match self.name() {
-            Some(name) => format!("{name} \u{2014} bedev"),
-            None => "bedev".to_string(),
+            Some(name) => words::window::title(&name),
+            None => words::window::TITLE.to_string(),
         }
     }
 
@@ -695,7 +821,8 @@ impl Window {
     /// back to the most recent project's folder.
     pub(crate) fn default_folder(&self) -> Option<PathBuf> {
         self.folder().or_else(|| {
-            self.recent
+            self.looking
+                .recent
                 .first()
                 .and_then(|path| path.parent().map(Path::to_path_buf))
         })
@@ -703,7 +830,7 @@ impl Window {
 
     /// What the window asked for of a file since this was last asked.
     pub(crate) fn take_want(&mut self) -> Option<file::Want> {
-        self.want.take()
+        self.project.want.take()
     }
 
     pub(crate) fn set_custom_chrome(&mut self, on: bool) {
@@ -723,12 +850,12 @@ impl Window {
     }
 
     pub(crate) fn take_copy(&mut self) -> Option<String> {
-        self.pending_copy.take()
+        self.frame.pending_copy.take()
     }
 
     fn copy_pane(&mut self, kind: Kind) {
         let copied = match kind {
-            Kind::Text => match (&self.faulty, &self.unplanned, self.part()) {
+            Kind::Text => match (&self.project.faulty, &self.project.unplanned, self.part()) {
                 (Some(faulty), _, _) => Some(faulty.text().to_string()),
                 (None, Some(unplanned), _) => Some(unplanned.text.text().to_string()),
                 (None, None, Some(part)) => Some(part.text.text().to_string()),
@@ -739,14 +866,14 @@ impl Window {
             _ => None,
         };
         if let Some(text) = copied.filter(|t| !t.is_empty()) {
-            self.pending_copy = Some(text);
-            self.show_toast(format!("copied {} to clipboard", kind.word()));
+            self.frame.pending_copy = Some(text);
+            self.show_toast(words::window::copied_to_clipboard(&kind.word()));
         }
     }
 
     /// The part shown, if a project is.
     fn part(&self) -> Option<&Part> {
-        match &self.show {
+        match &self.project.show {
             Show::Part(part) => Some(part),
             Show::Solids(_) => None,
         }
@@ -756,64 +883,65 @@ impl Window {
     /// while the part is shown as its to-do list, whose colours stand on
     /// the finished part's faces.
     pub(crate) fn finished_wanted(&self) -> Option<bool> {
-        match self.layers.seen {
+        match self.looking.layers.seen {
             views::Seen::ToDo => Some(true),
-            _ => self.layers.finished,
+            _ => self.looking.layers.finished,
         }
     }
 
     /// The 3D view's layers as they are shown on the part shown.
     fn shown_layers(&self) -> views::Layers {
-        self.layers
+        self.looking
+            .layers
             .of(self.part().is_some_and(|part| part.runs > 0))
     }
 
     /// What the window remembers of how it is looked at.
     fn remembered(&self) -> Remembered {
         Remembered {
-            look: self.look.clone(),
+            look: self.looking.look.clone(),
             // What the part is coloured by is not remembered.
             layers: views::Layers {
                 seen: views::Seen::Plain,
                 fixtures: true,
-                ..self.layers
+                ..self.looking.layers
             },
-            nudge: self.nudge,
-            saved_views: self.saved_views.clone(),
-            hidden: self.hidden,
-            timeline_closed: self.timeline_closed,
-            frames_hidden: self.frames_hidden,
-            auto_properties: self.auto_properties,
-            arrangement: match &self.show {
-                Show::Part(_) => Some(self.layout.clone()),
-                Show::Solids(_) => self.arranged.clone(),
+            nudge: self.looking.nudge,
+            saved_views: self.looking.saved_views.clone(),
+            hidden: self.looking.hidden,
+            timeline_closed: self.looking.timeline_closed,
+            frames_hidden: self.looking.frames_hidden,
+            auto_properties: self.looking.auto_properties,
+            arrangement: match &self.project.show {
+                Show::Part(_) => Some(self.looking.layout.clone()),
+                Show::Solids(_) => self.looking.arranged.clone(),
             },
-            recent: self.recent.clone(),
-            last_opened: self.last_opened.clone(),
-            bounds: self.bounds,
-            unknown: self.unknown.0.clone(),
-            version: self.unknown.1,
+            recent: self.looking.recent.clone(),
+            last_opened: self.looking.last_opened.clone(),
+            bounds: self.looking.bounds,
+            unknown: self.looking.unknown.0.clone(),
+            version: self.looking.unknown.1,
         }
     }
 
     /// How large the window stands and where, as it is remembered.
     pub(crate) fn bounds(&self) -> remembered::Bounds {
-        self.bounds
+        self.looking.bounds
     }
 
     /// Takes in how large the window now stands and where, to be
     /// remembered.
     pub(crate) fn stands(&mut self, bounds: remembered::Bounds) {
-        if self.bounds != bounds {
-            self.bounds = bounds;
-            self.changed = true;
+        if self.looking.bounds != bounds {
+            self.looking.bounds = bounds;
+            self.looking.changed = true;
         }
     }
 
     /// The text that remembers the window, when what it remembers has
     /// changed since this was last asked.
     pub(crate) fn take_remembered(&mut self) -> Option<String> {
-        std::mem::take(&mut self.changed).then(|| remembered::write(&self.remembered()))
+        std::mem::take(&mut self.looking.changed).then(|| remembered::write(&self.remembered()))
     }
 
     /// What is to be done to the widgets before the next frame. A pane that
@@ -824,32 +952,42 @@ impl Window {
     /// was refused.
     fn operations(&mut self) -> Vec<Box<dyn Operation>> {
         let mut operations: Vec<Box<dyn Operation>> = Vec::new();
-        if std::mem::take(&mut self.focus_outline_filter) {
+        if std::mem::take(&mut self.looking.focus_outline_filter) {
             operations.push(Box::new(
                 iced::advanced::widget::operation::focusable::focus::<()>(outline::filter_id()),
             ));
         }
         operations.extend(self.keep_typing());
-        operations.extend(self.importing.as_mut().and_then(|asked| asked.give()));
+        operations.extend(
+            self.project
+                .importing
+                .as_mut()
+                .and_then(|asked| asked.give()),
+        );
         operations.extend(self.give_naming());
-        if let Some(adding) = &mut self.adding {
+        if let Some(adding) = &mut self.project.adding {
             operations.extend(adding.operations());
         }
-        let front: Vec<Kind> = self.panes.iter().map(|(_, tabs)| tabs.shown()).collect();
-        if std::mem::take(&mut self.replaced) {
+        let front: Vec<Kind> = self
+            .looking
+            .panes
+            .iter()
+            .map(|(_, tabs)| tabs.shown())
+            .collect();
+        if std::mem::take(&mut self.looking.replaced) {
             for kind in &front {
-                operations.push(Box::new(self.places.back(scrolled(*kind))));
+                operations.push(Box::new(self.looking.places.back(scrolled(*kind))));
             }
         }
-        let (now, later): (Vec<Kind>, Vec<Kind>) = std::mem::take(&mut self.unrevealed)
+        let (now, later): (Vec<Kind>, Vec<Kind>) = std::mem::take(&mut self.looking.unrevealed)
             .into_iter()
             .partition(|kind| front.contains(kind));
-        self.unrevealed = later;
+        self.looking.unrevealed = later;
         for kind in now {
             let lit = match kind {
                 Kind::Outline => {
-                    if let Some((top, bottom)) = self.chosen.and_then(|chosen| {
-                        outline::strip_grouped(self.entries(), self.collapsed, chosen, 1.0)
+                    if let Some((top, bottom)) = self.looking.chosen.and_then(|chosen| {
+                        outline::strip_grouped(self.entries(), self.looking.collapsed, chosen, 1.0)
                     }) {
                         operations.push(Box::new(lines::reveal(scrolled(kind), move |high| {
                             Some((top * high, bottom * high))
@@ -868,10 +1006,11 @@ impl Window {
             }
         }
         let active_line = self.active_program_line();
-        if active_line != self.last_program_line {
-            self.last_program_line = active_line;
+        if active_line != self.looking.last_program_line {
+            self.looking.last_program_line = active_line;
             if let Some(line) = active_line {
-                if front.contains(&Kind::Program) && self.head.as_ref().is_some_and(|h| !h.ended())
+                if front.contains(&Kind::Program)
+                    && self.looking.head.as_ref().is_some_and(|h| !h.ended())
                 {
                     operations.push(Box::new(lines::reveal(
                         scrolled(Kind::Program),
@@ -880,7 +1019,7 @@ impl Window {
                 }
             }
         }
-        if std::mem::take(&mut self.edits.refused) {
+        if std::mem::take(&mut self.project.edits.refused) {
             let within = || scrolled(Kind::Properties);
             let strip = Arc::new(Mutex::new(None));
             let found = strip.clone();
@@ -898,32 +1037,32 @@ impl Window {
             Message::Choose(statement) => self.choose(statement),
             Message::Row(statement) => self.row(statement),
             Message::ChooseAll(statements) => self.choose_all(&statements),
-            Message::ToggleGroup(group) => self.collapsed.toggle(group),
-            Message::SetAllGroups(collapsed) => self.collapsed.set_all(collapsed),
+            Message::ToggleGroup(group) => self.looking.collapsed.toggle(group),
+            Message::SetAllGroups(collapsed) => self.looking.collapsed.set_all(collapsed),
             Message::TogglePane(kind) => self.toggle_pane(kind),
             Message::ToggleAutoProperties => {
-                self.auto_properties = !self.auto_properties;
-                if !self.auto_properties && self.properties_auto_hidden {
+                self.looking.auto_properties = !self.looking.auto_properties;
+                if !self.looking.auto_properties && self.looking.properties_auto_hidden {
                     self.bring_front(Kind::Properties);
                 }
-                self.changed = true;
+                self.looking.changed = true;
             }
             Message::ToggleFrames => {
-                self.frames_hidden = !self.frames_hidden;
-                self.changed = true;
+                self.looking.frames_hidden = !self.looking.frames_hidden;
+                self.looking.changed = true;
             }
             Message::ClearChoice => self.clear_choice(),
-            Message::Retarget(retarget) => {
-                self.retarget = retarget;
-                if retarget.is_some() {
-                    self.facing = false;
-                    self.collapsed.expand(outline::Group::Surfaces);
+            Message::Retarget(retarget) => match retarget {
+                Some(retarget) => {
+                    self.mode = Mode::Retargeting(retarget);
+                    self.looking.collapsed.expand(outline::Group::Surfaces);
                 }
-            }
+                None => self.mode.end_retarget(),
+            },
             Message::Facing(asked) => self.ask_face(asked),
             Message::Line(line) => {
                 // The lines of a text that does not read are no statement's.
-                let listed = self.faulty.is_none();
+                let listed = self.project.faulty.is_none();
                 let statement = outline::at_line(self.entries(), line).filter(|_| listed);
                 if let Some(statement) = statement {
                     self.choose(statement);
@@ -933,8 +1072,8 @@ impl Window {
             Message::Also(statement) => self.pick(Some(statement), true),
             Message::Bare(part) => self.bare(part),
             Message::Unread(text) => {
-                self.faulty = Some(text);
-                self.unrevealed = Kind::LIT.to_vec();
+                self.project.faulty = Some(text);
+                self.looking.unrevealed = Kind::LIT.to_vec();
             }
             Message::ProgramLine(line) => self.program_line(line),
             Message::View(act) => self.camera(act),
@@ -943,30 +1082,36 @@ impl Window {
             }
             Message::Dragged(_) => {}
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
-                self.panes.resize(split, ratio);
-                self.layout.sync_from(&self.panes, self.effective_hidden());
-                self.changed = true;
+                self.looking.panes.resize(split, ratio);
+                self.looking
+                    .layout
+                    .sync_from(&self.looking.panes, self.effective_hidden());
+                self.looking.changed = true;
             }
             Message::Tab(pane, tab) => {
-                if panes::show(&mut self.panes, pane, tab) {
-                    self.layout.sync_from(&self.panes, self.effective_hidden());
-                    self.replaced = true;
-                    self.changed = true;
+                if panes::show(&mut self.looking.panes, pane, tab) {
+                    self.looking
+                        .layout
+                        .sync_from(&self.looking.panes, self.effective_hidden());
+                    self.looking.replaced = true;
+                    self.looking.changed = true;
                 }
             }
             Message::SplitOut(pane) => {
-                if panes::split_out(&mut self.panes, pane).is_some() {
-                    self.layout.sync_from(&self.panes, self.effective_hidden());
-                    self.replaced = true;
-                    self.changed = true;
+                if panes::split_out(&mut self.looking.panes, pane).is_some() {
+                    self.looking
+                        .layout
+                        .sync_from(&self.looking.panes, self.effective_hidden());
+                    self.looking.replaced = true;
+                    self.looking.changed = true;
                 }
             }
             Message::Look(act) => {
-                let before = self.look.clone();
-                self.typing = self.look.act(act);
-                if self.look != before {
-                    self.palette = self.look.palette();
-                    self.changed = true;
+                let before = self.looking.look.clone();
+                self.looking.typing = self.looking.look.act(act);
+                if self.looking.look != before {
+                    self.looking.palette = self.looking.look.palette();
+                    self.looking.changed = true;
                 }
             }
             Message::Reloaded(part) => self.reloaded(part),
@@ -974,25 +1119,25 @@ impl Window {
             Message::SaveProgram => self.save_program(),
             Message::SaveSheet => self.save_sheets(),
             Message::ConfirmSaveProgram => self.save_program_now(),
-            Message::CancelSaveProgram => self.save_guard = None,
+            Message::CancelSaveProgram => self.project.save_guard = None,
             Message::Chrome(act) => self.frame.chrome_act = Some(act),
             Message::File(want) => {
                 // One thing is asked for of a file at a time.
-                if self.filing.is_none() && self.want.is_none() {
-                    self.saving =
+                if self.project.filing.is_none() && self.project.want.is_none() {
+                    self.project.saving =
                         matches!(want, file::Want::Program { .. } | file::Want::Sheets { .. });
-                    self.want = Some(want);
-                    self.filing = Some(String::new());
-                    self.unopened = None;
+                    self.project.want = Some(want);
+                    self.project.filing = Some(String::new());
+                    self.project.unopened = None;
                 }
             }
-            Message::Hovering(over) => self.hovering = over,
+            Message::Hovering(over) => self.looking.hovering = over,
             Message::Opened(part, path, unsaid) => self.opened(part, path, &unsaid),
             Message::Picked(step) => {
-                self.importing = Some(import::Importing::of(step, &mut self.jobs));
+                self.project.importing = Some(import::Importing::of(step, &mut self.project.jobs));
                 // The file is looked at in the 3D view.
                 if self.bring_front(Kind::View) {
-                    self.changed = true;
+                    self.looking.changed = true;
                 }
             }
             Message::Import(act) => self.import(act),
@@ -1000,13 +1145,13 @@ impl Window {
                 for file in &files {
                     printed::print(format!("wrote: {}", file.display()));
                 }
-                self.wrote = files;
+                self.project.wrote = files;
             }
-            Message::Machines(files) => match &mut self.adding {
+            Message::Machines(files) => match &mut self.project.adding {
                 Some(adding) => adding.files(files),
                 None => self.machines_listed(files),
             },
-            Message::Copied(name) => match &mut self.adding {
+            Message::Copied(name) => match &mut self.project.adding {
                 Some(adding) => adding.copied(name),
                 None => self.machine_copied(&name),
             },
@@ -1015,7 +1160,8 @@ impl Window {
                 printed::print(format!("not opened: {why}"));
                 // Why a model was not imported is said where it was asked
                 // for how.
-                if let (file::FileError::Import(..), Some(importing)) = (&*why, &mut self.importing)
+                if let (file::FileError::Import(..), Some(importing)) =
+                    (&*why, &mut self.project.importing)
                 {
                     importing.refuse(import::Refused::Import(why));
                     return;
@@ -1023,11 +1169,11 @@ impl Window {
                 // A project whose file is gone is offered no longer.
                 if let file::FileError::Open(ViewError::File(path, e)) = &*why {
                     if e.kind() == std::io::ErrorKind::NotFound {
-                        self.recent.retain(|recent| recent != path);
-                        self.changed = true;
+                        self.looking.recent.retain(|recent| recent != path);
+                        self.looking.changed = true;
                     }
                 }
-                self.unopened = Some(why);
+                self.project.unopened = Some(why);
             }
             Message::Fault(fault) => self.file_fault(fault),
             Message::Kept(kept) => self.kept(kept),
@@ -1036,42 +1182,42 @@ impl Window {
             Message::Timeline(act) => self.timeline_act(act),
             Message::Menu(act) => self.menu_act(act),
             Message::MenuRun(inner) => {
-                self.menu = None;
+                self.looking.menu = None;
                 self.update(*inner);
             }
             Message::Copy(kind) => self.copy_pane(kind),
-            Message::OutlineFilter(query) => self.outline_filter = query,
+            Message::OutlineFilter(query) => self.looking.outline_filter = query,
             Message::FocusOutlineFilter => {
                 if self.part().is_some() {
-                    if self.hidden.is(Kind::Outline) {
+                    if self.looking.hidden.is(Kind::Outline) {
                         self.toggle_pane(Kind::Outline);
                     } else if self.bring_front(Kind::Outline) {
-                        self.changed = true;
+                        self.looking.changed = true;
                     }
-                    self.focus_outline_filter = true;
+                    self.looking.focus_outline_filter = true;
                 }
             }
             Message::Shortcuts(open) => {
-                self.shortcuts_open = open;
+                self.looking.shortcuts_open = open;
                 if open {
-                    self.menu = None;
+                    self.looking.menu = None;
                 }
             }
             Message::Unplanned(unplanned) => {
-                self.faulty = None;
+                self.project.faulty = None;
                 self.unplanned(unplanned);
             }
             Message::Edit(act) => self.edit(act),
             Message::Add(act) => self.add(act),
             Message::Play(act) => self.play(act),
-            Message::Faster => self.speed = (self.speed + 1) % play::SPEEDS.len(),
-            Message::Pressed(pane) => self.pressed = Some(pane),
-            Message::Checked(checked) => away(self.checked.replace(checked)),
+            Message::Faster => self.looking.speed = (self.looking.speed + 1) % play::SPEEDS.len(),
+            Message::Pressed(pane) => self.looking.pressed = Some(pane),
+            Message::Checked(checked) => away(self.project.checked.replace(checked)),
             Message::Mark(mark) => self.mark(mark),
             Message::Surface(statement, at) => self.look_at(statement, at),
             Message::Front(kind) => {
                 if self.bring_front(kind) {
-                    self.changed = true;
+                    self.looking.changed = true;
                 }
             }
             Message::Glass(glass) => {
@@ -1081,6 +1227,7 @@ impl Window {
             Message::Frame(now) => {
                 let waited = now.duration_since(self.frame.last).as_secs_f32() * 1000.0;
                 self.frame.last = now;
+                self.frame.since = self.frame.asked.take().unwrap_or(now);
                 let seconds = f64::from(waited) / 1000.0;
                 self.played(seconds);
                 self.colour();
@@ -1091,26 +1238,11 @@ impl Window {
                 self.frame.counting.frames += 1;
                 self.frame.counting.longest = self.frame.counting.longest.max(waited);
                 if now.duration_since(self.frame.began) >= Duration::from_secs(1) {
-                    let second = std::mem::take(&mut self.frame.counting);
-                    printed::print(format!(
-                        "frames: {} in the last second, the longest wait {:.1} ms",
-                        second.frames, second.longest
-                    ));
-                    self.frame.counted = Some(second);
+                    self.say_second();
                     self.frame.began = now;
                 }
             }
         }
-    }
-
-    /// What says a fault, or why a change was refused.
-    fn said(&self, what: String) -> Element<'_, Message> {
-        let palette = self.palette;
-        container(text(what).wrapping(Wrapping::WordOrGlyph))
-            .padding([6, 10])
-            .width(Fill)
-            .style(move |_| palette.faulted())
-            .into()
     }
 
     /// What stands under the outline's list, top to bottom, of what there
@@ -1120,10 +1252,10 @@ impl Window {
     fn under_outline(&self) -> Vec<Under> {
         let said = [
             (
-                self.fault.is_some() && !self.edits.putting_back,
+                self.project.fault.is_some() && !self.project.edits.putting_back,
                 Under::Fault,
             ),
-            (self.edits.said.is_some(), Under::Refused),
+            (self.project.edits.said.is_some(), Under::Refused),
             (self.left().is_some(), Under::Left),
             (self.adding().is_some(), Under::Adding),
         ];
@@ -1137,25 +1269,34 @@ impl Window {
     /// what puts a statement in.
     fn outline(&self) -> Element<'_, Message> {
         let mut lines = column![].spacing(8);
-        lines = match &self.show {
+        lines = match &self.project.show {
             Show::Part(_) => lines.push(outline::view(
                 scrolled(Kind::Outline),
                 self.entries(),
                 self.reports(),
                 self.turns(),
-                self.chosen,
-                &self.also,
-                self.collapsed,
-                self.retarget,
-                &self.outline_filter,
-                self.palette,
+                self.looking.chosen,
+                &self.looking.also,
+                self.looking.collapsed,
+                self.mode.retarget(),
+                &self.looking.outline_filter,
+                self.looking.palette,
             )),
-            Show::Solids(_) => lines.push(no_project(self.palette)),
+            Show::Solids(_) => lines.push(no_project(self.looking.palette)),
         };
         for under in self.under_outline() {
             lines = lines.push(match under {
-                Under::Fault => self.fault.as_ref().map(|f| self.said(f.to_string())),
-                Under::Refused => self.edits.said.clone().map(|said| self.said(said)),
+                Under::Fault => self
+                    .project
+                    .fault
+                    .as_ref()
+                    .map(|f| said(f.to_string(), self.looking.palette)),
+                Under::Refused => self
+                    .project
+                    .edits
+                    .said
+                    .clone()
+                    .map(|why| said(why, self.looking.palette)),
                 Under::Left => self.left(),
                 Under::Adding => self.adding(),
             });
@@ -1166,7 +1307,7 @@ impl Window {
     /// What stands under the outline to put a statement in: what is
     /// pressed to say a new one, and to write the chosen run again.
     fn adding(&self) -> Option<Element<'_, Message>> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         self.part()?;
         let small = |word: &'static str, act: Option<Message>, says: &'static str| {
             let can = act.is_some();
@@ -1178,25 +1319,25 @@ impl Window {
         };
         let run = self.entry().is_some_and(|e| e.placed.line == Line::Run);
         // One is put in at a time.
-        let free = self.adding.is_none();
+        let free = self.project.adding.is_none();
         Some(
             row![
                 small(
-                    "add",
+                    words::window::ADD,
                     free.then_some(Message::Add(adding::Act::Open)),
-                    hint::ADD
+                    words::hint::ADD
                 ),
                 small(
-                    "duplicate",
+                    words::window::DUPLICATE,
                     run.then_some(Message::Edit(edit::Act::Duplicate)),
-                    hint::DUPLICATE
+                    words::hint::DUPLICATE
                 ),
                 small(
-                    proposing::PROPOSE,
+                    words::proposing::PROPOSE,
                     Some(Message::Propose(proposing::Act::Ask(
                         bedev_project::Scope::Project
                     ))),
-                    hint::PROPOSE
+                    words::hint::PROPOSE
                 ),
             ]
             .spacing(4)
@@ -1215,10 +1356,10 @@ impl Window {
         if self.part()?.runs == 0 || self.unreached().is_some() {
             return None;
         }
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let left = self.checked()?.leftover.as_ref().filter(|l| l.cells > 0)?;
         let line = row![
-            text("left standing")
+            text(words::window::LEFT_STANDING)
                 .color(palette.quiet)
                 .wrapping(Wrapping::None),
             text(report::volume(left)).wrapping(Wrapping::None),
@@ -1239,7 +1380,7 @@ impl Window {
     /// not say.
     fn report(&self) -> Element<'_, Message> {
         if self.part().is_none() {
-            return no_project(self.palette);
+            return no_project(self.looking.palette);
         }
         // While the file has a fault nothing more is measured, and what
         // was said of the part shown stays.
@@ -1254,10 +1395,10 @@ impl Window {
             checked,
             grouped,
             report::in_air(self.entries(), checked),
-            &self.unsaid,
-            self.marked,
+            &self.project.unsaid,
+            self.looking.marked,
             !stale,
-            self.palette,
+            self.looking.palette,
         );
         // A project with a run its setup does not reach is refused before
         // anything of it is planned or measured: the core's refusal
@@ -1266,7 +1407,7 @@ impl Window {
             return report;
         };
         let said = text(refused)
-            .color(self.palette.fault)
+            .color(self.looking.palette.fault)
             .wrapping(Wrapping::WordOrGlyph);
         column![said, report].spacing(8).into()
     }
@@ -1275,7 +1416,7 @@ impl Window {
     /// of it is in a setup that does not reach what it is pointed at: the
     /// core's refusal, said of the run by what the outline calls it.
     pub(crate) fn unreached(&self) -> Option<String> {
-        let watch::LoadError::Plan(fault) = self.fault.as_deref()? else {
+        let watch::LoadError::Plan(fault) = self.project.fault.as_deref()? else {
             return None;
         };
         if !matches!(fault.why, bedev_project::Why::NotReached { .. }) {
@@ -1296,44 +1437,47 @@ impl Window {
     /// frame rate and glass status. Nothing while those are hidden and
     /// there is nothing else to say.
     fn strip(&self) -> Option<Element<'_, Message>> {
-        let palette = self.palette;
-        let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
+        let palette = self.looking.palette;
         let mut strip = row![].spacing(14).align_y(Center);
         let mut says = false;
-        if let Some(doing) = self.filing.as_ref().filter(|doing| !doing.is_empty()) {
+        if let Some(doing) = self
+            .project
+            .filing
+            .as_ref()
+            .filter(|doing| !doing.is_empty())
+        {
             strip = strip.push(small(doing.clone()));
             says = true;
         }
-        if !self.wrote.is_empty() {
+        if !self.project.wrote.is_empty() {
             let name = |file: &PathBuf| {
                 let name = file.file_name().unwrap_or(file.as_os_str());
                 name.to_string_lossy().into_owned()
             };
-            let names: Vec<String> = self.wrote.iter().map(name).collect();
-            strip = strip.push(small(format!("wrote {}", report::listed(&names))));
+            let names: Vec<String> = self.project.wrote.iter().map(name).collect();
+            strip = strip.push(small(words::window::wrote(&report::listed(&names))));
             says = true;
         }
-        if let Some(toast) = &self.toast {
+        if let Some(toast) = &self.looking.toast {
             strip = strip.push(small(toast.text.clone()).color(palette.quiet));
         }
         strip = strip.push(space::horizontal());
-        if !self.frames_hidden {
+        if !self.looking.frames_hidden {
             let frames = match self.frame.counted {
-                Some(second) => format!(
-                    "{} frames a second, the longest wait {:.1} ms",
-                    second.frames, second.longest
-                ),
-                None => "counting frames".to_string(),
+                Some(second) => {
+                    words::window::frames_a_second_the_longest_wait(&second.frames, &second.longest)
+                }
+                None => words::window::COUNTING_FRAMES.to_string(),
             };
             strip = strip.push(small(frames));
             let glass = match &self.frame.glass {
                 Some(Glass::NotHere) => None,
                 Some(glass) => Some(glass.to_string()),
-                None => Some("asking for the glass".to_string()),
+                None => Some(words::window::ASKING_FOR_THE_GLASS.to_string()),
             };
             strip = strip.push(glass.map(small));
         }
-        (says || !self.frames_hidden).then(|| {
+        (says || !self.looking.frames_hidden).then(|| {
             container(strip)
                 .padding([4, 12])
                 .width(Fill)
@@ -1349,15 +1493,16 @@ impl Window {
     /// is laid over the window's foot by [`Window::view`], so that nothing
     /// moves when it comes and goes.
     fn status(&self) -> Element<'_, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         // Why a file was not opened is said in full, over the strip.
-        let said = self.unopened.as_ref().map(|why| self.said(why.to_string()));
-        let free = self.filing.is_none();
-        let importing = self.importing.as_ref();
+        let unopened = self.project.unopened.as_ref();
+        let said = unopened.map(|why| said(why.to_string(), palette));
+        let free = self.project.filing.is_none();
+        let importing = self.project.importing.as_ref();
         column![]
             .push(said)
             .push(importing.map(|importing| import::view(importing, free, palette)))
-            .push(self.strip().filter(|_| !self.frames_hidden))
+            .push(self.strip().filter(|_| !self.looking.frames_hidden))
             .spacing(GAP)
             .into()
     }
@@ -1365,58 +1510,69 @@ impl Window {
     /// The properties pane: what the chosen statement says, or in its
     /// place the statement being put in.
     fn properties(&self) -> Element<'_, Message> {
-        if let Some(adding) = &self.adding {
+        if let Some(adding) = &self.project.adding {
             let around = adding::Around {
                 entries: self.entries(),
-                chosen: self.chosen,
-                kept: self.kept.as_deref(),
+                chosen: self.looking.chosen,
+                kept: self.project.kept.as_deref(),
                 project: self.project(),
             };
-            return adding::view(adding, around, self.palette);
+            return adding::view(adding, around, self.looking.palette);
         }
-        if let Some(proposing) = self.proposing.as_ref().filter(|_| self.part().is_some()) {
+        if let Some(proposing) = self
+            .project
+            .proposing
+            .as_ref()
+            .filter(|_| self.part().is_some())
+        {
             return self.proposal_view(proposing);
         }
-        if self.part().is_some() && !self.also.is_empty() {
+        if self.part().is_some() && !self.looking.also.is_empty() {
             return properties::several(
                 &self.every_chosen(),
                 self.entries(),
                 self.project(),
-                self.palette,
+                self.looking.palette,
             );
         }
         match self.part() {
             Some(part) => properties::view(properties::Context {
                 entries: self.entries(),
                 project: self.project(),
-                chosen: self.chosen.zip(self.entry()),
+                chosen: self.looking.chosen.zip(self.entry()),
                 machine: part.machine.as_deref(),
                 machine_err: part.program.as_ref().err(),
-                retarget: self.retarget,
-                editing: self.edits.editing.as_ref(),
-                refused: self.edits.kept.as_ref(),
+                retarget: self.mode.retarget(),
+                editing: self.project.edits.editing.as_ref(),
+                refused: self.project.edits.kept.as_ref(),
                 checked: self.said_of(),
                 turns: self.turns_of(),
                 air: self.air_of(),
-                marked: self.marked,
+                marked: self.looking.marked,
                 shelf: self.shelf_section(),
-                palette: self.palette,
+                palette: self.looking.palette,
             }),
-            None => no_project(self.palette),
+            None => no_project(self.looking.palette),
         }
     }
 
     /// The look pane: how the window looks, to change.
     fn look(&self) -> Element<'_, Message> {
-        look::view(&self.look, self.typing.as_ref(), self.palette)
+        look::view(
+            &self.looking.look,
+            self.looking.typing.as_ref(),
+            self.looking.palette,
+        )
     }
 
     /// The clouds behind the panes, if there are any.
     fn clouds(&self) -> Option<Element<'_, Message>> {
-        if self.look.backdrop == look::Backdrop::Solid || self.look.clouds == Clouds::None {
+        if self.looking.look.backdrop == look::Backdrop::Solid
+            || self.looking.look.clouds == Clouds::None
+        {
             return None;
         }
-        let drifted = if self.look.drifting {
+        let drifted = if self.looking.look.drifting {
             self.frame
                 .last
                 .duration_since(self.frame.opened)
@@ -1425,17 +1581,21 @@ impl Window {
             0.0
         };
         let sky = clouds::Sky {
-            clouds: self.look.clouds,
+            clouds: self.looking.look.clouds,
             seconds: drifted,
-            colours: self.palette.clouds.map(palette::floats),
-            most: if self.look.theme().dark { 0.26 } else { 0.30 },
+            colours: self.looking.palette.clouds.map(palette::floats),
+            most: if self.looking.look.theme().dark {
+                0.26
+            } else {
+                0.30
+            },
         };
         Some(shader(sky).width(Fill).height(Fill).into())
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let palette = self.palette;
-        let grid = pane_grid(&self.panes, |pane, tabs, _| self.pane(pane, tabs))
+        let palette = self.looking.palette;
+        let grid = pane_grid(&self.looking.panes, |pane, tabs, _| self.pane(pane, tabs))
             .spacing(GAP)
             .min_size(SMALLEST)
             .on_click(Message::Pressed)
@@ -1454,13 +1614,16 @@ impl Window {
         };
         // With how the frames come hidden, what else the strip says lies
         // over the window's foot and takes no room.
-        let laid = self.strip().filter(|_| self.frames_hidden).map(|strip| {
-            container(strip)
-                .padding(GAP)
-                .width(Fill)
-                .height(Fill)
-                .align_y(iced::Bottom)
-        });
+        let laid = self
+            .strip()
+            .filter(|_| self.looking.frames_hidden)
+            .map(|strip| {
+                container(strip)
+                    .padding(GAP)
+                    .width(Fill)
+                    .height(Fill)
+                    .align_y(iced::Bottom)
+            });
         let over: Element<'_, Message> = match laid {
             Some(laid) => stack![over, laid].into(),
             None => over,
@@ -1469,8 +1632,8 @@ impl Window {
             Some(menu) => stack![over, menu].into(),
             None => over,
         };
-        let over: Element<'_, Message> = if self.shortcuts_open {
-            stack![over, shortcuts::overlay(self.palette)].into()
+        let over: Element<'_, Message> = if self.looking.shortcuts_open {
+            stack![over, shortcuts::overlay(self.looking.palette)].into()
         } else {
             over
         };
@@ -1481,53 +1644,11 @@ impl Window {
     }
 }
 
-/// A small round mark: filled when `on`, and a ring otherwise.
-fn dot<'a>(colour: iced::Color, on: bool, palette: Palette) -> Element<'a, Message> {
-    container(iced::widget::Space::new().width(7).height(7))
-        .style(move |_| container::Style {
-            background: on.then_some(colour.into()),
-            border: iced::border::rounded(4)
-                .color(if on { colour } else { palette.quiet })
-                .width(1),
-            ..container::Style::default()
-        })
-        .into()
-}
-
-/// What a pane that shows something of a project says when there is none.
-fn no_project<'a>(palette: Palette) -> Element<'a, Message> {
-    column![text("no project").color(palette.quiet), space::vertical()].into()
-}
-
 /// The name the scrolling contents of a pane go by, for a pane of a kind
 /// whose contents are scrolled to.
 fn scrolled(kind: Kind) -> Id {
-    Id::new(kind.word())
+    Id::new(kind.token())
 }
-
-/// The size of the words the window's own text is written in, when
-/// nothing says otherwise.
-pub(crate) const WORDS: f32 = 13.5;
-
-/// The size of the lines that say how the window itself is doing, and of
-/// what stands at the right of a pane's top.
-const STATUS: f32 = 12.0;
-
-/// The size of a tab's word, and the letters it is written in.
-const TAB: f32 = 12.0;
-pub(crate) const STRONG: Font = Font {
-    weight: iced::font::Weight::Semibold,
-    ..Font::DEFAULT
-};
-
-/// The width of the gap between two panes, and round them all.
-const GAP: f32 = 4.0;
-
-/// How far a pane's contents stand inside it.
-const INSIDE: f32 = 10.0;
-
-/// The least width and height a pane is resized to.
-const SMALLEST: f32 = 120.0;
 
 /// What a new frame waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1538,6 +1659,8 @@ pub enum Pace {
     Free,
 }
 
+/// How large the window first stands, in the units its widgets are laid
+/// out in.
 const SIZE: (f32, f32) = (1100.0, 720.0);
 
 /// Opens the window and returns when it is closed. With a project's file

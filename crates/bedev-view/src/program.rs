@@ -100,11 +100,6 @@ pub fn voice(warning: &Warning) -> Voice {
     }
 }
 
-/// What is said, as loudly as anything, of a program that does not say
-/// what it was written from, in the words `bedev emit` warns of it in.
-pub const UNSAID: &str =
-    "the machine does not state `comment`, so no program says what it was written from";
-
 /// The line of the project's text of the run a warning names, if it
 /// names one.
 pub fn run_line(warning: &Warning) -> Option<usize> {
@@ -732,7 +727,7 @@ run Face(setup=Top, tool=T1, on=Chamfer, stepover=0.3, stepdown=0.2,
         let top = &program.setups[0];
         assert!(!top.versions && top.warned());
         assert!(!top.text.text().contains("(BEDEV"));
-        assert!(UNSAID.starts_with("the machine does not state `comment`"));
+        assert!(crate::words::program::UNSAID.starts_with("the machine does not state `comment`"));
         for run in top.held.clone() {
             let lines = top.lines_of(run).unwrap();
             // A line two runs share is the earlier one's, and each

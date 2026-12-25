@@ -215,7 +215,7 @@ impl Job for Makes {
     fn take(window: &mut Window, made: Result<Made, Panicked>) {
         // A ladder whose making panicked is among what is made.
         let Ok(made) = made else { return };
-        let mut ladders = window.ladders.iter_mut();
+        let mut ladders = window.project.ladders.iter_mut();
         if let Some(ladder) = ladders.find(|l| Arc::ptr_eq(&l.of, &made.of)) {
             ladder.take(&made);
         }
@@ -522,11 +522,11 @@ run Pocket(setup=Top, tool=T1, floor=Floor, stepover=4.0, stepdown=5,
         for _ in 0..2 {
             let ladder = Ladder::of(run());
             let job = ladder.job();
-            window.ladders = vec![ladder];
+            window.project.ladders = vec![ladder];
             for answer in jobs::tests::given(|to| job.with(make, to)) {
                 window.answer(answer);
             }
-            let ladder = &window.ladders[0];
+            let ladder = &window.project.ladders[0];
             assert_eq!(ladder.left, 0);
             let Some(Unmade::Panicked(why)) = &ladder.failed else {
                 panic!("{:?}", ladder.failed);

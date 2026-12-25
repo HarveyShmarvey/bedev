@@ -2,6 +2,7 @@ use bedev_project::{Holds, Project, TAKES};
 
 use super::*;
 use crate::edit::tests::Bench;
+use crate::words;
 
 /// A pocket in a block, and what a run that clears it needs but a tool.
 const BARE: &str = "units mm
@@ -47,7 +48,14 @@ fn field(bench: &mut Bench, name: &'static str, typed: &str) {
 }
 
 fn form(bench: &Bench) -> &Form {
-    match &bench.window.adding.as_ref().expect("one is put in").stage {
+    match &bench
+        .window
+        .project
+        .adding
+        .as_ref()
+        .expect("one is put in")
+        .stage
+    {
         Stage::Filling(form) => form,
         Stage::Choosing { .. } => panic!("no kind is chosen"),
         Stage::Kept(_) => panic!("the library's tools are being chosen"),
@@ -56,7 +64,7 @@ fn form(bench: &Bench) -> &Form {
 
 /// Where the statement was refused, and why.
 fn refused(bench: &Bench) -> (Option<Part>, String) {
-    let adding = bench.window.adding.as_ref().expect("one is put in");
+    let adding = bench.window.project.adding.as_ref().expect("one is put in");
     adding.refused.clone().expect("it is refused")
 }
 
@@ -99,7 +107,7 @@ fn a_tool_and_a_run_filled_in_are_put_in_as_they_would_be_written() {
     act(&mut bench, Act::Typed(Part::Name, "T5".to_string()));
     field(&mut bench, "dia", " 10.0 ");
     assert!(put(&mut bench));
-    assert!(bench.window.adding.is_none());
+    assert!(bench.window.project.adding.is_none());
     bench.reload();
     // It stands among what is read before what comes after it, and is
     // chosen.
@@ -146,7 +154,7 @@ fn what_is_not_filled_in_is_marked_and_nothing_is_asked_for() {
         field(&mut bench, empty, " ");
     }
     assert!(!put(&mut bench));
-    let adding = bench.window.adding.as_ref().unwrap();
+    let adding = bench.window.project.adding.as_ref().unwrap();
     let lacking = ["tool", "feed", "lift"].map(Part::Field);
     assert_eq!(adding.lacking, lacking);
     assert_eq!(adding.give, Some((lacking[0], false)));
@@ -154,7 +162,7 @@ fn what_is_not_filled_in_is_marked_and_nothing_is_asked_for() {
     assert_eq!(refused(&bench), (Some(lacking[0]), why));
     // What is filled in is marked no longer.
     field(&mut bench, "tool", "T5");
-    let adding = bench.window.adding.as_ref().unwrap();
+    let adding = bench.window.project.adding.as_ref().unwrap();
     assert_eq!(adding.lacking, lacking[1..]);
     assert!(adding.refused.is_none());
     assert_eq!(bench.disk(), BARE);
@@ -215,7 +223,13 @@ fn the_arrows_go_through_what_is_offered() {
     let mut bench = Bench::open("add-arrows", BARE);
     begin(&mut bench, Line::Surface, "Region");
     let looped = Part::Field("loop");
-    bench.window.adding.as_mut().unwrap().give(looped, false);
+    bench
+        .window
+        .project
+        .adding
+        .as_mut()
+        .unwrap()
+        .give(looped, false);
     let mut go = |on| {
         act(&mut bench, Act::Offer { on });
         form(&bench).typed(looped).unwrap().to_string()
@@ -246,7 +260,14 @@ fn a_fault_is_said_beside_the_field_it_names() {
         assert_eq!(at, Some(Part::Field(name)), "{why}");
         assert!(!why.starts_with("line "), "{why}");
         field(&mut bench, name, right);
-        assert!(bench.window.adding.as_ref().unwrap().refused.is_none());
+        assert!(bench
+            .window
+            .project
+            .adding
+            .as_ref()
+            .unwrap()
+            .refused
+            .is_none());
     }
     assert_eq!(bench.disk(), text);
 
@@ -305,7 +326,7 @@ fn a_loop_is_drawn_row_by_row() {
         assert_eq!(form(&bench).rows.len(), at + 2);
         // From a row Enter goes to the next.
         act(&mut bench, Act::Enter(Part::Row(at)));
-        let adding = bench.window.adding.as_ref().unwrap();
+        let adding = bench.window.project.adding.as_ref().unwrap();
         assert_eq!(adding.at, Part::Row(at + 1));
     }
     assert!(put(&mut bench));
@@ -345,7 +366,7 @@ fn a_field_is_brought_in_by_what_it_is_called() {
     let mut bring = |typed: &str| {
         act(&mut bench, Act::Typed(Part::More, typed.to_string()));
         act(&mut bench, Act::Enter(Part::More));
-        let adding = bench.window.adding.as_ref().unwrap();
+        let adding = bench.window.project.adding.as_ref().unwrap();
         (adding.at, adding.refused.is_some())
     };
     assert_eq!(bring("flute_len"), (Part::Field("flute_len"), false));
@@ -366,14 +387,14 @@ fn a_field_is_brought_in_by_what_it_is_called() {
 fn opening_another_project_drops_what_is_being_put_in() {
     let mut bench = Bench::open("add-opened", BARE);
     begin(&mut bench, Line::Tool, "Endmill");
-    let part = match &bench.window.show {
+    let part = match &bench.window.project.show {
         crate::Show::Part(part) => part.clone(),
         crate::Show::Solids(_) => panic!("no part"),
     };
     let said: Arc<[String]> = Arc::new([]);
     let path = std::path::PathBuf::from("/work/b.part");
     bench.window.update(Message::Opened(part, path, said));
-    assert!(bench.window.adding.is_none());
+    assert!(bench.window.project.adding.is_none());
 }
 
 #[test]
@@ -381,7 +402,7 @@ fn the_keyboard_comes_back_to_what_last_had_it() {
     let mut bench = Bench::open("add-back", BARE);
     begin(&mut bench, Line::Tool, "Drill");
     act(&mut bench, Act::Take(Part::Field("dia"), "3".to_string()));
-    let adding = bench.window.adding.as_mut().expect("one is put in");
+    let adding = bench.window.project.adding.as_mut().expect("one is put in");
     adding.operations();
     assert_eq!(adding.give, None);
     // Nothing here has the keyboard, as after a press beside the fields.
@@ -389,7 +410,7 @@ fn the_keyboard_comes_back_to_what_last_had_it() {
     let said = bench.window.key(&tab, Modifiers::empty(), false);
     assert!(matches!(said, Some(Message::Add(Act::Back))));
     act(&mut bench, Act::Back);
-    let adding = bench.window.adding.as_ref().expect("one is put in");
+    let adding = bench.window.project.adding.as_ref().expect("one is put in");
     assert_eq!(adding.give, Some((Part::Field("dia"), true)));
 }
 
@@ -421,7 +442,7 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
             run: None,
         },
     );
-    let Stage::Choosing { kinds, .. } = &bench.window.adding.as_ref().unwrap().stage else {
+    let Stage::Choosing { kinds, .. } = &bench.window.project.adding.as_ref().unwrap().stage else {
         panic!("expected Choosing for Region");
     };
     let names: Vec<_> = kinds.iter().filter_map(|t| t.kind).collect();
@@ -432,7 +453,7 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
         .find(|t| t.kind == Some("Pocket"))
         .unwrap();
     act(&mut bench, Act::Kind(pocket_takes));
-    let Stage::Filling(form) = &bench.window.adding.as_ref().unwrap().stage else {
+    let Stage::Filling(form) = &bench.window.project.adding.as_ref().unwrap().stage else {
         panic!("expected Filling after picking Pocket");
     };
     assert_eq!(form.typed(Part::Field("floor")), Some("Deck"));
@@ -456,14 +477,14 @@ fn run_for_surface_or_circle_narrows_kinds_and_prefills_only_the_target() {
     let may = runs_for(Line::Curve, "Circle");
     let drill = crate::properties::drill().expect("a Drill may cut in a Circle");
     assert!(may.contains(&drill));
-    if let Stage::Choosing { kinds, .. } = &bench.window.adding.as_ref().unwrap().stage {
+    if let Stage::Choosing { kinds, .. } = &bench.window.project.adding.as_ref().unwrap().stage {
         assert!(may.len() > 1);
         assert_eq!(kinds, &may);
         act(&mut bench, Act::Kind(drill));
     } else {
         assert_eq!(may, [drill]);
     }
-    let Stage::Filling(form) = &bench.window.adding.as_ref().unwrap().stage else {
+    let Stage::Filling(form) = &bench.window.project.adding.as_ref().unwrap().stage else {
         panic!("expected Filling for Circle");
     };
     assert_eq!(form.takes.kind, Some("Drill"));
@@ -488,7 +509,7 @@ fn a_run_of_a_kind_named_is_filled_in_at_once_with_what_it_is_begun_with() {
             run: Some(pocket),
         },
     );
-    let Stage::Filling(form) = &bench.window.adding.as_ref().unwrap().stage else {
+    let Stage::Filling(form) = &bench.window.project.adding.as_ref().unwrap().stage else {
         panic!("a kind named is filled in at once");
     };
     assert_eq!(form.takes.kind, Some("Pocket"));
@@ -509,7 +530,7 @@ fn a_run_of_a_kind_named_is_filled_in_at_once_with_what_it_is_begun_with() {
             run: Some(drill),
         },
     );
-    assert!(bench.window.adding.is_none());
+    assert!(bench.window.project.adding.is_none());
 }
 
 /// Every field a statement of this kind may have, those it needs first.
@@ -720,7 +741,7 @@ fn what_an_entry_needs_comes_in_under_it_as_it_is_chosen() {
         assert!(!form(&bench).droppable(name), "{name} stays");
     }
     // Backspace in a needed field that is empty does not take it away.
-    let adding = bench.window.adding.as_ref().unwrap();
+    let adding = bench.window.project.adding.as_ref().unwrap();
     assert!(adding
         .key(&Key::Named(Named::Backspace), Modifiers::empty())
         .is_none());
@@ -755,7 +776,7 @@ fn a_pocket_that_comes_down_a_helix_is_filled_in_and_goes_in_whole() {
     field(&mut bench, "helix", "6");
     field(&mut bench, "chord", "0.01");
     assert!(put(&mut bench));
-    assert!(bench.window.adding.is_none(), "it was taken");
+    assert!(bench.window.project.adding.is_none(), "it was taken");
     assert!(bench
         .disk()
         .contains("entry=helix, ramp=3, helix=6, chord=0.01"));
@@ -793,7 +814,7 @@ fn several_holes_begin_a_drill_with_their_names_and_their_setup_and_write_nothin
     window.update(Message::ChooseAll(holes.to_vec()));
     let drill = crate::properties::drill_these(&holes, window.entries()).unwrap();
     window.update(Message::Add(drill));
-    let Stage::Filling(form) = &window.adding.as_ref().unwrap().stage else {
+    let Stage::Filling(form) = &window.project.adding.as_ref().unwrap().stage else {
         panic!("holes go straight to the form of a drill");
     };
     assert_eq!(form.takes.kind, Some("Drill"));
@@ -817,7 +838,7 @@ fn several_holes_begin_a_run_of_another_kind_that_goes_down_them_with_their_name
     let runs = crate::properties::runs_these(&holes, window.entries(), window.project());
     let ream = runs.into_iter().find(|(word, _)| word == "+ ream these");
     window.update(Message::Add(ream.expect("a reamer fits both").1));
-    let Stage::Filling(form) = &window.adding.as_ref().unwrap().stage else {
+    let Stage::Filling(form) = &window.project.adding.as_ref().unwrap().stage else {
         panic!("holes go straight to the form of the run");
     };
     assert_eq!(form.takes.kind, Some("Ream"));
@@ -872,7 +893,10 @@ fn the_librarys_tools_are_chosen_and_put_in_under_the_last_tool_with_the_numbers
     act(&mut bench, Act::Kept);
     // Nothing chosen, nothing is asked for.
     assert!(!put(&mut bench));
-    assert_eq!(refused(&bench), (None, NONE_CHOSEN.to_string()));
+    assert_eq!(
+        refused(&bench),
+        (None, words::adding::NONE_CHOSEN.to_string())
+    );
     // The drill first, then the end mill, which the project has a T5 of.
     act(&mut bench, Act::Pick(1));
     act(&mut bench, Act::Pick(0));
@@ -886,7 +910,7 @@ fn the_librarys_tools_are_chosen_and_put_in_under_the_last_tool_with_the_numbers
     assert!(disk.contains(tools), "{disk}");
     // The note is the library's, and the project is never given it.
     assert!(!disk.contains("carbide"));
-    assert!(bench.window.adding.is_none());
+    assert!(bench.window.project.adding.is_none());
 }
 
 #[test]
@@ -1062,7 +1086,7 @@ tool T5 Endmill(dia=10.0)
 ";
     let mut bench = Bench::open("add-kept-unfit", DRILLED);
     let _shelf = Shelf::of("unfit", library, &mut bench);
-    let unfit = |bench: &Bench| match &bench.window.adding.as_ref().unwrap().stage {
+    let unfit = |bench: &Bench| match &bench.window.project.adding.as_ref().unwrap().stage {
         Stage::Kept(taking) => taking.unfit.clone(),
         _ => panic!("the library's tools are chosen from"),
     };
@@ -1125,7 +1149,7 @@ fn a_setup_is_made_from_the_face_that_should_face_up() {
     // Asked for, a face is pressed: nothing is put in yet, and the
     // strip that offers runs stands aside.
     bench.window.update(Message::Facing(true));
-    assert!(bench.window.facing && bench.window.adding.is_none());
+    assert!(bench.window.mode.facing() && bench.window.project.adding.is_none());
     assert!(bench.window.facing_banner().is_some());
     bench.window.update(Message::Choose(deck));
     assert_eq!(bench.window.face(), Some(deck));
@@ -1147,7 +1171,7 @@ fn a_setup_is_made_from_the_face_that_should_face_up() {
     // that hold the face up, and nothing is written.
     bench.window.update(Message::Choose(belly));
     act(&mut bench, Act::SetupFacing(belly));
-    assert!(!bench.window.facing);
+    assert!(!bench.window.mode.facing());
     let filled = form(&bench);
     assert_eq!(filled.takes.line, Line::Setup);
     assert_eq!(filled.typed(Part::Field("x")), Some("1 0 0"));
@@ -1175,5 +1199,5 @@ fn a_setup_is_made_from_the_face_that_should_face_up() {
     bench.reload();
     let top = named(&bench, "Top");
     act(&mut bench, Act::SetupFacing(top));
-    assert!(bench.window.adding.is_none());
+    assert!(bench.window.project.adding.is_none());
 }

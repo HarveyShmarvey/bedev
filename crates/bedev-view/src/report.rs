@@ -21,11 +21,11 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Element, Fill};
 
-use crate::facts;
 use crate::lines::Numbered;
 use crate::outline::{self, Entry};
 use crate::palette::Palette;
 use crate::part::Part;
+use crate::words;
 use crate::Message;
 
 /// What checking says of a part, as far as it is known.
@@ -107,8 +107,16 @@ impl Found {
             n => Some(format!("{n} {many}")),
         };
         let mut phrases = Vec::new();
-        phrases.extend(counted(self.findings, "finding", "findings"));
-        phrases.extend(counted(self.touches, "touch", "touches"));
+        phrases.extend(counted(
+            self.findings,
+            words::report::FINDING,
+            words::report::FINDINGS,
+        ));
+        phrases.extend(counted(
+            self.touches,
+            words::report::TOUCH,
+            words::report::TOUCHES,
+        ));
         if self.leftover {
             phrases.push(leftover.to_string());
         }
@@ -128,7 +136,8 @@ impl Checked {
     /// How finely checking looked, as it is said wherever the window
     /// says what checking found.
     pub(crate) fn how_fine(&self) -> Option<String> {
-        self.fineness.map(|fineness| format!("checked: {fineness}"))
+        self.fineness
+            .map(|fineness| words::report::checked(&fineness))
     }
 
     /// How far checking has come, and what it found once it has finished.
@@ -245,38 +254,28 @@ pub fn turn_touch(touch: &TurnTouch, project: &Project, statement: usize) -> (St
 
 /// The most of something a run put in the cut, and the step it was at.
 pub fn worst(worst: &Worst) -> String {
-    format!("{:.3} mm at step {}", worst.amount, step(worst.step))
+    words::report::amount_at_step(&worst.amount, &step(worst.step))
 }
-
-/// The word for cutting that meets no material, as a setup's sheet
-/// heads it.
-pub const IN_AIR: &str = "in air";
-
-/// What is said of a run none of whose cutting meets no material, as the
-/// core begins it.
-pub const NO_AIR: &str = "every cut meets material";
 
 /// How much of a run's cuts meets no material: how far the tip goes in
 /// them of how far it goes in all of them, and how long they take of how
 /// long all take, at their feeds.
 pub fn air_share(air: &Air) -> String {
-    format!(
-        "{:.3} of {:.3} mm, {} of {}",
-        air.air.length,
-        air.cuts.length,
-        bedev_project::clock(air.air.minutes),
-        bedev_project::clock(air.cuts.minutes)
+    words::report::in_air_of(
+        &air.air.length,
+        &air.cuts.length,
+        &bedev_project::clock(air.air.minutes),
+        &bedev_project::clock(air.cuts.minutes),
     )
 }
 
 /// The longest stretch of a run's cutting that meets no material: how
 /// far the tip goes in it, and its steps as the window says them.
 pub fn air_stretch(longest: &AirStretch) -> String {
-    format!(
-        "{:.3} mm, from step {} to step {}",
-        longest.travel.length,
-        step(longest.first),
-        step(longest.last)
+    words::report::mm_from_step_to_step(
+        &longest.travel.length,
+        &step(longest.first),
+        &step(longest.last),
     )
 }
 
@@ -306,10 +305,9 @@ pub fn in_air(entries: &[Entry], checked: Option<&Checked>) -> Option<Vec<AirRow
         Some(AirRow {
             statement,
             name: entries[statement].label.clone().unwrap_or_default(),
-            said: format!(
-                "{} of {}",
-                bedev_project::clock(air.air.minutes),
-                bedev_project::clock(air.cuts.minutes)
+            said: words::report::minutes_of(
+                &bedev_project::clock(air.air.minutes),
+                &bedev_project::clock(air.cuts.minutes),
             ),
             step: longest.first,
         })
@@ -322,36 +320,22 @@ pub(crate) fn listed(words: &[String]) -> String {
     match words {
         [] => String::new(),
         [one] => one.clone(),
-        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+        [most @ .., last] => words::report::listed_and(&(most.join(", ")), &last),
     }
 }
 
 /// What is said of the parts of a tool that it does not state.
 pub fn unjudged(parts: &[BodyPart]) -> String {
     let parts: Vec<String> = parts.iter().map(BodyPart::to_string).collect();
-    format!(
-        "the tool does not state its {}, so whether that touches anything is not judged",
-        listed(&parts)
-    )
+    words::report::the_tool_does_not_state_its(&listed(&parts))
 }
 
 /// What is said of a tool that does not state parts of itself, by its
 /// name, as the core says what it does not judge of a setup.
 pub fn unjudged_of(tool: &str, parts: &[BodyPart]) -> String {
     let parts: Vec<String> = parts.iter().map(BodyPart::to_string).collect();
-    format!(
-        "`{tool}` does not state its {}, so whether that touches anything is not judged",
-        listed(&parts)
-    )
+    words::report::does_not_state_its_so_whether(&tool, &listed(&parts))
 }
-
-/// What is said of a surface or a hole that is not cut because no run
-/// is pointed at it.
-pub const NO_RUN: &str = "no run is pointed at it";
-
-/// What is said where material is left standing and no place of it is
-/// known.
-pub const NO_PLACE: &str = "where it stands is not known";
 
 /// One place where material stands on a surface.
 #[derive(Debug, Clone, PartialEq)]
@@ -404,9 +388,9 @@ pub struct Grouped {
 /// pointed at it.
 fn why(entry: &Entry) -> Option<&'static str> {
     if entry.told.unreached() {
-        Some(facts::NO_SETUP)
+        Some(words::facts::NO_SETUP)
     } else if entry.told.runs == Some(0) {
-        Some(NO_RUN)
+        Some(words::report::NO_RUN)
     } else {
         None
     }
@@ -474,7 +458,7 @@ pub fn grouped(entries: &[Entry], project: &Project, checked: Option<&Checked>) 
         // is not cut is said, and with some, that no setup reaches it.
         let mut said = Vec::new();
         said.extend(match why(entry) {
-            Some(why) if places.is_empty() => Some(format!("not cut: {why}")),
+            Some(why) if places.is_empty() => Some(words::report::not_cut(&why)),
             Some(why) if entry.told.unreached() => Some(why.to_string()),
             _ => None,
         });
@@ -482,7 +466,7 @@ pub fn grouped(entries: &[Entry], project: &Project, checked: Option<&Checked>) 
         (!said.is_empty() || !places.is_empty()).then(|| Row {
             statement,
             word: if entry.told.is_hole() {
-                "hole"
+                words::report::HOLE
             } else {
                 outline::word(entry.placed.line)
             },
@@ -503,17 +487,8 @@ pub fn grouped(entries: &[Entry], project: &Project, checked: Option<&Checked>) 
 
 /// How much is said to be left standing.
 pub fn volume(left: &Leftover) -> String {
-    format!("{:.1} cubic mm", left.volume)
+    words::report::cubic_mm(&left.volume)
 }
-
-/// What is said where nothing is left standing.
-pub const NOTHING_LEFT: &str = "nothing is left standing that the finished part does not keep";
-
-/// What is said while something is still being measured.
-pub const MEASURING: &str = "measuring\u{2026}";
-
-/// What is said while a run is still being checked.
-pub const CHECKING: &str = "checking\u{2026}";
 
 /// A heading over a part of a pane.
 pub fn heading<'a>(word: &'a str, palette: Palette) -> Element<'a, Message> {
@@ -541,7 +516,9 @@ fn quiet<'a>(said: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a,
 fn surface<'a>(row: Row, marked: Option<P3>, palette: Palette) -> Element<'a, Message> {
     let name = iced::widget::row![
         text(row.word).color(palette.quiet).wrapping(Wrapping::None),
-        text(row.name).font(crate::STRONG).wrapping(Wrapping::None),
+        text(row.name)
+            .font(crate::kit::STRONG)
+            .wrapping(Wrapping::None),
     ]
     .spacing(6);
     let mut lines = column![name].spacing(2);
@@ -590,17 +567,19 @@ pub fn view<'a>(
     if let Some(looked) = checked.and_then(Checked::how_fine) {
         rows = rows.push(
             text(looked)
-                .size(crate::STATUS)
+                .size(crate::kit::STATUS)
                 .color(palette.quiet)
                 .wrapping(Wrapping::WordOrGlyph),
         );
     }
-    rows = rows.push(heading("left standing", palette));
+    rows = rows.push(heading(words::report::LEFT_STANDING, palette));
     let failed = checked.and_then(|checked| checked.failed.as_ref());
     match checked.and_then(|checked| checked.leftover.as_ref()) {
         None if failed.is_some() || !measuring => {}
-        None => rows = rows.push(quiet(MEASURING, palette)),
-        Some(left) if left.cells == 0 => rows = rows.push(quiet(NOTHING_LEFT, palette)),
+        None => rows = rows.push(quiet(words::report::MEASURING, palette)),
+        Some(left) if left.cells == 0 => {
+            rows = rows.push(quiet(words::report::NOTHING_LEFT, palette))
+        }
         Some(left) => rows = rows.push(text(volume(left)).wrapping(Wrapping::WordOrGlyph)),
     }
     // What is said of each surface stands whether or not anything is left
@@ -621,13 +600,10 @@ pub fn view<'a>(
             );
         }
         if left.cells > 0 && left.places.is_empty() {
-            rows = rows.push(quiet(NO_PLACE, palette));
+            rows = rows.push(quiet(words::report::NO_PLACE, palette));
         }
         if left.unprobed > 0 {
-            rows = rows.push(quiet(
-                "it may be thicker where it was not measured",
-                palette,
-            ));
+            rows = rows.push(quiet(words::report::IT_MAY_BE_THICKER_WHERE_IT, palette));
         }
     }
     if let Some(why) = failed {
@@ -642,20 +618,26 @@ pub fn view<'a>(
     if runs && (air.is_some() || (measuring && failed.is_none())) {
         rows = rows
             .push(space::vertical().height(6))
-            .push(heading(IN_AIR, palette));
+            .push(heading(words::report::IN_AIR, palette));
         match air {
-            None => rows = rows.push(quiet(MEASURING, palette)),
-            Some(air) if air.is_empty() => rows = rows.push(quiet(NO_AIR, palette)),
+            None => rows = rows.push(quiet(words::report::MEASURING, palette)),
+            Some(air) if air.is_empty() => rows = rows.push(quiet(words::report::NO_AIR, palette)),
             Some(air) => {
                 for run in air {
                     let line = row![
-                        text("run").color(palette.quiet).wrapping(Wrapping::None),
-                        container(text(run.name).font(crate::STRONG).wrapping(Wrapping::None))
-                            .width(Fill)
-                            .clip(true),
+                        text(words::report::RUN)
+                            .color(palette.quiet)
+                            .wrapping(Wrapping::None),
+                        container(
+                            text(run.name)
+                                .font(crate::kit::STRONG)
+                                .wrapping(Wrapping::None)
+                        )
+                        .width(Fill)
+                        .clip(true),
                         text(run.said)
                             .font(iced::Font::MONOSPACE)
-                            .size(crate::STATUS)
+                            .size(crate::kit::STATUS)
                             .wrapping(Wrapping::None),
                     ]
                     .spacing(6)
@@ -681,7 +663,7 @@ pub fn view<'a>(
         // What the import could not say is counted quietly beside its
         // heading.
         let counted = row![
-            heading("not said", palette),
+            heading(words::report::NOT_SAID, palette),
             text(unsaid.len().to_string())
                 .size(HEADING)
                 .color(palette.quiet)
@@ -907,7 +889,7 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
             .iter_mut()
             .find(|entry| entry.placed.name.as_deref() == Some("Shelf"))
             .unwrap();
-        let Some(facts::Facts::Surface(facts)) = &mut shelf.told.facts else {
+        let Some(crate::facts::Facts::Surface(facts)) = &mut shelf.told.facts else {
             panic!("a surface has facts");
         };
         facts.setups = Some(Vec::new());

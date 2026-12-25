@@ -23,11 +23,12 @@ use crate::chrome;
 use crate::edit::Typing;
 use crate::file::{self, Dialogs, Files};
 use crate::jobs::{Answer, Hand, Runner};
+use crate::kit::WORDS;
 use crate::library;
 use crate::remembered::{Bounds, Remembered, Saver};
 use crate::timing::{Part, Timing};
 use crate::watch::{Faulted, Source, Update, Watching};
-use crate::{glass, Message, Pace, Show, Window, SIZE, WORDS};
+use crate::{glass, Message, Pace, Show, Window, SIZE};
 
 /// How many bytes of the graphics card's memory are taken at a time.
 const BLOCK: u64 = 64 << 20;
@@ -95,6 +96,20 @@ struct Standing {
     steady: (Bounds, Instant),
     /// Where the time of the frames goes, while the environment asks.
     timing: Option<Timing>,
+    /// True while no frame is on its way: the last one drawn showed
+    /// everything, and nothing has happened since.
+    resting: bool,
+}
+
+/// When the frame after one is to come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// At once: what is shown has changed, or changes with time.
+    Now,
+    /// At a time a widget asked for, if nothing happens before.
+    At(Instant),
+    /// When something happens.
+    Wait,
 }
 
 /// How long a window is still moving or changing its size after it last did
@@ -136,9 +151,12 @@ fn grow_glyph_room(renderer: &mut Renderer, scale: f32) {
 }
 
 fn chrome_key(window: &Window) -> (bool, [u8; 3]) {
-    let c = window.palette.pane;
+    let c = window.looking.palette.pane;
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    (window.look.theme().dark, [byte(c.r), byte(c.g), byte(c.b)])
+    (
+        window.looking.look.theme().dark,
+        [byte(c.r), byte(c.g), byte(c.b)],
+    )
 }
 
 /// What a job gave wakes the event loop.
@@ -240,6 +258,14 @@ fn stand(
             .map_err(HostError::Window)?,
     );
     let zones = Arc::new(chrome::HitZones::default());
+    // The pointer over the maximize button is the system's to say, and
+    // the button is drawn lit in the frame asked for here.
+    let lit = Arc::downgrade(&shown);
+    zones.on_hover(move || {
+        if let Some(shown) = lit.upgrade() {
+            shown.request_redraw();
+        }
+    });
     let custom_chrome = chrome::install(&*shown, zones.clone());
     // A window whose top bar is its own is as large inside as the system
     // made it outside, so larger than was asked by the system's edges: it
@@ -334,7 +360,7 @@ fn stand(
     window.set_maximized(shown.is_maximized());
     window.update(Message::Glass(glass::behind(&*shown)));
     let chrome = chrome_key(&window);
-    glass::chrome(&*shown, chrome.0, window.palette.pane);
+    glass::chrome(&*shown, chrome.0, window.looking.palette.pane);
     shown.set_title(&window.title());
     let mut standing = Standing {
         clipboard: Clipboard::connect(shown.clone()),
@@ -354,6 +380,7 @@ fn stand(
         steady: (window.bounds(), Instant::now()),
         window,
         timing: Timing::asked(),
+        resting: false,
     };
     // A grid of panes keeps what its panes hold only from the second time
     // it is built. The widgets are built once here, so that what the first
@@ -370,7 +397,7 @@ fn stand(
 
 impl Standing {
     fn scale(&self) -> f32 {
-        self.shown.scale_factor() as f32 * self.window.look.scale.factor()
+        self.shown.scale_factor() as f32 * self.window.looking.look.scale.factor()
     }
 
     /// Has the window remember how large it stands and where. Maximized,
@@ -413,13 +440,45 @@ impl Standing {
         Viewport::with_physical_size(Size::new(self.drawn.width, self.drawn.height), self.scale())
     }
 
+    /// Asks for a frame, because something happened at `now` that it may
+    /// show. One asked for while none was on its way is waited for from
+    /// now.
+    fn ask(&mut self, now: Instant) {
+        self.woke(now);
+        self.shown.request_redraw();
+    }
+
+    /// No frame is on its way after the one just shown.
+    fn rest(&mut self) {
+        self.resting = true;
+        self.window.rested(Instant::now());
+    }
+
+    /// A frame is on its way from `now`, if none was.
+    fn woke(&mut self, now: Instant) {
+        if std::mem::take(&mut self.resting) {
+            self.window.woke(now);
+            if let Some(timing) = &mut self.timing {
+                timing.woke(now);
+            }
+        }
+    }
+
     /// Lays the widgets out, tells them what happened, draws them and
-    /// presents the frame.
-    fn frame(&mut self) -> Result<(), HostError> {
+    /// presents the frame. Says when the next is to come: at once while
+    /// this one heard or changed anything, or the window moves by itself.
+    fn frame(&mut self) -> Result<Next, HostError> {
         if let Some(timing) = &mut self.timing {
             timing.begin();
         }
         let now = Instant::now();
+        // What happened is shown by this frame, and what it changed by
+        // the next.
+        let mut next = if self.events.is_empty() {
+            Next::Wait
+        } else {
+            Next::Now
+        };
         self.window.set_maximized(self.shown.is_maximized());
         self.window.set_max_hovered(self.zones.max_hovered());
         self.window.update(Message::Frame(now));
@@ -431,13 +490,13 @@ impl Standing {
         // answered, for a row pressed with it is chosen alongside.
         for event in &self.events {
             if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
-                self.window.shift = modifiers.shift();
+                self.window.looking.shift = modifiers.shift();
             }
         }
         let viewport = self.viewport();
         let mut messages = Vec::new();
         let operations = self.window.operations();
-        let mut places = std::mem::take(&mut self.window.places);
+        let mut places = std::mem::take(&mut self.window.looking.places);
         let mut interface = UserInterface::build(
             self.window.view(),
             viewport.logical_size(),
@@ -476,19 +535,33 @@ impl Standing {
             }
         }
         self.events.clear();
-        if let user_interface::State::Updated {
-            mouse_interaction, ..
-        } = state
-        {
-            if mouse_interaction != self.pointer {
-                self.pointer = mouse_interaction;
-                if let Some(icon) = conversion::mouse_interaction(mouse_interaction) {
-                    self.shown.set_cursor(icon);
+        match state {
+            user_interface::State::Updated {
+                mouse_interaction,
+                redraw_request,
+                ..
+            } => {
+                if mouse_interaction != self.pointer {
+                    self.pointer = mouse_interaction;
+                    if let Some(icon) = conversion::mouse_interaction(mouse_interaction) {
+                        self.shown.set_cursor(icon);
+                    }
+                }
+                match redraw_request {
+                    iced::window::RedrawRequest::NextFrame => next = Next::Now,
+                    iced::window::RedrawRequest::At(at) if next == Next::Wait => {
+                        next = Next::At(at);
+                    }
+                    iced::window::RedrawRequest::At(_) | iced::window::RedrawRequest::Wait => {}
                 }
             }
+            user_interface::State::Outdated => next = Next::Now,
         }
-        let palette = self.window.palette;
-        let theme = if self.window.look.theme().dark {
+        if !messages.is_empty() {
+            next = Next::Now;
+        }
+        let palette = self.window.looking.palette;
+        let theme = if self.window.looking.look.theme().dark {
             Theme::Dark
         } else {
             Theme::Light
@@ -508,7 +581,7 @@ impl Standing {
         }
         self.cache = interface.into_cache();
         lap(&mut self.timing, Part::Draw);
-        self.window.places = places;
+        self.window.looking.places = places;
         for message in messages {
             self.window.update(message);
         }
@@ -520,7 +593,11 @@ impl Standing {
         let next_chrome = chrome_key(&self.window);
         if next_chrome != self.chrome {
             self.chrome = next_chrome;
-            glass::chrome(&*self.shown, next_chrome.0, self.window.palette.pane);
+            glass::chrome(
+                &*self.shown,
+                next_chrome.0,
+                self.window.looking.palette.pane,
+            );
         }
 
         let frame = match self.surface.get_current_texture() {
@@ -542,7 +619,32 @@ impl Standing {
         lap(&mut self.timing, Part::Render);
         frame.present();
         lap(&mut self.timing, Part::Present);
-        Ok(())
+        // The graphics card is handed a large part's shapes a piece to a
+        // frame, and a window that moves by itself shows it in the next.
+        if crate::viewport::take_unsent() || self.window.moving() {
+            next = Next::Now;
+        }
+        Ok(next)
+    }
+
+    /// Has the next frame come when `next` says. Returns what the event
+    /// loop is to wait for.
+    fn await_next(&mut self, next: Next) -> winit::event_loop::ControlFlow {
+        match next {
+            Next::Now => {
+                self.resting = false;
+                self.shown.request_redraw();
+                winit::event_loop::ControlFlow::Wait
+            }
+            Next::At(at) => {
+                self.rest();
+                winit::event_loop::ControlFlow::WaitUntil(at)
+            }
+            Next::Wait => {
+                self.rest();
+                winit::event_loop::ControlFlow::Wait
+            }
+        }
     }
 }
 
@@ -570,7 +672,7 @@ impl Host {
                 let unsaid = opened.unsaid.into();
                 standing.window.update(Message::Opened(part, path, unsaid));
                 standing.shown.set_title(&standing.window.title());
-                standing.shown.request_redraw();
+                standing.ask(Instant::now());
             }
             None => {
                 self.show = Show::Part(part);
@@ -624,6 +726,7 @@ impl ApplicationHandler<Update> for Host {
                 if let Some(timing) = &mut standing.timing {
                     timing.count_from(now);
                 }
+                // The frame after the first shows what the first did.
                 standing.shown.request_redraw();
                 self.standing = Some(standing);
             }
@@ -631,6 +734,16 @@ impl ApplicationHandler<Update> for Host {
                 self.failed = Some(e);
                 event_loop.exit();
             }
+        }
+    }
+
+    /// The time a widget asked for a frame at has come.
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if let (winit::event::StartCause::ResumeTimeReached { .. }, Some(standing)) =
+            (cause, &mut self.standing)
+        {
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
+            standing.ask(Instant::now());
         }
     }
 
@@ -662,7 +775,10 @@ impl ApplicationHandler<Update> for Host {
             }
             return;
         };
-        let began = standing.timing.is_some().then(Instant::now);
+        // What is handed over may change what is shown.
+        let now = Instant::now();
+        standing.ask(now);
+        let began = standing.timing.is_some().then_some(now);
         let what = event.word();
         match event {
             // It was taken in above.
@@ -679,9 +795,8 @@ impl ApplicationHandler<Update> for Host {
         if let (Some(timing), Some(began)) = (&mut standing.timing, began) {
             timing.handed(what, began.elapsed());
         }
-        standing.shown.request_redraw();
         // A project that was opened is watched from here.
-        if let Some(opened) = standing.window.opening.take() {
+        if let Some(opened) = standing.window.project.opening.take() {
             self.open(*opened);
         }
     }
@@ -726,11 +841,17 @@ impl ApplicationHandler<Update> for Host {
                 standing.window.update(Message::File(want));
             }
             WindowEvent::RedrawRequested => {
-                if let Err(e) = standing.frame() {
-                    self.failed = Some(e);
-                    event_loop.exit();
-                    return;
-                }
+                // A frame the system asked for by itself is waited for
+                // from now.
+                standing.woke(Instant::now());
+                let mut next = match standing.frame() {
+                    Ok(next) => next,
+                    Err(e) => {
+                        self.failed = Some(e);
+                        event_loop.exit();
+                        return;
+                    }
+                };
                 if let Some(act) = standing.window.take_chrome_act() {
                     match act {
                         chrome::Act::Minimize => standing.shown.set_minimized(true),
@@ -747,6 +868,7 @@ impl ApplicationHandler<Update> for Host {
                 // to it here.
                 if let (Some(job), Some(path)) = (standing.window.take_job(), &self.path) {
                     standing.window.write(path, job);
+                    next = Next::Now;
                 }
                 if let Some(want) = standing.window.take_want() {
                     // The window names itself only on this thread.
@@ -754,9 +876,9 @@ impl ApplicationHandler<Update> for Host {
                         over: file::Over::of(&*standing.shown),
                         folder: standing.window.default_folder(),
                     };
-                    standing.window.jobs.ask(Files { want, dialogs });
+                    standing.window.project.jobs.ask(Files { want, dialogs });
                 }
-                for asked in standing.window.jobs.asked() {
+                for asked in standing.window.project.jobs.asked() {
                     self.runner.begin(asked);
                 }
                 if let (Some(text), Some(saver)) = (standing.window.take_remembered(), &self.saver)
@@ -765,11 +887,14 @@ impl ApplicationHandler<Update> for Host {
                 }
                 // The finished part is made only while it may be shown.
                 self.watching.want(standing.window.finished_wanted());
-                // The view turns without being asked, so every frame asks
-                // for the next.
-                standing.shown.request_redraw();
+                // A frame is drawn only when it would differ from the one
+                // before.
+                event_loop.set_control_flow(standing.await_next(next));
                 if let Some(timing) = &mut standing.timing {
                     timing.end();
+                    if standing.resting {
+                        timing.rest();
+                    }
                 }
                 return;
             }
@@ -778,6 +903,8 @@ impl ApplicationHandler<Update> for Host {
         if let Some(event) = conversion::window_event(event, standing.scale(), standing.modifiers) {
             standing.events.push(event);
         }
+        // Whatever happens to the window may change what it shows.
+        standing.ask(Instant::now());
     }
 }
 

@@ -4,27 +4,30 @@
 
 use std::path::Path;
 
-use crate::hint::{self, hinted, Side};
+use crate::hint::{hinted, Side};
+use crate::kit::small;
+use crate::words;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, responsive, row, space, stack, text, tooltip};
 use iced::{Center, Element, Fill, Font};
 
 use bedev_project::Line;
 
+use crate::kit::{dot, STATUS};
 use crate::outline;
 use crate::panes::{self, Kind};
 use crate::report::Tally;
-use crate::{chrome, dot, edit, Message, Window, STATUS};
+use crate::{chrome, edit, Message, Window};
 
 impl Window {
     /// Concise verification summary for the top-bar badge: `(label, faulted, clean)`.
     pub(crate) fn verify_badge(&self) -> Option<(String, bool, bool)> {
         let part = self.part()?;
-        if self.fault.is_some() {
-            return Some(("fault".to_string(), true, false));
+        if self.project.fault.is_some() {
+            return Some((words::topbar::FAULT.to_string(), true, false));
         }
-        if let Some((done, of)) = self.planning {
-            return Some((format!("planning {done}/{of}"), false, false));
+        if let Some((done, of)) = self.project.planning {
+            return Some((words::topbar::planning(&done, &of), false, false));
         }
         // A project with no runs yet has nothing wrong with it, and is
         // said to be where it is.
@@ -32,21 +35,25 @@ impl Window {
             return Some((said, false, false));
         }
         if part.bare {
-            return Some(("unplanned".to_string(), false, false));
+            return Some((words::topbar::UNPLANNED.to_string(), false, false));
         }
-        let checking = || Some(("checking\u{2026}".to_string(), false, false));
+        let checking = || Some((words::topbar::CHECKING.to_string(), false, false));
         let Some(checked) = self.checked() else {
             return checking();
         };
         let found = match checked.tally() {
-            Tally::Failed => return Some(("check failed".to_string(), true, false)),
+            Tally::Failed => return Some((words::topbar::CHECK_FAILED.to_string(), true, false)),
             Tally::Running => return checking(),
             Tally::Done(found) => found,
         };
         if found.clean() {
-            return Some(("clean".to_string(), false, true));
+            return Some((words::topbar::CLEAN.to_string(), false, true));
         }
-        Some((found.phrases("leftover").join(" \u{b7} "), true, false))
+        Some((
+            found.phrases(words::topbar::LEFTOVER).join(" \u{b7} "),
+            true,
+            false,
+        ))
     }
 
     /// How finely the check the badge speaks of looked. Nothing where the
@@ -64,7 +71,7 @@ impl Window {
     /// Progressively trims lower-priority items when the window narrows so the
     /// menu, file crumb, and caption buttons never clip.
     pub(crate) fn topbar(&self) -> Element<'_, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let custom = self.frame.custom_chrome;
         let bar = responsive(move |size| self.topbar_within(size.width));
         container(bar)
@@ -99,18 +106,19 @@ impl Window {
     /// Contents of [`Window::topbar`] laid out for an inner width of `width`
     /// logical pixels.
     pub(crate) fn topbar_within(&self, width: f32) -> Element<'_, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let has_project = self.part().is_some();
         let fit = TopbarFit::for_width(
             width,
             self.frame.custom_chrome,
             has_project,
-            self.look.menu_bar,
+            self.looking.look.menu_bar,
         );
-        let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
         let sep =
             || container(space::vertical().width(1).height(14)).style(move |_| palette.rule());
-        let name = self.name().unwrap_or_else(|| "no project".to_string());
+        let name = self
+            .name()
+            .unwrap_or_else(|| words::topbar::NO_PROJECT.to_string());
         let name_color = if has_project {
             palette.text
         } else {
@@ -125,24 +133,32 @@ impl Window {
         ]
         .spacing(6)
         .align_y(Center);
-        if self.fault.is_some() {
+        if self.project.fault.is_some() {
             left = left.push(dot(palette.fault, true, palette));
         }
         if has_project && fit.history {
-            let can_undo = self.edits.can_undo();
-            let can_redo = self.edits.can_redo();
-            let undo = button(text("undo").size(STATUS).wrapping(Wrapping::None))
-                .on_press(Message::Edit(edit::Act::Undo))
-                .padding([2, 7])
-                .style(move |_, status| palette.small(can_undo, status));
-            let redo = button(text("redo").size(STATUS).wrapping(Wrapping::None))
-                .on_press(Message::Edit(edit::Act::Redo))
-                .padding([2, 7])
-                .style(move |_, status| palette.small(can_redo, status));
+            let can_undo = self.project.edits.can_undo();
+            let can_redo = self.project.edits.can_redo();
+            let undo = button(
+                text(words::topbar::UNDO)
+                    .size(STATUS)
+                    .wrapping(Wrapping::None),
+            )
+            .on_press(Message::Edit(edit::Act::Undo))
+            .padding([2, 7])
+            .style(move |_, status| palette.small(can_undo, status));
+            let redo = button(
+                text(words::topbar::REDO)
+                    .size(STATUS)
+                    .wrapping(Wrapping::None),
+            )
+            .on_press(Message::Edit(edit::Act::Redo))
+            .padding([2, 7])
+            .style(move |_, status| palette.small(can_redo, status));
             let history = row![
                 sep(),
-                hinted(undo, hint::UNDO, Side::Under, palette),
-                hinted(redo, hint::REDO, Side::Under, palette),
+                hinted(undo, words::hint::UNDO, Side::Under, palette),
+                hinted(redo, words::hint::REDO, Side::Under, palette),
             ]
             .spacing(4)
             .align_y(Center);
@@ -165,7 +181,7 @@ impl Window {
             let mut toggles = row![].spacing(3).align_y(Center);
             for &kind in kinds {
                 let hidden = eff_hidden.is(kind);
-                let shown = !hidden && panes::is_shown(&self.panes, kind);
+                let shown = !hidden && panes::is_shown(&self.looking.panes, kind);
                 let toggle = button(text(kind.word()).size(STATUS).wrapping(Wrapping::None))
                     .on_press(Message::TogglePane(kind))
                     .padding([2, 7])
@@ -176,20 +192,20 @@ impl Window {
                             palette.small(!hidden, status)
                         }
                     });
-                toggles = toggles.push(hinted(toggle, hint::PANE, Side::Under, palette));
+                toggles = toggles.push(hinted(toggle, words::hint::PANE, Side::Under, palette));
             }
             // The timeline is opened and closed beside the panes.
             if has_project {
                 let open = self.timeline_open();
                 let toggle = button(
-                    text(crate::timeline::WORD)
+                    text(words::timeline::WORD)
                         .size(STATUS)
                         .wrapping(Wrapping::None),
                 )
                 .on_press(Message::Timeline(crate::timeline::Act::Toggle))
                 .padding([2, 7])
                 .style(move |_, status| palette.switch(open, status));
-                toggles = toggles.push(hinted(toggle, hint::TIMELINE, Side::Under, palette));
+                toggles = toggles.push(hinted(toggle, words::hint::TIMELINE, Side::Under, palette));
             }
             right = right.push(toggles);
         }
@@ -249,7 +265,7 @@ impl Window {
     /// Flush full-height geometric minimize, maximize/restore, and close
     /// buttons for custom borderless chrome on Windows.
     pub(crate) fn caption_buttons(&self) -> Element<'_, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let line_color = iced::Color {
             a: 0.85,
             ..palette.text
@@ -318,13 +334,14 @@ impl Window {
                 .style(move |_, status| palette.caption(false, max_hovered, status)),
         )
         .id(chrome::max_id());
-        let close_btn =
-            button(container(text("\u{d7}").size(16).wrapping(Wrapping::None)).center(Fill))
-                .on_press(Message::Chrome(chrome::Act::Close))
-                .width(CAPTION_WIDTH)
-                .height(TOPBAR_HEIGHT)
-                .padding(0)
-                .style(move |_, status| palette.caption(true, false, status));
+        let close_btn = button(
+            container(text(words::topbar::CLOSE).size(16).wrapping(Wrapping::None)).center(Fill),
+        )
+        .on_press(Message::Chrome(chrome::Act::Close))
+        .width(CAPTION_WIDTH)
+        .height(TOPBAR_HEIGHT)
+        .padding(0)
+        .style(move |_, status| palette.caption(true, false, status));
         row![min_btn, max_btn, close_btn]
             .spacing(0)
             .align_y(Center)
@@ -341,8 +358,8 @@ pub(crate) fn unbegun(entries: &[outline::Entry]) -> Option<String> {
     }
     let (cut, of) = outline::cut(entries);
     Some(match of - cut {
-        0 => "0 runs".to_string(),
-        uncut => format!("0 runs \u{b7} {uncut} {}", outline::UNCUT),
+        0 => words::topbar::NO_RUNS.to_string(),
+        uncut => words::topbar::no_runs_uncut(&uncut, &(words::outline::UNCUT)),
     })
 }
 

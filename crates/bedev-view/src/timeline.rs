@@ -34,14 +34,12 @@ use iced::{
     alignment, Center, Color, Element, Event, Fill, Font, Length, Pixels, Point, Rectangle, Size,
 };
 
+use crate::kit::{STATUS, STRONG, TAB};
 use crate::palette::{Palette, SMALL};
 use crate::play::{self, Played};
 use crate::program::{NoProgram, SetupProgram};
-use crate::{outline, Message, Window, STATUS, STRONG, TAB};
-
-/// What the timeline is called, where it is opened and closed and at its
-/// own left.
-pub const WORD: &str = "timeline";
+use crate::words;
+use crate::{outline, Message, Window};
 
 /// How high the timeline stands, whatever it shows.
 const HIGH: f32 = 72.0;
@@ -104,7 +102,7 @@ fn counted(time: &PathTime) -> f64 {
 /// How long the part of a run's cutting takes that meets no material, at
 /// its feeds, under the word a setup's sheet heads it with.
 pub fn air_said(air: &Air) -> String {
-    format!("{} {}", crate::report::IN_AIR, clock(air.air.minutes))
+    format!("{} {}", words::report::IN_AIR, clock(air.air.minutes))
 }
 
 /// Where one run stands along a timeline so wide: its block, and before
@@ -678,13 +676,13 @@ where
 impl Window {
     /// True when the timeline is open on a project.
     pub(crate) fn timeline_open(&self) -> bool {
-        !self.timeline_closed && self.part().is_some()
+        !self.looking.timeline_closed && self.part().is_some()
     }
 
     /// The run the bar is on: the one whose stage is shown, with the
     /// share of its counted time gone at the playhead.
     fn timeline_bar(&self) -> Option<(usize, f64)> {
-        let head = self.head.as_ref()?;
+        let head = self.looking.head.as_ref()?;
         Some((self.stage_run()?, head.of.share(head.at)))
     }
 
@@ -709,7 +707,7 @@ impl Window {
             return None;
         }
         let part = self.part()?;
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let quiet = |words: String| {
             said(words)
                 .size(STATUS)
@@ -717,7 +715,7 @@ impl Window {
                 .color(palette.quiet)
                 .wrapping(Wrapping::None)
         };
-        let word = said(WORD.to_uppercase())
+        let word = said(words::timeline::WORD.to_uppercase())
             .size(TAB)
             .font(STRONG)
             .wrapping(Wrapping::None);
@@ -731,11 +729,15 @@ impl Window {
                 }
                 // It says the run the cursor is over, or else the one
                 // chosen.
-                let live = self.unplanned.is_none() && self.stale(crate::Kind::Program).is_none();
+                let live =
+                    self.project.unplanned.is_none() && self.stale(crate::Kind::Program).is_none();
                 let chosen = self.entry().and_then(outline::Entry::run);
                 let chosen = chosen.or_else(|| self.stage_run());
                 let chosen = chosen.filter(|run| program.held.contains(run));
-                let over = self.timeline_over.filter(|run| program.held.contains(run));
+                let over = self
+                    .looking
+                    .timeline_over
+                    .filter(|run| program.held.contains(run));
                 // How much of its cutting is in air is said with a
                 // run's time once it is measured.
                 let air = self.checked().and_then(|checked| checked.air.as_ref());
@@ -802,9 +804,11 @@ impl Window {
             // Why there is no program is said as the program pane says
             // it.
             Ok(None) => space::horizontal().into(),
-            Err(NoProgram::Unplanned) if self.planning.is_some() => space::horizontal().into(),
+            Err(NoProgram::Unplanned) if self.project.planning.is_some() => {
+                space::horizontal().into()
+            }
             Err(NoProgram::Written(_)) if part.runs == 0 => {
-                said("no program yet: the project has no runs")
+                said(words::timeline::NO_PROGRAM_YET_THE_PROJECT_HAS)
                     .size(STATUS)
                     .color(palette.quiet)
                     .wrapping(Wrapping::None)
@@ -840,16 +844,16 @@ impl Window {
     pub(crate) fn timeline_act(&mut self, act: Act) {
         match act {
             Act::Toggle => {
-                self.timeline_closed = !self.timeline_closed;
-                self.timeline_over = None;
-                self.changed = true;
+                self.looking.timeline_closed = !self.looking.timeline_closed;
+                self.looking.timeline_over = None;
+                self.looking.changed = true;
             }
-            Act::Over(run) => self.timeline_over = run,
+            Act::Over(run) => self.looking.timeline_over = run,
             Act::Released => self.want(),
             Act::To { run, share } => {
                 // The program shown is not that of a text that could not
                 // be planned.
-                if self.unplanned.is_some() {
+                if self.project.unplanned.is_some() {
                     return;
                 }
                 let statement = self
@@ -859,10 +863,10 @@ impl Window {
                     return;
                 };
                 let same = self.stage_run() == Some(run);
-                if self.chosen != Some(statement) || !same {
+                if self.looking.chosen != Some(statement) || !same {
                     self.choose(statement);
                 }
-                if let Some(head) = &mut self.head {
+                if let Some(head) = &mut self.looking.head {
                     head.playing = false;
                     head.at = head.of.at_share(share);
                 }

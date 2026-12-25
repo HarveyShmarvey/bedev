@@ -24,6 +24,7 @@ use crate::edit::Refused;
 use crate::jobs::{Job, Order, To};
 use crate::library::Unshelved;
 use crate::watch::Source;
+use crate::words;
 use crate::{Message, ViewError, Window};
 
 /// What the window asks for.
@@ -361,7 +362,7 @@ impl Job for Files {
 
     fn take(window: &mut Window, made: Result<Told, Panicked>) {
         match made.unwrap_or_else(|e| Told::Came(Err(FileError::Panicked(e)))) {
-            Told::Doing(doing) => window.filing = Some(doing),
+            Told::Doing(doing) => window.project.filing = Some(doing),
             Told::Came(came) => window.filed(came),
         }
     }
@@ -372,15 +373,15 @@ impl Window {
     /// the next thing be asked for, so there is never more than one being
     /// done.
     pub(crate) fn filed(&mut self, came: Result<Option<Came>, FileError>) {
-        self.filing = None;
+        self.project.filing = None;
         // What was written before is not said beside a save that failed.
-        if self.saving && came.is_err() {
-            self.wrote.clear();
+        if self.project.saving && came.is_err() {
+            self.project.wrote.clear();
         }
         self.update(match came {
             // It is shown once it is watched.
             Ok(Some(Came::Opened(opened))) => {
-                self.opening = Some(opened);
+                self.project.opening = Some(opened);
                 return;
             }
             Ok(Some(Came::Picked(step))) => Message::Picked(step),
@@ -444,7 +445,7 @@ fn sheet_name(project: &Path, setup: &str) -> Result<String, FileError> {
 /// What a folder is asked for under, to write several setups' programs
 /// in: it names every file that will be written there.
 pub(crate) fn programs_asked(names: &[String]) -> String {
-    format!("write {} in\u{2026}", crate::report::listed(names))
+    words::file::write_in(&crate::report::listed(names))
 }
 
 /// Asks where the setups' programs of a project are to be written, and
@@ -466,7 +467,7 @@ fn place_programs(
         .map(|(setup, _)| program_name(project, setup))
         .collect::<Result<Vec<_>, _>>()?;
     let files = match &names[..] {
-        [one] => match ask.place("program", PROGRAM, project.parent(), one) {
+        [one] => match ask.place(words::file::PROGRAM, PROGRAM, project.parent(), one) {
             Some(place) => vec![place],
             None => return Ok(None),
         },
@@ -496,7 +497,7 @@ fn place_sheets(
         .map(|(setup, _)| sheet_name(project, setup))
         .collect::<Result<Vec<_>, _>>()?;
     let files = match &names[..] {
-        [one] => match ask.place("sheet", SHEET_ENDING, project.parent(), one) {
+        [one] => match ask.place(words::file::SHEET, SHEET_ENDING, project.parent(), one) {
             Some(place) => vec![place],
             None => return Ok(None),
         },
@@ -538,14 +539,14 @@ pub fn carry_out(
     };
     match want {
         Want::Recent(path) => {
-            doing(format!("opening {}\u{2026}", named(&path)));
+            doing(words::file::opening(&named(&path)));
             open(&path, Vec::new())
         }
         Want::Dropped(path) => {
             let ending = path.extension().map(|ending| ending.to_string_lossy());
             match ending.map(|ending| ending.to_ascii_lowercase()).as_deref() {
                 Some("part") => {
-                    doing(format!("opening {}\u{2026}", named(&path)));
+                    doing(words::file::opening(&named(&path)));
                     open(&path, Vec::new())
                 }
                 Some("step" | "stp") => match Sidecar::at(sidecar) {
@@ -556,14 +557,14 @@ pub fn carry_out(
             }
         }
         Want::Open => {
-            let Some(path) = ask.pick("project", &["part"]) else {
+            let Some(path) = ask.pick(words::file::PROJECT, &["part"]) else {
                 return Ok(None);
             };
-            doing(format!("opening {}\u{2026}", named(&path)));
+            doing(words::file::opening(&named(&path)));
             open(&path, Vec::new())
         }
         Want::New => {
-            let Some(path) = ask.place("project", "part", None, NEW_NAME) else {
+            let Some(path) = ask.place(words::file::PROJECT, "part", None, NEW_NAME) else {
                 return Ok(None);
             };
             write(&[(&path, NEW)])?;
@@ -583,7 +584,7 @@ pub fn carry_out(
             Ok(Some(Came::Machine(beside(&file, &folder)?)))
         }
         Want::Model => {
-            let Some(step) = ask.pick("STEP", &["step", "stp"]) else {
+            let Some(step) = ask.pick(words::file::STEP, &["step", "stp"]) else {
                 return Ok(None);
             };
             // That the sidecar is not installed is said before the person
@@ -600,7 +601,7 @@ pub fn carry_out(
         } => {
             let failed = |e| FileError::Import(step.clone(), e);
             let sidecar = Sidecar::at(sidecar).map_err(failed)?;
-            doing(format!("importing {}\u{2026}", named(&step)));
+            doing(words::file::importing(&named(&step)));
             let proposals = sidecar.propose(&step, &setup, &allowance).map_err(failed)?;
             // Where to write it is asked only once it is imported, so an
             // import refused and tried again asks it once. The project is
@@ -608,7 +609,12 @@ pub fn carry_out(
             // said to be being done while it is asked.
             doing(String::new());
             let offered = step.with_extension("part");
-            let Some(path) = ask.place("project", "part", step.parent(), &named(&offered)) else {
+            let Some(path) = ask.place(
+                words::file::PROJECT,
+                "part",
+                step.parent(),
+                &named(&offered),
+            ) else {
                 return Ok(None);
             };
             write(&[(&path, &proposals.text())])?;

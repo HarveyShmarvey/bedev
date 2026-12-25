@@ -1,6 +1,7 @@
 use super::*;
 use crate::camera::{TOAST_FADE, TOAST_HOLD};
 use crate::topbar::{recent_labels, TopbarFit};
+use crate::words;
 use bedev_math::P3;
 use bedev_project::{Fault, Placed, Project, ProjectError};
 use bedev_verify::Finding;
@@ -85,19 +86,79 @@ pub(crate) fn opened(show: Show) -> Window {
 }
 
 fn shown(window: &Window) -> &Arc<Part> {
-    match &window.show {
+    match &window.project.show {
         Show::Part(part) => part,
         Show::Solids(_) => panic!("the window shows no part"),
     }
 }
 
 #[test]
+fn a_window_moves_only_while_what_it_shows_changes_by_itself() {
+    // The solids of a window on no project turn.
+    let none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
+    assert!(none.moving());
+
+    // A project that is looked at, and nothing more, stands still.
+    let mut window = opened(Show::Part(playable("a.part", 2)));
+    assert!(!window.moving());
+
+    // A run that plays moves, until it is stopped.
+    window.update(Message::Choose(1));
+    window.update(Message::Play(play::Act::Jump { end: false }));
+    window.update(Message::Play(play::Act::Toggle));
+    assert!(window.moving());
+    window.update(Message::Play(play::Act::Toggle));
+    assert!(!window.moving());
+
+    // What is flashed over the 3D view fades, and is gone.
+    window.show_toast("said");
+    assert!(window.moving());
+    let mut now = Instant::now();
+    for _ in 0..400 {
+        now += std::time::Duration::from_millis(50);
+        window.update(Message::Frame(now));
+    }
+    assert!(!window.moving());
+
+    // Clouds drift only where they are seen and are let drift.
+    window.looking.look.backdrop = look::Backdrop::Glass;
+    window.looking.look.clouds = crate::clouds::Clouds::None;
+    window.looking.look.drifting = true;
+    assert!(!window.moving());
+}
+
+#[test]
+fn a_frame_asked_for_after_none_is_waited_for_from_when_it_was_asked() {
+    let mut window = opened(Show::Part(fake_part("a.part", 1)));
+    let began = Instant::now();
+    window.count_from(began);
+    let ms = std::time::Duration::from_millis;
+    window.update(Message::Frame(began + ms(10)));
+    assert!((window.frame.counting.longest - 10.0).abs() < 0.01);
+
+    // Nothing is waited for while no frame is on its way: the frame
+    // asked for half a second later is waited for from then, and what it
+    // takes to be shown is part of the wait.
+    window.woke(began + ms(500));
+    window.update(Message::Frame(began + ms(504)));
+    assert!((window.frame.counting.longest - 10.0).abs() < 0.01);
+    window.rested(began + ms(530));
+    assert!((window.frame.counting.longest - 30.0).abs() < 0.01);
+    assert_eq!(window.frame.counting.frames, 2);
+
+    // A second long over is said before the next is counted.
+    window.woke(began + ms(5000));
+    assert_eq!(window.frame.counted.map(|second| second.frames), Some(2));
+    assert_eq!(window.frame.counting, Second::default());
+}
+
+#[test]
 fn a_project_opens_on_its_last_run() {
     let window = opened(Show::Part(fake_part("a.part", 2)));
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
 
     let none = opened(Show::Part(fake_part("a.part", 0)));
-    assert_eq!((none.stage, none.chosen), (0, None));
+    assert_eq!((none.looking.stage, none.looking.chosen), (0, None));
 }
 
 #[test]
@@ -105,13 +166,13 @@ fn choosing_a_run_shows_its_stage_and_the_stock_shows_the_blank() {
     let mut window = opened(Show::Part(fake_part("a.part", 2)));
 
     window.update(Message::Choose(2));
-    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
 
     window.update(Message::Choose(0));
-    assert_eq!((window.stage, window.chosen), (0, Some(0)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (0, Some(0)));
 
     window.update(Message::Choose(3));
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
 }
 
 #[test]
@@ -120,18 +181,18 @@ fn choosing_anything_else_leaves_the_stage() {
     window.update(Message::Choose(2));
 
     window.update(Message::Choose(1));
-    assert_eq!((window.stage, window.chosen), (1, Some(1)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(1)));
 
     // A statement the outline does not hold is not chosen.
     window.update(Message::Choose(9));
-    assert_eq!((window.stage, window.chosen), (1, Some(1)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(1)));
 }
 
 #[test]
 fn with_no_project_nothing_is_chosen() {
     let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
     window.update(Message::Choose(0));
-    assert_eq!((window.stage, window.chosen), (0, None));
+    assert_eq!((window.looking.stage, window.looking.chosen), (0, None));
 }
 
 #[test]
@@ -139,7 +200,11 @@ fn the_finished_part_comes_in_the_place_of_the_part_and_nothing_else_changes() {
     let part = fake_part("a.part", 2);
     let mut window = opened(Show::Part(part.clone()));
     window.update(Message::Choose(2));
-    let looked = (window.stage, window.chosen, window.head.is_some());
+    let looked = (
+        window.looking.stage,
+        window.looking.chosen,
+        window.looking.head.is_some(),
+    );
     // One that is not the part shown, with its finished part put in, is
     // nothing.
     let other = fake_part("a.part", 2);
@@ -149,7 +214,14 @@ fn the_finished_part_comes_in_the_place_of_the_part_and_nothing_else_changes() {
     let finished = Arc::new(part.with_finished(Arc::new(crate::solid::shape())));
     window.update(Message::Finished(finished.clone()));
     assert!(Arc::ptr_eq(shown(&window), &finished));
-    assert_eq!((window.stage, window.chosen, window.head.is_some()), looked);
+    assert_eq!(
+        (
+            window.looking.stage,
+            window.looking.chosen,
+            window.looking.head.is_some()
+        ),
+        looked
+    );
     window.update(Message::Finished(finished.clone()));
     assert!(Arc::ptr_eq(shown(&window), &finished));
 }
@@ -159,7 +231,7 @@ fn the_finished_layer_is_switched_from_how_the_project_shows_it() {
     let mut window = opened(Show::Part(fake_part("a.part", 0)));
     assert!(window.shown_layers().get(views::Layer::Finished));
     window.update(Message::View(views::Act::Layer(views::Layer::Finished)));
-    assert_eq!(window.layers.finished, Some(false));
+    assert_eq!(window.looking.layers.finished, Some(false));
     assert!(window.remembered().layers.finished == Some(false));
 
     let mut ran = opened(Show::Part(fake_part("a.part", 2)));
@@ -171,12 +243,12 @@ fn the_finished_layer_is_switched_from_how_the_project_shows_it() {
 #[test]
 fn the_drawing_is_shown_until_it_is_hidden_and_hiding_it_chooses_nothing() {
     let mut window = opened(Show::Part(fake_part("a.part", 2)));
-    assert!(window.layers.drawing);
+    assert!(window.looking.layers.drawing);
     window.update(Message::View(views::Act::Layer(views::Layer::Drawing)));
-    assert!(!window.layers.drawing);
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert!(!window.looking.layers.drawing);
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
     window.update(Message::View(views::Act::Layer(views::Layer::Drawing)));
-    assert!(window.layers.drawing);
+    assert!(window.looking.layers.drawing);
 }
 
 /// Fails unless two aims are the same to within what one angle worked
@@ -202,56 +274,58 @@ fn views_presets_normal_layers_and_saved_views_update_the_window() {
     let mut window = opened(Show::Part(Arc::new(part)));
 
     // Presets start a smooth glide and arrive at the target once ticked.
-    let epoch0 = window.aim_epoch;
+    let epoch0 = window.looking.aim_epoch;
     window.update(Message::View(views::Act::Preset(views::Preset::Top)));
-    assert!(window.glide.is_some());
+    assert!(window.looking.glide.is_some());
     window.glided(0.05);
-    assert_ne!(window.aim_epoch, epoch0);
-    assert_ne!(window.aim, views::Preset::Top.aim());
+    assert_ne!(window.looking.aim_epoch, epoch0);
+    assert_ne!(window.looking.aim, views::Preset::Top.aim());
     window.glided(1.0);
-    assert!(window.glide.is_none());
-    assert_aims_agree(window.aim, views::Preset::Top.aim());
+    assert!(window.looking.glide.is_none());
+    assert_aims_agree(window.looking.aim, views::Preset::Top.aim());
 
     // Normal glides straight down the chosen statement's normal.
     window.update(Message::View(views::Act::Normal));
     let expected = views::Aim::along([0.0, -0.5, 0.8660254]).unwrap();
     assert_aims_agree(window.target_aim(), expected);
     window.glided(1.0);
-    assert_aims_agree(window.aim, expected);
+    assert_aims_agree(window.looking.aim, expected);
 
     // Chained nudges step from the glide target, and mouse movement cancels glide.
     window.update(Message::View(views::Act::NudgeTyped("10".to_string())));
-    assert_eq!(window.nudge, 10.0);
+    assert_eq!(window.looking.nudge, 10.0);
     window.update(Message::View(views::Act::Nudge(views::Nudge::Left)));
     window.update(Message::View(views::Act::Nudge(views::Nudge::Left)));
     let nudged_target = expected.nudged(views::Nudge::Left, 20.0);
     assert_aims_agree(window.target_aim(), nudged_target);
     window.update(Message::View(views::Act::Moved(expected)));
-    assert!(window.glide.is_none());
-    assert_aims_agree(window.aim, expected);
+    assert!(window.looking.glide.is_none());
+    assert_aims_agree(window.looking.aim, expected);
 
     // Saving, modifying, re-applying, and removing a custom view.
     window.update(Message::View(views::Act::Typed("Bevel".to_string())));
     window.update(Message::View(views::Act::Save));
-    assert_eq!(window.saved_views.len(), 1);
-    assert_eq!(window.saved_views[0].name, "Bevel");
-    assert!(window.view_draft.is_empty());
+    assert_eq!(window.looking.saved_views.len(), 1);
+    assert_eq!(window.looking.saved_views[0].name, "Bevel");
+    assert!(window.looking.view_draft.is_empty());
 
     window.update(Message::View(views::Act::Preset(views::Preset::Front)));
     window.glided(1.0);
-    assert_aims_agree(window.aim, views::Preset::Front.aim());
+    assert_aims_agree(window.looking.aim, views::Preset::Front.aim());
     window.update(Message::View(views::Act::Apply(0)));
     window.glided(1.0);
-    assert_aims_agree(window.aim, expected);
+    assert_aims_agree(window.looking.aim, expected);
 
     window.update(Message::View(views::Act::Remove(0)));
-    assert!(window.saved_views.is_empty());
+    assert!(window.looking.saved_views.is_empty());
 
     // Independent layer toggles mark remembered state dirty.
     let _ = window.take_remembered();
     window.update(Message::View(views::Act::Layer(views::Layer::Stock)));
-    assert!(!window.layers.stock);
-    assert!(window.layers.path && window.layers.tool && window.layers.drawing);
+    assert!(!window.looking.layers.stock);
+    assert!(
+        window.looking.layers.path && window.looking.layers.tool && window.looking.layers.drawing
+    );
     assert!(window.take_remembered().is_some());
 }
 
@@ -267,16 +341,16 @@ fn reload_keeps_stage_clamps_when_fewer_and_clears_fault() {
         fault: Fault::Missing("lift"),
     }));
     window.update(Message::Fault(err));
-    assert!(window.fault.is_some());
+    assert!(window.project.fault.is_some());
     assert!(Arc::ptr_eq(shown(&window), &initial));
-    assert_eq!(window.stage, 1);
+    assert_eq!(window.looking.stage, 1);
 
     // Reloading with the same stage count keeps stage 1 and clears the fault.
     let same = fake_part("a.part", 2);
     window.update(Message::Reloaded(same.clone()));
-    assert!(window.fault.is_none());
+    assert!(window.project.fault.is_none());
     assert!(Arc::ptr_eq(shown(&window), &same));
-    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
 
     // Moving to stage 2 then reloading with only 2 stages clamps to
     // stage 1, and the second run, which is gone, is no longer chosen.
@@ -284,7 +358,7 @@ fn reload_keeps_stage_clamps_when_fewer_and_clears_fault() {
     let shorter = fake_part("a.part", 1);
     window.update(Message::Reloaded(shorter.clone()));
     assert!(Arc::ptr_eq(shown(&window), &shorter));
-    assert_eq!((window.stage, window.chosen), (1, None));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, None));
 }
 
 #[test]
@@ -300,7 +374,7 @@ fn reload_keeps_the_chosen_statement_where_it_now_stands() {
         ..unshared(fake_part("a.part", 2))
     });
     window.update(Message::Reloaded(part));
-    assert_eq!((window.stage, window.chosen), (2, Some(2)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(2)));
 
     // The tool renamed is a statement the outline no longer holds.
     let mut renamed = fake_part("a.part", 2).outline.clone();
@@ -310,7 +384,7 @@ fn reload_keeps_the_chosen_statement_where_it_now_stands() {
         ..unshared(fake_part("a.part", 2))
     });
     window.update(Message::Reloaded(part));
-    assert_eq!((window.stage, window.chosen), (2, None));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, None));
 }
 
 fn unshared(part: Arc<Part>) -> Part {
@@ -376,24 +450,24 @@ fn pressing_a_line_of_the_text_chooses_the_statement_standing_on_it() {
     for line in [4, 5] {
         window.update(Message::Choose(0));
         window.update(Message::Line(line));
-        assert_eq!((window.stage, window.chosen), (1, Some(2)));
+        assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
         assert_eq!(window.lit_text(), Some((4, 5)));
     }
 
     // The tool's line chooses the tool and leaves the stage.
     window.update(Message::Line(2));
-    assert_eq!((window.stage, window.chosen), (1, Some(1)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(1)));
     assert_eq!(window.lit_text(), Some((2, 2)));
 
     // A line that is no statement's, between statements or past the
     // end of the text, chooses nothing and changes nothing.
     for line in [0, 3, 6, 9, 100] {
         window.update(Message::Line(line));
-        assert_eq!((window.stage, window.chosen), (1, Some(1)));
+        assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(1)));
     }
 
     window.update(Message::Line(1));
-    assert_eq!((window.stage, window.chosen), (0, Some(0)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (0, Some(0)));
 }
 
 #[test]
@@ -405,7 +479,10 @@ fn pressing_a_line_of_the_program_chooses_the_run_that_wrote_it() {
     for (line, stage, chosen) in [(3, 1, 2), (12, 1, 2), (13, 2, 3), (22, 2, 3)] {
         window.update(Message::Choose(1));
         window.update(Message::ProgramLine(line));
-        assert_eq!((window.stage, window.chosen), (stage, Some(chosen)));
+        assert_eq!(
+            (window.looking.stage, window.looking.chosen),
+            (stage, Some(chosen))
+        );
     }
     assert_eq!(window.lit_text(), Some((7, 8)));
     assert_eq!(window.lit_program(), Some((13, 22)));
@@ -415,7 +492,7 @@ fn pressing_a_line_of_the_program_chooses_the_run_that_wrote_it() {
     window.update(Message::ProgramLine(4));
     for line in [0, 1, 2, 23, 24, 100] {
         window.update(Message::ProgramLine(line));
-        assert_eq!((window.stage, window.chosen), (1, Some(2)));
+        assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
     }
 
     // Only a run lights lines of the program.
@@ -430,12 +507,12 @@ fn a_part_with_no_program_lights_and_chooses_nothing_by_it() {
     let mut window = opened(Show::Part(fake_part("a.part", 2)));
     assert_eq!(window.lit_program(), None);
     window.update(Message::ProgramLine(5));
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
 
     let mut none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
     none.update(Message::Line(1));
     none.update(Message::ProgramLine(1));
-    assert_eq!((none.stage, none.chosen), (0, None));
+    assert_eq!((none.looking.stage, none.looking.chosen), (0, None));
     assert_eq!((none.lit_text(), none.lit_program()), (None, None));
 }
 
@@ -461,12 +538,12 @@ fn the_chosen_lines_are_brought_into_sight_once_after_each_choice() {
 
     // A pane that is put down elsewhere has lost where it was scrolled,
     // and what is in front of each pane is scrolled back to it.
-    let panes: Vec<_> = window.panes.iter().map(|(pane, _)| *pane).collect();
+    let panes: Vec<_> = window.looking.panes.iter().map(|(pane, _)| *pane).collect();
     window.update(Message::Dragged(pane_grid::DragEvent::Dropped {
         pane: panes[0],
         target: pane_grid::Target::Pane(panes[1], pane_grid::Region::Edge(pane_grid::Edge::Top)),
     }));
-    assert_eq!(window.operations().len(), window.panes.len());
+    assert_eq!(window.operations().len(), window.looking.panes.len());
     assert!(window.operations().is_empty());
 
     // The lines may stand elsewhere once the file is read again.
@@ -479,7 +556,7 @@ fn the_chosen_lines_are_brought_into_sight_once_after_each_choice() {
 fn reload_keeps_the_chosen_run_and_lights_where_it_now_stands() {
     let mut window = opened(Show::Part(programmed("a.part", 2)));
     window.update(Message::ProgramLine(5));
-    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
 
     // A line written at the top of the text moves every statement down
     // it, and a longer first line of the program every run down that.
@@ -495,14 +572,18 @@ fn reload_keeps_the_chosen_run_and_lights_where_it_now_stands() {
         }
     }
     window.update(Message::Reloaded(Arc::new(part)));
-    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
     assert_eq!(window.lit_text(), Some((5, 6)));
     assert_eq!(window.lit_program(), Some((7, 16)));
 }
 
 /// Every kind of pane a window holds, in the order of their words.
 fn kinds(window: &Window) -> Vec<Kind> {
-    let tabs = window.panes.iter().flat_map(|(_, tabs)| tabs.kinds.clone());
+    let tabs = window
+        .looking
+        .panes
+        .iter()
+        .flat_map(|(_, tabs)| tabs.kinds.clone());
     let mut kinds: Vec<Kind> = tabs.collect();
     kinds.sort_by_key(|kind| kind.word());
     kinds
@@ -531,6 +612,7 @@ fn a_window_opens_the_panes_that_have_something_to_show() {
 /// The pane of a window that holds a kind.
 fn holding(window: &Window, kind: Kind) -> pane_grid::Pane {
     let found = window
+        .looking
         .panes
         .iter()
         .find(|(_, tabs)| tabs.kinds.contains(&kind));
@@ -556,24 +638,30 @@ fn panes_are_merged_shown_and_split_out_and_what_is_chosen_stays() {
     // Dropped on the middle of the text, the program is a tab of its
     // pane and in front.
     window.update(dropped(program, text, pane_grid::Region::Center));
-    assert_eq!(window.panes.len(), 4);
-    assert_eq!(window.panes.get(text).map(Tabs::shown), Some(Kind::Program));
+    assert_eq!(window.looking.panes.len(), 4);
+    assert_eq!(
+        window.looking.panes.get(text).map(Tabs::shown),
+        Some(Kind::Program)
+    );
     assert_eq!(window.operations().len(), 4);
 
     // The text's tab pressed brings it to the front, and each pane is
     // scrolled to where it was.
     window.update(Message::Tab(text, 0));
-    assert_eq!(window.panes.get(text).map(Tabs::shown), Some(Kind::Text));
+    assert_eq!(
+        window.looking.panes.get(text).map(Tabs::shown),
+        Some(Kind::Text)
+    );
     assert_eq!(window.operations().len(), 4);
 
     // Lines chosen while the program is behind are brought into sight
     // in it when it comes to the front.
     window.update(Message::Choose(2));
     assert_eq!(window.operations().len(), 2);
-    assert_eq!(window.unrevealed, [Kind::Program]);
+    assert_eq!(window.looking.unrevealed, [Kind::Program]);
     window.update(Message::Tab(text, 1));
     assert_eq!(window.operations().len(), 4 + 1);
-    assert!(window.unrevealed.is_empty());
+    assert!(window.looking.unrevealed.is_empty());
     window.update(Message::Tab(text, 0));
     window.update(Message::Choose(3));
     window.operations();
@@ -582,7 +670,7 @@ fn panes_are_merged_shown_and_split_out_and_what_is_chosen_stays() {
 
     // Split out, the text is a pane of its own again.
     window.update(Message::SplitOut(text));
-    assert_eq!(window.panes.len(), 5);
+    assert_eq!(window.looking.panes.len(), 5);
     assert_eq!(kinds(&window).len(), Kind::ALL.len());
     assert_ne!(
         holding(&window, Kind::Text),
@@ -590,7 +678,7 @@ fn panes_are_merged_shown_and_split_out_and_what_is_chosen_stays() {
     );
     // A pane with one tab stays as it is.
     window.update(Message::SplitOut(holding(&window, Kind::Text)));
-    assert_eq!(window.panes.len(), 5);
+    assert_eq!(window.looking.panes.len(), 5);
 
     // Dropped on an edge, a pane stands beside the other.
     let (text, program) = (
@@ -599,8 +687,8 @@ fn panes_are_merged_shown_and_split_out_and_what_is_chosen_stays() {
     );
     let edge = pane_grid::Region::Edge(pane_grid::Edge::Left);
     window.update(dropped(program, text, edge));
-    assert_eq!(window.panes.len(), 5);
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert_eq!(window.looking.panes.len(), 5);
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
 }
 
 #[test]
@@ -634,13 +722,19 @@ fn a_window_opens_as_it_is_remembered_and_remembers_what_changes() {
     let (remembered, faults) = remembered::read(&written);
     assert_eq!(faults, []);
     let again = Window::new(Show::Part(fake_part("b.part", 1)), remembered.clone());
-    assert_eq!(Arrangement::of(&again.panes), Arrangement::of(&first.panes));
-    assert_eq!(again.look, first.look);
-    assert_eq!(again.palette, first.palette);
-    assert_eq!(again.palette.fault, iced::Color::from_rgb8(0, 255, 0));
-    assert!(!again.layers.drawing);
-    assert_eq!(again.saved_views.len(), 1);
-    assert_eq!(again.saved_views[0].name, "Top close");
+    assert_eq!(
+        Arrangement::of(&again.looking.panes),
+        Arrangement::of(&first.looking.panes)
+    );
+    assert_eq!(again.looking.look, first.looking.look);
+    assert_eq!(again.looking.palette, first.looking.palette);
+    assert_eq!(
+        again.looking.palette.fault,
+        iced::Color::from_rgb8(0, 255, 0)
+    );
+    assert!(!again.looking.layers.drawing);
+    assert_eq!(again.looking.saved_views.len(), 1);
+    assert_eq!(again.looking.saved_views[0].name, "Top close");
     assert_eq!(again.remembered(), remembered);
 
     // A window on no project looks as remembered, opens its panes as
@@ -650,7 +744,7 @@ fn a_window_opens_as_it_is_remembered_and_remembers_what_changes() {
         remembered.clone(),
     );
     assert_eq!(kinds(&none), [Kind::View, Kind::Look, Kind::Outline]);
-    assert_eq!(none.palette, first.palette);
+    assert_eq!(none.looking.palette, first.looking.palette);
     none.update(Message::Look(look::Act::Drift(false)));
     let (kept, faults) = remembered::read(&none.take_remembered().expect("the look has changed"));
     assert_eq!(faults, []);
@@ -664,7 +758,7 @@ fn how_the_window_stands_is_remembered_and_another_builds_lines_are_kept() {
     let mut window = Window::new(Show::Part(fake_part("a.part", 1)), remembered);
     assert_eq!(window.take_remembered(), None);
     // Standing as it did, it has nothing new to remember.
-    let mut bounds = window.bounds;
+    let mut bounds = window.looking.bounds;
     assert_eq!(bounds.size, Some([900, 600]));
     window.stands(bounds);
     assert_eq!(window.take_remembered(), None);
@@ -692,14 +786,14 @@ pub(crate) fn playable(name: &str, runs: usize) -> Arc<Part> {
 }
 
 fn head(window: &Window) -> (f64, bool) {
-    let head = window.head.as_ref().expect("the stage is a run's");
+    let head = window.looking.head.as_ref().expect("the stage is a run's");
     (head.at, head.playing)
 }
 
 /// Gives a window a rung of the ladder of the run its playhead is on,
 /// with one block of its own.
 fn rung(window: &mut Window, at: f64, block: u32, left: usize) {
-    let head = window.head.as_ref().expect("the stage is a run's");
+    let head = window.looking.head.as_ref().expect("the stage is a run's");
     let made = ladder::Made {
         of: head.of.clone(),
         rung: Ok(ladder::Rung {
@@ -718,27 +812,27 @@ fn a_run_is_looked_at_from_its_end_until_it_is_played() {
     // As it opens, the last run is as it was left, and nothing is
     // asked for.
     assert_eq!(head(&window), (5.0, false));
-    assert!(window.jobs.taken::<ladder::Makes>().is_none());
+    assert!(window.project.jobs.taken::<ladder::Makes>().is_none());
 
     // Played, it begins again, and its ladder is asked for once.
     window.update(Message::Play(play::Act::Toggle));
     assert_eq!(head(&window), (0.0, true));
-    assert!(window.jobs.taken::<ladder::Makes>().is_some());
+    assert!(window.project.jobs.taken::<ladder::Makes>().is_some());
     window.played(0.25);
     let (at, playing) = head(&window);
     assert!(at > 0.0 && at < 5.0 && playing);
     window.update(Message::Play(play::Act::Toggle));
     window.update(Message::Play(play::Act::Toggle));
-    assert!(window.jobs.taken::<ladder::Makes>().is_none());
+    assert!(window.project.jobs.taken::<ladder::Makes>().is_none());
 
     // The speed it plays at is the next of a few, round and round.
-    let first = window.speed;
+    let first = window.looking.speed;
     window.update(Message::Faster);
-    assert_eq!(window.speed, first + 1);
+    assert_eq!(window.looking.speed, first + 1);
     for _ in 1..play::SPEEDS.len() {
         window.update(Message::Faster);
     }
-    assert_eq!(window.speed, first);
+    assert_eq!(window.looking.speed, first);
     let before = head(&window).0;
     window.played(0.01);
     let slow = head(&window).0 - before;
@@ -758,7 +852,7 @@ fn a_run_is_looked_at_from_its_end_until_it_is_played() {
         window.played(0.1);
     }
     assert_eq!(head(&window), (5.0, false));
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
 
     // Another run chosen is looked at from its end, stopped. Choosing
     // what has no stage leaves the playhead, and the blank has none.
@@ -770,16 +864,18 @@ fn a_run_is_looked_at_from_its_end_until_it_is_played() {
     assert!(head(&window).1);
     window.update(Message::Choose(2));
     assert_eq!(head(&window), (5.0, false));
-    assert!(shown(&window).stages[1].plays(window.head.as_ref().unwrap()));
+    assert!(shown(&window).stages[1].plays(window.looking.head.as_ref().unwrap()));
     window.update(Message::Choose(0));
-    assert!(window.head.is_none());
+    assert!(window.looking.head.is_none());
     window.update(Message::Play(play::Act::Toggle));
-    assert!(window.head.is_none() && window.jobs.taken::<ladder::Makes>().is_none());
+    assert!(
+        window.looking.head.is_none() && window.project.jobs.taken::<ladder::Makes>().is_none()
+    );
 
     let mut none = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
     none.update(Message::Play(play::Act::Toggle));
     none.played(1.0);
-    assert!(none.head.is_none());
+    assert!(none.looking.head.is_none());
 }
 
 #[test]
@@ -788,7 +884,7 @@ fn a_ladder_is_handed_to_the_graphics_card_as_it_is_made() {
     let part = shown(&window).clone();
     // A rung of a ladder that was not asked for is nobody's.
     rung(&mut window, 1.0, 0, 3);
-    assert!(window.ladders.is_empty() && window.shapes.is_none());
+    assert!(window.project.ladders.is_empty() && window.project.shapes.is_none());
 
     window.update(Message::Play(play::Act::Seek(5.0)));
     assert!(window
@@ -800,25 +896,32 @@ fn a_ladder_is_handed_to_the_graphics_card_as_it_is_made() {
     assert_eq!(window.handed(), 0);
     window.played(0.0);
     assert_eq!(window.handed(), 2);
-    let shapes = window.shapes.clone().expect("the ladder's blocks are held");
+    let shapes = window
+        .project
+        .shapes
+        .clone()
+        .expect("the ladder's blocks are held");
     assert_eq!(shapes.0.len(), part.shapes.0.len() + 2);
     assert!(Arc::ptr_eq(&shapes.0[0], &part.shapes.0[0]));
     // With nothing new, the shapes are the ones they were.
     window.played(0.0);
-    assert!(Arc::ptr_eq(&shapes, window.shapes.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(
+        &shapes,
+        window.project.shapes.as_ref().unwrap()
+    ));
 
     // The blank has no ladder to show, and the run's is there again
     // when the run is.
     window.update(Message::Choose(0));
-    assert!(window.shapes.is_none());
+    assert!(window.project.shapes.is_none());
     window.update(Message::Choose(2));
     window.update(Message::Play(play::Act::Seek(5.0)));
     assert!(
-        window.jobs.taken::<ladder::Makes>().is_some()
-            && window.jobs.taken::<ladder::Makes>().is_none()
+        window.project.jobs.taken::<ladder::Makes>().is_some()
+            && window.project.jobs.taken::<ladder::Makes>().is_none()
     );
     window.played(0.0);
-    assert_eq!((window.handed(), window.ladders.len()), (2, 1));
+    assert_eq!((window.handed(), window.project.ladders.len()), (2, 1));
 }
 
 #[test]
@@ -826,32 +929,44 @@ fn a_surface_of_the_report_pressed_is_chosen_looked_down_on_and_marked() {
     let mut part = unshared(fake_part("a.part", 2));
     part.normals[1] = Some([0.0, -0.5, 0.8660254]);
     let mut window = opened(Show::Part(Arc::new(part)));
-    let (stage, at) = (window.stage, P3::new(0.1, 0.2, 0.3));
+    let (stage, at) = (window.looking.stage, P3::new(0.1, 0.2, 0.3));
     window.update(Message::Surface(1, Some(at)));
     // It is chosen, the stock stays the one that was shown, the place
     // found on it is marked, and the eye turns to look down on it.
-    assert_eq!((window.chosen, window.stage), (Some(1), stage));
-    assert_eq!(window.marked, Some(at));
+    assert_eq!(
+        (window.looking.chosen, window.looking.stage),
+        (Some(1), stage)
+    );
+    assert_eq!(window.looking.marked, Some(at));
     let expected = views::Aim::along([0.0, -0.5, 0.8660254]).unwrap();
     assert_aims_agree(window.target_aim(), expected);
     // One with no place found on it marks none, and one that looks no
     // way leaves the eye where it is.
     window.glided(1.0);
     window.update(Message::Surface(0, None));
-    assert_eq!((window.chosen, window.marked), (Some(0), None));
+    assert_eq!(
+        (window.looking.chosen, window.looking.marked),
+        (Some(0), None)
+    );
     assert_aims_agree(window.target_aim(), expected);
     // A run being pointed anew is not pointed at it by this.
-    assert!(window.retarget.is_none() && window.take_job().is_none());
+    assert!(window.mode.retarget().is_none() && window.take_job().is_none());
 }
 
 /// Lets a frame come to a window that has the stock of the stage it shows
 /// coloured, and another once it is, to stand among its shapes.
 fn coloured(window: &mut Window) {
     window.colour();
-    assert!(window.tinted.is_none(), "it is coloured off this thread");
+    assert!(
+        window.project.tinted.is_none(),
+        "it is coloured off this thread"
+    );
     window.work();
     window.colour();
-    assert!(window.tinted.is_some(), "the stock was not coloured");
+    assert!(
+        window.project.tinted.is_some(),
+        "the stock was not coloured"
+    );
 }
 
 #[test]
@@ -864,45 +979,52 @@ fn the_stock_is_coloured_while_the_leftover_is_shown_and_stands_before_the_ladde
     let mut window = opened(Show::Part(part.clone()));
     // Until it is switched on nothing is coloured.
     window.colour();
-    assert!(window.leftover.is_none() && window.shapes.is_none());
+    assert!(window.project.leftover.is_none() && window.project.shapes.is_none());
     assert!(window.legend().is_none());
 
     // Switched on, the stock of the stage shown is coloured off this
     // thread and stands after the part's shapes. It is not remembered.
     window.update(Message::View(views::Act::Seen(views::Seen::Leftover)));
-    assert!(window.shown_layers().seen == views::Seen::Leftover && !window.changed);
+    assert!(window.shown_layers().seen == views::Seen::Leftover && !window.looking.changed);
     assert!(!remembered::write(&window.remembered()).contains("leftover"));
     coloured(&mut window);
     assert!(window.legend().is_some());
-    let shapes = window.shapes.clone().expect("the stock coloured is held");
+    let shapes = window
+        .project
+        .shapes
+        .clone()
+        .expect("the stock coloured is held");
     assert_eq!(shapes.0.len(), part.shapes.0.len() + 1);
     let made = window.coloured().expect("it is the stage's").clone();
     assert!(Arc::ptr_eq(&shapes.0[1], &made.shape));
     assert_eq!(made.shape.vertices, part.shapes.0[0].vertices);
     // With nothing new, the shapes are the ones they were.
     window.colour();
-    assert!(Arc::ptr_eq(&shapes, window.shapes.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(
+        &shapes,
+        window.project.shapes.as_ref().unwrap()
+    ));
 
     // The blocks of the run's ladder stand after it.
     window.update(Message::Play(play::Act::Seek(5.0)));
     rung(&mut window, 1.0, 0, 3);
     window.played(0.0);
     assert_eq!(window.handed(), 1);
-    let shapes = window.shapes.clone().unwrap();
+    let shapes = window.project.shapes.clone().unwrap();
     assert_eq!(shapes.0.len(), part.shapes.0.len() + 2);
     assert!(Arc::ptr_eq(&shapes.0[1], &made.shape));
 
     // Another stage's stock is not this one's: it is coloured anew.
     window.update(Message::Choose(2));
-    assert!(window.coloured().is_none() && window.tinted.is_none());
+    assert!(window.coloured().is_none() && window.project.tinted.is_none());
     coloured(&mut window);
     assert!(!Arc::ptr_eq(window.coloured().unwrap(), &made));
 
     // Switched off, it goes.
     window.update(Message::View(views::Act::Seen(views::Seen::Plain)));
     window.colour();
-    assert!(window.leftover.is_none() && window.tinted.is_none());
-    assert!(window.shapes.is_none() && window.legend().is_none());
+    assert!(window.project.leftover.is_none() && window.project.tinted.is_none());
+    assert!(window.project.shapes.is_none() && window.legend().is_none());
 }
 
 #[test]
@@ -919,14 +1041,14 @@ fn the_part_is_its_to_do_list_only_while_it_is_switched_to_and_one_switch_from_t
     let mut window = opened(Show::Part(part.clone()));
     // Until it is switched to there is no list, and a frame makes none.
     window.list();
-    assert!(window.listed.is_none() && window.todo().is_none());
+    assert!(window.project.listed.is_none() && window.todo().is_none());
     assert!(window.todo_card().is_none());
     assert_eq!(window.finished_wanted(), None);
 
     // Switched to, the list is of the part, the finished part is asked
     // for to stand its colours on, and it is not remembered.
     window.update(Message::View(views::Act::Seen(views::Seen::ToDo)));
-    assert!(!window.changed);
+    assert!(!window.looking.changed);
     assert!(!remembered::write(&window.remembered()).contains("to do"));
     window.list();
     let todo = window.todo().expect("the part is listed").clone();
@@ -971,16 +1093,16 @@ fn the_part_is_its_to_do_list_only_while_it_is_switched_to_and_one_switch_from_t
     // never shown with either: switched away from, it goes.
     window.update(Message::View(views::Act::Seen(views::Seen::Leftover)));
     window.list();
-    assert!(window.listed.is_none() && window.todo_card().is_none());
+    assert!(window.project.listed.is_none() && window.todo_card().is_none());
     assert_eq!(window.shown_layers().seen, views::Seen::Leftover);
     window.update(Message::View(views::Act::Seen(views::Seen::ToDo)));
     window.colour();
     window.list();
-    assert!(window.leftover.is_none() && window.legend().is_none());
+    assert!(window.project.leftover.is_none() && window.legend().is_none());
     assert!(window.todo().is_some());
     window.update(Message::View(views::Act::Seen(views::Seen::Plain)));
     window.list();
-    assert!(window.listed.is_none() && window.finished_wanted().is_none());
+    assert!(window.project.listed.is_none() && window.finished_wanted().is_none());
 }
 
 #[test]
@@ -990,6 +1112,7 @@ fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     window.update(Message::Play(play::Act::Seek(5.0)));
     window.update(Message::Play(play::Act::Toggle));
     let (_, job) = window
+        .project
         .jobs
         .taken::<ladder::Makes>()
         .expect("the run's ladder is asked for");
@@ -1004,8 +1127,8 @@ fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     same.stages[2].played = first.stages[2].played.clone();
     window.update(Message::Reloaded(Arc::new(same)));
     assert_eq!(head(&window), was);
-    assert_eq!((window.ladders.len(), window.handed()), (1, 1));
-    assert!(window.jobs.taken::<ladder::Makes>().is_none());
+    assert_eq!((window.project.ladders.len(), window.handed()), (1, 1));
+    assert!(window.project.jobs.taken::<ladder::Makes>().is_none());
     assert!(!job.dropped.load(std::sync::atomic::Ordering::Relaxed));
 
     // A run of the same path over another stock keeps the playhead
@@ -1013,8 +1136,8 @@ fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     window.update(Message::Reloaded(playable("a.part", 2)));
     assert_eq!(head(&window), was);
     assert!(job.dropped.load(std::sync::atomic::Ordering::Relaxed));
-    assert_eq!((window.ladders.len(), window.handed()), (1, 0));
-    assert!(window.jobs.taken::<ladder::Makes>().is_some());
+    assert_eq!((window.project.ladders.len(), window.handed()), (1, 0));
+    assert!(window.project.jobs.taken::<ladder::Makes>().is_some());
 
     // A run whose path changed is looked at from its end, stopped.
     let mut other = unshared(playable("a.part", 2));
@@ -1023,13 +1146,13 @@ fn reload_keeps_the_playhead_and_the_ladder_of_a_run_that_is_what_it_was() {
     other.stages[2].played = Some(play::tests::played(steps));
     window.update(Message::Reloaded(Arc::new(other)));
     assert_eq!(head(&window), (3.0, false));
-    assert!(window.ladders.is_empty() && window.shapes.is_none());
+    assert!(window.project.ladders.is_empty() && window.project.shapes.is_none());
 
     // With the run gone, the stage shown is the run before's, looked
     // at from its end.
     window.update(Message::Play(play::Act::Jump { end: false }));
     window.update(Message::Reloaded(playable("a.part", 1)));
-    assert_eq!(window.stage, 1);
+    assert_eq!(window.looking.stage, 1);
     assert_eq!(head(&window), (5.0, false));
 }
 
@@ -1054,7 +1177,7 @@ fn the_keys_that_play_are_heard_when_the_3d_view_was_last_pressed() {
     ];
     // Before any pane is pressed, and once the 3D view is.
     for pressed in [None, Some(holding(&window, Kind::View))] {
-        window.pressed = pressed;
+        window.looking.pressed = pressed;
         for (named, act) in all {
             assert_eq!(plays(&window, named), Some(act));
         }
@@ -1154,7 +1277,7 @@ fn what_checking_says_is_shown_of_the_part_it_is_said_of() {
 fn pressing_what_was_found_shows_its_run_its_step_and_its_place() {
     let mut window = opened(Show::Part(playable("a.part", 2)));
     let place = P3::new(1.0, 2.0, 3.0);
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
 
     // Found on the first run at its third step: the run is chosen and
     // looked at from that step, stopped, and the place is marked.
@@ -1163,12 +1286,12 @@ fn pressing_what_was_found_shows_its_run_its_step_and_its_place() {
         step: Some(2),
         at: Some(place),
     }));
-    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
     assert_eq!(head(&window), (2.0, false));
-    assert_eq!(window.marked, Some(place));
+    assert_eq!(window.looking.marked, Some(place));
     // Its ladder is asked for, since the stock there is not the one
     // the run left.
-    assert!(window.jobs.taken::<ladder::Makes>().is_some());
+    assert!(window.project.jobs.taken::<ladder::Makes>().is_some());
 
     // A step alone moves the playhead and leaves what is marked, and
     // a step past the path's end is its end.
@@ -1178,47 +1301,47 @@ fn pressing_what_was_found_shows_its_run_its_step_and_its_place() {
         at: None,
     }));
     assert_eq!(head(&window), (5.0, false));
-    assert_eq!(window.marked, Some(place));
+    assert_eq!(window.looking.marked, Some(place));
 
     // A place on no run is marked where the window is looking, and
     // pressed again it is marked no longer.
     let other = P3::new(7.0, 8.0, 9.0);
     window.update(Message::Mark(Mark::place(other)));
-    assert_eq!(window.marked, Some(other));
-    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!(window.looking.marked, Some(other));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
     window.update(Message::Mark(Mark::place(other)));
-    assert_eq!(window.marked, None);
+    assert_eq!(window.looking.marked, None);
 
     // What is marked was found on the part that was read, so it goes
     // when the file is read again.
     window.update(Message::Mark(Mark::place(other)));
     window.update(Message::Reloaded(playable("a.part", 2)));
-    assert_eq!(window.marked, None);
+    assert_eq!(window.looking.marked, None);
 
     // A run whose stage is not the one shown is shown.
     window.update(Message::Choose(3));
     window.update(Message::Choose(1));
-    window.stage = 1;
-    window.chosen = Some(3);
+    window.looking.stage = 1;
+    window.looking.chosen = Some(3);
     window.update(Message::Mark(Mark {
         statement: Some(3),
         step: Some(1),
         at: None,
     }));
-    assert_eq!((window.stage, head(&window)), (2, (1.0, false)));
+    assert_eq!((window.looking.stage, head(&window)), (2, (1.0, false)));
 }
 
 #[test]
 fn a_project_opened_is_shown_in_the_place_of_the_one_that_was() {
     let mut window = opened(Show::Part(fake_part("a.part", 2)));
     window.operations();
-    let look = window.look.clone();
+    let look = window.looking.look.clone();
     window.update(Message::Choose(1));
     window.update(Message::Edit(edit::Act::Open(edit::Spot::NewField)));
     window.update(Message::Mark(Mark::place(P3::new(1.0, 2.0, 3.0))));
     window.update(Message::SplitOut(holding(&window, Kind::Text)));
-    let panes = Arrangement::of(&window.panes);
-    assert!(window.edits.editing.is_some() && window.marked.is_some());
+    let panes = Arrangement::of(&window.looking.panes);
+    assert!(window.project.edits.editing.is_some() && window.looking.marked.is_some());
     let _ = window.take_remembered();
 
     let path = PathBuf::from("/work/b.part");
@@ -1227,30 +1350,30 @@ fn a_project_opened_is_shown_in_the_place_of_the_one_that_was() {
     window.update(Message::Opened(part.clone(), path.clone(), said));
     assert!(Arc::ptr_eq(shown(&window), &part));
     // Its last run is chosen, as when a window opens on it.
-    assert_eq!((window.stage, window.chosen), (1, Some(2)));
-    assert!(window.edits.editing.is_none() && window.marked.is_none());
-    assert!(window.checked.is_none() && window.head.is_none());
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
+    assert!(window.project.edits.editing.is_none() && window.looking.marked.is_none());
+    assert!(window.project.checked.is_none() && window.looking.head.is_none());
     assert_eq!(window.title(), "b.part \u{2014} bedev");
     // How the window is looked at stays, and the project is the
     // first of the ones last opened.
-    assert_eq!(window.look, look);
-    assert_eq!(Arrangement::of(&window.panes), panes);
-    assert_eq!(window.recent, std::slice::from_ref(&path));
+    assert_eq!(window.looking.look, look);
+    assert_eq!(Arrangement::of(&window.looking.panes), panes);
+    assert_eq!(window.looking.recent, std::slice::from_ref(&path));
     let text = window.take_remembered().unwrap();
     assert!(text.contains("recent /work/b.part\n"), "{text}");
 
     // What an import could not say is kept for the report, and leaves
     // the panes in front as they were.
     let pane = holding(&window, Kind::Report);
-    let front = window.panes.get(pane).map(Tabs::shown);
+    let front = window.looking.panes.get(pane).map(Tabs::shown);
     let said: Arc<[String]> = Arc::new(["a face is not flat".to_string()]);
     let other = PathBuf::from("/work/c.part");
     let part = fake_part("/work/c.part", 0);
     window.update(Message::Opened(part, other.clone(), said));
     let pane = holding(&window, Kind::Report);
-    assert_eq!(window.panes.get(pane).map(Tabs::shown), front);
-    assert_eq!(window.unsaid, ["a face is not flat"]);
-    assert_eq!(window.recent, [other, path]);
+    assert_eq!(window.looking.panes.get(pane).map(Tabs::shown), front);
+    assert_eq!(window.project.unsaid, ["a face is not flat"]);
+    assert_eq!(window.looking.recent, [other, path]);
 }
 
 #[test]
@@ -1261,10 +1384,10 @@ fn a_window_on_no_project_takes_a_projects_panes_when_one_is_opened() {
     let path = PathBuf::from("/work/b.part");
     window.update(Message::Opened(fake_part("/work/b.part", 1), path, said));
     assert_eq!(
-        Arrangement::of(&window.panes),
+        Arrangement::of(&window.looking.panes),
         Arrangement::first(true).whole()
     );
-    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
 }
 
 #[test]
@@ -1277,16 +1400,19 @@ fn one_thing_is_asked_for_of_a_file_at_a_time_and_what_went_wrong_is_kept() {
     assert_eq!(window.take_want(), None);
     let doing = file::Told::Doing("opening a.part\u{2026}".to_string());
     <file::Files as jobs::Job>::take(&mut window, Ok(doing));
-    assert_eq!(window.filing.as_deref(), Some("opening a.part\u{2026}"));
+    assert_eq!(
+        window.project.filing.as_deref(),
+        Some("opening a.part\u{2026}")
+    );
 
     let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
     let why = file::FileError::Write(PathBuf::from("a.part"), gone);
     window.filed(Err(why));
-    assert!(window.filing.is_none() && window.unopened.is_some());
+    assert!(window.project.filing.is_none() && window.project.unopened.is_some());
     // What is asked for next takes what went wrong away, and a dialog
     // closed without a file leaves the window free to ask again.
     window.update(Message::File(file::Want::Model));
-    assert!(window.unopened.is_none());
+    assert!(window.project.unopened.is_none());
     assert_eq!(window.take_want(), Some(file::Want::Model));
     window.filed(Ok(None));
     window.update(Message::File(file::Want::New));
@@ -1299,8 +1425,8 @@ fn file_job(window: &mut Window, want: file::Want) -> (u64, file::Files) {
         over: None,
         folder: None,
     };
-    window.jobs.ask(file::Files { want, dialogs });
-    window.jobs.taken().expect("it is asked for")
+    window.project.jobs.ask(file::Files { want, dialogs });
+    window.project.jobs.taken().expect("it is asked for")
 }
 
 /// The save of a program that fails, for its setup's name names no file.
@@ -1329,7 +1455,7 @@ fn a_save_that_fails_is_said_though_another_project_is_shown_and_more_is_asked_f
         window.answer(answer);
     }
     assert!(matches!(
-        window.unopened.as_deref(),
+        window.project.unopened.as_deref(),
         Some(file::FileError::Unnamed(setup)) if setup == "a b"
     ));
 }
@@ -1341,7 +1467,7 @@ fn a_save_that_fails_takes_what_was_written_before_it_away() {
         window.update(Message::File(want));
         assert!(window.take_want().is_some());
         window.filed(came);
-        window.wrote.len()
+        window.project.wrote.len()
     };
     let wrote = || Ok(Some(file::Came::Wrote(vec![PathBuf::from("a.Top.nc")])));
     let failed = || {
@@ -1367,7 +1493,7 @@ fn change_begun(window: &mut Window, path: &Path, base: &str) -> (u64, write::Wr
         }),
     };
     window.write(path, job);
-    window.jobs.taken().expect("it is asked for")
+    window.project.jobs.taken().expect("it is asked for")
 }
 
 #[test]
@@ -1386,14 +1512,14 @@ fn a_change_of_a_project_no_longer_shown_is_said_only_when_it_failed() {
         window.update(Message::Opened(fake_part("/work/b.part", 1), other, said));
         // The project now shown has a change of its own being made.
         window.update(Message::Edit(edit::Act::Open(edit::Spot::NewField)));
-        let editing = format!("{:?}", window.edits);
+        let editing = format!("{:?}", window.project.edits);
         for answer in jobs::tests::given_as::<write::Writes>(serial, |to| {
             jobs::Job::work(writes, to);
         }) {
             window.answer(answer);
         }
-        assert_eq!(format!("{:?}", window.edits), editing);
-        let said = window.unopened.as_ref().map(ToString::to_string);
+        assert_eq!(format!("{:?}", window.project.edits), editing);
+        let said = window.project.unopened.as_ref().map(ToString::to_string);
         let why = format!("{}: the file has changed since it was read", path.display());
         assert_eq!(said, fails.then_some(why));
     }
@@ -1422,7 +1548,7 @@ fn nothing_but_what_came_of_a_file_job_lets_another_be_asked_for() {
     for answer in done(serial, save) {
         window.answer(answer);
     }
-    assert!(window.unopened.is_some());
+    assert!(window.project.unopened.is_some());
     assert!(!refused(&mut window));
 }
 
@@ -1430,16 +1556,16 @@ fn nothing_but_what_came_of_a_file_job_lets_another_be_asked_for() {
 fn a_project_whose_file_is_gone_is_offered_no_longer() {
     let (gone, kept) = (PathBuf::from("/work/a.part"), PathBuf::from("/work/b.part"));
     let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
-    window.recent = vec![gone.clone(), kept.clone()];
+    window.looking.recent = vec![gone.clone(), kept.clone()];
     let failed = |path: &PathBuf, kind: std::io::ErrorKind| {
         let why = ViewError::File(path.clone(), std::io::Error::from(kind));
         Message::Unopened(Arc::new(file::FileError::Open(why)))
     };
     // One that is there and could not be read may be read yet.
     window.update(failed(&kept, std::io::ErrorKind::PermissionDenied));
-    assert_eq!(window.recent, [gone.clone(), kept.clone()]);
+    assert_eq!(window.looking.recent, [gone.clone(), kept.clone()]);
     window.update(failed(&gone, std::io::ErrorKind::NotFound));
-    assert_eq!(window.recent, [kept]);
+    assert_eq!(window.looking.recent, [kept]);
     assert!(window.take_remembered().is_some());
 }
 
@@ -1448,10 +1574,10 @@ fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
     let mut window = opened(Show::Part(programmed("a.part", 2)));
     // While checks have not completed, SaveProgram asks for confirmation first.
     window.update(Message::SaveProgram);
-    assert!(window.save_guard.is_some());
+    assert!(window.project.save_guard.is_some());
     assert_eq!(window.take_want(), None);
     window.update(Message::ConfirmSaveProgram);
-    assert!(window.save_guard.is_none());
+    assert!(window.project.save_guard.is_none());
     assert!(matches!(
         window.take_want(),
         Some(file::Want::Program { .. })
@@ -1459,7 +1585,7 @@ fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
     window.filed(Ok(Some(crate::file::Came::Wrote(vec![PathBuf::from(
         "a.Top.nc",
     )]))));
-    assert!(window.filing.is_none() && !window.wrote.is_empty());
+    assert!(window.project.filing.is_none() && !window.project.wrote.is_empty());
 
     let text = "units mm\nstock Box(w=10, l=10, h=10, x=0, y=0, z=0)\n";
     let read = Arc::new(watch::Unplanned::of(text).unwrap());
@@ -1470,7 +1596,7 @@ fn while_runs_are_planned_the_window_says_so_and_saves_no_program() {
     }));
     // The statements are the new text's already.
     assert_eq!(window.entries().len(), 2);
-    assert!(window.wrote.is_empty());
+    assert!(window.project.wrote.is_empty());
     for kind in Kind::ALL {
         let said = matches!(
             kind,
@@ -1490,9 +1616,15 @@ fn the_report_is_brought_to_the_front_of_the_pane_it_is_a_tab_of() {
     let mut window = opened(Show::Part(fake_part("a.part", 1)));
     window.operations();
     let pane = holding(&window, Kind::Report);
-    assert_eq!(window.panes.get(pane).map(Tabs::shown), Some(Kind::Program));
+    assert_eq!(
+        window.looking.panes.get(pane).map(Tabs::shown),
+        Some(Kind::Program)
+    );
     window.update(Message::Front(Kind::Report));
-    assert_eq!(window.panes.get(pane).map(Tabs::shown), Some(Kind::Report));
+    assert_eq!(
+        window.looking.panes.get(pane).map(Tabs::shown),
+        Some(Kind::Report)
+    );
     assert!(window.take_remembered().is_some());
     // In front already, nothing changes.
     window.update(Message::Front(Kind::Report));
@@ -1574,13 +1706,18 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
     let wrote = typed(&mut window, "T2");
     assert!(wrote.contains("tool=T2, floor=Pit"));
     assert!(bedev_project::sound(&wrote, None).is_ok());
-    assert!(window.edits.editing.is_none());
-    assert!(window.edits.can_undo());
+    assert!(window.project.edits.editing.is_none());
+    assert!(window.project.edits.can_undo());
 
     // The run cannot be planned: why is said under the value, by the
     // run's name, and the text before is asked to be put back.
     window.faulted(unplanned_fault(&wrote));
-    let editing = window.edits.editing.as_ref().expect("typed over again");
+    let editing = window
+        .project
+        .edits
+        .editing
+        .as_ref()
+        .expect("typed over again");
     assert_eq!(editing.spot, edit::Spot::Field("tool".to_string()));
     assert_eq!(editing.typed, "T2");
     let why = editing.refused.as_deref().expect("why");
@@ -1599,8 +1736,8 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
     };
     window.done(&done);
     // The change that was refused is not one to go back from.
-    assert!(!window.edits.can_undo());
-    assert_eq!(window.chosen, Some(pocket));
+    assert!(!window.project.edits.can_undo());
+    assert_eq!(window.looking.chosen, Some(pocket));
 
     // What the text itself refuses is said the same way, and nothing is
     // written.
@@ -1613,7 +1750,12 @@ fn a_value_only_planning_refuses_is_refused_under_it_and_put_back() {
     assert!(wrote.is_err());
     let done = edit::Done { job, wrote };
     window.done(&done);
-    let editing = window.edits.editing.as_ref().expect("still typed over");
+    let editing = window
+        .project
+        .edits
+        .editing
+        .as_ref()
+        .expect("still typed over");
     let why = editing.refused.as_deref().expect("why");
     assert!(why.starts_with("run Pocket Pit: "), "{why}");
     assert!(!why.contains("line "), "{why}");
@@ -1715,18 +1857,18 @@ fn choosing_geometry_auto_expands_the_collapsed_section() {
         ..unshared(fake_part("a.part", 2))
     });
     let mut window = opened(Show::Part(part));
-    assert!(window.collapsed.is(outline::Group::Geometry));
+    assert!(window.looking.collapsed.is(outline::Group::Geometry));
 
     // Toggling a group collapses/expands it directly.
     window.update(Message::ToggleGroup(outline::Group::Surfaces));
-    assert!(window.collapsed.is(outline::Group::Surfaces));
+    assert!(window.looking.collapsed.is(outline::Group::Surfaces));
     window.update(Message::ToggleGroup(outline::Group::Surfaces));
-    assert!(!window.collapsed.is(outline::Group::Surfaces));
+    assert!(!window.looking.collapsed.is(outline::Group::Surfaces));
 
     // Picking or choosing a curve auto-expands Geometry.
     window.update(Message::Pick(Some(curve)));
-    assert!(!window.collapsed.is(outline::Group::Geometry));
-    assert_eq!(window.chosen, Some(curve));
+    assert!(!window.looking.collapsed.is(outline::Group::Geometry));
+    assert_eq!(window.looking.chosen, Some(curve));
 }
 
 #[test]
@@ -1763,7 +1905,7 @@ fn retargeting_a_run_rewrites_its_target_field_and_escape_cancels() {
     // Starting retarget auto-expands Surfaces and Escape cancels it.
     window.update(Message::ToggleGroup(outline::Group::Surfaces));
     window.update(Message::Retarget(Some(retarget)));
-    assert!(!window.collapsed.is(outline::Group::Surfaces));
+    assert!(!window.looking.collapsed.is(outline::Group::Surfaces));
     let esc = window.key(
         &iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
         iced::keyboard::Modifiers::empty(),
@@ -1771,13 +1913,13 @@ fn retargeting_a_run_rewrites_its_target_field_and_escape_cancels() {
     );
     assert!(matches!(esc, Some(Message::Retarget(None))));
     window.update(Message::Retarget(None));
-    assert!(window.retarget.is_none());
+    assert!(window.mode.retarget().is_none());
 
     // Clicking a compatible surface emits Change::Set on the run and keeps the run chosen.
     window.update(Message::Retarget(Some(retarget)));
     window.update(Message::Pick(Some(pit)));
-    assert!(window.retarget.is_none());
-    assert_eq!(window.chosen, Some(face));
+    assert!(window.mode.retarget().is_none());
+    assert_eq!(window.looking.chosen, Some(face));
     let job = window.take_job().expect("retarget asked for a Set edit");
     assert_eq!(
         job.change,
@@ -1791,8 +1933,8 @@ fn retargeting_a_run_rewrites_its_target_field_and_escape_cancels() {
     // Clicking an incompatible statement cancels retarget and selects that statement.
     window.update(Message::Retarget(Some(retarget)));
     window.update(Message::Choose(tool));
-    assert!(window.retarget.is_none());
-    assert_eq!(window.chosen, Some(tool));
+    assert!(window.mode.retarget().is_none());
+    assert_eq!(window.looking.chosen, Some(tool));
     assert!(window.take_job().is_none());
 }
 
@@ -1816,9 +1958,9 @@ fn add_run_for_surface_or_circle_seeds_target_field() {
         given: Vec::new(),
         run: None,
     }));
-    assert!(window.adding.is_some());
+    assert!(window.project.adding.is_some());
     window.update(Message::Add(adding::Act::Abandon));
-    assert!(window.adding.is_none());
+    assert!(window.project.adding.is_none());
 
     // Circle begins a run on its hole, of a kind that may cut in one.
     window.update(Message::Add(adding::Act::RunFor {
@@ -1828,7 +1970,7 @@ fn add_run_for_surface_or_circle_seeds_target_field() {
         given: Vec::new(),
         run: None,
     }));
-    assert!(window.adding.is_some());
+    assert!(window.project.adding.is_some());
 
     // Picking an optional field chip keeps Spot::NewField open and fills `name=`.
     window.update(Message::Add(adding::Act::Abandon));
@@ -1841,7 +1983,12 @@ fn add_run_for_surface_or_circle_seeds_target_field() {
     window.update(Message::Edit(edit::Act::Open(edit::Spot::NewField)));
     window.update(Message::Edit(edit::Act::PickField("flute_len")));
     assert_eq!(
-        window.edits.editing.as_ref().map(|e| e.typed.as_str()),
+        window
+            .project
+            .edits
+            .editing
+            .as_ref()
+            .map(|e| e.typed.as_str()),
         Some("flute_len=")
     );
 }
@@ -1859,27 +2006,27 @@ fn outline_expand_collapse_all_and_viewport_toast_fade_cleanly() {
     let mut window = opened(Show::Part(part));
 
     window.update(Message::SetAllGroups(true));
-    assert!(outline::visible(window.entries(), window.collapsed).is_empty());
+    assert!(outline::visible(window.entries(), window.looking.collapsed).is_empty());
     window.update(Message::SetAllGroups(false));
     assert_eq!(
-        outline::visible(window.entries(), window.collapsed).len(),
+        outline::visible(window.entries(), window.looking.collapsed).len(),
         window.entries().len()
     );
 
     // Undo when empty flashes a toast that holds then fades out cleanly.
-    assert!(!window.edits.can_undo());
+    assert!(!window.project.edits.can_undo());
     window.update(Message::Edit(edit::Act::Undo));
-    let toast = window.toast.as_ref().expect("toast created");
+    let toast = window.looking.toast.as_ref().expect("toast created");
     assert_eq!(toast.text, "nothing to undo");
     assert_eq!(toast.alpha(), 1.0);
 
     window.glided(TOAST_HOLD * 0.5);
-    assert_eq!(window.toast.as_ref().unwrap().alpha(), 1.0);
+    assert_eq!(window.looking.toast.as_ref().unwrap().alpha(), 1.0);
     window.glided(TOAST_HOLD * 0.5 + TOAST_FADE * 0.5);
-    let mid_alpha = window.toast.as_ref().unwrap().alpha();
+    let mid_alpha = window.looking.toast.as_ref().unwrap().alpha();
     assert!(mid_alpha > 0.0 && mid_alpha < 1.0);
     window.glided(TOAST_FADE);
-    assert!(window.toast.is_none());
+    assert!(window.looking.toast.is_none());
 }
 
 #[test]
@@ -1896,49 +2043,49 @@ fn recent_labels_disambiguate_matching_filenames_by_parent_folder() {
 #[test]
 fn top_bar_pane_toggles_and_auto_collapsing_properties_work_cleanly() {
     let mut window = opened(Show::Part(fake_part("a.part", 2)));
-    assert!(panes::is_shown(&window.panes, Kind::Text));
-    assert!(!window.hidden.is(Kind::Text));
+    assert!(panes::is_shown(&window.looking.panes, Kind::Text));
+    assert!(!window.looking.hidden.is(Kind::Text));
 
     // Clicking a visible front pane hides it cleanly.
     window.update(Message::TogglePane(Kind::Text));
-    assert!(window.hidden.is(Kind::Text));
-    assert!(!panes::is_shown(&window.panes, Kind::Text));
+    assert!(window.looking.hidden.is(Kind::Text));
+    assert!(!panes::is_shown(&window.looking.panes, Kind::Text));
 
     // Clicking a hidden pane restores it and brings it to front.
     window.update(Message::TogglePane(Kind::Text));
-    assert!(!window.hidden.is(Kind::Text));
-    assert!(panes::is_shown(&window.panes, Kind::Text));
+    assert!(!window.looking.hidden.is(Kind::Text));
+    assert!(panes::is_shown(&window.looking.panes, Kind::Text));
 
     // Clicking a pane tucked behind a sibling tab brings it to front first,
     // then hides it on the next click.
-    assert!(!panes::is_shown(&window.panes, Kind::Report));
+    assert!(!panes::is_shown(&window.looking.panes, Kind::Report));
     window.update(Message::TogglePane(Kind::Report));
-    assert!(panes::is_shown(&window.panes, Kind::Report));
+    assert!(panes::is_shown(&window.looking.panes, Kind::Report));
     window.update(Message::TogglePane(Kind::Report));
-    assert!(window.hidden.is(Kind::Report));
+    assert!(window.looking.hidden.is(Kind::Report));
 
     // Empty-3D click clears selection and auto-collapses Properties without
     // marking Properties permanently hidden in remembered settings.
-    assert!(window.auto_properties);
-    assert!(panes::is_shown(&window.panes, Kind::Properties));
+    assert!(window.looking.auto_properties);
+    assert!(panes::is_shown(&window.looking.panes, Kind::Properties));
     window.update(Message::Pick(None));
-    assert_eq!(window.chosen, None);
-    assert!(window.properties_auto_hidden);
-    assert!(!window.hidden.is(Kind::Properties));
-    assert!(!panes::is_shown(&window.panes, Kind::Properties));
+    assert_eq!(window.looking.chosen, None);
+    assert!(window.looking.properties_auto_hidden);
+    assert!(!window.looking.hidden.is(Kind::Properties));
+    assert!(!panes::is_shown(&window.looking.panes, Kind::Properties));
 
     // Choosing a statement restores Properties automatically.
     window.update(Message::Choose(2));
-    assert!(!window.properties_auto_hidden);
-    assert!(panes::is_shown(&window.panes, Kind::Properties));
+    assert!(!window.looking.properties_auto_hidden);
+    assert!(panes::is_shown(&window.looking.panes, Kind::Properties));
 
     // Turning auto_properties off keeps Properties open when clearing choice.
     window.update(Message::ToggleAutoProperties);
-    assert!(!window.auto_properties);
+    assert!(!window.looking.auto_properties);
     window.update(Message::ClearChoice);
-    assert_eq!(window.chosen, None);
-    assert!(!window.properties_auto_hidden);
-    assert!(panes::is_shown(&window.panes, Kind::Properties));
+    assert_eq!(window.looking.chosen, None);
+    assert!(!window.looking.properties_auto_hidden);
+    assert!(panes::is_shown(&window.looking.panes, Kind::Properties));
 }
 
 #[test]
@@ -2095,7 +2242,7 @@ fn a_warning_that_names_a_run_is_pressed_to_choose_it() {
     assert_eq!(program::run_line(&unjudged), None);
     window.update(Message::ClearChoice);
     window.update(Message::Line(8));
-    assert_eq!(window.chosen, Some(run));
+    assert_eq!(window.looking.chosen, Some(run));
 }
 
 #[test]
@@ -2134,45 +2281,54 @@ fn ide_menu_button_and_menu_bar_toggle_and_reset_layout() {
 
     let mut window = opened(Show::Part(programmed("a.part", 1)));
     // Starts with logo menu button (menu bar collapsed) and no menu open.
-    assert!(!window.look.menu_bar);
-    assert_eq!(window.menu, None);
+    assert!(!window.looking.look.menu_bar);
+    assert_eq!(window.looking.menu, None);
 
     // Clicking the logo menu button opens the unified flyout on File.
     window.update(Message::Menu(menu::Act::ToggleMain));
-    assert_eq!(window.menu, Some(menu::Open::Main(menu::Section::File)));
+    assert_eq!(
+        window.looking.menu,
+        Some(menu::Open::Main(menu::Section::File))
+    );
 
     // Switching category keeps the flyout open on the new section.
     window.update(Message::Menu(menu::Act::Select(menu::Section::View)));
-    assert_eq!(window.menu, Some(menu::Open::Main(menu::Section::View)));
+    assert_eq!(
+        window.looking.menu,
+        Some(menu::Open::Main(menu::Section::View))
+    );
 
     // Escape closes the open menu without clearing the selected statement.
-    let before = window.chosen;
+    let before = window.looking.chosen;
     let esc = window.key(&Key::Named(Named::Escape), Modifiers::empty(), false);
     assert!(matches!(esc, Some(Message::Menu(menu::Act::Close))));
     window.update(esc.unwrap());
-    assert_eq!(window.menu, None);
-    assert_eq!(window.chosen, before);
+    assert_eq!(window.looking.menu, None);
+    assert_eq!(window.looking.chosen, before);
 
     // MenuRun closes the menu and dispatches the inner toggle for menu bar.
     window.update(Message::Menu(menu::Act::ToggleMain));
     window.update(Message::MenuRun(Box::new(Message::Look(
         look::Act::MenuBar(true),
     ))));
-    assert_eq!(window.menu, None);
-    assert!(window.look.menu_bar);
+    assert_eq!(window.looking.menu, None);
+    assert!(window.looking.look.menu_bar);
 
     // Inline menu bar opens single-section dropdowns and toggles off on second click.
     window.update(Message::Menu(menu::Act::ToggleBar(menu::Section::Edit)));
-    assert_eq!(window.menu, Some(menu::Open::Bar(menu::Section::Edit)));
+    assert_eq!(
+        window.looking.menu,
+        Some(menu::Open::Bar(menu::Section::Edit))
+    );
     window.update(Message::Menu(menu::Act::ToggleBar(menu::Section::Edit)));
-    assert_eq!(window.menu, None);
+    assert_eq!(window.looking.menu, None);
 
     // Hiding panes then running ResetLayout restores the full default grid.
     window.update(Message::TogglePane(Kind::Text));
-    assert!(window.hidden.is(Kind::Text));
+    assert!(window.looking.hidden.is(Kind::Text));
     window.update(Message::Menu(menu::Act::ResetLayout));
-    assert!(!window.hidden.is(Kind::Text));
-    assert!(!window.timeline_closed);
+    assert!(!window.looking.hidden.is(Kind::Text));
+    assert!(!window.looking.timeline_closed);
 }
 
 #[test]
@@ -2217,7 +2373,7 @@ fn desktop_shortcuts_and_pane_copy_work() {
         Some("units mm\nstock 100 100 20\n")
     );
     assert!(window.take_copy().is_none());
-    assert!(window.toast.is_some());
+    assert!(window.looking.toast.is_some());
 
     window.update(Message::Copy(Kind::Program));
     assert_eq!(window.take_copy().as_deref(), Some("G90 G21\nM30\n"));
@@ -2230,9 +2386,9 @@ fn outline_quick_filter_shortcuts_overlay_hover_menu_and_grid_layer_work() {
     let mut window = opened(Show::Part(fake_part("a.part", 2)));
 
     // Reference grid defaults off, toggles cleanly, and persists via remembered.
-    assert!(!window.layers.grid);
+    assert!(!window.looking.layers.grid);
     window.update(Message::View(views::Act::Layer(views::Layer::Grid)));
-    assert!(window.layers.grid);
+    assert!(window.looking.layers.grid);
     let saved = remembered::write(&window.remembered());
     assert!(saved.contains("grid on\n"));
     let (loaded, faults) = remembered::read(&saved);
@@ -2240,49 +2396,58 @@ fn outline_quick_filter_shortcuts_overlay_hover_menu_and_grid_layer_work() {
 
     // Ctrl+F unhides Outline if hidden and schedules focus on its filter box.
     window.update(Message::TogglePane(Kind::Outline));
-    assert!(window.hidden.is(Kind::Outline));
+    assert!(window.looking.hidden.is(Kind::Outline));
     let focus_msg = window.key(&Key::Character("f".into()), Modifiers::COMMAND, false);
     assert!(matches!(focus_msg, Some(Message::FocusOutlineFilter)));
     window.update(focus_msg.unwrap());
-    assert!(!window.hidden.is(Kind::Outline));
-    assert!(window.focus_outline_filter);
+    assert!(!window.looking.hidden.is(Kind::Outline));
+    assert!(window.looking.focus_outline_filter);
     let ops = window.operations();
     assert!(!ops.is_empty());
-    assert!(!window.focus_outline_filter);
+    assert!(!window.looking.focus_outline_filter);
 
     // Filtering narrows visible outline statements even across collapsed sections,
     // and Escape clears the filter before clearing selection.
     window.update(Message::SetAllGroups(true));
-    assert!(outline::visible(window.entries(), window.collapsed).is_empty());
+    assert!(outline::visible(window.entries(), window.looking.collapsed).is_empty());
     window.update(Message::OutlineFilter("t1".to_string()));
-    let filtered =
-        outline::visible_filtered(window.entries(), window.collapsed, &window.outline_filter);
+    let filtered = outline::visible_filtered(
+        window.entries(),
+        window.looking.collapsed,
+        &window.looking.outline_filter,
+    );
     assert_eq!(filtered, vec![1]);
     let esc = window.key(&Key::Named(Named::Escape), Modifiers::empty(), true);
     assert!(matches!(esc, Some(Message::OutlineFilter(ref q)) if q.is_empty()));
     window.update(esc.unwrap());
-    assert!(window.outline_filter.is_empty());
+    assert!(window.looking.outline_filter.is_empty());
 
     // `?` and `F1` toggle the shortcuts overlay; Escape dismisses it.
-    assert!(!window.shortcuts_open);
+    assert!(!window.looking.shortcuts_open);
     let open_q = window.key(&Key::Character("?".into()), Modifiers::SHIFT, false);
     assert!(matches!(open_q, Some(Message::Shortcuts(true))));
     window.update(open_q.unwrap());
-    assert!(window.shortcuts_open);
+    assert!(window.looking.shortcuts_open);
     let esc_shortcuts = window.key(&Key::Named(Named::Escape), Modifiers::empty(), false);
     assert!(matches!(esc_shortcuts, Some(Message::Shortcuts(false))));
     window.update(esc_shortcuts.unwrap());
-    assert!(!window.shortcuts_open);
+    assert!(!window.looking.shortcuts_open);
     let open_f1 = window.key(&Key::Named(Named::F1), Modifiers::empty(), false);
     assert!(matches!(open_f1, Some(Message::Shortcuts(true))));
 
     // Inline menu bar HoverBar switches only while an inline dropdown is already open.
     window.update(Message::Menu(menu::Act::HoverBar(menu::Section::Edit)));
-    assert_eq!(window.menu, None);
+    assert_eq!(window.looking.menu, None);
     window.update(Message::Menu(menu::Act::ToggleBar(menu::Section::File)));
-    assert_eq!(window.menu, Some(menu::Open::Bar(menu::Section::File)));
+    assert_eq!(
+        window.looking.menu,
+        Some(menu::Open::Bar(menu::Section::File))
+    );
     window.update(Message::Menu(menu::Act::HoverBar(menu::Section::View)));
-    assert_eq!(window.menu, Some(menu::Open::Bar(menu::Section::View)));
+    assert_eq!(
+        window.looking.menu,
+        Some(menu::Open::Bar(menu::Section::View))
+    );
 }
 
 #[test]
@@ -2300,7 +2465,7 @@ fn clicking_a_gcode_move_snaps_the_playhead_and_active_line_follows_playback() {
 
     // Clicking line 8 snaps the playhead directly to step 2.
     window.update(Message::ProgramLine(8));
-    assert_eq!(window.head.as_ref().map(|h| h.at), Some(2.0));
+    assert_eq!(window.looking.head.as_ref().map(|h| h.at), Some(2.0));
     assert_eq!(window.active_program_line(), Some(8));
 
     // Stepping forward moves the active G-code line along with the playhead.
@@ -2339,7 +2504,7 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
     });
     window.update(Message::Checked(clean));
     window.update(Message::SaveProgram);
-    assert!(window.save_guard.is_none());
+    assert!(window.project.save_guard.is_none());
     assert!(matches!(
         window.take_want(),
         Some(file::Want::Program { .. })
@@ -2374,10 +2539,10 @@ fn save_program_saves_immediately_when_clean_and_guards_when_findings_exist() {
     });
     window.update(Message::Checked(dirty));
     window.update(Message::SaveProgram);
-    assert_eq!(window.save_guard.as_deref(), Some("1 finding"));
+    assert_eq!(window.project.save_guard.as_deref(), Some("1 finding"));
     assert_eq!(window.take_want(), None);
     window.update(Message::CancelSaveProgram);
-    assert!(window.save_guard.is_none());
+    assert!(window.project.save_guard.is_none());
 }
 
 #[test]
@@ -2426,7 +2591,7 @@ fn a_turn_that_takes_a_tool_into_a_fixture_is_a_touch_of_its_run_and_guards_savi
     let badge = window.verify_badge().map(|(said, fault, _)| (said, fault));
     assert_eq!(badge, Some(("1 touch".to_string(), true)));
     window.update(Message::SaveProgram);
-    assert_eq!(window.save_guard.as_deref(), Some("1 touch"));
+    assert_eq!(window.project.save_guard.as_deref(), Some("1 touch"));
     assert_eq!(window.take_want(), None);
     // It is said on the card of the run the turn is written before,
     // and on no other's.
@@ -2484,7 +2649,7 @@ fn the_program_pane_shows_the_program_of_the_chosen_runs_setup() {
     let mut window = opened(Show::Part(two_setups()));
     let shown = |window: &Window| window.shown_program().map(|p| p.name.clone());
     // Opened on the last run, it shows Side's, played to its end.
-    assert_eq!((window.stage, window.chosen), (3, Some(4)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (3, Some(4)));
     assert_eq!(shown(&window).as_deref(), Some("Side"));
     assert_eq!(window.lit_program(), Some((5, 14)));
     assert_eq!(window.active_program_line(), Some(13));
@@ -2498,14 +2663,14 @@ fn the_program_pane_shows_the_program_of_the_chosen_runs_setup() {
     // A line of Top's chooses the run that wrote it, and plays it to its
     // step.
     window.update(Message::ProgramLine(8));
-    assert_eq!((window.stage, window.chosen), (1, Some(2)));
-    assert_eq!(window.head.as_ref().map(|h| h.at), Some(2.0));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
+    assert_eq!(window.looking.head.as_ref().map(|h| h.at), Some(2.0));
     assert_eq!(window.active_program_line(), Some(8));
     window.update(Message::Play(play::Act::Step { on: true }));
     assert_eq!(window.active_program_line(), Some(9));
     // A line of the machine's own chooses nothing.
     window.update(Message::ProgramLine(2));
-    assert_eq!((window.stage, window.chosen), (1, Some(2)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (1, Some(2)));
 
     // What is not a run keeps the program of the run whose stage is shown.
     window.update(Message::Choose(1));
@@ -2515,8 +2680,8 @@ fn the_program_pane_shows_the_program_of_the_chosen_runs_setup() {
     // In Side's, the same line is of its run.
     window.update(Message::Choose(4));
     window.update(Message::ProgramLine(8));
-    assert_eq!((window.stage, window.chosen), (3, Some(4)));
-    assert_eq!(window.head.as_ref().map(|h| h.at), Some(0.0));
+    assert_eq!((window.looking.stage, window.looking.chosen), (3, Some(4)));
+    assert_eq!(window.looking.head.as_ref().map(|h| h.at), Some(0.0));
     assert_eq!(window.active_program_line(), Some(8));
 }
 
@@ -2532,34 +2697,37 @@ fn the_bar_of_the_timeline_chooses_the_run_under_it_and_the_step_within_it() {
     // the one shown; the playhead is where that share of the run's
     // counted time is gone.
     window.update(to(1, 0.5));
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
     assert_eq!(window.shown_program().map(|p| p.setup), Some(0));
-    let head = window.head.as_ref().unwrap();
+    let head = window.looking.head.as_ref().unwrap();
     assert!(!head.playing);
     assert_eq!(head.at, head.of.at_share(0.5));
     assert!((head.of.share(head.at) - 0.5).abs() < 1e-9);
     // The stock of a run the bar passes over is asked for when the bar
     // is let go of, and of the run it is already on at once.
-    assert!(window.jobs.taken::<ladder::Makes>().is_none());
+    assert!(window.project.jobs.taken::<ladder::Makes>().is_none());
     window.update(Message::Timeline(timeline::Act::Released));
-    assert!(window.jobs.taken::<ladder::Makes>().is_some());
+    assert!(window.project.jobs.taken::<ladder::Makes>().is_some());
     window.update(to(1, 0.25));
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
-    assert_eq!(window.head.as_ref().map(|h| h.of.share(h.at)), Some(0.25));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
+    assert_eq!(
+        window.looking.head.as_ref().map(|h| h.of.share(h.at)),
+        Some(0.25)
+    );
 
     // With something else chosen, a press on the run shown chooses it.
     window.update(Message::Choose(1));
     window.update(to(1, 1.0));
-    assert_eq!(window.chosen, Some(3));
-    assert!(window.head.as_ref().unwrap().ended());
+    assert_eq!(window.looking.chosen, Some(3));
+    assert!(window.looking.head.as_ref().unwrap().ended());
     // A run there is not moves nothing.
     window.update(to(9, 0.5));
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
 
     // What the cursor is over is kept, and closing it is remembered as a
     // hidden pane is.
     window.update(Message::Timeline(timeline::Act::Over(Some(0))));
-    assert_eq!(window.timeline_over, Some(0));
+    assert_eq!(window.looking.timeline_over, Some(0));
     let _ = window.take_remembered();
     window.update(Message::Timeline(timeline::Act::Toggle));
     assert!(window.timeline().is_none());
@@ -2697,7 +2865,7 @@ fn saving_writes_each_setups_program_as_the_project_writes_it_on_a_machine_with_
         assert_eq!(std::fs::read(file).unwrap(), program.text.as_bytes());
     }
     window.filed(Ok(Some(crate::file::Came::Wrote(files))));
-    assert_eq!(window.wrote.len(), 2);
+    assert_eq!(window.project.wrote.len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2773,7 +2941,7 @@ fn shift_chooses_alongside_and_a_plain_press_or_escape_chooses_one_or_none() {
     // With Shift held a row pressed is put among those chosen alongside,
     // and pressed again taken from them; a press in the 3D view does the
     // same.
-    window.shift = true;
+    window.looking.shift = true;
     window.update(Message::Row(h2));
     window.update(Message::Row(h3));
     assert_eq!(window.every_chosen(), [h1, h2, h3]);
@@ -2785,23 +2953,23 @@ fn shift_chooses_alongside_and_a_plain_press_or_escape_chooses_one_or_none() {
     // nothing with Shift held changes nothing.
     window.update(Message::Also(h1));
     assert_eq!(window.every_chosen(), [h3, h4]);
-    assert_eq!(window.chosen, Some(h3));
+    assert_eq!(window.looking.chosen, Some(h3));
     window.update(Message::Pick(None));
-    assert!(window.chosen.is_none() && window.also.is_empty());
+    assert!(window.looking.chosen.is_none() && window.looking.also.is_empty());
     window.update(Message::Also(h2));
     assert_eq!(window.every_chosen(), [h2]);
     window.update(Message::Also(h2));
-    assert!(window.chosen.is_none());
+    assert!(window.looking.chosen.is_none());
     // A plain press chooses one again.
     window.update(Message::Row(h1));
     window.update(Message::Row(h2));
-    window.shift = false;
+    window.looking.shift = false;
     window.update(Message::Row(h3));
     assert_eq!(window.every_chosen(), [h3]);
     // Up and Down go from the chosen one, and choose one.
-    window.shift = true;
+    window.looking.shift = true;
     window.update(Message::Row(h4));
-    window.shift = false;
+    window.looking.shift = false;
     let down = window.key(
         &iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown),
         iced::keyboard::Modifiers::empty(),
@@ -2821,7 +2989,7 @@ fn shift_chooses_alongside_and_a_plain_press_or_escape_chooses_one_or_none() {
         false,
     );
     window.update(escape.unwrap());
-    assert!(window.chosen.is_none() && window.also.is_empty());
+    assert!(window.looking.chosen.is_none() && window.looking.also.is_empty());
 }
 
 #[test]
@@ -2963,7 +3131,7 @@ fn the_strip_over_the_3d_view_offers_the_runs_the_project_says_may_cut_what_is_c
     // Pressed, it is put in in the properties, and the strip goes while
     // it is.
     window.update(Message::Add(pocket.1.clone()));
-    assert!(window.adding.is_some());
+    assert!(window.project.adding.is_some());
     assert!(window.actions().is_none());
     window.update(Message::Add(adding::Act::Abandon));
 
@@ -2986,7 +3154,7 @@ fn the_strip_over_the_3d_view_offers_the_runs_the_project_says_may_cut_what_is_c
     window.update(Message::ChooseAll(vec![h1, h2]));
     let (said, runs) = offered(&window).unwrap();
     assert_eq!(said, "2 holes");
-    assert_eq!(runs[0], properties::DRILL_THESE);
+    assert_eq!(runs[0], words::properties::DRILL_THESE);
     window.update(Message::ChooseAll(vec![h1, lid]));
     assert!(offered(&window).is_none());
 
@@ -3014,7 +3182,7 @@ fn several_holes_are_offered_each_kind_of_run_one_tool_of_the_projects_fits_them
     assert!(fits("Ream", &["H1", "H2"]) && !fits("Tap", &["H1", "H2"]));
     let (said, runs) = offered(&window).unwrap();
     assert_eq!(said, "2 holes");
-    assert_eq!(runs[0], properties::DRILL_THESE);
+    assert_eq!(runs[0], words::properties::DRILL_THESE);
     assert!(runs.contains(&"+ ream these".to_string()), "{runs:?}");
     assert!(!runs.contains(&"+ tap these".to_string()), "{runs:?}");
     // What is offered besides a drill is what the core says, kind by kind.
@@ -3115,7 +3283,7 @@ fn a_hole_names_its_walls_and_a_run_pointed_anew_at_walls_takes_them_from_a_pres
 
     // Otherwise a press on the hole chooses the hole.
     window.update(Message::Pick(Some(h2)));
-    assert_eq!(window.chosen, Some(h2));
+    assert_eq!(window.looking.chosen, Some(h2));
 }
 
 #[test]
@@ -3147,12 +3315,12 @@ fn what_puts_a_statement_in_stays_at_the_outlines_foot_as_checking_comes_and_goe
     assert_eq!(window.under_outline(), vec![Under::Left, Under::Adding]);
 
     // What is said over it comes and goes, and it stays last.
-    window.edits.said = Some("refused".to_string());
+    window.project.edits.said = Some("refused".to_string());
     assert_eq!(
         window.under_outline(),
         vec![Under::Refused, Under::Left, Under::Adding]
     );
-    window.edits.said = None;
+    window.project.edits.said = None;
     window.update(left(0));
     assert_eq!(window.under_outline(), vec![Under::Adding]);
 }
@@ -3188,25 +3356,25 @@ fn bare_startup_collapses_properties_without_showing_look_and_reopens_on_planned
     bare.bare = true;
     bare.runs = 2;
     let mut window = opened(Show::Part(Arc::new(bare)));
-    assert_eq!(window.chosen, None);
-    assert!(window.properties_auto_hidden);
-    assert!(!panes::is_shown(&window.panes, Kind::Properties));
-    assert!(!panes::is_shown(&window.panes, Kind::Look));
-    assert!(panes::is_shown(&window.panes, Kind::Outline));
+    assert_eq!(window.looking.chosen, None);
+    assert!(window.looking.properties_auto_hidden);
+    assert!(!panes::is_shown(&window.looking.panes, Kind::Properties));
+    assert!(!panes::is_shown(&window.looking.panes, Kind::Look));
+    assert!(panes::is_shown(&window.looking.panes, Kind::Outline));
 
     // When background planning finishes, the last run is chosen and Properties
     // opens automatically.
     window.update(Message::Reloaded(fake_part("a.part", 2)));
-    assert_eq!((window.stage, window.chosen), (2, Some(3)));
-    assert!(!window.properties_auto_hidden);
-    assert!(panes::is_shown(&window.panes, Kind::Properties));
-    assert!(!panes::is_shown(&window.panes, Kind::Look));
+    assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
+    assert!(!window.looking.properties_auto_hidden);
+    assert!(panes::is_shown(&window.looking.panes, Kind::Properties));
+    assert!(!panes::is_shown(&window.looking.panes, Kind::Look));
 
     // Clearing selection collapses Properties cleanly without exposing Look.
     window.update(Message::ClearChoice);
-    assert!(window.properties_auto_hidden);
-    assert!(!panes::is_shown(&window.panes, Kind::Properties));
-    assert!(!panes::is_shown(&window.panes, Kind::Look));
+    assert!(window.looking.properties_auto_hidden);
+    assert!(!panes::is_shown(&window.looking.panes, Kind::Properties));
+    assert!(!panes::is_shown(&window.looking.panes, Kind::Look));
 }
 
 #[test]
@@ -3276,7 +3444,7 @@ fn a_project_newly_opened_is_seen_whole_and_fit_stands_the_eye_back_the_way_it_l
         pan: [0.4, -0.3, 0.1],
     };
     window.update(Message::View(views::Act::Moved(near)));
-    assert_eq!(window.aim, near);
+    assert_eq!(window.looking.aim, near);
 
     // Fit looks the same way from where the whole part is in view.
     window.update(Message::View(views::Act::Fit));
@@ -3287,17 +3455,17 @@ fn a_project_newly_opened_is_seen_whole_and_fit_stands_the_eye_back_the_way_it_l
     };
     assert_eq!(window.target_aim(), whole);
     window.glided(views::VIEW_GLIDE * 2.0);
-    assert_eq!(window.aim, whole);
+    assert_eq!(window.looking.aim, whole);
 
     // Another project is not seen from where the eye was left on this
     // one, and the 3D view is told the eye was set.
     window.update(Message::View(views::Act::Moved(near)));
-    let epoch = window.aim_epoch;
+    let epoch = window.looking.aim_epoch;
     let other = PathBuf::from("/work/b.part");
     let part = fake_part("/work/b.part", 1);
     window.update(Message::Opened(part, other, Arc::from(Vec::new())));
-    assert_eq!(window.aim, views::Aim::default());
-    assert_ne!(window.aim_epoch, epoch);
+    assert_eq!(window.looking.aim, views::Aim::default());
+    assert_ne!(window.looking.aim_epoch, epoch);
 
     // The key that fits is the 3D view's.
     use iced::keyboard::{Key, Modifiers};
@@ -3369,38 +3537,38 @@ fn an_eye_follows_a_tool_that_leaves_what_is_in_view_and_no_other() {
     };
     window.update(Message::View(views::Act::Moved(set)));
     window.followed(10.0);
-    assert_eq!(window.aim, set);
+    assert_eq!(window.looking.aim, set);
 }
 
 #[test]
 fn how_the_frames_come_is_hidden_and_shown_and_remembered() {
     let mut window = opened(Show::Part(fake_part("/work/a.part", 1)));
     // As a window first is, the strip says it.
-    assert!(!window.frames_hidden && window.strip().is_some());
+    assert!(!window.looking.frames_hidden && window.strip().is_some());
     window.update(Message::ToggleFrames);
-    assert!(window.frames_hidden);
+    assert!(window.looking.frames_hidden);
     let written = window.take_remembered().expect("it is to be remembered");
     assert!(written.contains("hidden frames"), "{written}");
     // Hidden, with nothing else to say there is no strip, and what else
     // it says it still says.
     assert!(window.strip().is_none());
-    window.wrote = vec![PathBuf::from("/work/a.Top.nc")];
+    window.project.wrote = vec![PathBuf::from("/work/a.Top.nc")];
     assert!(window.strip().is_some());
     window.update(Message::ToggleFrames);
-    assert!(!window.frames_hidden);
+    assert!(!window.looking.frames_hidden);
     assert!(!window.take_remembered().unwrap().contains("frames"));
     // A window opens as it is remembered.
     let (remembered, _) = remembered::read("hidden frames\n");
     let hidden = Window::new(Show::Part(fake_part("/work/a.part", 1)), remembered);
-    assert!(hidden.frames_hidden);
+    assert!(hidden.looking.frames_hidden);
 }
 
 #[test]
 fn a_file_held_over_the_window_is_said_and_one_dropped_is_asked_for() {
     let mut window = opened(Show::Solids(Arc::new(Shapes(Vec::new()))));
-    assert!(!window.hovering);
+    assert!(!window.looking.hovering);
     window.update(Message::Hovering(true));
-    assert!(window.hovering);
+    assert!(window.looking.hovering);
     window.update(Message::Hovering(false));
     let dropped = file::Want::Dropped(PathBuf::from("/work/a.step"));
     window.update(Message::File(dropped.clone()));
@@ -3422,8 +3590,8 @@ fn when_a_project_was_opened_is_remembered_with_it() {
         path.clone(),
         said,
     ));
-    let [(of, at)] = &window.last_opened.clone()[..] else {
-        panic!("{:?}", window.last_opened);
+    let [(of, at)] = &window.looking.last_opened.clone()[..] else {
+        panic!("{:?}", window.looking.last_opened);
     };
     assert!(*of == path && *at >= before);
     let text = window.take_remembered().unwrap();

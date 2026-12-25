@@ -23,10 +23,13 @@ use crate::away::away;
 use crate::caught::Panicked;
 use crate::facts::length;
 use crate::jobs::{Job, Order, To};
+use crate::kit::small;
+use crate::kit::STATUS;
 use crate::palette::Palette;
 use crate::part::Paint;
 use crate::scene::Shape;
-use crate::{report, Message, Window, STATUS};
+use crate::words;
+use crate::{report, Message, Window};
 
 /// How far the stock's surface stands off the finished part, as it is
 /// told apart.
@@ -112,11 +115,11 @@ impl Limits {
         let [thicker, thickest] = self.thicker.map(length);
         let at_size = length(self.at_size);
         match band {
-            Band::Gouged => format!("gouged, over {at_size} mm"),
-            Band::AtSize => format!("at size, within {at_size} mm"),
-            Band::Left(Thick::Thin) => format!("left standing, to {thicker} mm"),
-            Band::Left(Thick::Thicker) => format!("left standing, to {thickest} mm"),
-            Band::Left(Thick::Thickest) => format!("left standing, over {thickest} mm"),
+            Band::Gouged => words::leftover::gouged_over_mm(&at_size),
+            Band::AtSize => words::leftover::at_size_within_mm(&at_size),
+            Band::Left(Thick::Thin) => words::leftover::left_standing_to_mm(&thicker),
+            Band::Left(Thick::Thicker) => words::leftover::left_standing_to_mm_2(&thickest),
+            Band::Left(Thick::Thickest) => words::leftover::left_standing_over_mm(&thickest),
         }
     }
 }
@@ -231,7 +234,7 @@ impl Job for Colours {
     }
 
     fn take(window: &mut Window, made: Result<Coloured, Panicked>) {
-        match &mut window.leftover {
+        match &mut window.project.leftover {
             Some(colouring) => colouring.made = Some(made.map(Arc::new)),
             // The leftover is no longer shown.
             None => away(made),
@@ -251,18 +254,14 @@ impl Colouring {
     }
 }
 
-/// The word of the switch that colours the stock.
-pub const WORD: &str = "leftover";
-
 /// The legend that stands over the 3D view while the stock is coloured:
 /// each band's colour and what it means, in millimetres, the thickest
 /// first and what is gouged last. While the stock is still being coloured
 /// it says so, and why when it could not be.
 pub fn legend<'a>(colouring: &'a Colouring, palette: Palette) -> Element<'a, Message> {
-    let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
-    let mut rows = column![report::heading(WORD, palette)].spacing(3);
+    let mut rows = column![report::heading(words::leftover::WORD, palette)].spacing(3);
     match &colouring.made {
-        None => rows = rows.push(small(report::MEASURING.to_string()).color(palette.quiet)),
+        None => rows = rows.push(small(words::report::MEASURING.to_string()).color(palette.quiet)),
         Some(Err(why)) => {
             rows = rows.push(
                 text(why.to_string())
@@ -304,7 +303,7 @@ impl Window {
     /// The stock of the stage shown, coloured, once it is: nothing while
     /// the leftover is not shown, or is that of another stage.
     pub(crate) fn coloured(&self) -> Option<&Arc<Coloured>> {
-        let colouring = self.leftover.as_ref()?;
+        let colouring = self.project.leftover.as_ref()?;
         let coloured = colouring.coloured()?;
         (self.colouring_of() == Some(colouring.of)).then_some(coloured)
     }
@@ -313,14 +312,14 @@ impl Window {
     /// leftover is shown and the part has runs planned.
     fn colouring_of(&self) -> Option<Of> {
         let part = self.part().filter(|part| !part.bare)?;
-        let shown = self.layers.seen == crate::views::Seen::Leftover;
-        shown.then_some((part.reading, self.stage))
+        let shown = self.looking.layers.seen == crate::views::Seen::Leftover;
+        shown.then_some((part.reading, self.looking.stage))
     }
 
     /// The shape of the stock of the stage shown.
     fn stage_stock(&self) -> Option<Arc<Shape>> {
         let part = self.part()?;
-        let drawn = &part.stages.get(self.stage)?.drawn;
+        let drawn = &part.stages.get(self.looking.stage)?.drawn;
         let (shape, _) = drawn.iter().find(|(_, paint)| *paint == Paint::Stock)?;
         part.shapes.0.get(*shape).cloned()
     }
@@ -331,29 +330,35 @@ impl Window {
     /// stages gone through quickly do not each take every core.
     pub(crate) fn colour(&mut self) {
         let wanted = self.colouring_of();
-        let has = self.leftover.as_ref().map(|colouring| colouring.of);
-        let making = self.leftover.as_ref().is_some_and(Colouring::making);
+        let has = self.project.leftover.as_ref().map(|colouring| colouring.of);
+        let making = self
+            .project
+            .leftover
+            .as_ref()
+            .is_some_and(Colouring::making);
         if has != wanted && !making {
-            away(self.leftover.take());
-            self.leftover = wanted.and_then(|of| {
+            away(self.project.leftover.take());
+            self.project.leftover = wanted.and_then(|of| {
                 let project = self.part()?.project.clone();
-                self.jobs.ask(Colours::of(project, self.stage_stock()?)?);
+                self.project
+                    .jobs
+                    .ask(Colours::of(project, self.stage_stock()?)?);
                 Some(Colouring { of, made: None })
             });
         }
         // What stands among the shapes is the stock of the stage shown,
         // coloured, or nothing.
         let shown = self.coloured().map(Arc::as_ptr);
-        if shown != self.tinted.as_ref().map(Arc::as_ptr) {
+        if shown != self.project.tinted.as_ref().map(Arc::as_ptr) {
             self.hand(self.handed());
         }
     }
 
     /// The legend over the 3D view, while the leftover is shown.
     pub(crate) fn legend(&self) -> Option<Element<'_, Message>> {
-        let colouring = self.leftover.as_ref()?;
+        let colouring = self.project.leftover.as_ref()?;
         self.colouring_of()?;
-        let legend = legend(colouring, self.palette);
+        let legend = legend(colouring, self.looking.palette);
         Some(
             container(legend)
                 .padding(10)

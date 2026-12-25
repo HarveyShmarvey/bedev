@@ -153,6 +153,16 @@ impl Timing {
         self.handed.clear();
     }
 
+    /// A frame is asked for at `now`, after none was: the wait for it is
+    /// counted from now, and no frame came before it whose parts could
+    /// have made it long.
+    pub(crate) fn woke(&mut self, now: Instant) {
+        (self.began, self.ended) = (now, now);
+        self.parts = [Duration::ZERO; PARTS.len()];
+        self.shapes = Duration::ZERO;
+        self.handed.clear();
+    }
+
     /// The part of the frame being timed is over now.
     pub(crate) fn lap(&mut self, part: Part) {
         let now = Instant::now();
@@ -167,6 +177,16 @@ impl Timing {
         self.lap(Part::After);
         self.ended = self.mark;
         self.shapes = Duration::from_nanos(SHAPES.swap(0, Ordering::Relaxed));
+    }
+
+    /// The frame that is over is the last for now. When it was long in
+    /// being shown, says where its time went: no frame comes after it to
+    /// say so.
+    pub(crate) fn rest(&mut self) {
+        let took = self.ended.duration_since(self.began);
+        if took > self.slow {
+            self.say(took, self.ended);
+        }
     }
 
     /// The window was handed `what` between frames, which took `took`.

@@ -4,8 +4,10 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, mouse_area, opaque, row, space, text};
 use iced::{Center, Color, Element, Fill, Font, Padding};
 
+use crate::kit::{STATUS, STRONG};
 use crate::palette::{Palette, SMALL};
-use crate::{Message, STATUS, STRONG};
+use crate::words;
+use crate::Message;
 
 /// One row of the shortcuts reference table.
 pub struct Binding {
@@ -21,48 +23,48 @@ pub struct Group {
 
 pub const LEFT_GROUPS: &[Group] = &[
     Group {
-        title: "File",
+        title: words::shortcuts::FILE,
         items: &[
             Binding {
-                keys: "Ctrl+O",
-                does: "Open project",
+                keys: words::shortcuts::CTRL_O,
+                does: words::shortcuts::OPEN_PROJECT,
             },
             Binding {
-                keys: "Ctrl+N",
-                does: "New project",
+                keys: words::shortcuts::CTRL_N,
+                does: words::shortcuts::NEW_PROJECT,
             },
             Binding {
-                keys: "Ctrl+S",
-                does: "Save program",
+                keys: words::shortcuts::CTRL_S,
+                does: words::shortcuts::SAVE_PROGRAM,
             },
         ],
     },
     Group {
-        title: "Edit",
+        title: words::shortcuts::EDIT,
         items: &[
             Binding {
-                keys: "Ctrl+Z",
-                does: "Undo",
+                keys: words::shortcuts::CTRL_Z,
+                does: words::shortcuts::UNDO,
             },
             Binding {
-                keys: "Ctrl+Y",
-                does: "Redo",
+                keys: words::shortcuts::CTRL_Y,
+                does: words::shortcuts::REDO,
             },
             Binding {
                 keys: "+",
-                does: "Add statement",
+                does: words::shortcuts::ADD_STATEMENT,
             },
             Binding {
-                keys: "Ctrl+D",
-                does: "Duplicate selected run",
+                keys: words::shortcuts::CTRL_D,
+                does: words::shortcuts::DUPLICATE_SELECTED_RUN,
             },
             Binding {
-                keys: "Del",
-                does: "Remove selected statement",
+                keys: words::shortcuts::DEL,
+                does: words::shortcuts::REMOVE_SELECTED_STATEMENT,
             },
             Binding {
-                keys: "Alt+Up / Down",
-                does: "Move statement earlier / later",
+                keys: words::shortcuts::ALT_UP_DOWN,
+                does: words::shortcuts::MOVE_STATEMENT_EARLIER_LATER,
             },
         ],
     },
@@ -70,60 +72,60 @@ pub const LEFT_GROUPS: &[Group] = &[
 
 pub const RIGHT_GROUPS: &[Group] = &[
     Group {
-        title: "Navigation",
+        title: words::shortcuts::NAVIGATION,
         items: &[
             Binding {
-                keys: "Ctrl+F",
-                does: "Filter outline",
+                keys: words::shortcuts::CTRL_F,
+                does: words::shortcuts::FILTER_OUTLINE,
             },
             Binding {
-                keys: "Up / Down",
-                does: "Select previous / next statement",
+                keys: words::shortcuts::UP_DOWN,
+                does: words::shortcuts::SELECT_PREVIOUS_NEXT_STATEMENT,
             },
             Binding {
-                keys: "Shift+Click",
-                does: "Multi-select in outline or 3D view",
+                keys: words::shortcuts::SHIFT_CLICK,
+                does: words::shortcuts::MULTI_SELECT_IN_OUTLINE_OR_3D,
             },
             Binding {
-                keys: "Esc",
-                does: "Close menu, clear filter, or clear selection",
+                keys: words::shortcuts::ESC,
+                does: words::shortcuts::CLOSE_MENU_CLEAR_FILTER_OR_CLEAR,
             },
             Binding {
-                keys: "? / F1",
-                does: "Show or hide keyboard shortcuts",
+                keys: words::shortcuts::F1,
+                does: words::shortcuts::SHOW_OR_HIDE_KEYBOARD_SHORTCUTS,
             },
         ],
     },
     Group {
-        title: "3D View & Playback",
+        title: words::shortcuts::VIEW_AND_PLAYBACK,
         items: &[
             Binding {
-                keys: "Drag",
-                does: "Orbit camera",
+                keys: words::shortcuts::DRAG,
+                does: words::shortcuts::ORBIT_CAMERA,
             },
             Binding {
-                keys: "Right / Mid Drag",
-                does: "Pan camera",
+                keys: words::shortcuts::RIGHT_MID_DRAG,
+                does: words::shortcuts::PAN_CAMERA,
             },
             Binding {
-                keys: "Scroll",
-                does: "Zoom camera",
+                keys: words::shortcuts::SCROLL,
+                does: words::shortcuts::ZOOM_CAMERA,
             },
             Binding {
-                keys: "F",
-                does: "Fit whole project in 3D view",
+                keys: words::shortcuts::F,
+                does: words::shortcuts::FIT_WHOLE_PROJECT_IN_3D_VIEW,
             },
             Binding {
-                keys: "Space",
-                does: "Play or pause run",
+                keys: words::shortcuts::SPACE,
+                does: words::shortcuts::PLAY_OR_PAUSE_RUN,
             },
             Binding {
-                keys: "Left / Right",
-                does: "Step backward / forward",
+                keys: words::shortcuts::LEFT_RIGHT,
+                does: words::shortcuts::STEP_BACKWARD_FORWARD,
             },
             Binding {
-                keys: "Home / End",
-                does: "Jump to first / last step",
+                keys: words::shortcuts::HOME_END,
+                does: words::shortcuts::JUMP_TO_FIRST_LAST_STEP,
             },
         ],
     },
@@ -173,20 +175,24 @@ fn group_view<'a>(group: &Group, palette: Palette) -> Element<'a, Message> {
 /// Centered modal overlay listing keyboard shortcuts, with click-outside dismissal.
 pub fn overlay<'a>(palette: Palette) -> Element<'a, Message> {
     let header = row![
-        text("Keyboard Shortcuts")
+        text(words::shortcuts::KEYBOARD_SHORTCUTS)
             .size(14)
             .font(STRONG)
             .color(palette.text)
             .wrapping(Wrapping::None),
         space::horizontal(),
-        text("Esc to close")
+        text(words::shortcuts::ESC_TO_CLOSE)
             .size(STATUS)
             .color(palette.quiet)
             .wrapping(Wrapping::None),
-        button(text("\u{d7}").size(STATUS).wrapping(Wrapping::None))
-            .on_press(Message::Shortcuts(false))
-            .padding([1, 6])
-            .style(move |_, status| palette.small(true, status)),
+        button(
+            text(words::shortcuts::CLOSE)
+                .size(STATUS)
+                .wrapping(Wrapping::None)
+        )
+        .on_press(Message::Shortcuts(false))
+        .padding([1, 6])
+        .style(move |_, status| palette.small(true, status)),
     ]
     .spacing(8)
     .align_y(Center);

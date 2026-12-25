@@ -76,16 +76,17 @@ impl Window {
             _ => None,
         };
         let was = self
+            .looking
             .looked
             .take()
-            .filter(|was| self.marked == Some(was.mouth));
+            .filter(|was| self.looking.marked == Some(was.mouth));
         match (hole, was) {
             (Some((mouth, axis)), was) if was.as_ref().is_none_or(|was| was.row != row) => {
                 // Another row of the same hole marks it still.
-                if self.marked != Some(mouth) {
+                if self.looking.marked != Some(mouth) {
                     self.mark(Mark::place(mouth));
                 }
-                self.looked = Some(Looked {
+                self.looking.looked = Some(Looked {
                     row,
                     mouth,
                     axis,
@@ -100,14 +101,15 @@ impl Window {
     /// The row of what was left out that is looked at, while the place
     /// it marked is.
     pub(crate) fn looked(&self) -> Option<usize> {
-        let looked = self.looked.as_ref()?;
-        (self.proposing.is_some() && self.marked == Some(looked.mouth)).then_some(looked.row)
+        let looked = self.looking.looked.as_ref()?;
+        (self.project.proposing.is_some() && self.looking.marked == Some(looked.mouth))
+            .then_some(looked.row)
     }
 
     /// The tool that is to stand in the 3D view because it does not fit.
     pub(crate) fn misfit(&self) -> Option<Standing> {
         self.looked()?;
-        let looked = self.looked.as_ref()?;
+        let looked = self.looking.looked.as_ref()?;
         let at = |x: f64, y: f64, z: f64| [x as f32, y as f32, z as f32];
         let (mouth, axis) = (looked.mouth, looked.axis);
         let placed = revolved::standing(at(mouth.x, mouth.y, mouth.z), at(axis.x, axis.y, axis.z));
@@ -117,7 +119,7 @@ impl Window {
     /// Has the tool that does not fit stand among the shapes handed to
     /// the graphics card while it is shown, and no longer.
     pub(crate) fn stand(&mut self) {
-        let same = match (&self.misfit(), &self.stood) {
+        let same = match (&self.misfit(), &self.project.stood) {
             (Some((tool, placed)), Some((stood, at))) => Arc::ptr_eq(tool, stood) && placed == at,
             (None, None) => true,
             _ => false,

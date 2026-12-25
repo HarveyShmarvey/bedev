@@ -12,71 +12,75 @@ impl Window {
     /// The statement chosen, as the part shown lists it: while the text
     /// listed could not be planned, the part is of another.
     pub(crate) fn chosen_drawn(&self) -> Option<usize> {
-        match (&self.unplanned, self.part()) {
+        match (&self.project.unplanned, self.part()) {
             (Some(unplanned), Some(part)) => {
-                outline::again(&unplanned.outline, self.chosen?, &part.outline)
+                outline::again(&unplanned.outline, self.looking.chosen?, &part.outline)
             }
-            _ => self.chosen,
+            _ => self.looking.chosen,
         }
     }
 
     /// The statements chosen alongside the chosen one, as the part shown
     /// lists them.
     pub(crate) fn also_drawn(&self) -> Vec<usize> {
-        match (&self.unplanned, self.part()) {
+        match (&self.project.unplanned, self.part()) {
             (Some(unplanned), Some(part)) => self
+                .looking
                 .also
                 .iter()
                 .filter_map(|at| outline::again(&unplanned.outline, *at, &part.outline))
                 .collect(),
-            _ => self.also.clone(),
+            _ => self.looking.also.clone(),
         }
     }
 
     /// Every statement chosen, the chosen one first.
     pub(crate) fn every_chosen(&self) -> Vec<usize> {
-        self.chosen
+        self.looking
+            .chosen
             .into_iter()
-            .chain(self.also.iter().copied())
+            .chain(self.looking.also.iter().copied())
             .collect()
     }
 
     /// Clears the chosen statement (empty-3D click or Escape) and
     /// auto-collapses Properties when `auto_properties` is enabled.
     pub(crate) fn clear_choice(&mut self) {
-        self.retarget = None;
-        self.edits.chose();
-        self.chosen = None;
-        self.also.clear();
-        if self.auto_properties
-            && self.adding.is_none()
-            && !self.hidden.is(Kind::Properties)
-            && !self.properties_auto_hidden
+        self.mode.end_retarget();
+        self.project.edits.chose();
+        self.looking.chosen = None;
+        self.looking.also.clear();
+        if self.looking.auto_properties
+            && self.project.adding.is_none()
+            && !self.looking.hidden.is(Kind::Properties)
+            && !self.looking.properties_auto_hidden
         {
-            self.layout.sync_from(&self.panes, self.effective_hidden());
-            self.properties_auto_hidden = true;
+            self.looking
+                .layout
+                .sync_from(&self.looking.panes, self.effective_hidden());
+            self.looking.properties_auto_hidden = true;
             self.rebuild_panes();
         }
     }
 
     /// The chosen statement, as the outline lists it.
     pub(crate) fn entry(&self) -> Option<&outline::Entry> {
-        self.entries().get(self.chosen?)
+        self.entries().get(self.looking.chosen?)
     }
 
     /// What checking says of the part shown, if any of it is known.
     /// Nothing while the text shown could not be planned.
     pub(crate) fn checked(&self) -> Option<&Checked> {
-        self.found().filter(|_| self.unplanned.is_none())
+        self.found().filter(|_| self.project.unplanned.is_none())
     }
 
     /// What checking says of the part shown, if any of it is known,
     /// whether or not the text listed is the part's.
     pub(crate) fn found(&self) -> Option<&Checked> {
-        let Show::Part(part) = &self.show else {
+        let Show::Part(part) = &self.project.show else {
             return None;
         };
-        let checked = self.checked.as_deref()?;
+        let checked = self.project.checked.as_deref()?;
         // What is said of a part is said of it with its finished part put
         // in, which is the same reading.
         let of = Arc::ptr_eq(&checked.of, part) || checked.of.reading == part.reading;
@@ -106,14 +110,14 @@ impl Window {
     /// tool into a fixture, in the programs of the part shown. Nothing
     /// while the text shown could not be planned.
     pub(crate) fn turns(&self) -> &[bedev_project::TurnTouch] {
-        let part = self.part().filter(|_| self.unplanned.is_none());
+        let part = self.part().filter(|_| self.project.unplanned.is_none());
         let program = part.and_then(|part| part.program.as_ref().ok());
         program.map_or(&[], |program| &program.turns)
     }
 
     /// Those of them that are of the chosen statement's run.
     pub(crate) fn turns_of(&self) -> Vec<bedev_project::TurnTouch> {
-        let part = self.part().filter(|_| self.unplanned.is_none());
+        let part = self.part().filter(|_| self.project.unplanned.is_none());
         let program = part.and_then(|part| part.program.as_ref().ok());
         let run = self.entry().and_then(|entry| entry.run());
         let of = program.zip(run).map(|(program, run)| program.turns_of(run));
@@ -135,12 +139,12 @@ impl Window {
     /// goes back to where it was.
     pub(crate) fn mark(&mut self, mark: Mark) {
         if let Some(statement) = mark.statement {
-            if self.chosen != Some(statement) {
+            if self.looking.chosen != Some(statement) {
                 self.choose(statement);
             }
             let stage = self.entry().and_then(|entry| entry.stage);
-            if let Some(stage) = stage.filter(|stage| *stage != self.stage) {
-                self.stage = stage;
+            if let Some(stage) = stage.filter(|stage| *stage != self.looking.stage) {
+                self.looking.stage = stage;
                 self.rewind();
             }
         }
@@ -148,8 +152,8 @@ impl Window {
             self.play(play::Act::To(step));
         }
         if let Some(at) = mark.at {
-            self.marked = Some(at).filter(|at| self.marked != Some(*at));
-            match self.marked {
+            self.looking.marked = Some(at).filter(|at| self.looking.marked != Some(*at));
+            match self.looking.marked {
                 Some(at) => self.see(at),
                 None => self.unsee(),
             }
@@ -163,20 +167,20 @@ impl Window {
     /// back to where it was.
     pub(crate) fn look_at(&mut self, statement: usize, at: Option<bedev_math::P3>) {
         // It is looked at, and no run is pointed at it by this.
-        self.retarget = None;
-        if at.is_some() && self.marked == at && self.chosen == Some(statement) {
-            self.marked = None;
+        self.mode.end_retarget();
+        if at.is_some() && self.looking.marked == at && self.looking.chosen == Some(statement) {
+            self.looking.marked = None;
             self.unsee();
             return;
         }
         self.choose(statement);
-        self.marked = at;
+        self.looking.marked = at;
         if let Some(aim) = self.normal_direction().and_then(crate::views::Aim::along) {
             self.go(aim);
         }
         match at {
             Some(at) => self.see(at),
-            None => self.went = None,
+            None => self.looking.went = None,
         }
     }
 
@@ -184,7 +188,7 @@ impl Window {
     /// one. While a run retarget is active, choosing a compatible surface
     /// writes that surface onto the run instead of changing selection.
     pub(crate) fn choose(&mut self, statement: usize) {
-        if let Some(retarget) = self.retarget.take() {
+        if let Some(retarget) = self.mode.take_retarget() {
             if let Some(name) = self
                 .entries()
                 .get(statement)
@@ -214,19 +218,19 @@ impl Window {
             was.stage.filter(|_| was.label == entry.label)
         };
         let stage = entry.stage.or_else(was);
-        let stage = stage.filter(|stage| *stage != self.stage);
+        let stage = stage.filter(|stage| *stage != self.looking.stage);
         if let Some(stage) = stage {
-            self.stage = stage;
+            self.looking.stage = stage;
             self.rewind();
         }
-        self.collapsed.expand(group);
-        self.edits.chose();
-        self.chosen = Some(statement);
-        self.also.clear();
-        if self.properties_auto_hidden {
+        self.looking.collapsed.expand(group);
+        self.project.edits.chose();
+        self.looking.chosen = Some(statement);
+        self.looking.also.clear();
+        if self.looking.properties_auto_hidden {
             self.bring_front(Kind::Properties);
         }
-        self.unrevealed = Kind::LIT.to_vec();
+        self.looking.unrevealed = Kind::LIT.to_vec();
         // A face chosen while one is asked for is looked down on.
         self.faced();
     }
@@ -239,25 +243,25 @@ impl Window {
         let Some(entry) = self.entries().get(statement) else {
             return;
         };
-        if self.retarget.is_some() || self.chosen.is_none() {
+        if self.mode.retarget().is_some() || self.looking.chosen.is_none() {
             self.choose(statement);
             return;
         }
         let group = outline::Group::listing(entry);
-        self.edits.chose();
-        if let Some(at) = self.also.iter().position(|also| *also == statement) {
-            self.also.remove(at);
-        } else if self.chosen == Some(statement) {
-            if self.also.is_empty() {
+        self.project.edits.chose();
+        if let Some(at) = self.looking.also.iter().position(|also| *also == statement) {
+            self.looking.also.remove(at);
+        } else if self.looking.chosen == Some(statement) {
+            if self.looking.also.is_empty() {
                 self.clear_choice();
             } else {
-                let rest = self.also.split_off(1);
-                self.choose(self.also[0]);
-                self.also = rest;
+                let rest = self.looking.also.split_off(1);
+                self.choose(self.looking.also[0]);
+                self.looking.also = rest;
             }
         } else {
-            self.also.push(statement);
-            self.collapsed.expand(group);
+            self.looking.also.push(statement);
+            self.looking.collapsed.expand(group);
         }
     }
 
@@ -266,14 +270,14 @@ impl Window {
         let Some((&first, rest)) = statements.split_first() else {
             return;
         };
-        self.retarget = None;
+        self.mode.end_retarget();
         self.choose(first);
-        if self.chosen != Some(first) {
+        if self.looking.chosen != Some(first) {
             return;
         }
         for &statement in rest {
-            if self.chosen != Some(statement)
-                && !self.also.contains(&statement)
+            if self.looking.chosen != Some(statement)
+                && !self.looking.also.contains(&statement)
                 && statement < self.entries().len()
             {
                 self.also_choose(statement);
@@ -285,7 +289,7 @@ impl Window {
     /// shown is: while the text listed could not be planned, the part is
     /// of another.
     fn listed(&self, statement: usize) -> Option<usize> {
-        match (&self.unplanned, self.part()) {
+        match (&self.project.unplanned, self.part()) {
             (Some(unplanned), Some(part)) => {
                 outline::again(&part.outline, statement, &unplanned.outline)
             }
@@ -316,7 +320,7 @@ impl Window {
     /// anew at what they may be and the hole may not; otherwise
     /// `statement`.
     fn retargeted(&self, statement: usize) -> usize {
-        let Some(retarget) = self.retarget else {
+        let Some(retarget) = self.mode.retarget() else {
             return statement;
         };
         let entries = self.entries();
@@ -339,7 +343,7 @@ impl Window {
     /// Chooses a statement pressed in the outline: alongside the chosen
     /// one while Shift is held, and in its place otherwise.
     pub(crate) fn row(&mut self, statement: usize) {
-        if self.shift {
+        if self.looking.shift {
             self.also_choose(statement);
         } else {
             self.choose(statement);

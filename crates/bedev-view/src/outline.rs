@@ -11,6 +11,7 @@ use crate::facts::{self, Told};
 use crate::palette::Palette;
 use crate::part::Stage;
 use crate::properties::Retarget;
+use crate::words;
 use crate::Message;
 
 /// Sections of the project outline, in CAM order.
@@ -60,12 +61,12 @@ impl Group {
 
     pub fn heading(self) -> &'static str {
         match self {
-            Group::Machine => "machine & stock",
-            Group::Tools => "tools",
-            Group::Setups => "setups",
-            Group::Surfaces => "surfaces",
-            Group::Runs => "runs",
-            Group::Geometry => "geometry",
+            Group::Machine => words::outline::MACHINE_STOCK,
+            Group::Tools => words::outline::TOOLS,
+            Group::Setups => words::outline::SETUPS,
+            Group::Surfaces => words::outline::SURFACES,
+            Group::Runs => words::outline::RUNS,
+            Group::Geometry => words::outline::GEOMETRY,
         }
     }
 }
@@ -178,16 +179,16 @@ impl Entry {
 /// The word a statement of each kind begins with.
 pub fn word(line: Line) -> &'static str {
     match line {
-        Line::Units => "units",
-        Line::Machine => "machine",
-        Line::Stock => "stock",
-        Line::Tool => "tool",
-        Line::Setup => "setup",
-        Line::Fixture => "fixture",
-        Line::Frame => "frame",
-        Line::Curve => "curve",
-        Line::Surface => "surface",
-        Line::Run => "run",
+        Line::Units => words::outline::UNITS,
+        Line::Machine => words::outline::MACHINE,
+        Line::Stock => words::outline::STOCK,
+        Line::Tool => words::outline::TOOL,
+        Line::Setup => words::outline::SETUP,
+        Line::Fixture => words::outline::FIXTURE,
+        Line::Frame => words::outline::FRAME,
+        Line::Curve => words::outline::CURVE,
+        Line::Surface => words::outline::SURFACE,
+        Line::Run => words::outline::RUN,
     }
 }
 
@@ -350,7 +351,7 @@ pub fn matches(entry: &Entry, query: &str) -> bool {
             || contains(tool, token)
             || contains(kind_tag, token)
             || contains(setup, token)
-            || (uncut && contains(UNCUT, token))
+            || (uncut && contains(words::outline::UNCUT, token))
     })
 }
 
@@ -460,16 +461,10 @@ pub fn cut<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> (usize, usize) {
 /// What a surface's or a hole's row says of the runs pointed at it.
 pub fn runs_said(runs: usize) -> String {
     match runs {
-        0 => UNCUT.to_string(),
-        n => facts::counted(n, "run", "runs"),
+        0 => words::outline::UNCUT.to_string(),
+        n => facts::counted(n, words::outline::RUN, words::outline::RUNS),
     }
 }
-
-/// What is said of a surface or a hole no run is pointed at.
-pub const UNCUT: &str = "uncut";
-
-/// What stands over the surfaces and holes no setup reaches.
-pub const NONE_REACHES: &str = "no setup reaches";
 
 /// The strip of the grouped list that `at` stands on, given total content
 /// height `high`. Nothing when `at` is inside a collapsed group.
@@ -510,10 +505,6 @@ pub fn strip(at: usize, count: usize, high: f32) -> (f32, f32) {
     (at as f32 * pitch, (at + 1) as f32 * pitch - GAP)
 }
 
-/// What the buttons that move a run say.
-const UP: &str = "\u{2191}";
-const DOWN: &str = "\u{2193}";
-
 /// The size of the number of the line a statement begins on.
 const NUMBER: f32 = 12.0;
 
@@ -545,17 +536,14 @@ pub fn mark(report: &RunReport, turns: usize) -> Option<String> {
         n => Some(format!("{n} {many}")),
     };
     let said: Vec<String> = [
-        counted(found, "finding", "findings"),
-        counted(touches, "touch", "touches"),
+        counted(found, words::outline::FINDING, words::outline::FINDINGS),
+        counted(touches, words::outline::TOUCH, words::outline::TOUCHES),
     ]
     .into_iter()
     .flatten()
     .collect();
     (!said.is_empty()).then(|| said.join(", "))
 }
-
-/// What the button that takes a statement out says.
-const TAKE: &str = "\u{d7}";
 
 /// A small button beside the chosen statement that does one thing to it,
 /// or nothing when it cannot, and says what under the pointer.
@@ -573,10 +561,6 @@ fn doing<'a>(
     crate::hint::hinted(does, says, crate::hint::Side::Under, palette)
 }
 
-/// Disclosure marks for expanded and collapsed sections.
-const OPEN: &str = "\u{25be}";
-const SHUT: &str = "\u{25b8}";
-
 /// A section's heading, pressed to open or close it: its word, and how
 /// many statements it has, or for the surfaces how many of those runs
 /// may be pointed at are cut.
@@ -586,10 +570,14 @@ fn section<'a>(
     collapsed: Collapsed,
     palette: Palette,
 ) -> Element<'a, Message> {
-    let arrow = if collapsed.is(group) { SHUT } else { OPEN };
+    let arrow = if collapsed.is(group) {
+        words::outline::SHUT
+    } else {
+        words::outline::OPEN
+    };
     let members = || entries.iter().filter(|e| Group::listing(e) == group);
     let counted = match cut(members()) {
-        (cut, of) if group == Group::Surfaces && of > 0 => format!("{cut} / {of} cut"),
+        (cut, of) if group == Group::Surfaces && of > 0 => words::outline::cut_of(&cut, &of),
         _ => members().count().to_string(),
     };
     let header = row![
@@ -599,7 +587,7 @@ fn section<'a>(
             .wrapping(Wrapping::None),
         text(group.heading().to_uppercase())
             .size(NUMBER)
-            .font(crate::STRONG)
+            .font(crate::kit::STRONG)
             .color(palette.text)
             .wrapping(Wrapping::None),
         space::horizontal(),
@@ -639,7 +627,7 @@ fn reached<'a>(setup: Option<usize>, entries: &[Entry], palette: Palette) -> Ele
             word(Line::Setup),
             named.clone().unwrap_or_default()
         ),
-        (None, _) => NONE_REACHES.to_string(),
+        (None, _) => words::outline::NONE_REACHES.to_string(),
     };
     let mut line = row![container(
         text(said)
@@ -662,7 +650,7 @@ fn reached<'a>(setup: Option<usize>, entries: &[Entry], palette: Palette) -> Ele
 fn propose_for<'a>(setup: String, palette: Palette) -> Element<'a, Message> {
     let asks = crate::proposing::Act::Ask(bedev_project::Scope::Setup(setup));
     button(
-        text(crate::proposing::PROPOSE)
+        text(words::proposing::PROPOSE)
             .size(NUMBER)
             .wrapping(Wrapping::None),
     )
@@ -696,7 +684,7 @@ pub fn view<'a>(
     let filtering = !filter.trim().is_empty();
     let can_expand = !filtering && collapsed.any_collapsed(entries);
     let can_collapse = !filtering && collapsed.any_expanded(entries);
-    let filter_box = text_input("filter\u{2026} (Ctrl+F)", filter)
+    let filter_box = text_input(words::outline::FILTER_CTRL_F, filter)
         .id(filter_id())
         .on_input(Message::OutlineFilter)
         .size(NUMBER)
@@ -705,35 +693,47 @@ pub fn view<'a>(
         .style(move |_, status| palette.input(false, status));
     let mut controls = row![filter_box].spacing(4).align_y(Center);
     if !filter.is_empty() {
-        let clear = button(text(TAKE).size(NUMBER).wrapping(Wrapping::None))
-            .on_press(Message::OutlineFilter(String::new()))
-            .padding([1, 6])
-            .style(move |_, status| palette.small(true, status));
+        let clear = button(
+            text(words::outline::TAKE)
+                .size(NUMBER)
+                .wrapping(Wrapping::None),
+        )
+        .on_press(Message::OutlineFilter(String::new()))
+        .padding([1, 6])
+        .style(move |_, status| palette.small(true, status));
         controls = controls.push(crate::hint::hinted(
             clear,
-            crate::hint::CLEAR_FILTER,
+            words::hint::CLEAR_FILTER,
             crate::hint::Side::Under,
             palette,
         ));
     }
-    let expand = button(text("expand all").size(NUMBER).wrapping(Wrapping::None))
-        .on_press_maybe(can_expand.then_some(Message::SetAllGroups(false)))
-        .padding([1, 7])
-        .style(move |_, status| palette.small(can_expand, status));
-    let collapse = button(text("collapse all").size(NUMBER).wrapping(Wrapping::None))
-        .on_press_maybe(can_collapse.then_some(Message::SetAllGroups(true)))
-        .padding([1, 7])
-        .style(move |_, status| palette.small(can_collapse, status));
+    let expand = button(
+        text(words::outline::EXPAND_ALL)
+            .size(NUMBER)
+            .wrapping(Wrapping::None),
+    )
+    .on_press_maybe(can_expand.then_some(Message::SetAllGroups(false)))
+    .padding([1, 7])
+    .style(move |_, status| palette.small(can_expand, status));
+    let collapse = button(
+        text(words::outline::COLLAPSE_ALL)
+            .size(NUMBER)
+            .wrapping(Wrapping::None),
+    )
+    .on_press_maybe(can_collapse.then_some(Message::SetAllGroups(true)))
+    .padding([1, 7])
+    .style(move |_, status| palette.small(can_collapse, status));
     controls = controls
         .push(crate::hint::hinted(
             expand,
-            crate::hint::EXPAND_ALL,
+            words::hint::EXPAND_ALL,
             crate::hint::Side::Under,
             palette,
         ))
         .push(crate::hint::hinted(
             collapse,
-            crate::hint::COLLAPSE_ALL,
+            words::hint::COLLAPSE_ALL,
             crate::hint::Side::Under,
             palette,
         ));
@@ -744,7 +744,7 @@ pub fn view<'a>(
     if filtering && listed.is_empty() {
         rows = rows.push(
             container(
-                text("no matching statements")
+                text(words::outline::NO_MATCHING_STATEMENTS)
                     .size(NUMBER)
                     .color(palette.quiet)
                     .wrapping(Wrapping::None),
@@ -767,7 +767,7 @@ pub fn view<'a>(
                 continue;
             }
             Row::Facing => {
-                let word = text(crate::facing::FROM_FACE)
+                let word = text(words::facing::FROM_FACE)
                     .size(NUMBER)
                     .wrapping(Wrapping::None);
                 let asks = button(word)
@@ -779,7 +779,7 @@ pub fn view<'a>(
             }
             Row::Kept => {
                 let opens = Message::Add(crate::adding::Act::Kept);
-                let word = text(crate::adding::FROM_LIBRARY)
+                let word = text(words::adding::FROM_LIBRARY)
                     .size(NUMBER)
                     .wrapping(Wrapping::None);
                 let opens = button(word)
@@ -834,7 +834,7 @@ pub fn view<'a>(
         }
         // A run its setup does not reach cannot be written.
         if entry.told.reached == Some(false) {
-            let mark = text(facts::UNREACHED).color(palette.fault);
+            let mark = text(words::facts::UNREACHED).color(palette.fault);
             line = line.push(mark.wrapping(Wrapping::None));
         }
         if let Some(runs) = entry.told.runs {
@@ -876,8 +876,13 @@ pub fn view<'a>(
                 let alike = count(entry.placed.line);
                 let down = (nth + 1 < alike).then_some(Act::Move { down: true });
                 line = line
-                    .push(doing(UP, up, crate::hint::UP, palette))
-                    .push(doing(DOWN, down, crate::hint::DOWN, palette));
+                    .push(doing(words::outline::UP, up, words::hint::UP, palette))
+                    .push(doing(
+                        words::outline::DOWN,
+                        down,
+                        words::hint::DOWN,
+                        palette,
+                    ));
             }
             let setup = entry
                 .placed
@@ -887,12 +892,12 @@ pub fn view<'a>(
             if let Some(setup) = setup {
                 line = line.push(propose_for(setup, palette));
             }
-            let remove = button(text(TAKE).wrapping(Wrapping::None))
+            let remove = button(text(words::outline::TAKE).wrapping(Wrapping::None))
                 .on_press(Message::Edit(Act::Remove))
                 .padding([3, 6])
                 .style(move |_, status| palette.danger(true, status));
             let remove =
-                crate::hint::hinted(remove, crate::hint::TAKE, crate::hint::Side::Under, palette);
+                crate::hint::hinted(remove, words::hint::TAKE, crate::hint::Side::Under, palette);
             rows = rows.push(line.push(remove));
         } else {
             rows = rows.push(chooses);
@@ -1299,7 +1304,15 @@ run Drill(setup=Top, tool=T2, holes=One, depth=8, feed=100, lift=5, spindle=2000
             .iter()
             .map(|&at| runs_said(entries[at].told.runs.unwrap()))
             .collect();
-        assert_eq!(said, ["1 run", UNCUT, UNCUT, UNCUT]);
+        assert_eq!(
+            said,
+            [
+                "1 run",
+                words::outline::UNCUT,
+                words::outline::UNCUT,
+                words::outline::UNCUT
+            ]
+        );
         assert_eq!(runs_said(3), "3 runs");
     }
 }

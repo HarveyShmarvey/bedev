@@ -8,18 +8,13 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Center, Element, Fill};
 
+use crate::kit::{no_project, STATUS};
 use crate::panes::Kind;
 use crate::program::{SetupProgram, Voice};
 use crate::report::{SetupSheet, Sheets, Tally};
 use crate::watch::LoadError;
-use crate::{file, lines, no_project, outline, play, scrolled, Message, Window, STATUS};
-
-/// What the sheet pane says of a project with no runs.
-const NO_SHEET_YET: &str = "no sheet yet: the project has no runs";
-
-/// What the sheet pane says until checking has said all a sheet says, in
-/// the core's words for why a sheet waits for it.
-const SHEET_WAITS: &str = "a setup's sheet says what checking found";
+use crate::words;
+use crate::{file, lines, outline, play, scrolled, Message, Window};
 
 /// The most of the program pane's height that what its program is warned
 /// of takes, in logical pixels.
@@ -30,8 +25,8 @@ impl Window {
     /// statement stands on, or in a text that does not read the line the
     /// fault is on.
     pub(crate) fn lit_text(&self) -> Option<(usize, usize)> {
-        if self.faulty.is_some() {
-            return match self.fault.as_deref() {
+        if self.project.faulty.is_some() {
+            return match self.project.fault.as_deref() {
                 Some(LoadError::Project(fault)) => Some((fault.line, fault.line)),
                 _ => None,
             };
@@ -42,9 +37,11 @@ impl Window {
     /// The run whose stage is shown, if a run's is.
     pub(crate) fn stage_run(&self) -> Option<usize> {
         let part = self.part()?;
-        part.outline
-            .iter()
-            .find_map(|e| (e.stage == Some(self.stage)).then(|| e.run()).flatten())
+        part.outline.iter().find_map(|e| {
+            (e.stage == Some(self.looking.stage))
+                .then(|| e.run())
+                .flatten()
+        })
     }
 
     /// The program the program pane shows: that of the chosen setup, or
@@ -66,7 +63,7 @@ impl Window {
     /// The lines of the program shown that the chosen run wrote.
     pub(crate) fn lit_program(&self) -> Option<(usize, usize)> {
         // The program shown is not that of a text that could not be planned.
-        if self.unplanned.is_some() {
+        if self.project.unplanned.is_some() {
             return None;
         }
         let run = self.entry()?.run()?;
@@ -77,10 +74,10 @@ impl Window {
     /// The 1-based line of the program shown corresponding to the current
     /// playhead step on the active stage's run.
     pub(crate) fn active_program_line(&self) -> Option<usize> {
-        if self.unplanned.is_some() {
+        if self.project.unplanned.is_some() {
             return None;
         }
-        let head = self.head.as_ref()?;
+        let head = self.looking.head.as_ref()?;
         let run = self.stage_run()?;
         let max_step = head.of.path.steps.len().checked_sub(1)?;
         let step = (head.at.floor() as usize).min(max_step);
@@ -90,24 +87,27 @@ impl Window {
     /// Warning message when saving G-code should ask for confirmation first
     /// (checks still running, failed, or reported findings/touches/leftover).
     pub(crate) fn save_warning(&self) -> Option<String> {
-        const RUNNING: &str = "checks are still running";
         let Some(checked) = self.checked() else {
-            return Some(RUNNING.to_string());
+            return Some(words::listing::RUNNING.to_string());
         };
         let found = match checked.tally() {
-            Tally::Failed => return Some("checking failed".to_string()),
-            Tally::Running => return Some(RUNNING.to_string()),
+            Tally::Failed => return Some(words::listing::CHECKING_FAILED.to_string()),
+            Tally::Running => return Some(words::listing::RUNNING.to_string()),
             Tally::Done(found) => found,
         };
         if found.clean() {
             return None;
         }
-        Some(found.phrases("material left standing").join(", "))
+        Some(
+            found
+                .phrases(words::listing::MATERIAL_LEFT_STANDING)
+                .join(", "),
+        )
     }
 
     /// Starts writing the program of each setup to disk when fresh.
     pub(crate) fn save_program_now(&mut self) {
-        self.save_guard = None;
+        self.project.save_guard = None;
         let fresh = self.stale(Kind::Program).is_none();
         let want = self.part().filter(|_| fresh).and_then(|part| {
             Some(file::Want::Program {
@@ -124,21 +124,21 @@ impl Window {
     /// statement's lines lit.
     pub(crate) fn text(&self) -> Element<'_, Message> {
         let Some(part) = self.part() else {
-            return no_project(self.palette);
+            return no_project(self.looking.palette);
         };
-        let text = match (&self.faulty, &self.unplanned) {
+        let text = match (&self.project.faulty, &self.project.unplanned) {
             (Some(faulty), _) => faulty,
             (None, Some(unplanned)) => &unplanned.text,
             (None, None) => &part.text,
         };
-        let listed = self.faulty.is_none();
+        let listed = self.project.faulty.is_none();
         lines::view(
             scrolled(Kind::Text),
             text,
             self.lit_text(),
             None,
             lines::Syntax::Part,
-            self.palette,
+            self.looking.palette,
             move |line| listed && outline::at_line(self.entries(), line).is_some(),
             Message::Line,
         )
@@ -149,24 +149,32 @@ impl Window {
     /// any save-guard warning when saving while checks are pending or faulted.
     pub(crate) fn program(&self) -> Element<'_, Message> {
         let Some(part) = self.part() else {
-            return no_project(self.palette);
+            return no_project(self.looking.palette);
         };
-        let palette = self.palette;
-        let guard = self.save_guard.as_ref().map(|why| {
-            let prompt = text(format!("{why} \u{2014} save G-code anyway?"))
+        let palette = self.looking.palette;
+        let guard = self.project.save_guard.as_ref().map(|why| {
+            let prompt = text(words::listing::save_g_code_anyway(&why))
                 .size(STATUS)
                 .wrapping(Wrapping::WordOrGlyph);
             let bar = row![
                 prompt,
                 space::horizontal(),
-                button(text("save anyway").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::ConfirmSaveProgram)
-                    .padding([1, 8])
-                    .style(move |_, status| palette.small(true, status)),
-                button(text("cancel").size(STATUS).wrapping(Wrapping::None))
-                    .on_press(Message::CancelSaveProgram)
-                    .padding([1, 8])
-                    .style(move |_, status| palette.small(true, status)),
+                button(
+                    text(words::listing::SAVE_ANYWAY)
+                        .size(STATUS)
+                        .wrapping(Wrapping::None)
+                )
+                .on_press(Message::ConfirmSaveProgram)
+                .padding([1, 8])
+                .style(move |_, status| palette.small(true, status)),
+                button(
+                    text(words::listing::CANCEL)
+                        .size(STATUS)
+                        .wrapping(Wrapping::None)
+                )
+                .on_press(Message::CancelSaveProgram)
+                .padding([1, 8])
+                .style(move |_, status| palette.small(true, status)),
             ]
             .spacing(6)
             .align_y(Center);
@@ -178,7 +186,7 @@ impl Window {
         let shown = part.program.as_ref().map(|_| self.shown_program());
         // What the program shown is warned of stands over it, and is
         // not said of a text the program is not of.
-        let fresh = self.unplanned.is_none();
+        let fresh = self.project.unplanned.is_none();
         let warned = shown
             .ok()
             .flatten()
@@ -197,12 +205,12 @@ impl Window {
             ),
             Ok(None) => space::vertical().into(),
             // Planning in progress is already shown by the quiet note below.
-            Err(crate::program::NoProgram::Unplanned) if self.planning.is_some() => {
+            Err(crate::program::NoProgram::Unplanned) if self.project.planning.is_some() => {
                 space::vertical().into()
             }
             // A project with no runs has nothing wrong with it yet.
             Err(crate::program::NoProgram::Written(_)) if part.runs == 0 => column![
-                text("no program yet: the project has no runs")
+                text(words::listing::NO_PROGRAM_YET_THE_PROJECT_HAS)
                     .color(palette.quiet)
                     .wrapping(Wrapping::WordOrGlyph),
                 space::vertical()
@@ -236,11 +244,11 @@ impl Window {
     /// as a fault is, and what was not judged small and quiet. It takes
     /// no more of the pane than a few lines, and is scrolled past that.
     fn warned<'a>(&'a self, program: &'a SetupProgram) -> Element<'a, Message> {
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let mut rows = column![].spacing(2);
         // That it does not say what it was written from is said first.
         if !program.versions {
-            let said = text(crate::program::UNSAID)
+            let said = text(words::program::UNSAID)
                 .color(palette.fault)
                 .wrapping(Wrapping::WordOrGlyph);
             rows = rows.push(container(said).padding([2, 6]).width(Fill));
@@ -282,7 +290,7 @@ impl Window {
     /// Chooses the run that wrote this line of the program shown, and
     /// plays it to the step the line is of.
     pub(crate) fn program_line(&mut self, line: usize) {
-        let planned = self.part().filter(|_| self.unplanned.is_none());
+        let planned = self.part().filter(|_| self.project.unplanned.is_none());
         let hit = planned.and_then(|part| {
             let program = self.shown_program()?;
             let (run, step) = match program.step_at(line) {
@@ -293,12 +301,12 @@ impl Window {
             Some((statement, step))
         });
         if let Some((statement, step)) = hit {
-            if self.chosen != Some(statement) {
+            if self.looking.chosen != Some(statement) {
                 self.choose(statement);
             }
             if let Some(step) = step {
                 self.play(play::Act::To(step));
-                self.last_program_line = Some(line);
+                self.looking.last_program_line = Some(line);
             }
         }
     }
@@ -335,7 +343,7 @@ impl Window {
 
     /// Starts writing the sheet of each setup to a file.
     pub(crate) fn save_sheets(&mut self) {
-        if self.filing.is_some() {
+        if self.project.filing.is_some() {
             return;
         }
         let project = self.part().map(|part| PathBuf::from(&part.name));
@@ -350,9 +358,9 @@ impl Window {
     /// with no program has no sheet, for the program's reason.
     pub(crate) fn sheet(&self) -> Element<'_, Message> {
         let Some(part) = self.part() else {
-            return no_project(self.palette);
+            return no_project(self.looking.palette);
         };
-        let palette = self.palette;
+        let palette = self.looking.palette;
         let said = |said: String, quiet: bool| -> Element<'_, Message> {
             let colour = if quiet { palette.quiet } else { palette.fault };
             column![
@@ -362,16 +370,16 @@ impl Window {
             .into()
         };
         match &part.program {
-            Err(crate::program::NoProgram::Unplanned) if self.planning.is_some() => {
+            Err(crate::program::NoProgram::Unplanned) if self.project.planning.is_some() => {
                 return space::vertical().into();
             }
             Err(crate::program::NoProgram::Written(_)) if part.runs == 0 => {
-                return said(NO_SHEET_YET.to_string(), true);
+                return said(words::listing::NO_SHEET_YET.to_string(), true);
             }
             Err(why) => return said(why.to_string(), why.quiet()),
             Ok(_) => {}
         }
-        if self.unplanned.is_some() {
+        if self.project.unplanned.is_some() {
             return space::vertical().into();
         }
         match (self.sheets(), self.shown_sheet()) {
@@ -391,9 +399,9 @@ impl Window {
                 .checked()
                 .is_some_and(|checked| checked.failed.is_some()) =>
             {
-                said(format!("{SHEET_WAITS}: checking failed"), false)
+                said(words::listing::sheet_waits_checking_failed(), false)
             }
-            _ => said(format!("{SHEET_WAITS}: {}", crate::report::CHECKING), true),
+            _ => said(words::listing::sheet_waits(&words::report::CHECKING), true),
         }
     }
 
@@ -401,13 +409,13 @@ impl Window {
     /// has not finished or found anything.
     pub(crate) fn save_program(&mut self) {
         if self.stale(Kind::Program).is_some()
-            || self.filing.is_some()
+            || self.project.filing.is_some()
             || self.part().is_none_or(|part| part.program.is_err())
         {
             return;
         }
         match self.save_warning() {
-            Some(warning) => self.save_guard = Some(warning),
+            Some(warning) => self.project.save_guard = Some(warning),
             None => self.save_program_now(),
         }
     }

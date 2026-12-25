@@ -21,6 +21,7 @@ use crate::palette::{Hex, Role};
 use crate::panes::{Arrangement, Hidden, Kind, Tabs};
 use crate::theme;
 use crate::views::{self, Aim, Layers, Saved, DEFAULT_NUDGE, MAX_SAVED};
+use crate::words;
 
 /// What is remembered.
 #[derive(Debug, Clone, PartialEq)]
@@ -351,7 +352,7 @@ pub fn write(remembered: &Remembered) -> String {
     }
     let mut hidden = remembered.hidden.tokens();
     if remembered.timeline_closed {
-        hidden.push(crate::timeline::WORD);
+        hidden.push(words::timeline::WORD);
     }
     if remembered.frames_hidden {
         hidden.push(FRAMES);
@@ -521,7 +522,7 @@ fn line(remembered: &mut Remembered, written: &str, words: &[&str]) -> Result<bo
         ["hidden", kinds @ ..] => {
             // The timeline is hidden as a pane is, and is none of the
             // grid's; and so is how the frames come.
-            let timeline = |word: &&&str| **word == crate::timeline::WORD;
+            let timeline = |word: &&&str| **word == words::timeline::WORD;
             let frames = |word: &&&str| **word == FRAMES;
             let panes = kinds.iter().filter(|word| !timeline(word) && !frames(word));
             let panes: Option<Vec<Kind>> = panes.map(|word| Kind::of(word)).collect();

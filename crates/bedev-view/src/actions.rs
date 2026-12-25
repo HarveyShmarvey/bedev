@@ -3,13 +3,14 @@
 //! and looking down its axis.
 
 use bedev_project::{Line, Project};
-use iced::widget::text::Wrapping;
-use iced::widget::{button, container, opaque, row, text};
+use iced::widget::{button, container, opaque, row};
 use iced::{Bottom, Center, Element, Fill, Left};
 
+use crate::kit::small;
 use crate::outline::Entry;
 use crate::short::{gives_way, short};
-use crate::{adding, facts, hint, properties, proposing, views, Message, Window, STATUS};
+use crate::words;
+use crate::{adding, facts, hint, properties, proposing, views, Message, Window};
 
 /// What is pressed to begin a run of a kind: `+` and the kind's word.
 pub fn begin(kind: &str) -> String {
@@ -43,10 +44,10 @@ pub fn offered(
             // it up to put in.
             if entry.told.unreached() {
                 let facing = (
-                    crate::facing::FACING_THIS.to_string(),
+                    words::facing::FACING_THIS.to_string(),
                     adding::Act::SetupFacing(*one),
                 );
-                return Some((format!("{label}: {}", facts::NO_SETUP), vec![facing]));
+                return Some((format!("{label}: {}", words::facts::NO_SETUP), vec![facing]));
             }
             let runs = adding::runs_for(line, kind)
                 .into_iter()
@@ -59,7 +60,7 @@ pub fn offered(
         }
         several => {
             let runs = properties::runs_these(several, entries, project);
-            let said = facts::counted(several.len(), "hole", "holes");
+            let said = facts::counted(several.len(), words::actions::HOLE, words::actions::HOLES);
             (!runs.is_empty()).then_some((said, runs))
         }
     }
@@ -70,10 +71,10 @@ impl Window {
     /// something a run may cut in and nothing is being put in, pointed
     /// anew or proposed.
     pub(crate) fn actions(&self) -> Option<Element<'_, Message>> {
-        let busy = self.adding.is_some()
-            || self.retarget.is_some()
-            || self.proposing.is_some()
-            || self.facing;
+        let busy = self.project.adding.is_some()
+            || self.mode.retarget().is_some()
+            || self.project.proposing.is_some()
+            || self.mode.facing();
         if busy || self.part().is_none() {
             return None;
         }
@@ -91,8 +92,16 @@ impl Window {
                 let surface =
                     |at: &usize| entries.get(*at).map(|e| e.placed.line) == Some(Line::Surface);
                 let said = match chosen.iter().all(surface) {
-                    true => facts::counted(chosen.len(), "surface", "surfaces"),
-                    false => facts::counted(chosen.len(), "surface or hole", "surfaces and holes"),
+                    true => facts::counted(
+                        chosen.len(),
+                        words::actions::SURFACE,
+                        words::actions::SURFACES,
+                    ),
+                    false => facts::counted(
+                        chosen.len(),
+                        words::actions::SURFACE_OR_HOLE,
+                        words::actions::SURFACES_AND_HOLES,
+                    ),
                 };
                 (said, Vec::new())
             }
@@ -101,7 +110,7 @@ impl Window {
         // something standing on it, says why beside its name, as the
         // report does. What no setup reaches says so already.
         let why = match (&chosen[..], self.todo()) {
-            ([one], Some(todo)) if !said.contains(facts::NO_SETUP) => todo.why(*one),
+            ([one], Some(todo)) if !said.contains(words::facts::NO_SETUP) => todo.why(*one),
             _ => None,
         };
         // Said of a place, it is pressed to mark the place.
@@ -128,14 +137,13 @@ impl Window {
                 .is_some_and(|entry| entry.told.unreached());
         match scope {
             Some(scope) => runs.push((
-                proposing::PROPOSE.to_string(),
+                words::proposing::PROPOSE.to_string(),
                 Message::Propose(proposing::Act::Ask(scope)),
             )),
             None if runs.is_empty() && !unreached => return None,
             None => {}
         }
-        let palette = self.palette;
-        let small = |said: String| text(said).size(STATUS).wrapping(Wrapping::None);
+        let palette = self.looking.palette;
         let mut says = row![small(said).color(palette.quiet)]
             .spacing(6)
             .align_y(Center);
@@ -162,7 +170,7 @@ impl Window {
         }
         let normal = self.normal_direction().is_some();
         pressed = pressed.push(
-            button(small("normal".to_string()))
+            button(small(words::actions::NORMAL.to_string()))
                 .on_press_maybe(normal.then_some(Message::View(views::Act::Normal)))
                 .padding([1, 7])
                 .style(move |_, status| palette.small(normal, status)),
