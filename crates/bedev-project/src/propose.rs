@@ -18,9 +18,9 @@
 use std::fmt;
 
 use bedev_machine::Machine;
-use bedev_math::{Portable as _, Said, P3};
-use bedev_ops::SpotTo;
-use bedev_path::Path;
+use bedev_math::{Portable as _, Said, P3, V3};
+use bedev_ops::{spot_depth, OpsError, SpotTo};
+use bedev_path::{Path, Pose};
 use bedev_stock::{side_by_side, Blank, Stock};
 use bedev_surface::{Break, Outline, ToolSide};
 use bedev_tool::{Kind, Silhouette, Tool};
@@ -215,6 +215,113 @@ pub struct Skipped {
     /// walls where it has them.
     pub surfaces: Vec<String>,
     pub why: Skip,
+    /// Where it is, in the part's frame: for a hole the centre of its
+    /// mouth, and for a surface a point of it, chosen by why it is left
+    /// out.
+    ///
+    /// For [`Skip::Corner`], the corner: the middle of the first arc of
+    /// that radius that curves round the tool, or the first sharp inside
+    /// corner where the radius is nothing, on a region's plane, at the
+    /// low end of walls, and on the loop of ruled walls that has it. For
+    /// [`Skip::Gap`], the point of its loop where the gap is: where a
+    /// region's loop or island comes nearest another of them, on its
+    /// plane, or where walls' loop comes nearest a loop that bounds the
+    /// space on the tool's side of them, at their low end. For
+    /// [`Skip::Overhung`], the first point round the walls' loop, at
+    /// their high end, that the part is found standing over. For
+    /// [`Skip::FootRound`], the first corner of the walls' loop, the
+    /// round's radius above their low end, where the round meets them.
+    ///
+    /// For any other reason: the middle of the box round a region's loop
+    /// where the region holds it, and otherwise the first corner of its
+    /// loop; the first corner of walls' loop, half way up them; and half
+    /// way up the ruling that leaves the first corner of ruled walls'
+    /// low loop.
+    pub place: P3,
+    /// The direction a tool cutting it stands along, of unit length: a
+    /// hole's axis, out of its mouth, or the surface's, as
+    /// [`crate::Surface::axis`] gives it.
+    pub axis: V3,
+    /// The tool that came nearest to cutting it, where the reason it is
+    /// left out is that every tool fails one test and the test measures
+    /// by how much: the tool that fails it by least. Of two that fail it
+    /// by as much, the one tried first: the project's own before the
+    /// library's, each in the order it is kept, but for end mills and
+    /// cutters on a neck, which are tried widest first, of two as wide
+    /// those with no corner first, and for tools that spot, those a
+    /// `Spot` preset names first.
+    ///
+    /// - [`Skip::Corner`] with a radius: the narrowest tool, which is
+    ///   wider than the arc by least. None for a sharp corner, which no
+    ///   tool is measured against.
+    /// - [`Skip::Gap`]: the narrowest tool, which fits the arcs and is
+    ///   wider than the gap by least.
+    /// - [`Skip::Overhung`]: where every cutter on a neck is thicker than
+    ///   the walls are high, the thinnest; and where one is thin enough
+    ///   and each is too wide for the walls' loops, the narrowest, as
+    ///   for [`Skip::Corner`] and [`Skip::Gap`]. None where there is no
+    ///   such cutter, or none states how thick it is.
+    /// - [`Skip::FootRound`]: of the tools that would cut the walls, the
+    ///   one whose corner's radius, nothing where it states none, is
+    ///   nearest the round's.
+    /// - [`Skip::TooDeep`]: of the drills of the hole's diameter and
+    ///   point, the one whose flutes fall short by least of how deep the
+    ///   hole and its own point go. One that states no flutes falls
+    ///   short by more than any that does. This is not always the drill
+    ///   the depth the reason says is measured with, which is the first
+    ///   of them.
+    /// - [`Skip::NoDrill`]: the drill nearest the hole's diameter, and
+    ///   of those as near, the one whose point's length is nearest that
+    ///   of the cone the hole states; a drill that states no point is
+    ///   farther than any that does.
+    /// - [`Skip::NoSpotTool`]: of the tools with a `Spot` preset whose
+    ///   cone is as wide as the mouth at every hole, the one whose tip
+    ///   goes past the tip of a hole's own point by least; and where
+    ///   there is none, the one whose cone is narrower than the mouth by
+    ///   least. None where every such tool is refused for something
+    ///   else: no cone, or one of another angle than a chamfer takes.
+    ///
+    /// None for every other reason.
+    pub nearest: Option<Nearest>,
+}
+
+/// The tool that came nearest to cutting what is left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Nearest {
+    /// The tool, said as [`Tried::tool`] is.
+    pub tool: String,
+    /// Whether the tool is the library's and not the project's.
+    pub library: bool,
+}
+
+/// Why something is left out, with the tool that came nearest where the
+/// reason has one.
+#[derive(Debug, Clone)]
+struct Out {
+    why: Skip,
+    nearest: Option<Nearest>,
+}
+
+impl From<Skip> for Out {
+    fn from(why: Skip) -> Out {
+        Out { why, nearest: None }
+    }
+}
+
+impl Out {
+    /// A surface or a hole left out for this, by where it comes among
+    /// what is left out, its name and the surfaces it would have cut.
+    fn leaves(&self, project: &Project, key: usize, name: &str, surfaces: &[String]) -> Skipped {
+        let (place, axis) = place::of(project, key, &self.why);
+        Skipped {
+            name: name.to_string(),
+            surfaces: surfaces.to_vec(),
+            why: self.why.clone(),
+            place,
+            axis,
+            nearest: self.nearest.clone(),
+        }
+    }
 }
 
 /// Why no run is proposed for a surface or a hole. Lengths are
@@ -331,6 +438,14 @@ pub struct Touches {
     /// one, reach as far below the blank's top as what the run cuts
     /// goes. Where they do not, that is said with the touch.
     pub flutes_reach: bool,
+    /// The deepest point found, in the part's frame, as
+    /// [`Touch::at`] says it.
+    pub at: P3,
+    /// Where the tool stood, in the part's frame: of the two poses that
+    /// the step of the run's path on which it went deepest goes between,
+    /// the one whose tip is lower along the axis of the pose the step
+    /// arrives at, and where neither is lower, the pose it arrives at.
+    pub stood: Pose,
 }
 
 impl fmt::Display for Touches {
@@ -584,6 +699,12 @@ impl Kept {
         }
     }
 
+    /// The tool as the one that came nearest.
+    fn nearest(&self) -> Nearest {
+        let (tool, library) = self.said();
+        Nearest { tool, library }
+    }
+
     /// A run of a draft that was refused with this tool, and why.
     fn tried<E>(&self, draft: &Draft, why: E) -> Tried<E> {
         let (tool, library) = self.said();
@@ -685,7 +806,7 @@ struct Job {
     /// tool, roughing before finishing.
     tries: Vec<Vec<Draft>>,
     /// Why none is proposed when none of the tries is left.
-    otherwise: Skip,
+    otherwise: Out,
     /// What is said of its holes where runs are proposed for it: what
     /// else the library could do to them and the project does not say.
     notes: Vec<(usize, Skipped)>,
@@ -697,10 +818,10 @@ struct Job {
     /// name; and why they are left out where the runs proposed do not
     /// drill them and none was refused.
     opened_at: Vec<(usize, String)>,
-    unopened: Skip,
+    unopened: Out,
     /// Where its holes state a thread, why they are not tapped where the
     /// runs proposed do not tap them and none was refused.
-    untapped: Option<Skip>,
+    untapped: Option<Out>,
 }
 
 impl Job {
@@ -710,17 +831,17 @@ impl Job {
         order: (usize, usize, f64, usize),
         names: Vec<(usize, String, Vec<String>)>,
         tries: Vec<Vec<Draft>>,
-        otherwise: Skip,
+        otherwise: impl Into<Out>,
     ) -> Job {
         Job {
             order,
             names,
             tries,
-            otherwise,
+            otherwise: otherwise.into(),
             notes: Vec::new(),
             before: None,
             opened_at: Vec::new(),
-            unopened: Skip::NoWalls,
+            unopened: Skip::NoWalls.into(),
             untapped: None,
         }
     }
@@ -985,14 +1106,8 @@ impl Ask<'_> {
                 continue;
             }
             let skip = |why: Skip| {
-                (
-                    at,
-                    Skipped {
-                        name: s.name.clone(),
-                        surfaces: vec![s.name.clone()],
-                        why,
-                    },
-                )
+                let surfaces = [s.name.clone()];
+                (at, Out::from(why).leaves(p, at, &s.name, &surfaces))
             };
             if cut_surfaces.contains(&at) {
                 self.skipped.push(skip(Skip::Cut));
@@ -1047,14 +1162,8 @@ impl Ask<'_> {
             }
             let names = |w: &[usize]| w.iter().map(|&w| p.surfaces[w].name.clone()).collect();
             let skip = |why: Skip| {
-                (
-                    hole_base + hole.curve,
-                    Skipped {
-                        name: name.clone(),
-                        surfaces: names(&walls),
-                        why,
-                    },
-                )
+                let (key, surfaces): (usize, Vec<String>) = (hole_base + hole.curve, names(&walls));
+                (key, Out::from(why).leaves(p, key, &name, &surfaces))
             };
             if cut(i) {
                 self.skipped.push(skip(Skip::Cut));
@@ -1388,7 +1497,8 @@ impl Ask<'_> {
             made
         };
         let (tries, lacking) = self.tries(kind, &fitting, &draft, false);
-        let otherwise = why.or(lacking).unwrap_or(Skip::NoTool("Endmill"));
+        let lacking = lacking.map(Out::from);
+        let otherwise = why.or(lacking).unwrap_or(Skip::NoTool("Endmill").into());
         Job::of(order(kind), names, tries, otherwise)
     }
 
@@ -1408,7 +1518,7 @@ impl Ask<'_> {
         tools: &[usize],
         facts: &SurfaceFacts,
         neck: bool,
-    ) -> (Vec<usize>, Option<Skip>) {
+    ) -> (Vec<usize>, Option<Out>) {
         let asked: Vec<(usize, Result<(), Unfit>)> = tools
             .iter()
             .map(|&k| (k, fits_loops(&self.kept[k].tool, facts)))
@@ -1423,8 +1533,19 @@ impl Ask<'_> {
                 Err(Unfit::Gap { gap }) => Some(Skip::Gap { gap: *gap }),
                 _ => None,
             });
+            // The arc is asked first, so a tool the gap refuses is
+            // narrower than any the arc does: the narrowest of all is
+            // wider by least than whichever refuses it.
+            let narrowest = tools.iter().copied().min_by(|&a, &b| {
+                let dia = |k: usize| self.kept[k].tool.dia;
+                dia(a).total_cmp(&dia(b))
+            });
             let radius = facts.corners.radius.unwrap_or(f64::INFINITY);
-            return (fits, Some(gap.unwrap_or(Skip::Corner { radius })));
+            let why = Out {
+                why: gap.unwrap_or(Skip::Corner { radius }),
+                nearest: narrowest.map(|k| self.kept[k].nearest()),
+            };
+            return (fits, Some(why));
         }
         let (mut ordered, short): (Vec<usize>, Vec<usize>) = fits
             .into_iter()
@@ -1450,11 +1571,11 @@ impl Ask<'_> {
         let name = s.name.clone();
         let order = (setup, phase("Side"), facts.heights.high, at);
         let names = vec![(at, name.clone(), vec![name.clone()])];
-        let job = |tries, otherwise| Job::of(order, names.clone(), tries, otherwise);
-        let overhung = s.extrude().is_some_and(|w| overhung(p, w));
+        let job = |tries, otherwise: Out| Job::of(order, names.clone(), tries, otherwise);
+        let overhung = s.extrude().is_some_and(|w| stands_over(p, w).is_some());
         let ruled = s.ruled().is_some();
         if ruled && facts.corners.sharp > 0 {
-            return job(Vec::new(), Skip::Corner { radius: 0.0 });
+            return job(Vec::new(), Skip::Corner { radius: 0.0 }.into());
         }
         let (kind, missing) = match overhung {
             true => (Kind::TSlotCutter, Skip::Overhung),
@@ -1462,39 +1583,48 @@ impl Ask<'_> {
         };
         let mut tools = self.of_kind(kind);
         if tools.is_empty() {
-            return job(Vec::new(), missing);
+            return job(Vec::new(), missing.into());
         }
         if overhung {
             // A cutter thicker than the walls are high cuts what is over
             // them or under them.
             let high = facts.heights.high - facts.heights.low;
-            tools.retain(|&k| {
-                self.kept[k]
-                    .tool
-                    .flute_len
-                    .is_some_and(|t| t <= high + SAME)
-            });
+            let thick = |k: usize| self.kept[k].tool.flute_len;
+            let thinnest = tools
+                .iter()
+                .filter_map(|&k| thick(k).map(|thick| (k, thick)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            tools.retain(|&k| thick(k).is_some_and(|t| t <= high + SAME));
             if tools.is_empty() {
-                return job(Vec::new(), Skip::Overhung);
+                let nearest = thinnest.map(|(k, _)| self.kept[k].nearest());
+                let why = Skip::Overhung;
+                return job(Vec::new(), Out { why, nearest });
             }
         }
         let foot = facts.walls.and_then(|w| w.foot_round);
         if let Some(foot) = foot {
-            tools.retain(|&k| {
-                let corner = self.kept[k].tool.corner_radius.unwrap_or(0.0);
-                (corner - foot).abs() <= SAME
-            });
+            let off = |k: usize| (self.kept[k].tool.corner_radius.unwrap_or(0.0) - foot).abs();
+            let nearest = tools
+                .iter()
+                .copied()
+                .min_by(|&a, &b| off(a).total_cmp(&off(b)));
+            tools.retain(|&k| off(k) <= SAME);
             if tools.is_empty() {
-                return job(Vec::new(), Skip::FootRound { radius: foot });
+                let nearest = nearest.map(|k| self.kept[k].nearest());
+                let why = Skip::FootRound { radius: foot };
+                return job(Vec::new(), Out { why, nearest });
             }
         }
         let (fitting, why) = self.fitting(&tools, facts, overhung);
         // Walls the part stands over are said to be so, whatever keeps
         // every cutter on a neck from them.
-        let why = match overhung {
-            true => why.map(|_| Skip::Overhung),
-            false => why,
-        };
+        let why = why.map(|out| match overhung {
+            true => Out {
+                why: Skip::Overhung,
+                nearest: out.nearest,
+            },
+            false => out,
+        });
         let draft = |tool: usize, preset: &Preset| {
             let mut made = self.draft(
                 "Side",
@@ -1508,7 +1638,8 @@ impl Ask<'_> {
             made
         };
         let (tries, lacking) = self.tries("Side", &fitting, &draft, false);
-        job(tries, why.or(lacking).unwrap_or(missing))
+        let lacking = lacking.map(Out::from);
+        job(tries, why.or(lacking).unwrap_or(missing.into()))
     }
 
     /// The run that breaks the edge at the high end of walls: an `Edge`
@@ -1573,7 +1704,7 @@ impl Ask<'_> {
             .collect();
         let mouth = first.facts.heights.high;
         let order = (setup, phase("Drill"), mouth, p.surfaces.len() + first.curve);
-        let job = |tries, otherwise| Job::of(order, names.clone(), tries, otherwise);
+        let job = |tries, otherwise: Out| Job::of(order, names.clone(), tries, otherwise);
         let dia = first.facts.dia;
         let depth = first.facts.depth.unwrap_or(0.0);
         let cone = match first.facts.bottom {
@@ -1582,10 +1713,11 @@ impl Ask<'_> {
         };
         let drills = self.of_kind(Kind::Drill);
         if drills.is_empty() {
-            return job(Vec::new(), Skip::NoTool("Drill"));
+            return job(Vec::new(), Skip::NoTool("Drill").into());
         }
         let sized: Vec<usize> = drills
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&k| {
                 let tool = &self.kept[k].tool;
                 let point = tool.point_len();
@@ -1598,7 +1730,9 @@ impl Ask<'_> {
             })
             .collect();
         if sized.is_empty() {
-            return job(Vec::new(), Skip::NoDrill { dia });
+            let why = Skip::NoDrill { dia };
+            let nearest = self.nearest_drill(&drills, dia, cone);
+            return job(Vec::new(), Out { why, nearest });
         }
         let reaches = |k: usize| drill_reaches(&self.kept[k].tool, &first.facts);
         let reaching: Vec<usize> = sized
@@ -1611,7 +1745,9 @@ impl Ask<'_> {
                 Err(Unfit::TooDeep { depth }) => depth,
                 _ => first.facts.heights.below_top,
             };
-            return job(Vec::new(), Skip::TooDeep { depth });
+            let why = Skip::TooDeep { depth };
+            let nearest = self.longest_drill(&sized, &first.facts);
+            return job(Vec::new(), Out { why, nearest });
         }
         let curves: Vec<String> = holes
             .iter()
@@ -1634,7 +1770,47 @@ impl Ask<'_> {
             made
         };
         let (tries, lacking) = self.tries("Drill", &reaching, &draft, true);
-        job(tries, lacking.unwrap_or(Skip::NoDrill { dia }))
+        job(tries, lacking.unwrap_or(Skip::NoDrill { dia }).into())
+    }
+
+    /// Of drills, the one nearest a diameter, and of those as near, the
+    /// one whose point's length is nearest a cone's, where there is one:
+    /// a drill that states no point is farther than any that does. Of
+    /// two as near, the first.
+    fn nearest_drill(&self, drills: &[usize], dia: f64, cone: Option<f64>) -> Option<Nearest> {
+        let off = |k: usize| {
+            let tool = &self.kept[k].tool;
+            let point = match (cone, tool.point_len()) {
+                (Some(cone), Some(point)) => (point - cone).abs(),
+                (None, Some(_)) => 0.0,
+                (_, None) => f64::INFINITY,
+            };
+            ((tool.dia - dia).abs(), point)
+        };
+        let nearer = |a: &usize, b: &usize| {
+            let (a, b) = (off(*a), off(*b));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        };
+        let found = drills.iter().copied().min_by(nearer);
+        found.map(|k| self.kept[k].nearest())
+    }
+
+    /// Of drills whose flutes do not reach as deep as a hole and their
+    /// own points go, the one whose flutes fall short by least: one that
+    /// states no flutes falls short by more than any that does. Of two
+    /// as short, the first.
+    fn longest_drill(&self, drills: &[usize], hole: &crate::HoleFacts) -> Option<Nearest> {
+        let short = |k: usize| {
+            let tool = &self.kept[k].tool;
+            let depth = hole.heights.below_top + tool.point_len().unwrap_or(0.0);
+            tool.flute_len
+                .map_or(f64::INFINITY, |flutes| depth - flutes)
+        };
+        let found = drills
+            .iter()
+            .copied()
+            .min_by(|&a, &b| short(a).total_cmp(&short(b)));
+        found.map(|k| self.kept[k].nearest())
     }
 
     /// The jobs for holes alike: the spots that come before their
@@ -1698,7 +1874,7 @@ impl Ask<'_> {
                     }));
                 }
                 job.tries.splice(0..0, both);
-                job.untapped = Some(why);
+                job.untapped = Some(why.into());
             }
             (None, Some(tap)) => {
                 let (tool, library) = self.kept[tap].said();
@@ -1712,14 +1888,9 @@ impl Ask<'_> {
             notes.push(Skip::NoNarrower { tool, library });
         }
         for why in notes {
+            let why = Out::from(why);
             for (key, name, surfaces) in &job.names {
-                let (name, surfaces, why) = (name.clone(), surfaces.clone(), why.clone());
-                let skipped = Skipped {
-                    name,
-                    surfaces,
-                    why,
-                };
-                job.notes.push((*key, skipped));
+                job.notes.push((*key, why.leaves(p, *key, name, surfaces)));
             }
         }
         jobs.push(job);
@@ -1796,7 +1967,7 @@ impl Ask<'_> {
         at: &[&Hole],
         drilled: bool,
         setup: usize,
-    ) -> (Vec<Vec<Draft>>, Skip) {
+    ) -> (Vec<Vec<Draft>>, Out) {
         let p = self.project;
         let first = holes[0];
         let names = |hs: &[&Hole]| {
@@ -1816,13 +1987,14 @@ impl Ask<'_> {
                 made
             }
         };
-        let mut why: Option<Skip> = None;
+        let mut why: Option<Out> = None;
         let mut openings: Vec<Vec<Draft>> = Vec::new();
         if !drilled {
             let dia = at[0].facts.dia;
-            let sized: Vec<usize> = self
-                .of_kind(Kind::Drill)
-                .into_iter()
+            let drills = self.of_kind(Kind::Drill);
+            let sized: Vec<usize> = drills
+                .iter()
+                .copied()
                 .filter(|&k| {
                     let tool = &self.kept[k].tool;
                     as_wide(tool.dia, dia) && tool.point_len().is_some()
@@ -1836,19 +2008,27 @@ impl Ask<'_> {
                 .filter(|&k| reaches(k).is_ok())
                 .collect();
             match (sized.first(), reaching.is_empty()) {
-                (None, _) => why = Some(Skip::NoDrill { dia }),
+                (None, _) => {
+                    why = Some(Out {
+                        why: Skip::NoDrill { dia },
+                        nearest: self.nearest_drill(&drills, dia, None),
+                    });
+                }
                 (Some(&widest), true) => {
                     let depth = match reaches(widest) {
                         Err(Unfit::TooDeep { depth }) => depth,
                         _ => first.facts.heights.below_top,
                     };
-                    why = Some(Skip::TooDeep { depth });
+                    why = Some(Out {
+                        why: Skip::TooDeep { depth },
+                        nearest: self.longest_drill(&sized, &first.facts),
+                    });
                 }
                 _ => {
                     let draft = down("Drill", names(at));
                     let (tries, lacking) = self.tries("Drill", &reaching, &draft, true);
                     openings = tries;
-                    why = lacking;
+                    why = lacking.map(Out::from);
                 }
             }
         }
@@ -1861,7 +2041,7 @@ impl Ask<'_> {
             let draft = down(kind, names(holes));
             let (tries, lacking) = self.tries(kind, &[finisher], &draft, true);
             finishes.extend(tries);
-            why = why.or(lacking);
+            why = why.or(lacking.map(Out::from));
         }
         let mut tries = Vec::new();
         for finish in &finishes {
@@ -1873,7 +2053,7 @@ impl Ask<'_> {
                 })),
             }
         }
-        (tries, why.unwrap_or(Skip::NoWalls))
+        (tries, why.unwrap_or(Skip::NoWalls.into()))
     }
 
     /// The jobs that spot holes alike before the `Drill` run whose
@@ -1949,17 +2129,48 @@ impl Ask<'_> {
                     .any(|preset| matches!(preset.tool, Some(PresetTool::Named(_)))),
             )
         };
-        let mut tools: Vec<usize> = (0..self.kept.len())
+        let mut spotters: Vec<usize> = (0..self.kept.len())
             .filter(|&k| {
                 let tool = &self.kept[k].tool;
-                matches!(tool.kind, Kind::Drill | Kind::ChamferMill)
-                    && named(tool).0
-                    && spotted
-                        .iter()
-                        .all(|(hole, at)| spot_fits(tool, &down(at), to, deepest(hole)))
+                matches!(tool.kind, Kind::Drill | Kind::ChamferMill) && named(tool).0
             })
             .collect();
-        tools.sort_by_key(|&k| !named(&self.kept[k].tool).1);
+        spotters.sort_by_key(|&k| !named(&self.kept[k].tool).1);
+        let fits = |k: usize| {
+            let tool = &self.kept[k].tool;
+            let mut each = spotted.iter();
+            each.all(|(hole, at)| spot_fits(tool, &down(at), to, deepest(hole)))
+        };
+        let tools: Vec<usize> = spotters.iter().copied().filter(|&k| fits(k)).collect();
+        // How far a tool is from spotting every hole: whether its cone
+        // is narrower than the mouth at one, and then the most it is
+        // narrower by, or the most its tip goes past the tip of a hole's
+        // own point. None for a tool refused for anything else.
+        let misses = |k: usize| {
+            let tool = &self.kept[k].tool;
+            let mut worst = (false, 0.0_f64);
+            for (hole, at) in spotted {
+                let miss = match spot_depth(&down(at), tool, to) {
+                    Ok(depth) => {
+                        let past = deepest(hole).map_or(0.0, |most| depth - most);
+                        (false, past.max(0.0))
+                    }
+                    Err(OpsError::SpotTooWide { mouth, reaches }) => (true, mouth - reaches),
+                    Err(_) => return None,
+                };
+                worst = match (miss.0 == worst.0, miss.0) {
+                    (true, _) => (miss.0, miss.1.max(worst.1)),
+                    (false, true) => miss,
+                    (false, false) => worst,
+                };
+            }
+            Some(worst)
+        };
+        let nearest = spotters
+            .iter()
+            .filter_map(|&k| misses(k).map(|miss| (k, miss)))
+            .min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+            .map(|(k, _)| self.kept[k].nearest());
         let per = p.units.mm();
         let (field, value, mouth) = match to {
             SpotTo::Chamfer(width) => ("chamfer", width, first_at.facts.dia + 2.0 * width),
@@ -1990,7 +2201,13 @@ impl Ask<'_> {
                 .map(|(hole, at)| (key(at), name(at), walls(hole)))
                 .collect(),
             tries,
-            lacking.unwrap_or(Skip::NoSpotTool { mouth }),
+            match lacking {
+                Some(lacking) => lacking.into(),
+                None => Out {
+                    why: Skip::NoSpotTool { mouth },
+                    nearest,
+                },
+            },
         );
         job.before = Some(before);
         job
@@ -2074,20 +2291,23 @@ fn clear_beyond(
         .any(|&q| heights.iter().any(|&h| stands(project, region.at(q, h))))
 }
 
-/// Whether the part stands over walls at their high end, on the side the
-/// tool is on, so that no tool comes down to them.
-fn overhung(project: &Project, walls: &bedev_surface::Extrude) -> bool {
+/// Where the part stands over walls at their high end, on the side the
+/// tool is on, so that no tool comes down to them: the first point round
+/// their loop that it is found standing beside, along the two directions
+/// the loop is drawn in. None where it stands over them nowhere.
+fn stands_over(project: &Project, walls: &bedev_surface::Extrude) -> Option<[f64; 2]> {
     let outline = walls.true_outline();
     let toward = match walls.tool_side() {
         ToolSide::Inside => -1.0,
         ToolSide::Outside => 1.0,
     };
-    along(outline).into_iter().any(|(q, n)| {
+    let over = |&(q, n): &([f64; 2], [f64; 2])| {
         [NEAR, 1.0].iter().any(|&d| {
             let uv = [q[0] + n[0] * d * toward, q[1] + n[1] * d * toward];
             stands(project, walls.at(uv, walls.high() + NEAR))
         })
-    })
+    };
+    along(outline).iter().find(|at| over(at)).map(|(q, _)| *q)
 }
 
 /// A project's text with tool statements put in after its last tool, or
@@ -2207,8 +2427,8 @@ enum Stopped {
     /// It cannot be planned.
     Plan(PlanError),
     /// It is planned, and its tool goes into material above its flutes:
-    /// the deepest it goes.
-    Touches(Touch),
+    /// the deepest it goes, and where the tool stood.
+    Touches(Touch, Pose),
     /// It is planned, and could not be followed above its tool's flutes.
     Check(VerifyError),
 }
@@ -2249,7 +2469,7 @@ fn plan_runs(
         };
         let stopped = match found {
             Ok(None) => None,
-            Ok(Some(touch)) => Some(Stopped::Touches(touch)),
+            Ok(Some((touch, stood))) => Some(Stopped::Touches(touch, stood)),
             Err(e) => Some(Stopped::Check(e)),
         };
         if let Some(stopped) = stopped {
@@ -2264,9 +2484,10 @@ fn plan_runs(
 /// Where the tool of the last of a project's runs planned so far goes
 /// deepest into material above its flutes, if it goes into any: into
 /// the stock the runs before it left, or into the finished part, as
-/// [`Project::report_from`] finds it. Only that run is followed, and
-/// not even it where its tool stays over the blank.
-fn touch(p: &Project, planned: &[Planned]) -> Result<Option<Touch>, VerifyError> {
+/// [`Project::report_from`] finds it, with where the tool stood, as
+/// [`Touches::stood`] says it. Only that run is followed, and not even
+/// it where its tool stays over the blank.
+fn touch(p: &Project, planned: &[Planned]) -> Result<Option<(Touch, Pose)>, VerifyError> {
     let Some((last, before)) = planned.split_last() else {
         return Ok(None);
     };
@@ -2293,7 +2514,19 @@ fn touch(p: &Project, planned: &[Planned]) -> Result<Option<Touch>, VerifyError>
         let touches = body.touches.into_iter();
         touches.max_by(|a, b| a.depth.total_cmp(&b.depth))
     };
-    Ok(body.and_then(deepest))
+    // A touch is found on a step of the path that was followed: the
+    // move from the pose before to the pose the step arrives at.
+    let stood = |touch: Touch| {
+        let steps = &last.path.steps;
+        let to = steps[touch.step].pose;
+        let from = touch.step.checked_sub(1).map(|before| steps[before].pose);
+        let height = |pose: &Pose| (pose.tip - P3::ORIGIN).dot(to.axis);
+        match from {
+            Some(from) if height(&from) < height(&to) => (touch, from),
+            _ => (touch, to),
+        }
+    };
+    Ok(body.and_then(deepest).map(stood))
 }
 
 /// Whether what a tool has above its flutes stays over the blank all
@@ -2356,16 +2589,9 @@ fn above_flutes(tool: &Silhouette) -> Option<f64> {
 }
 
 /// Leaves out every surface and hole of a job.
-fn push_skips(skipped: &mut Vec<(usize, Skipped)>, job: &Job, why: Skip) {
+fn push_skips(project: &Project, skipped: &mut Vec<(usize, Skipped)>, job: &Job, why: &Out) {
     for (key, name, surfaces) in &job.names {
-        skipped.push((
-            *key,
-            Skipped {
-                name: name.clone(),
-                surfaces: surfaces.clone(),
-                why: why.clone(),
-            },
-        ));
+        skipped.push((*key, why.leaves(project, *key, name, surfaces)));
     }
 }
 
@@ -2460,13 +2686,15 @@ fn tried(
                         Some((_, j, d)) => Some((*j, Refusal::Plan(kept[d.tool].tried(d, e.why)))),
                         None => return Err(ProposeError::Plan(e)),
                     },
-                    Err((run, Stopped::Touches(touch))) => {
+                    Err((run, Stopped::Touches(touch, stood))) => {
                         let (_, j, d) = tried(run).expect("a run followed is one tried");
                         let why = Touches {
                             part: touch.part,
                             into: touch.into,
                             depth: touch.depth,
                             flutes_reach: !d.short,
+                            at: touch.at,
+                            stood,
                         };
                         Some((*j, Refusal::Touches(kept[d.tool].tried(d, why))))
                     }
@@ -2491,30 +2719,21 @@ fn tried(
         let opens = |draft: &Draft| matches!(draft.kind, "Ream" | "Bore");
         if !drafts.is_some_and(|drafts| drafts.iter().any(opens)) {
             let why = match refused[j].clone() {
-                Some(r) => Skip::Refused(r),
+                Some(r) => Skip::Refused(r).into(),
                 None => job.unopened.clone(),
             };
             for (key, name) in &job.opened_at {
-                let (name, why) = (name.clone(), why.clone());
-                let surfaces = Vec::new();
-                skipped.push((
-                    *key,
-                    Skipped {
-                        name,
-                        surfaces,
-                        why,
-                    },
-                ));
+                skipped.push((*key, why.leaves(&with, *key, name, &[])));
             }
         }
         let taps = |draft: &Draft| draft.kind == "Tap";
         if let (Some(drafts), Some(untapped)) = (drafts, &job.untapped) {
             if !drafts.iter().any(taps) {
                 let why = match refused[j].clone() {
-                    Some(r) => Skip::Refused(r),
+                    Some(r) => Skip::Refused(r).into(),
                     None => untapped.clone(),
                 };
-                push_skips(skipped, job, why);
+                push_skips(&with, skipped, job, &why);
             }
         }
         match drafts {
@@ -2525,10 +2744,10 @@ fn tried(
             }
             None => {
                 let why = match refused[j].clone() {
-                    Some(r) => Skip::Refused(r),
+                    Some(r) => Skip::Refused(r).into(),
                     None => job.otherwise.clone(),
                 };
-                push_skips(skipped, job, why);
+                push_skips(&with, skipped, job, &why);
                 chosen.push(None);
             }
         }
@@ -2628,6 +2847,8 @@ impl Proposal {
         out
     }
 }
+
+mod place;
 
 #[cfg(test)]
 mod tests;
