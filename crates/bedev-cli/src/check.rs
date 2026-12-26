@@ -292,6 +292,20 @@ impl Checked {
                 ),
             });
         }
+        // Walls the finished part may be drawn open at, over the cells
+        // that were checked.
+        for unsteady in project.unsteady(report.fineness.cell) {
+            let whole = unsteady.to_string();
+            let line = unsteady.line;
+            let said = whole.strip_prefix(&format!("line {line}: "));
+            warned.push(Warned {
+                kind: "unsteady_walls",
+                line: Some(line),
+                setup: None,
+                of_machine: false,
+                said: said.map_or(whole.clone(), str::to_string),
+            });
+        }
         // Only what is left standing is warned of: how much, and then
         // each place found, a line each.
         for said in project.left_said(report) {

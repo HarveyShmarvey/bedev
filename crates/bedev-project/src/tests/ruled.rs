@@ -484,3 +484,78 @@ fn walls_whose_corners_keep_their_round_as_they_lean_are_ruled() {
         assert!(project.surfaces[0].distance_tool_side(p).abs() < 1e-12);
     }
 }
+
+/// Walls 10 high round a half disc 20 across: the round turns through
+/// half a turn at their foot, and at their top is an arc about `centre`
+/// on the other side of the straight edge, which turns through less.
+fn half_disc(centre: f64) -> String {
+    format!(
+        "\
+units mm
+stock Box(w=24, l=24, h=10, x=-12, y=-12, z=10)
+frame Base(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Rim(origin=0 0 10, normal=0 0 1, u=1 0 0)
+curve Foot Loop(frame=Base
+    -10 0
+    10 0
+    arc 0 0 ccw
+)
+curve Lip Loop(frame=Rim
+    -10 0
+    10 0
+    arc 0 {centre} ccw
+)
+surface Outer Ruled(low=Foot, high=Lip, side=outside)
+"
+    )
+}
+
+#[test]
+fn walls_unsteady_by_a_cell_or_more_are_warned_of_where_the_part_is_drawn() {
+    // The blank's longest edge is 24, so its cells are 24 / 256.
+    let cell = 0.09375;
+    let project = Project::read(&half_disc(-20.0)).expect("the half disc reads");
+    assert_eq!(project.fineness(TOLERANCE).map(|f| f.cell), Ok(cell));
+    assert_eq!(project.stock().map(|stock| stock.cell()), Ok(cell));
+    let by = project.surfaces[0].unsteady_by();
+    assert!(by >= cell, "{by}");
+    let warned = project.unsteady(cell);
+    assert_eq!(
+        warned,
+        [Unsteady {
+            line: 15,
+            surface: "Outer".to_string(),
+            by,
+            cell,
+        }]
+    );
+    assert_eq!(
+        warned[0].to_string(),
+        format!(
+            "line 15: the arcs of `Outer` turn through different angles at its two loops, so how far a point is from it is unsteady by {by:.3} mm, no less than the stock's cells of 0.094 mm, and the finished part may be drawn with gaps there"
+        )
+    );
+    // It is said from a cell of exactly what the walls are unsteady by
+    // down, and of no cell larger.
+    assert_eq!(project.unsteady(by).len(), 1);
+    assert_eq!(project.unsteady(by / 4.0).len(), 1);
+    assert_eq!(project.unsteady(by * 1.000001), []);
+
+    // Walls whose arcs differ less are unsteady by less than a cell of
+    // the same blank, and nothing is said of them there.
+    let near = Project::read(&half_disc(-5.0)).expect("the half disc reads");
+    let less = near.surfaces[0].unsteady_by();
+    assert!(less > 0.0 && less < cell, "{less}");
+    assert_eq!(near.unsteady(cell), []);
+    assert_eq!(near.unsteady(less).len(), 1);
+
+    // Steady walls are never said, however small the cells.
+    let steady = Project::read(BOSS).expect("the boss reads");
+    assert!(steady.surfaces.iter().all(Surface::steady));
+    assert_eq!(steady.unsteady(0.0), []);
+    // The cup's unsteady walls are surely drawn closed over its blank.
+    let cup = Project::read(CUP).expect("the cup reads");
+    let cells = cup.fineness(TOLERANCE).expect("a blank").cell;
+    assert!(!cup.surfaces[0].steady());
+    assert_eq!(cup.unsteady(cells), []);
+}

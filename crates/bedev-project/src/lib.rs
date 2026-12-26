@@ -37,6 +37,7 @@ mod takes;
 mod tests;
 mod text;
 mod through;
+mod unsteady;
 mod warned;
 
 use std::fmt;
@@ -100,6 +101,7 @@ pub use sound::{sound, Unfit, Unsound};
 pub use standing::{Stands, WhyLeft};
 pub use takes::{Holds, Names, Takes, TAKES};
 pub use through::through;
+pub use unsteady::Unsteady;
 pub use warned::Warning;
 
 /// A tool a project declares.
