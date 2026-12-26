@@ -200,7 +200,7 @@ impl Noted {
             }
         }
         for s in &self.proposal.skipped {
-            out.push_str(&format!("# Not proposed: {}: {}\n", s.name, s.why));
+            out.push_str(&format!("# Not proposed: {s}\n"));
         }
         out
     }
@@ -267,9 +267,8 @@ pub struct Skipped {
     /// - [`Skip::TooDeep`]: of the drills of the hole's diameter and
     ///   point, the one whose flutes fall short by least of how deep the
     ///   hole and its own point go. One that states no flutes falls
-    ///   short by more than any that does. This is not always the drill
-    ///   the depth the reason says is measured with, which is the first
-    ///   of them.
+    ///   short by more than any that does. The depth the reason says is
+    ///   the hole's with this drill's point.
     /// - [`Skip::NoDrill`]: the drill nearest the hole's diameter, and
     ///   of those as near, the one whose point's length is nearest that
     ///   of the cone the hole states; a drill that states no point is
@@ -285,6 +284,18 @@ pub struct Skipped {
     pub nearest: Option<Nearest>,
 }
 
+/// Says what is left out by its name and why, and after that the tool
+/// that came nearest, where there is one, as [`Tried`] says a tool.
+impl fmt::Display for Skipped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.name, self.why)?;
+        match &self.nearest {
+            Some(nearest) => write!(f, ", and {nearest} came nearest"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The tool that came nearest to cutting what is left out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Nearest {
@@ -292,6 +303,12 @@ pub struct Nearest {
     pub tool: String,
     /// Whether the tool is the library's and not the project's.
     pub library: bool,
+}
+
+impl fmt::Display for Nearest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", whose(self.library), self.tool)
+    }
 }
 
 /// Why something is left out, with the tool that came nearest where the
@@ -348,7 +365,8 @@ pub enum Skip {
     /// cut all of it.
     Gap { gap: f64 },
     /// The flutes of every drill that fits the hole are shorter than it
-    /// and its point go below the blank's top, which is this deep.
+    /// and the drill's point go below the blank's top, which is this deep
+    /// with the drill whose flutes fall short by least.
     TooDeep { depth: f64 },
     /// No drill is of the hole's diameter, or with a point that leaves
     /// the cone the hole states.
@@ -1741,13 +1759,7 @@ impl Ask<'_> {
             .filter(|&k| reaches(k).is_ok())
             .collect();
         if reaching.is_empty() {
-            let depth = match reaches(sized[0]) {
-                Err(Unfit::TooDeep { depth }) => depth,
-                _ => first.facts.heights.below_top,
-            };
-            let why = Skip::TooDeep { depth };
-            let nearest = self.longest_drill(&sized, &first.facts);
-            return job(Vec::new(), Out { why, nearest });
+            return job(Vec::new(), self.too_deep(&sized, &first.facts));
         }
         let curves: Vec<String> = holes
             .iter()
@@ -1795,22 +1807,30 @@ impl Ask<'_> {
         found.map(|k| self.kept[k].nearest())
     }
 
-    /// Of drills whose flutes do not reach as deep as a hole and their
-    /// own points go, the one whose flutes fall short by least: one that
-    /// states no flutes falls short by more than any that does. Of two
-    /// as short, the first.
-    fn longest_drill(&self, drills: &[usize], hole: &crate::HoleFacts) -> Option<Nearest> {
+    /// That a hole is too deep for drills that fit it, none of whose
+    /// flutes reach as deep as the hole and its own point go: with the
+    /// one whose flutes fall short by least, and how deep it and its
+    /// point go. One that states no flutes falls short by more than any
+    /// that does. Of two as short, the first.
+    fn too_deep(&self, drills: &[usize], hole: &crate::HoleFacts) -> Out {
+        let depth = |k: usize| match drill_reaches(&self.kept[k].tool, hole) {
+            Err(Unfit::TooDeep { depth }) => depth,
+            Ok(()) | Err(_) => hole.heights.below_top,
+        };
         let short = |k: usize| {
-            let tool = &self.kept[k].tool;
-            let depth = hole.heights.below_top + tool.point_len().unwrap_or(0.0);
-            tool.flute_len
-                .map_or(f64::INFINITY, |flutes| depth - flutes)
+            let flutes = self.kept[k].tool.flute_len;
+            flutes.map_or(f64::INFINITY, |flutes| depth(k) - flutes)
         };
         let found = drills
             .iter()
             .copied()
             .min_by(|&a, &b| short(a).total_cmp(&short(b)));
-        found.map(|k| self.kept[k].nearest())
+        Out {
+            why: Skip::TooDeep {
+                depth: found.map_or(hole.heights.below_top, depth),
+            },
+            nearest: found.map(|k| self.kept[k].nearest()),
+        }
     }
 
     /// The jobs for holes alike: the spots that come before their
@@ -2014,16 +2034,7 @@ impl Ask<'_> {
                         nearest: self.nearest_drill(&drills, dia, None),
                     });
                 }
-                (Some(&widest), true) => {
-                    let depth = match reaches(widest) {
-                        Err(Unfit::TooDeep { depth }) => depth,
-                        _ => first.facts.heights.below_top,
-                    };
-                    why = Some(Out {
-                        why: Skip::TooDeep { depth },
-                        nearest: self.longest_drill(&sized, &first.facts),
-                    });
-                }
+                (Some(_), true) => why = Some(self.too_deep(&sized, &first.facts)),
                 _ => {
                     let draft = down("Drill", names(at));
                     let (tries, lacking) = self.tries("Drill", &reaching, &draft, true);
@@ -2834,7 +2845,8 @@ impl Proposal {
     }
 
     /// The lines the proposal puts in, the tools before the runs, and
-    /// what it leaves out, each as a comment that says why.
+    /// what it leaves out, each as a comment that says why and the tool
+    /// that came nearest, where there is one.
     pub fn text(&self) -> String {
         let mut out = String::new();
         for line in self.tools.iter().chain(self.runs.iter().map(|r| &r.text)) {
@@ -2842,7 +2854,7 @@ impl Proposal {
             out.push('\n');
         }
         for s in &self.skipped {
-            out.push_str(&format!("# Not proposed: {}: {}\n", s.name, s.why));
+            out.push_str(&format!("# Not proposed: {s}\n"));
         }
         out
     }

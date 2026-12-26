@@ -46,7 +46,7 @@ fn the_plate_s_holes_are_spotted_drilled_tapped_and_reamed_and_the_rest_is_said(
             "run Drill(setup=Top, tool=T6, holes=Wide, depth=12, feed=120, lift=5, spindle=3000, coolant=on)",
             "# Not proposed: Plain: nothing says it has a thread, which the library's T4 would cut",
             "# Not proposed: Broken: nothing says it has a thread, which the library's T4 would cut",
-            "# Not proposed: Wide: no tool with a `Spot` preset has a cone 14 across at its mouth that stays inside it",
+            "# Not proposed: Wide: no tool with a `Spot` preset has a cone 14 across at its mouth that stays inside it, and the library's T1 came nearest",
         ]
     );
     // It reads and plans with the project, and gouges nothing.

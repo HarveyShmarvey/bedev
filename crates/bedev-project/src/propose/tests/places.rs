@@ -135,6 +135,49 @@ fn a_sharp_corner_is_the_place_and_no_tool_came_nearest_it() {
     assert_eq!(project.surfaces[1].distance_tool_side(place), 0.0);
 }
 
+/// A block 10 high with a pocket through it whose walls lean: square
+/// loops with the tool inside them, 16 across at the bottom and 18 at
+/// the top, on a machine whose table turns the part.
+const LEANING: &str = "\
+units mm
+stock Box(w=40, l=40, h=10, x=-20, y=-20, z=10)
+setup Top(offset=G54, sits=0 0 -320)
+frame Base(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Rim(origin=0 0 10, normal=0 0 1, u=1 0 0)
+curve Foot Loop(frame=Base, -8 -8, 8 -8, 8 8, -8 8)
+curve Lip Loop(frame=Rim, -9 -9, 9 -9, 9 9, -9 9)
+surface Pocket Ruled(low=Foot, high=Lip, side=inside)
+";
+
+#[test]
+fn ruled_walls_with_a_sharp_inside_corner_are_left_out_at_it_and_no_tool_came_nearest() {
+    let trunnion = machine(include_str!(
+        "../../../../bedev-oracle/cases/trunnion_mill.machine"
+    ));
+    let library = Library::read(LIBRARY).unwrap();
+    let proposal = propose(
+        LEANING,
+        &trunnion.unwrap(),
+        &library,
+        &asked(Scope::Project),
+    )
+    .unwrap();
+    every_place_is_on_what_is_left_out(LEANING, &proposal);
+    let skipped = left(&proposal, "Pocket");
+    assert_eq!(skipped.why, Skip::Corner { radius: 0.0 });
+    // No tool is measured against a sharp corner.
+    assert_eq!(skipped.nearest, None);
+    assert_eq!(skipped.axis, V3::new(0.0, 0.0, 1.0));
+    // It is a corner of the walls' low loop.
+    let (x, y, z) = (skipped.place.x, skipped.place.y, skipped.place.z);
+    assert_eq!((x.abs(), y.abs(), z), (8.0, 8.0, 0.0), "{skipped:?}");
+    // Nothing is proposed for the walls, and what is said of them names
+    // no tool.
+    assert!(proposal.runs.is_empty(), "{}", proposal.text());
+    let line = "# Not proposed: Pocket: no tool goes into its sharp inside corner\n";
+    assert_eq!(proposal.text(), line);
+}
+
 #[test]
 fn a_gap_no_tool_goes_through_is_where_what_is_left_out_is() {
     let text = bosses(6.0);
@@ -256,6 +299,83 @@ fn walls_the_part_stands_over_are_left_out_where_it_does_with_the_cutter_that_ca
     }
 }
 
+/// A block 20 high with a slot 6 deep down from its top, and under the
+/// slot a pocket 6 high that is wider than it all round, its corners
+/// rounded to 3: the part stands over the pocket's walls.
+const UNDERCUT: &str = "\
+units mm
+stock Box(w=60, l=40, h=20, x=0, y=0, z=20)
+setup Top(offset=G54, sits=0 0 0)
+
+frame Deck(origin=0 0 20, normal=0 0 1, u=1 0 0)
+frame Shelf(origin=0 0 8, normal=0 0 1, u=1 0 0)
+curve Mouth Loop(frame=Deck
+    23 12
+    37 12
+    arc 37 15 ccw
+    40 15
+    40 25
+    arc 37 25 ccw
+    37 28
+    23 28
+    arc 23 25 ccw
+    20 25
+    20 15
+    arc 23 15 ccw
+)
+curve Under Loop(frame=Shelf
+    13 5
+    47 5
+    arc 47 8 ccw
+    50 8
+    50 32
+    arc 47 32 ccw
+    47 35
+    13 35
+    arc 13 32 ccw
+    10 32
+    10 8
+    arc 13 8 ccw
+)
+surface Slot Extrude(loop=Mouth, low=-6, high=0, side=inside)
+surface Undercut Extrude(loop=Under, low=0, high=6, side=inside)
+";
+
+#[test]
+fn walls_the_part_stands_over_whose_arcs_no_thin_cutter_fits_say_the_narrowest_thin_cutter() {
+    let project = Project::read(UNDERCUT).unwrap();
+    let at = project.surfaces.iter().position(|s| s.name == "Undercut");
+    let facts = project.surface_facts(at.unwrap(), None).unwrap();
+    let high = facts.heights.high - facts.heights.low;
+    // Two cutters no thicker than the pocket is high, 6, each wider
+    // than its arcs of radius 3, and one narrower than both that is
+    // thicker than it is high: the narrower of the two thin ones is
+    // nearest, whichever is kept first.
+    for cutters in [
+        "tool T7 TSlotCutter(dia=16, flute_len=4, neck_dia=6, neck_len=20)\n\
+         tool T8 TSlotCutter(dia=12, flute_len=5, neck_dia=6, neck_len=20)\n\
+         tool T9 TSlotCutter(dia=10, flute_len=7, neck_dia=6, neck_len=20)\n",
+        "tool T7 TSlotCutter(dia=10, flute_len=7, neck_dia=6, neck_len=20)\n\
+         tool T8 TSlotCutter(dia=12, flute_len=5, neck_dia=6, neck_len=20)\n\
+         tool T9 TSlotCutter(dia=16, flute_len=4, neck_dia=6, neck_len=20)\n",
+    ] {
+        let text = grooving(cutters);
+        let library = Library::read(&text).unwrap();
+        let proposal = proposed(UNDERCUT, &text);
+        every_place_is_on_what_is_left_out(UNDERCUT, &proposal);
+        let skipped = left(&proposal, "Undercut");
+        assert_eq!(skipped.why, Skip::Overhung, "{}", proposal.text());
+        let tool = nearest(&library, skipped);
+        let thin = |t: &Tool| t.flute_len.unwrap() <= high;
+        assert!(thin(tool), "{tool:?}");
+        assert_eq!(fits_loops(tool, &facts), Err(Unfit::Corner { radius: 3.0 }));
+        let cutters = || of_kind(&library, Kind::TSlotCutter);
+        assert!(cutters().filter(|t| thin(t)).all(|t| t.dia >= tool.dia));
+        assert!(cutters().any(|t| t.dia < tool.dia));
+        assert_eq!(tool.dia, 12.0);
+    }
+}
+
 #[test]
 fn walls_with_a_round_at_their_foot_no_tool_has_are_left_out_at_the_round() {
     let text = bare(include_str!(
@@ -317,7 +437,39 @@ fn a_hole_too_deep_for_every_drill_says_the_one_whose_flutes_fall_short_by_least
         };
         assert!(of_kind(&library, Kind::Drill).all(|other| short_by(other) >= short_by(tool)));
         assert_eq!(tool.flute_len, Some(13.0));
+        // The depth said is as deep as the hole and that drill's point
+        // go.
+        let depth = facts.heights.below_top + tool.point_len().unwrap();
+        assert_eq!(skipped.why, Skip::TooDeep { depth });
     }
+}
+
+#[test]
+fn a_hole_too_deep_says_how_deep_it_goes_with_the_point_of_the_drill_that_came_nearest() {
+    // The holes go through, so a drill with any point fits them. They
+    // go 14 below the blank's top: the first drill's point goes 1.2
+    // further, and its flutes are 1.2 short; the second's goes 2
+    // further, and its flutes are 0.5 short.
+    let short = LIBRARY.replace(
+        "tool T3 Drill(dia=4, point=118, flute_len=30)\n",
+        "tool T3 Drill(dia=4, point=118, flute_len=14)\ntool T4 Drill(dia=4, point=90, flute_len=15.5)\n",
+    );
+    assert_ne!(short, LIBRARY);
+    let library = Library::read(&short).unwrap();
+    let proposal = proposed(PART, &short);
+    let project = Project::read(PART).unwrap();
+    let h1 = project.curves.iter().position(|c| c.name == "H1");
+    let facts = project.hole_facts(h1.unwrap(), None).unwrap();
+    let skipped = left(&proposal, "H1");
+    let tool = nearest(&library, skipped);
+    assert_eq!(tool.point, Some(90.0));
+    let Skip::TooDeep { depth } = skipped.why else {
+        panic!("{skipped:?}");
+    };
+    assert_eq!(drill_reaches(tool, &facts), Err(Unfit::TooDeep { depth }));
+    assert!((depth - 16.0).abs() < 1e-9, "{depth}");
+    assert!(of_kind(&library, Kind::Drill)
+        .any(|other| { drill_reaches(other, &facts) != Err(Unfit::TooDeep { depth }) }));
 }
 
 #[test]
@@ -415,4 +567,52 @@ fn a_tool_that_touched_says_where_it_stood_and_where_it_went_deepest() {
     let cell = project.fineness(TOLERANCE).unwrap().cell;
     let above = (at - stood.tip).dot(stood.axis);
     assert!(above >= 3.0 - cell, "{above} above the tip: {tried:?}");
+}
+
+#[test]
+fn what_is_left_out_is_said_with_the_tool_that_came_nearest_and_whose_it_is() {
+    // The library's drill, and the same drill as the project's own.
+    let short = LIBRARY.replace("point=118, flute_len=30", "point=118, flute_len=13");
+    let own = format!("{PART}tool T7 Drill(dia=4, point=118, flute_len=13)\n");
+    for (text, library, tool) in [
+        (PART, short.as_str(), "the library's T3"),
+        (
+            own.as_str(),
+            LIBRARY
+                .replace("tool T3 Drill(dia=4, point=118, flute_len=30)\n", "")
+                .as_str(),
+            "T7",
+        ),
+    ] {
+        let noted = {
+            let mill = machine(MILL).unwrap();
+            let library = Library::read(library).unwrap();
+            propose_noted(text, &mill, &library, &asked(Scope::Project)).unwrap()
+        };
+        let line = format!(
+            "# Not proposed: H1: no drill that fits it has flutes 15.2017 long, \
+             as deep as it and its point go, and {tool} came nearest\n"
+        );
+        // The proposal says it, and so does the proposal with what its
+        // runs leave.
+        for said in [noted.proposal.text(), noted.text()] {
+            assert!(said.contains(&line), "{said}");
+        }
+    }
+    // Every line says the tool where there is one, and none where
+    // there is not: with no drill at all, none came nearest the holes.
+    let none = LIBRARY.replace("tool T3 Drill(dia=4, point=118, flute_len=30)\n", "");
+    for library in [short, none] {
+        let proposal = proposed(PART, &library);
+        let said = proposal.text();
+        let lines: Vec<&str> = said.lines().filter(|l| l.starts_with("# Not")).collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), proposal.skipped.len());
+        for (line, skipped) in lines.iter().zip(&proposal.skipped) {
+            assert_eq!(*line, format!("# Not proposed: {skipped}"));
+            let named = line.ends_with(" came nearest");
+            assert_eq!(named, skipped.nearest.is_some(), "{line}");
+            assert_eq!(named, library.contains("tool T3 Drill("), "{line}");
+        }
+    }
 }
