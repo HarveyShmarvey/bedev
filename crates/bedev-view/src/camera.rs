@@ -130,9 +130,8 @@ impl Window {
         let samples = self.looking.look.aa.samples();
         // A STEP file being imported is shown in the place of the project.
         if let Some(scene) = self
-            .project
-            .importing
-            .as_ref()
+            .mode
+            .importing()
             .and_then(|importing| import::scene(importing, self.looking.palette, samples))
         {
             return scene;

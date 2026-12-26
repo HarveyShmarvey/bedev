@@ -371,7 +371,7 @@ impl Window {
             Section::Edit => {
                 let can_undo = has_project && self.project.edits.can_undo();
                 let can_redo = has_project && self.project.edits.can_redo();
-                let can_add = has_project && self.project.adding.is_none();
+                let can_add = has_project && self.mode.adding().is_none();
                 let can_dup = has_project
                     && self
                         .entry()

@@ -51,7 +51,7 @@ impl Window {
         self.looking.chosen = None;
         self.looking.also.clear();
         if self.looking.auto_properties
-            && self.project.adding.is_none()
+            && self.mode.adding().is_none()
             && !self.looking.hidden.is(Kind::Properties)
             && !self.looking.properties_auto_hidden
         {
