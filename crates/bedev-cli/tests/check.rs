@@ -753,3 +753,75 @@ fn the_turn_that_begins_a_program_is_warned_of_as_not_judged_and_stops_nothing()
     assert_eq!(first_turn_warnings(&dir), [] as [String; 0]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Walls round a half disc whose round turns through half a turn at
+/// their foot and through less at their top, an arc about `centre`, in a
+/// blank whose cells are 24 / 256, with the stock faced down to their
+/// top.
+fn half_disc(centre: f64) -> String {
+    format!(
+        "\
+units mm
+machine \"mill.machine\"
+stock Box(w=24, l=24, h=12, x=-12, y=-12, z=12)
+tool T1 Endmill(dia=10, flute_len=25)
+setup Top(offset=G54, sits=100 170 -220)
+frame Base(origin=0 0 0, normal=0 0 1, u=1 0 0)
+frame Rim(origin=0 0 10, normal=0 0 1, u=1 0 0)
+curve Foot Loop(frame=Base
+    -10 0
+    10 0
+    arc 0 0 ccw
+)
+curve Lip Loop(frame=Rim
+    -10 0
+    10 0
+    arc 0 {centre} ccw
+)
+curve Square Loop(frame=Rim
+    -12 -12
+    12 -12
+    12 12
+    -12 12
+)
+surface Outer Ruled(low=Foot, high=Lip, side=outside)
+surface Deck Region(loop=Square)
+run Face(setup=Top, tool=T1, on=Deck, stepover=6, stepdown=2, feed=800, plunge=300, lift=5,
+         spindle=3000, coolant=on)
+"
+    )
+}
+
+#[test]
+fn walls_unsteady_by_a_cell_or_more_are_warned_of_and_stop_nothing() {
+    let unsteady = |name: &str, centre: f64| -> (Vec<String>, Vec<serde_json::Value>) {
+        let dir = folder(name, &half_disc(centre));
+        let checked = bedev("check", &dir, &[]);
+        assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
+        let said = text(&checked.stdout);
+        let lines = said.lines().filter(|line| line.contains("is unsteady by"));
+        let lines: Vec<String> = lines.map(str::to_string).collect();
+        let doc = json(&bedev("check", &dir, &["--json"]));
+        let warnings = doc["warnings"].as_array().expect("warnings").iter();
+        let of_kind = warnings.filter(|warning| warning["kind"] == "unsteady_walls");
+        let of_kind = of_kind.cloned().collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        (lines, of_kind)
+    };
+    let (lines, document) = unsteady("unsteady", -20.0);
+    let ([line], [warning]) = (&lines[..], &document[..]) else {
+        panic!("{lines:?} {document:?}");
+    };
+    // It is said of the project's file, by the line of the walls.
+    assert!(line.starts_with("warning: "), "{line}");
+    let said = "the arcs of `Outer` turn through different angles at its two loops, so how far a point is from it is unsteady by 0.126 mm, no less than the stock's cells of 0.094 mm, and the finished part may be drawn with gaps there";
+    assert!(
+        line.ends_with(&format!("plate.part: line 24: {said}")),
+        "{line}"
+    );
+    assert_eq!(warning["said"], said);
+    assert_eq!(warning["line"], 24);
+    assert!(warning["setup"].is_null());
+    // Walls unsteady by less than a cell are surely drawn closed.
+    assert_eq!(unsteady("steadier", -5.0), (Vec::new(), Vec::new()));
+}
