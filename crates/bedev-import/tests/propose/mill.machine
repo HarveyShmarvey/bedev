@@ -36,5 +36,10 @@ stop "M09"
 stop "M05"
 stop "G53 G00 Z0"
 
+# Where the slides stand between two runs and at a program's end: the
+# lines above leave the third slide at 0 as the machine counts it, and
+# the other two where the run before left them.
+orbit_at Z 0
+
 end "M30"
 end "%"
