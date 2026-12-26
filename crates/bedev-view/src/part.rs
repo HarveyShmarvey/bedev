@@ -2611,7 +2611,9 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         // all flutes, and the segment.
         assert_eq!(part.tools, [vec![(8, Paint::Tool(Of::Flutes))]]);
         assert_eq!((part.segment, part.marker), (9, 10));
-        assert_eq!(part.shapes.0.len(), 11);
+        // Last stands the reference grid.
+        assert_eq!(part.grid, Some(11));
+        assert_eq!(part.shapes.0.len(), 12);
         assert_eq!(part.stages[1].tool, part.tools[0]);
         assert!(part.stages[0].played.is_none() && part.stages[0].tool.is_empty());
         let played = part.stages[1].played.as_ref().expect("the run is played");
