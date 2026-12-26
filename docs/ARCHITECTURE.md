@@ -440,9 +440,15 @@ neither reads what is remembered nor writes it.
   pressed, it marks the thickest place, and what the runs kept leave is
   said again once they are put in. A run pressed lights its targets in the 3D view and the
   outline, as choosing them does, and shows its statement in full; what
-  was left out, pressed, is chosen, and a hole is marked at its mouth
-  (`misfit.rs`), where the tap that does not go into it stands when that
-  is why (`Skip::TapHole`). Where the library's presets name
+  was left out, pressed, is chosen, and the eye goes to it (`misfit.rs`):
+  to the place the reason is at, which is marked, where the reason is at
+  one of its own (`Skipped::place` for a corner, a gap, an overhang or a
+  foot round, and for any hole, its mouth; `Touches::at` where a tool
+  that was tried went into material), and otherwise to where the whole
+  surface is seen, as the 3D view draws it, from along the axis a tool
+  cutting it stands along (`Skipped::axis`). Pressed again, the eye is
+  back where it was. The tap that does not go into a hole stands at its
+  mouth when that is why (`Skip::TapHole`). Where the library's presets name
   materials, one is chosen there and it is proposed again. Nothing is
   written before `apply`, which puts in the runs kept and only the tools
   they use (`Proposal::applied`) as one change, undone as any other, and

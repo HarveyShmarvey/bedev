@@ -606,7 +606,7 @@ impl Window {
                 if let Some(statement) = statement {
                     self.choose(statement);
                 }
-                self.look_why(at, statement, misfit);
+                self.look_why(at, statement, &skipped, misfit);
             }
             Act::Apply => {
                 let Some(proposing) = &self.project.proposing else {
@@ -1072,7 +1072,7 @@ impl Window {
     }
 
     /// What was left out, by its name, with why: pressed, it is chosen,
-    /// and a hole is looked at.
+    /// and where the reason is, or the whole of it, is looked at.
     fn left_out<'a>(&'a self, at: usize, skipped: &'a Skipped) -> Element<'a, Message> {
         let palette = self.looking.palette;
         let looked = self.looked() == Some(at);
