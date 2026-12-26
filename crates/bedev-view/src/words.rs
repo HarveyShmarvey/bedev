@@ -790,8 +790,7 @@ pub(crate) mod report {
     /// known.
     pub(crate) const NO_PLACE: &str = "where it stands is not known";
     /// What is said where nothing is left standing.
-    pub(crate) const NOTHING_LEFT: &str =
-        "nothing is left standing that the finished part does not keep";
+    pub(crate) const NOTHING_LEFT: &str = "no rest material is on the finished part";
     /// What is said while something is still being measured.
     pub(crate) const MEASURING: &str = "measuring\u{2026}";
     /// What is said while a run is still being checked.

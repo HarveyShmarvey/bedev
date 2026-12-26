@@ -50,7 +50,7 @@ impl fmt::Display for Standing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{:.3} mm stands on the finished part at ({:.3}, {:.3}, {:.3})",
+            "{:.3} mm of rest material on the finished part at ({:.3}, {:.3}, {:.3})",
             Said(self.thickness),
             Said(self.at.x),
             Said(self.at.y),
@@ -84,14 +84,11 @@ pub struct Leftover {
 impl fmt::Display for Leftover {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.cells == 0 {
-            return write!(
-                f,
-                "nothing is left standing that the finished part does not keep"
-            );
+            return write!(f, "no rest material is on the finished part");
         }
         write!(
             f,
-            "{:.1} cubic mm is left standing that the finished part does not keep",
+            "{:.1} cubic mm of rest material is on the finished part",
             Said(self.volume)
         )?;
         if let Some(deepest) = self.deepest {
@@ -317,7 +314,7 @@ mod tests {
         };
         assert_eq!(
             place.to_string(),
-            "0.250 mm stands on the finished part at (0.000, -4.000, 0.000)"
+            "0.250 mm of rest material on the finished part at (0.000, -4.000, 0.000)"
         );
         let left = Leftover {
             cells: 1,
@@ -328,7 +325,7 @@ mod tests {
         };
         assert_eq!(
             left.to_string(),
-            "2.0 cubic mm is left standing that the finished part does not keep, the thickest 0.250 mm at (0.000, -4.000, 0.000)"
+            "2.0 cubic mm of rest material is on the finished part, the thickest 0.250 mm at (0.000, -4.000, 0.000)"
         );
     }
 
@@ -341,15 +338,12 @@ mod tests {
             places: Vec::new(),
             unprobed: 0,
         };
-        assert_eq!(
-            left.to_string(),
-            "nothing is left standing that the finished part does not keep"
-        );
+        assert_eq!(left.to_string(), "no rest material is on the finished part");
         left.cells = 12;
         left.volume = 36.04;
         assert_eq!(
             left.to_string(),
-            "36.0 cubic mm is left standing that the finished part does not keep"
+            "36.0 cubic mm of rest material is on the finished part"
         );
         left.deepest = Some(Standing {
             at: P3::new(1.0, -2.0, 3.5),
@@ -358,7 +352,7 @@ mod tests {
         left.unprobed = 4;
         assert_eq!(
             left.to_string(),
-            "36.0 cubic mm is left standing that the finished part does not keep, the thickest 0.250 mm at (1.000, -2.000, 3.500), and it may be thicker where it was not measured"
+            "36.0 cubic mm of rest material is on the finished part, the thickest 0.250 mm at (1.000, -2.000, 3.500), and it may be thicker where it was not measured"
         );
     }
 

@@ -512,7 +512,7 @@ impl Project {
         let at = stands.at;
         match stands.surface.and_then(|s| self.surfaces.get(s)) {
             Some(surface) => format!(
-                "{:.3} mm stands on `{}` at ({:.3}, {:.3}, {:.3}): {}",
+                "{:.3} mm of rest material on `{}` at ({:.3}, {:.3}, {:.3}): {}",
                 Said(stands.thickness),
                 surface.name,
                 Said(at.x),

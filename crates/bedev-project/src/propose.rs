@@ -153,7 +153,7 @@ impl fmt::Display for Left {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{:.1} cubic mm is left standing over `{}`",
+            "{:.1} cubic mm of rest material over `{}`",
             Said(self.standing.volume),
             self.surface
         )?;
