@@ -395,6 +395,14 @@ pub(crate) mod window {
     pub(crate) const DUPLICATE: &str = "duplicate";
     pub(crate) const REST_MATERIAL: &str = "rest material";
     pub(crate) const COUNTING_FRAMES: &str = "counting frames";
+    /// What stands where the frames are counted while the window rests
+    /// and draws none.
+    pub(crate) const ASLEEP: &str = "asleep";
+    /// What stands beside it, a step at a time: one `z`, two, three, and
+    /// one again.
+    pub(crate) fn snoring(step: u32) -> &'static str {
+        ["z", "zz", "zzz"][step as usize % 3]
+    }
     pub(crate) const ASKING_FOR_THE_GLASS: &str = "asking for the glass";
 }
 

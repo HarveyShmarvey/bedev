@@ -239,7 +239,12 @@ neither reads what is remembered nor writes it.
   for the next. The frames a second the window prints are those it drew
   in that second, so few of them while it rests is as it should be. The
   wait it prints is between two frames that follow each other, and for a
-  frame after a rest from when it was asked for until it is shown.
+  frame after a rest from when it was asked for until it is shown. A
+  window that has rested a moment says `asleep` in the strip at its foot
+  where it says how its frames come, and is drawn once a second to show
+  it (`Window::dozes_at`): those frames are not counted or printed, and
+  nothing is waited for by them. Whatever wakes it has the strip say how
+  the frames come again.
 - **`Window` is three things and a mode.** `project` is what the window
   has of the project and of what is being done to it: what its text gave
   through `bedev-project`, what is asked of its files and the library,
