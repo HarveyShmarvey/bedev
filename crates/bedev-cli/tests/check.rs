@@ -229,7 +229,7 @@ fn a_check_as_json_is_one_document_that_says_what_the_lines_say() {
     sentences(&doc, &mut said);
     for sentence in &said {
         // That nothing is left standing is no warning, so no line.
-        if sentence.starts_with("nothing is left standing") {
+        if sentence.starts_with("no rest material") {
             continue;
         }
         assert!(lines.contains(sentence.as_str()), "{sentence}\n{lines}");
@@ -425,7 +425,7 @@ fn a_document_says_each_place_left_standing_with_its_surface_and_why_as_the_line
                 .map(number)
                 .collect();
             let begins = format!(
-                "{:.3} mm stands on `{}` at ({:.3}, {:.3}, {:.3}): ",
+                "{:.3} mm of rest material on `{}` at ({:.3}, {:.3}, {:.3}): ",
                 number(&stands["thickness"]),
                 stands["surface"].as_str().expect("a surface"),
                 at[0],

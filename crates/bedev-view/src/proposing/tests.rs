@@ -475,7 +475,7 @@ fn what_a_proposed_run_leaves_standing_is_kept_under_it_and_said_once_it_is_put_
         "{said}"
     );
     assert!(
-        said.contains("96.5 cubic mm is left standing over `Rim`"),
+        said.contains("96.5 cubic mm of rest material over `Rim`"),
         "{said}"
     );
 }

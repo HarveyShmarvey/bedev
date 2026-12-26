@@ -191,7 +191,7 @@ fn what_a_run_leaves_and_what_its_tool_does_not_fit_are_told_apart() {
     assert!(corners > 0, "{on:?}");
     // Each is said in a line, with the surface by its name.
     let said = project.stands_said(&on[0]);
-    assert!(said.contains("stands on `Window` at ("), "{said}");
+    assert!(said.contains("of rest material on `Window` at ("), "{said}");
     assert!(said.contains("line 13"), "{said}");
     // What is left is said as how much, and then a place a line, with
     // nothing of the least distance to air.
@@ -200,7 +200,7 @@ fn what_a_run_leaves_and_what_its_tool_does_not_fit_are_told_apart() {
     assert_eq!(
         lines[0],
         format!(
-            "{:.1} cubic mm is left standing that the finished part does not keep",
+            "{:.1} cubic mm of rest material is on the finished part",
             left.volume
         )
     );
@@ -376,7 +376,7 @@ fn a_place_a_hair_under_nothing_is_never_said_as_negative_nothing() {
     };
     assert_eq!(
         project.stands_said(&stands),
-        "0.250 mm stands on `Window` at (0.000, -4.000, 0.000): no run is pointed at it"
+        "0.250 mm of rest material on `Window` at (0.000, -4.000, 0.000): no run is pointed at it"
     );
     let off = Stands {
         surface: None,
@@ -385,7 +385,7 @@ fn a_place_a_hair_under_nothing_is_never_said_as_negative_nothing() {
     };
     assert_eq!(
         project.stands_said(&off),
-        "0.250 mm stands on the finished part at (0.000, -4.000, 0.000)"
+        "0.250 mm of rest material on the finished part at (0.000, -4.000, 0.000)"
     );
 }
 

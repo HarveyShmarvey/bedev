@@ -796,7 +796,7 @@ than the hole.
 What a spot cuts is checked as any cut is. The cone of a spot narrower
 than its hole is inside the hole. A chamfer is the part's where the
 hole's walls state `chamfer=` with the same width, and until it is cut
-checking says the sharp edge is left standing there. A spot wider than
+checking says the sharp edge is rest material there. A spot wider than
 its hole whose walls state no chamfer, or a narrower one, is found as a
 gouge. Walls that state a `point` state no chamfer, so the mouth of a
 hole that does not go through cannot yet be said to be chamfered.
@@ -952,7 +952,7 @@ The chamfer or the round is part of the finished part. Along a straight
 side and along an arc it follows the walls. At a corner that points at
 the tool the breaks of the two sides meet in a line, and at a corner that
 points away from it the break goes round the corner. Until an `Edge` run
-has cut it, checking says the sharp edge is left standing there.
+has cut it, checking says the sharp edge is rest material there.
 
 An `Edge` run goes once along the edge, the tool standing along the
 frame's normal on its own side of the walls. Its pass follows the walls
@@ -1148,7 +1148,7 @@ the part, the fixtures turn with it: they are fixed to the part for as
 long as its setup lasts.
 
 A fixture is no stock. No path cuts it, no path is planned round it and
-nothing left standing is counted on it. When a run is checked, every
+no rest material is counted on it. When a run is checked, every
 part of its tool is followed along every move of its path, the moves
 that cut and the moves that do not: the flutes, the neck, the shank and
 the holder. One that goes deeper than 0.01 mm into a fixture of the
@@ -1560,8 +1560,8 @@ in, and the command ends with status 3. `--with-findings` writes the
 programs all the same, and the findings are still said. A tool that does
 not state its shank or its holder is warned of once, with the tool's
 line: what that part might touch is not judged. One more warning says how
-much is left standing that the finished part does not keep, and one for
-each place found says how thick it stands there, which surface it stands
+much rest material is on the finished part, and one for
+each place found says how thick it is there, which surface it is
 on, and why it was left where the text says: no run is pointed at the
 surface, the last run pointed at it states that much stock to leave,
 on it or on what it meets, as a pocket beside its walls,
@@ -1658,7 +1658,7 @@ bytes, on any system.
 | `findings` | Each finding, in the runs' order: `line`, the run's; `kind`, one of `gouge`, `reposition_in_material`, `stock_grew`, `touch`, `turn_touch` and `move_touch`; `step`; `depth`; `at`; for a `touch`, `part`, the tool's `flutes`, `neck`, `shank` or `holder`, `into`, one of `stock`, `finished_part` and `fixture`, and `fixture`, its name; for a `turn_touch`, a touch made while the part turns between two runs, and a `move_touch`, one made as the tool goes to a run's first pose or is taken clear of its last, the same with no `step`; and `said`. |
 | `touch_stretches` | The touches of fixtures as the lines say them, in the runs' order: one part of the tool in one fixture on steps that follow one another is one. `line`, the run's; `first` and `last`, its steps; `count`, how many findings it stands for; `part`; `fixture`, its name; `deepest`, the deepest of them, by its `step`, `depth` and `at`; and `said`. |
 | `warnings` | Each warning, in the order the lines say them: `kind`, one of `tool_not_judged`, `leftover`, `sits`, `past_limit`, `slide_not_judged`, `turns_not_judged`, `moves_not_judged`, `first_turn_not_judged`, `first_move_not_judged`, `arc_within` and `no_comment`; `line`, where it is said of one; `setup`, where it is of one setup's program; and `said`. |
-| `leftover` | What is left standing that the finished part does not keep, whether or not anything is: `cells`, `volume` in cubic millimetres, `thickest` and `places`, each a `thickness` and where it is `at`, the thickest first, `unprobed`, the cells not looked at closely, and `said`. Then `stands`, each of `places` in their order with the surface it stands on: `at`; `surface`, its name, `null` on a face of the blank that no surface cuts; `thickness`, how thick it stands along that surface's normal; `least`, its least distance to air; `why`, why it was left; and `said`. `why` holds `kind`, one of `no_run`, `leave`, `corner`, `beyond` and `not_known`; `line`, the line of the run it is said of; `leave`, the stock that run leaves, whichever of its words says it; `dia`, how far across that run's tool is; and `reach`, how far from the walls that run clears going round them, its `lead` aside; each is `null` where the kind is another. |
+| `leftover` | The rest material on the finished part, whether or not there is any: `cells`, `volume` in cubic millimetres, `thickest` and `places`, each a `thickness` and where it is `at`, the thickest first, `unprobed`, the cells not looked at closely, and `said`. Then `stands`, each of `places` in their order with the surface it stands on: `at`; `surface`, its name, `null` on a face of the blank that no surface cuts; `thickness`, how thick it stands along that surface's normal; `least`, its least distance to air; `why`, why it was left; and `said`. `why` holds `kind`, one of `no_run`, `leave`, `corner`, `beyond` and `not_known`; `line`, the line of the run it is said of; `leave`, the stock that run leaves, whichever of its words says it; `dia`, how far across that run's tool is; and `reach`, how far from the walls that run clears going round them, its `lead` aside; each is `null` where the kind is another. |
 | `air_held_to` | The sentence that says what a cut that meets no material is held to. |
 | `runs` | Each run, in the project's order: `line`, `kind`, `cuts`, the names of what it is pointed at, `setup`, `tool`, `engagement`, `air` and `time`. `engagement` holds `axial` and `radial`, each an `amount` and the `step` it happened on, `flute_len` and `said`. `air` holds `cuts`, every cut of the run, and `air`, those that meet no material, each a `length` and its `minutes` at the run's feeds; `longest`, the longest stretch of them, by the steps it is `first` and `last` on with its `length` and `minutes`; `said`; and `stretches`, every stretch of them in the path's order, each as `longest` is. `time` is the run's part of its setup's program, `null` for a run no program holds: `known`, what of it is known, `cutting`, `rapid`, `turn_before` and `turn_after`, the turns of the part before the run and at the program's end that `rapid` counts, as it does the moves to the run's first pose that are timed, `tool_change`, `kept` or `changed`, `tool_changing`, the minutes that change takes, nothing where the tool is kept, and `untimed`, how many of its moves are not timed. |
 | `setups` | Each setup that has a program, in the programs' order: `setup`, its name, and `time`: `known`, what of it is known, `cutting`, `rapid`, `tool_changes`, how many, `tool_changing`, `untimed`, how many moves are not timed, and `said`. |

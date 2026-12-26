@@ -852,7 +852,9 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         assert_eq!(grouped.rows[1].places, [core(2)]);
         for (row, name) in grouped.rows.iter().zip(["Shelf", "Top"]) {
             for place in &row.places {
-                assert!(place.said.contains(&format!("stands on `{name}` at")));
+                assert!(place
+                    .said
+                    .contains(&format!("of rest material on `{name}` at")));
             }
         }
         // The shelf has no run, and that is why, as the core says it.
