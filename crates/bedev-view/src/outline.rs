@@ -151,7 +151,7 @@ impl Entry {
     }
 
     /// Quiet kind tag shown beside a surface, curve or fixture row, in
-    /// the shop's word for it (`Region`, `walls`, `Loop`, `Circle`, `Box`,
+    /// the shop's word for it (`Region`, `Walls`, `Loop`, `Circle`, `Box`,
     /// `Cylinder`).
     pub fn kind_tag(&self) -> Option<&str> {
         let placed = &self.placed;
@@ -1319,5 +1319,13 @@ run Drill(setup=Top, tool=T2, holes=One, depth=8, feed=100, lift=5, spindle=2000
             ]
         );
         assert_eq!(runs_said(3), "3 runs");
+        // Walls are tagged by the shop's word, and found by it or by the
+        // file's, in any case.
+        let walls = &entries[at("TwoWalls")];
+        assert_eq!(walls.kind_tag(), Some("Walls"));
+        for typed in ["walls", "Walls", "WALLS", "extrude", "Extrude"] {
+            assert!(matches(walls, typed), "{typed}");
+            assert!(!matches(&entries[at("Face1")], typed), "{typed}");
+        }
     }
 }

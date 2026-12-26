@@ -1,10 +1,12 @@
 //! What a proposal left out, pressed to see why: the eye goes to the
-//! hole, and the tool that does not go into it stands at its mouth.
+//! place the reason is at, or to where the whole surface is seen when the
+//! reason is at none, and the tool that does not go into a hole stands at
+//! its mouth.
 
 use std::sync::Arc;
 
 use bedev_math::{P3, V3};
-use bedev_project::{Library, Project, Skip, Skipped};
+use bedev_project::{Library, Project, Refusal, Skip, Skipped};
 
 use crate::facts::Facts;
 use crate::part::Paint;
@@ -42,76 +44,133 @@ impl Misfit {
     }
 }
 
+/// A tool that does not fit, and where it stands.
+pub type Standing = (Arc<Misfit>, Matrix);
+
+/// What is seen of a row of what was left out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Seen {
+    /// The place the reason is at, which is marked.
+    Place(P3),
+    /// The whole of this statement, for a reason that is at no place of
+    /// its own.
+    Whole(usize),
+}
+
 /// A row of what was left out that is looked at.
 #[derive(Debug, Clone)]
 pub struct Looked {
     /// Which of what was left out.
     row: usize,
-    /// The hole's mouth, which is marked.
-    mouth: P3,
-    /// The hole's axis, out of its mouth.
+    seen: Seen,
+    /// The direction a tool cutting it stands along.
     axis: V3,
     /// The tool that does not fit it, when the core says one does not.
     tool: Option<Arc<Misfit>>,
 }
 
-/// A tool that does not fit, and where it stands.
-pub type Standing = (Arc<Misfit>, Matrix);
+/// The place the reason something was left out is at, where it is at one
+/// of its own: where a tool that was tried went into material, the corner,
+/// the gap, the overhang or the round no tool fits, and for a hole, which
+/// is left out whole, its mouth.
+fn spot(skipped: &Skipped, hole: bool) -> Option<P3> {
+    match &skipped.why {
+        Skip::Refused(Refusal::Touches(tried)) => Some(tried.why.at),
+        Skip::Corner { .. } | Skip::Gap { .. } | Skip::Overhung | Skip::FootRound { .. } => {
+            Some(skipped.place)
+        }
+        _ => hole.then_some(skipped.place),
+    }
+}
 
 impl Window {
-    /// Shows why the hole of a statement was left out, in a row of what
-    /// was: its mouth is marked and seen, and the tool that does not fit
-    /// it stands there. Pressed again, as it was before. A statement that
-    /// is no hole has no place the core says, and what was looked at
-    /// before it is no longer.
+    /// Shows why something was left out, in a row of what was. Where the
+    /// reason is at a place of its own, or it is a hole, the place is
+    /// marked and seen, and the tool that does not fit a hole stands at
+    /// its mouth. Where it is not, the eye goes to where the surface,
+    /// the statement `statement`, which is the one chosen, is seen whole
+    /// from along the axis a tool cutting it stands along. Pressed again,
+    /// as it was before.
     pub(crate) fn look_why(
         &mut self,
         row: usize,
         statement: Option<usize>,
+        skipped: &Skipped,
         tool: Option<Arc<Misfit>>,
     ) {
-        let entry = statement.and_then(|at| self.entries().get(at));
-        let hole = match entry.and_then(|entry| entry.told.facts.as_ref()) {
-            Some(Facts::Hole(hole)) => Some((hole.mouth, hole.heights.axis)),
-            _ => None,
-        };
-        let was = self
-            .looking
-            .looked
-            .take()
-            .filter(|was| self.looking.marked == Some(was.mouth));
-        match (hole, was) {
-            (Some((mouth, axis)), was) if was.as_ref().is_none_or(|was| was.row != row) => {
-                // Another row of the same hole marks it still.
-                if self.looking.marked != Some(mouth) {
-                    self.mark(Mark::place(mouth));
-                }
-                self.looking.looked = Some(Looked {
-                    row,
-                    mouth,
-                    axis,
-                    tool,
-                });
+        let was = self.looking.looked.take().filter(|was| self.sees(was));
+        if let Some(was) = was.as_ref().filter(|was| was.row == row) {
+            match was.seen {
+                Seen::Place(place) => self.mark(Mark::place(place)),
+                Seen::Whole(_) => self.unsee(),
             }
-            (_, Some(was)) => self.mark(Mark::place(was.mouth)),
-            (_, None) => {}
+            return;
+        }
+        let entry = statement.and_then(|at| self.entries().get(at));
+        let facts = entry.and_then(|entry| entry.told.facts.as_ref());
+        let hole = matches!(facts, Some(Facts::Hole(_)));
+        let seen = match (spot(skipped, hole), statement) {
+            (Some(place), _) => {
+                // Another row at the same place marks it still.
+                if self.looking.marked != Some(place) {
+                    self.mark(Mark::place(place));
+                }
+                Some(Seen::Place(place))
+            }
+            (None, Some(statement))
+                if self.looking.chosen == Some(statement) && self.see_whole(skipped.axis) =>
+            {
+                Some(Seen::Whole(statement))
+            }
+            // Nothing is drawn of it to see: what was marked for the row
+            // before is no longer.
+            (None, _) => {
+                let was = was.and_then(|was| match was.seen {
+                    Seen::Place(place) => Some(place),
+                    Seen::Whole(_) => None,
+                });
+                if let Some(place) = was.filter(|was| self.looking.marked == Some(*was)) {
+                    self.mark(Mark::place(place));
+                }
+                None
+            }
+        };
+        self.looking.looked = seen.map(|seen| Looked {
+            row,
+            seen,
+            axis: skipped.axis,
+            tool,
+        });
+    }
+
+    /// Whether what a row was pressed to see is seen still: its place is
+    /// the one marked, or its surface the statement chosen with no place
+    /// marked.
+    fn sees(&self, looked: &Looked) -> bool {
+        match looked.seen {
+            Seen::Place(place) => self.looking.marked == Some(place),
+            Seen::Whole(statement) => {
+                self.looking.marked.is_none() && self.looking.chosen == Some(statement)
+            }
         }
     }
 
-    /// The row of what was left out that is looked at, while the place
-    /// it marked is.
+    /// The row of what was left out that is looked at, while what it was
+    /// pressed to see is seen.
     pub(crate) fn looked(&self) -> Option<usize> {
         let looked = self.looking.looked.as_ref()?;
-        (self.project.proposing.is_some() && self.looking.marked == Some(looked.mouth))
-            .then_some(looked.row)
+        (self.project.proposing.is_some() && self.sees(looked)).then_some(looked.row)
     }
 
     /// The tool that is to stand in the 3D view because it does not fit.
     pub(crate) fn misfit(&self) -> Option<Standing> {
         self.looked()?;
         let looked = self.looking.looked.as_ref()?;
+        let Seen::Place(mouth) = looked.seen else {
+            return None;
+        };
         let at = |x: f64, y: f64, z: f64| [x as f32, y as f32, z as f32];
-        let (mouth, axis) = (looked.mouth, looked.axis);
+        let axis = looked.axis;
         let placed = revolved::standing(at(mouth.x, mouth.y, mouth.z), at(axis.x, axis.y, axis.z));
         Some((looked.tool.clone()?, placed))
     }

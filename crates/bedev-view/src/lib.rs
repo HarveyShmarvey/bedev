@@ -136,6 +136,13 @@ struct Second {
     longest: f32,
 }
 
+/// How long the window rests before the strip at its foot says it is
+/// asleep.
+const DOZES: Duration = Duration::from_secs(2);
+
+/// How long each step of what the strip shows of a window asleep lasts.
+const SNORE: Duration = Duration::from_secs(1);
+
 /// How the frames come, and the edge the system puts round them: nothing
 /// of the project, nor of how it is looked at.
 struct Frame {
@@ -152,6 +159,11 @@ struct Frame {
     began: Instant,
     counting: Second,
     counted: Option<Second>,
+    /// When the window came to rest, while no frame is on its way.
+    rested: Option<Instant>,
+    /// Which step of being asleep the strip shows, once the window has
+    /// rested long enough to be: the first is nothing.
+    asleep: Option<u32>,
     glass: Option<Glass>,
     /// True when custom borderless window chrome is active (Windows).
     custom_chrome: bool,
@@ -175,6 +187,8 @@ impl Frame {
             began: now,
             counting: Second::default(),
             counted: None,
+            rested: None,
+            asleep: None,
             glass: None,
             custom_chrome: false,
             maximized: false,
@@ -744,6 +758,7 @@ impl Window {
     pub(crate) fn woke(&mut self, now: Instant) {
         self.frame.last = now;
         self.frame.asked = Some(now);
+        (self.frame.rested, self.frame.asleep) = (None, None);
         if now.duration_since(self.frame.began) >= Duration::from_secs(1) {
             if self.frame.counting.frames > 0 {
                 self.say_second();
@@ -758,6 +773,30 @@ impl Window {
     pub(crate) fn rested(&mut self, now: Instant) {
         let waited = now.duration_since(self.frame.since).as_secs_f32() * 1000.0;
         self.frame.counting.longest = self.frame.counting.longest.max(waited);
+        self.frame.rested = Some(now);
+    }
+
+    /// When a window at rest is next to be drawn though nothing happened
+    /// to it, so that the strip at its foot shows it asleep, and then the
+    /// next step of that. Never while the strip does not say how the
+    /// frames come, or while a frame is on its way.
+    pub(crate) fn dozes_at(&self) -> Option<Instant> {
+        let rested = self.frame.rested.filter(|_| !self.looking.frames_hidden)?;
+        let step = self.frame.asleep.map_or(0, |step| step.saturating_add(1));
+        Some(rested + DOZES + SNORE * step)
+    }
+
+    /// The window is drawn at `now` because it rests, and for nothing
+    /// that happened to it: the strip shows how long it has been asleep.
+    /// The frame is none of those counted, and no wait is measured to
+    /// it. Nothing while a frame is on its way.
+    pub(crate) fn dozed(&mut self, now: Instant) {
+        let Some(rested) = self.frame.rested else {
+            return;
+        };
+        let slept = now.duration_since(rested).checked_sub(DOZES);
+        let steps = slept.map(|slept| slept.as_millis() / SNORE.as_millis());
+        self.frame.asleep = steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX));
     }
 
     /// Says how the frames of the second that was counted came, and
@@ -1463,13 +1502,24 @@ impl Window {
         }
         strip = strip.push(space::horizontal());
         if !self.looking.frames_hidden {
-            let frames = match self.frame.counted {
-                Some(second) => {
-                    words::window::frames_a_second_the_longest_wait(&second.frames, &second.longest)
+            // A window asleep draws no frames to count: it says so, in
+            // room that stays as wide as what it says changes.
+            let frames = match (self.frame.asleep, self.frame.counted) {
+                (Some(step), _) => row![
+                    small(words::window::ASLEEP),
+                    small(words::window::snoring(step)).width(STATUS * 2.0),
+                ]
+                .spacing(5)
+                .into(),
+                (None, Some(second)) => {
+                    Element::from(small(words::window::frames_a_second_the_longest_wait(
+                        &second.frames,
+                        &second.longest,
+                    )))
                 }
-                None => words::window::COUNTING_FRAMES.to_string(),
+                (None, None) => small(words::window::COUNTING_FRAMES).into(),
             };
-            strip = strip.push(small(frames));
+            strip = strip.push(frames);
             let glass = match &self.frame.glass {
                 Some(Glass::NotHere) => None,
                 Some(glass) => Some(glass.to_string()),

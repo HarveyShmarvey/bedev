@@ -99,6 +99,12 @@ struct Standing {
     /// True while no frame is on its way: the last one drawn showed
     /// everything, and nothing has happened since.
     resting: bool,
+    /// The time a widget asked for a frame at, while the window rests
+    /// until then.
+    due: Option<Instant>,
+    /// True when the frame asked for is to show a window at rest asleep,
+    /// and nothing that happened to it.
+    dozing: bool,
 }
 
 /// When the frame after one is to come.
@@ -381,6 +387,8 @@ fn stand(
         window,
         timing: Timing::asked(),
         resting: false,
+        due: None,
+        dozing: false,
     };
     // A grid of panes keeps what its panes hold only from the second time
     // it is built. The widgets are built once here, so that what the first
@@ -448,10 +456,19 @@ impl Standing {
         self.shown.request_redraw();
     }
 
-    /// No frame is on its way after the one just shown.
+    /// No frame is on its way after the one just shown. A window that
+    /// rested already, and was drawn asleep, rests on.
     fn rest(&mut self) {
-        self.resting = true;
-        self.window.rested(Instant::now());
+        if !std::mem::replace(&mut self.resting, true) {
+            self.window.rested(Instant::now());
+        }
+    }
+
+    /// Asks for a frame that shows the window asleep. It rests on: the
+    /// frame is not one that anything is waited for.
+    fn doze(&mut self) {
+        self.dozing = true;
+        self.shown.request_redraw();
     }
 
     /// A frame is on its way from `now`, if none was.
@@ -467,7 +484,9 @@ impl Standing {
     /// Lays the widgets out, tells them what happened, draws them and
     /// presents the frame. Says when the next is to come: at once while
     /// this one heard or changed anything, or the window moves by itself.
-    fn frame(&mut self) -> Result<Next, HostError> {
+    /// A frame that `dozes` shows a window at rest asleep, and is not
+    /// counted among its frames.
+    fn frame(&mut self, dozes: bool) -> Result<Next, HostError> {
         if let Some(timing) = &mut self.timing {
             timing.begin();
         }
@@ -481,7 +500,10 @@ impl Standing {
         };
         self.window.set_maximized(self.shown.is_maximized());
         self.window.set_max_hovered(self.zones.max_hovered());
-        self.window.update(Message::Frame(now));
+        match dozes {
+            true => self.window.dozed(now),
+            false => self.window.update(Message::Frame(now)),
+        }
         lap(&mut self.timing, Part::Tick);
         self.events
             .push(Event::Window(iced::window::Event::RedrawRequested(now)));
@@ -628,22 +650,42 @@ impl Standing {
     }
 
     /// Has the next frame come when `next` says. Returns what the event
-    /// loop is to wait for.
-    fn await_next(&mut self, next: Next) -> winit::event_loop::ControlFlow {
-        match next {
+    /// loop is to wait for: while the window rests, the sooner of the
+    /// time a widget asked for and the time it is next drawn asleep. A
+    /// frame that `dozed` leaves a time a widget asked for before it as
+    /// it was.
+    fn await_next(&mut self, next: Next, dozed: bool) -> winit::event_loop::ControlFlow {
+        let kept = self.due.take().filter(|_| dozed);
+        let due = match next {
             Next::Now => {
-                self.resting = false;
+                // A frame that showed the window asleep and changed
+                // something has woken it.
+                self.woke(Instant::now());
                 self.shown.request_redraw();
-                winit::event_loop::ControlFlow::Wait
+                return winit::event_loop::ControlFlow::Wait;
             }
-            Next::At(at) => {
-                self.rest();
-                winit::event_loop::ControlFlow::WaitUntil(at)
-            }
-            Next::Wait => {
-                self.rest();
-                winit::event_loop::ControlFlow::Wait
-            }
+            Next::At(at) => Some(kept.map_or(at, |kept| kept.min(at))),
+            Next::Wait => kept,
+        };
+        self.rest();
+        self.due = due;
+        let dozes = self.window.dozes_at();
+        match due.into_iter().chain(dozes).min() {
+            Some(at) => winit::event_loop::ControlFlow::WaitUntil(at),
+            None => winit::event_loop::ControlFlow::Wait,
+        }
+    }
+
+    /// The time the event loop waited for has come at `now`: the time a
+    /// widget asked for a frame at, which wakes the window, or else the
+    /// time a window at rest is drawn asleep.
+    fn timed(&mut self, now: Instant) {
+        let asked = self.due.is_some_and(|at| at <= now);
+        if self.resting && !asked {
+            self.doze();
+        } else {
+            self.due = None;
+            self.ask(now);
         }
     }
 }
@@ -703,7 +745,7 @@ impl ApplicationHandler<Update> for Host {
                 // The first frame makes everything that draws, which takes
                 // longer than a frame may. The window is shown once it is
                 // drawn, and not empty before.
-                if let Err(e) = standing.frame() {
+                if let Err(e) = standing.frame(false) {
                     self.failed = Some(e);
                     event_loop.exit();
                     return;
@@ -743,7 +785,7 @@ impl ApplicationHandler<Update> for Host {
             (cause, &mut self.standing)
         {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
-            standing.ask(Instant::now());
+            standing.timed(Instant::now());
         }
     }
 
@@ -842,9 +884,16 @@ impl ApplicationHandler<Update> for Host {
             }
             WindowEvent::RedrawRequested => {
                 // A frame the system asked for by itself is waited for
-                // from now.
-                standing.woke(Instant::now());
-                let mut next = match standing.frame() {
+                // from now. One that shows a window still at rest
+                // asleep is waited for by nothing.
+                let now = Instant::now();
+                let dozes = std::mem::take(&mut standing.dozing) && standing.resting;
+                match (dozes, &mut standing.timing) {
+                    (false, _) => standing.woke(now),
+                    (true, Some(timing)) => timing.woke(now),
+                    (true, None) => {}
+                }
+                let mut next = match standing.frame(dozes) {
                     Ok(next) => next,
                     Err(e) => {
                         self.failed = Some(e);
@@ -889,10 +938,10 @@ impl ApplicationHandler<Update> for Host {
                 self.watching.want(standing.window.finished_wanted());
                 // A frame is drawn only when it would differ from the one
                 // before.
-                event_loop.set_control_flow(standing.await_next(next));
+                event_loop.set_control_flow(standing.await_next(next, dozes));
                 if let Some(timing) = &mut standing.timing {
                     timing.end();
-                    if standing.resting {
+                    if standing.resting && !dozes {
                         timing.rest();
                     }
                 }

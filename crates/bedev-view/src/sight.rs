@@ -39,6 +39,10 @@ const APART: f32 = 15.0;
 /// wall is from over it.
 const ASIDE: f32 = 0.15;
 
+/// How much more than a surface the picture holds when the surface is
+/// seen whole, as a multiple of the surface's own reach.
+const WHOLE: f32 = 1.25;
+
 /// Where the eye was before it went to see a place, and where it went.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Went {
@@ -91,6 +95,20 @@ impl Aim {
             ..self
         }
         .clamped()
+    }
+
+    /// The eye looking down `axis` at a ball, from where the whole ball
+    /// is in view and little else. The ball's centre is where it is from
+    /// the part's centre and `radius` how large it is, in the held frame,
+    /// as shares of the part's reach. Nothing when `axis` has no
+    /// direction.
+    pub fn onto(axis: [f32; 3], centre: [f32; 3], radius: f32) -> Option<Self> {
+        let onto = Self {
+            back: radius * WHOLE,
+            pan: centre,
+            ..Self::along(axis)?
+        };
+        Some(onto.clamped())
     }
 
     /// The ways [`ASIDE`] of a way toward the eye: across the picture, up
@@ -301,6 +319,53 @@ impl Window {
                 self.project.jobs.ask(frees);
             }
         }
+    }
+
+    /// The ball round what the 3D view draws of the chosen statement, in
+    /// the part's frame: its centre and its radius. Nothing where it
+    /// draws nothing of it.
+    fn drawn_ball(&self) -> Option<(P3, f32)> {
+        let part = self.part()?;
+        let items = part.drawing.lit.get(self.chosen_drawn()?)?;
+        let items = items
+            .iter()
+            .filter_map(|item| part.drawing.items.get(*item));
+        let shapes = items.flat_map(|item| std::iter::once(item.lines).chain(item.faces));
+        let shapes = shapes.filter_map(|shape| part.shapes.0.get(shape));
+        let mut corners: Option<([f32; 3], [f32; 3])> = None;
+        for vertex in shapes.flat_map(|shape| &shape.vertices) {
+            let at = [vertex[0], vertex[1], vertex[2]];
+            let (low, high) = corners.get_or_insert((at, at));
+            for k in 0..3 {
+                (low[k], high[k]) = (low[k].min(at[k]), high[k].max(at[k]));
+            }
+        }
+        let (low, high) = corners?;
+        let [x, y, z] = std::array::from_fn(|k| f64::from((low[k] + high[k]) / 2.0));
+        let across = (0..3).map(|k| (high[k] - low[k]).powi(2)).sum::<f32>();
+        Some((P3::new(x, y, z), across.sqrt() / 2.0))
+    }
+
+    /// Glides the eye to where the chosen statement is seen whole, as the
+    /// 3D view draws it, looking down `axis`, a direction of the part's
+    /// frame. No place is marked by it. Returns whether the eye has
+    /// somewhere to go: the view draws something of the statement, and
+    /// the axis has a direction.
+    pub(crate) fn see_whole(&mut self, axis: V3) -> bool {
+        self.project.jobs.forget::<Frees>();
+        self.looking.marked = None;
+        let held = self.standing();
+        let axis = [axis.x as f32, axis.y as f32, axis.z as f32];
+        let axis = std::array::from_fn(|row| (0..3).map(|k| held[k][row] * axis[k]).sum());
+        let ball = self.drawn_ball().and_then(|(centre, radius)| {
+            let reach = self.part()?.reach;
+            Aim::onto(axis, self.off_centre(centre)?, radius / reach)
+        });
+        match ball {
+            Some(to) => self.go(to),
+            None => self.unsee(),
+        }
+        ball.is_some()
     }
 
     /// Glides the eye to where a place is seen from, and keeps where it

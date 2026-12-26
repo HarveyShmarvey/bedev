@@ -380,11 +380,169 @@ fn a_reason_that_names_no_tool_that_does_not_fit_draws_none() {
     frame(&mut window);
     assert_eq!(window.looked(), Some(hole));
     assert!(window.looking.marked.is_some() && window.project.stood.is_none());
-    // A surface has no place the core says: it is chosen and no more,
-    // and the hole looked at before it is no longer.
-    let floor = named(&window, "Blind");
-    window.look_why(hole + 1, Some(floor), None);
-    assert_eq!((window.looked(), window.looking.marked), (None, None));
+}
+
+/// A window on the threaded plate whose 3D view draws the walls of the
+/// middle hole, `Blind`, as a box of lines round them, with a proposal
+/// that left the middle hole out. Returns it with that row, to be said
+/// again of a surface for another reason.
+fn drawn() -> (Window, usize) {
+    let mut window = threaded();
+    let Show::Part(part) = &mut window.project.show else {
+        panic!("a part is shown");
+    };
+    let part = Arc::get_mut(part).expect("the part is the window's alone");
+    let corner = |x: f32, y: f32, z: f32| [x, y, z, 0.0, 0.0, 0.0];
+    let lines = crate::scene::Shape {
+        lines: true,
+        vertices: vec![corner(37.0, 27.0, -8.0), corner(43.0, 33.0, 0.0)],
+        indices: vec![0, 1],
+    };
+    let blind = part
+        .outline
+        .iter()
+        .position(|entry| entry.placed.name.as_deref() == Some("Blind"))
+        .unwrap();
+    part.shapes = Arc::new(crate::scene::Shapes(vec![Arc::new(lines)]));
+    part.drawing.items = vec![crate::drawing::Item {
+        statement: blind,
+        lines: 0,
+        faces: None,
+        always: true,
+        cut: false,
+        hole: None,
+    }];
+    part.drawing.lit = vec![Vec::new(); part.outline.len()];
+    part.drawing.lit[blind] = vec![0];
+    proposed(&mut window);
+    let tap = left_out(&window, |why| matches!(why, Skip::TapHole { .. }));
+    (window, tap)
+}
+
+/// What was left out in a row, said of the surface `Blind` for another
+/// reason, at a place.
+fn said_of_blind(window: &Window, row: usize, why: Skip, place: bedev_math::P3) -> Skipped {
+    Skipped {
+        name: "Blind".to_string(),
+        why,
+        place,
+        ..proposal_of(window).skipped[row].clone()
+    }
+}
+
+#[test]
+fn a_surface_left_out_for_a_reason_at_no_place_is_seen_whole_from_along_its_axis() {
+    let (mut window, row) = drawn();
+    let below = crate::views::Aim::along([0.0, 0.0, -1.0]).unwrap();
+    window.update(Message::View(crate::views::Act::Moved(below)));
+    let blind = named(&window, "Blind");
+    let anywhere = bedev_math::P3::new(43.0, 30.0, -4.0);
+    let cut = said_of_blind(&window, row, Skip::Cut, anywhere);
+
+    window.choose(blind);
+    window.look_why(row + 1, Some(blind), &cut, None);
+    // No place is marked: the eye looks down the axis at the middle of
+    // what is drawn of the surface, from where little else is in view.
+    assert_eq!(
+        (window.looking.marked, window.looked()),
+        (None, Some(row + 1))
+    );
+    let aim = window.target_aim();
+    assert!((aim.above - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    let middle = window
+        .off_centre(bedev_math::P3::new(40.0, 30.0, -4.0))
+        .unwrap();
+    for (pan, middle) in aim.pan.iter().zip(middle) {
+        assert!((pan - middle).abs() < 1e-5, "{aim:?}");
+    }
+    let radius = (9.0f32 + 9.0 + 16.0).sqrt() / 50.4;
+    assert!(aim.back > radius && aim.back < 2.0 * radius, "{aim:?}");
+    assert!(window.project.stood.is_none());
+
+    // Pressed again, the eye is back where it was.
+    window.look_why(row + 1, Some(blind), &cut, None);
+    assert_eq!((window.looked(), window.target_aim()), (None, below));
+
+    // A row whose surface the view draws nothing of is chosen, and no
+    // more.
+    let through = named(&window, "Through1");
+    window.choose(through);
+    window.look_why(row + 1, Some(through), &cut, None);
+    assert_eq!((window.looked(), window.target_aim()), (None, below));
+
+    // Another statement chosen, the row is looked at no longer.
+    window.choose(blind);
+    window.look_why(row + 1, Some(blind), &cut, None);
+    assert_eq!(window.looked(), Some(row + 1));
+    window.choose(through);
+    assert_eq!(window.looked(), None);
+}
+
+#[test]
+fn a_surface_left_out_for_a_reason_at_a_place_of_its_own_is_marked_there() {
+    let (mut window, row) = drawn();
+    let before = window.target_aim();
+    let blind = named(&window, "Blind");
+    let corner = bedev_math::P3::new(43.0, 30.0, -8.0);
+    let reasons = [
+        Skip::Corner { radius: 1.0 },
+        Skip::Gap { gap: 2.0 },
+        Skip::Overhung,
+        Skip::FootRound { radius: 0.5 },
+    ];
+    for why in reasons {
+        let said = said_of_blind(&window, row, why, corner);
+        window.choose(blind);
+        window.look_why(row + 1, Some(blind), &said, None);
+        assert_eq!(
+            (window.looking.marked, window.looked()),
+            (Some(corner), Some(row + 1)),
+            "{:?}",
+            said.why
+        );
+        window.look_why(row + 1, Some(blind), &said, None);
+        assert_eq!((window.looking.marked, window.looked()), (None, None));
+    }
+
+    // A tool that was tried and went into material is seen where it did.
+    let at = bedev_math::P3::new(40.0, 33.0, -2.0);
+    let stood = bedev_path::Pose {
+        tip: bedev_math::P3::new(40.0, 31.0, -8.0),
+        axis: bedev_math::V3::new(0.0, 0.0, 1.0),
+    };
+    let touches = bedev_project::Touches {
+        part: bedev_verify::BodyPart::Shank,
+        into: bedev_verify::Touched::Stock,
+        depth: 0.4,
+        flutes_reach: false,
+        at,
+        stood,
+    };
+    let tried = bedev_project::Tried {
+        run: "Side",
+        tool: "T1".to_string(),
+        library: true,
+        preset: "Walls".to_string(),
+        why: touches,
+    };
+    let why = Skip::Refused(bedev_project::Refusal::Touches(tried));
+    let touched = said_of_blind(&window, row, why, corner);
+    window.look_why(row + 1, Some(blind), &touched, None);
+    assert_eq!(
+        (window.looking.marked, window.looked()),
+        (Some(at), Some(row + 1))
+    );
+
+    // From a place to the whole of a surface and back again to how it
+    // was: the place is marked no longer, and the eye goes home.
+    let cut = said_of_blind(&window, row, Skip::Cut, corner);
+    window.look_why(row + 2, Some(blind), &cut, None);
+    assert_eq!(
+        (window.looking.marked, window.looked()),
+        (None, Some(row + 2))
+    );
+    window.look_why(row + 2, Some(blind), &cut, None);
+    assert_eq!((window.looked(), window.target_aim()), (None, before));
 }
 
 #[test]

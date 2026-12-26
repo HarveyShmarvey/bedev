@@ -30,7 +30,7 @@ pub(crate) mod shop {
     /// What a statement's kind is called where it is shown and not typed.
     pub(crate) fn kind(kind: &str) -> &str {
         match kind {
-            "Extrude" => "walls",
+            "Extrude" => "Walls",
             kind => kind,
         }
     }
@@ -353,7 +353,7 @@ pub(crate) mod leftover {
     use std::fmt::Display;
 
     /// The word of the switch that colours the stock.
-    pub(crate) const WORD: &str = "leftover";
+    pub(crate) const WORD: &str = "rest material";
     pub(crate) fn gouged_over_mm(at_size: &dyn Display) -> String {
         format!("gouged, over {at_size} mm")
     }
@@ -395,6 +395,14 @@ pub(crate) mod window {
     pub(crate) const DUPLICATE: &str = "duplicate";
     pub(crate) const REST_MATERIAL: &str = "rest material";
     pub(crate) const COUNTING_FRAMES: &str = "counting frames";
+    /// What stands where the frames are counted while the window rests
+    /// and draws none.
+    pub(crate) const ASLEEP: &str = "asleep";
+    /// What stands beside it, a step at a time: one `z`, two, three, and
+    /// one again.
+    pub(crate) fn snoring(step: u32) -> &'static str {
+        ["z", "zz", "zzz"][step as usize % 3]
+    }
     pub(crate) const ASKING_FOR_THE_GLASS: &str = "asking for the glass";
 }
 
@@ -937,7 +945,7 @@ pub(crate) mod topbar {
     pub(crate) fn no_runs_uncut(uncut: &dyn Display, outline: &dyn Display) -> String {
         format!("0 runs \u{b7} {uncut} {outline}")
     }
-    pub(crate) const LEFTOVER: &str = "leftover";
+    pub(crate) const LEFTOVER: &str = "rest material";
     pub(crate) const UNDO: &str = "undo";
     pub(crate) const REDO: &str = "redo";
     pub(crate) const CLOSE: &str = "\u{d7}";
@@ -1053,7 +1061,7 @@ mod tests {
         for kept in ["feed", "stepover", "foot_round", "corner_radius", "setup"] {
             assert_eq!(shop::field(kept), kept);
         }
-        assert_eq!(shop::kind("Extrude"), "walls");
+        assert_eq!(shop::kind("Extrude"), "Walls");
         for kept in ["Region", "Edge", "Pocket", "Drill"] {
             assert_eq!(shop::kind(kept), kept);
         }

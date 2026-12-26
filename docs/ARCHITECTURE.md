@@ -239,7 +239,12 @@ neither reads what is remembered nor writes it.
   for the next. The frames a second the window prints are those it drew
   in that second, so few of them while it rests is as it should be. The
   wait it prints is between two frames that follow each other, and for a
-  frame after a rest from when it was asked for until it is shown.
+  frame after a rest from when it was asked for until it is shown. A
+  window that has rested a moment says `asleep` in the strip at its foot
+  where it says how its frames come, and is drawn once a second to show
+  it (`Window::dozes_at`): those frames are not counted or printed, and
+  nothing is waited for by them. Whatever wakes it has the strip say how
+  the frames come again.
 - **`Window` is three things and a mode.** `project` is what the window
   has of the project and of what is being done to it: what its text gave
   through `bedev-project`, what is asked of its files and the library,
@@ -258,7 +263,7 @@ neither reads what is remembered nor writes it.
   window shows a field's name beside its value, or a statement's kind
   that is not being typed, it shows what `words::shop` gives for the
   file's word: `clearance` for `lift`, `tolerance` for `chord`, `peck
-  retract` for `back`, `position on table` for `sits`, `walls` for
+  retract` for `back`, `position on table` for `sits`, `Walls` for
   `Extrude`. The project's text, what is typed into it, and what
   `bedev-project` says are shown in the file's words.
 - **What the thread that draws lets go of is freed elsewhere.** A part,
@@ -435,9 +440,15 @@ neither reads what is remembered nor writes it.
   pressed, it marks the thickest place, and what the runs kept leave is
   said again once they are put in. A run pressed lights its targets in the 3D view and the
   outline, as choosing them does, and shows its statement in full; what
-  was left out, pressed, is chosen, and a hole is marked at its mouth
-  (`misfit.rs`), where the tap that does not go into it stands when that
-  is why (`Skip::TapHole`). Where the library's presets name
+  was left out, pressed, is chosen, and the eye goes to it (`misfit.rs`):
+  to the place the reason is at, which is marked, where the reason is at
+  one of its own (`Skipped::place` for a corner, a gap, an overhang or a
+  foot round, and for any hole, its mouth; `Touches::at` where a tool
+  that was tried went into material), and otherwise to where the whole
+  surface is seen, as the 3D view draws it, from along the axis a tool
+  cutting it stands along (`Skipped::axis`). Pressed again, the eye is
+  back where it was. The tap that does not go into a hole stands at its
+  mouth when that is why (`Skip::TapHole`). Where the library's presets name
   materials, one is chosen there and it is proposed again. Nothing is
   written before `apply`, which puts in the runs kept and only the tools
   they use (`Proposal::applied`) as one change, undone as any other, and

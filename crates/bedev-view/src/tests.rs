@@ -153,6 +153,49 @@ fn a_frame_asked_for_after_none_is_waited_for_from_when_it_was_asked() {
 }
 
 #[test]
+fn a_window_at_rest_is_shown_asleep_a_step_at_a_time_until_it_wakes() {
+    let mut window = opened(Show::Part(fake_part("a.part", 1)));
+    let began = Instant::now();
+    window.count_from(began);
+    let ms = std::time::Duration::from_millis;
+    // While a frame is on its way the window is not drawn asleep.
+    window.update(Message::Frame(began + ms(10)));
+    assert_eq!(window.dozes_at(), None);
+    window.dozed(began + ms(5000));
+    assert_eq!(window.frame.asleep, None);
+
+    // At rest it is, after a moment, and then a step at a time.
+    window.rested(began + ms(20));
+    let counted = window.frame.counting;
+    assert_eq!(window.dozes_at(), Some(began + ms(20) + DOZES));
+    window.dozed(began + ms(20) + DOZES);
+    assert_eq!(window.frame.asleep, Some(0));
+    assert_eq!(window.dozes_at(), Some(began + ms(20) + DOZES + SNORE));
+    // A frame that comes late shows the step its time is in, and the
+    // next is asked for when that one is over.
+    window.dozed(began + ms(30) + DOZES + SNORE * 4);
+    assert_eq!(window.frame.asleep, Some(4));
+    assert_eq!(window.dozes_at(), Some(began + ms(20) + DOZES + SNORE * 5));
+    // None of them is a frame that is counted, or waited for.
+    assert_eq!(window.frame.counting, counted);
+    assert!(window.frame.counted.is_none());
+    // The steps go round.
+    let shown: Vec<&str> = (0..4).map(words::window::snoring).collect();
+    assert_eq!(shown, ["z", "zz", "zzz", "z"]);
+
+    // Whatever wakes it has it say how its frames come again.
+    window.woke(began + ms(9000));
+    assert_eq!((window.frame.asleep, window.dozes_at()), (None, None));
+
+    // A strip that does not say how the frames come has nothing to show
+    // asleep, so the window is not drawn for it.
+    window.rested(began + ms(9010));
+    assert!(window.dozes_at().is_some());
+    window.looking.frames_hidden = true;
+    assert_eq!(window.dozes_at(), None);
+}
+
+#[test]
 fn a_project_opens_on_its_last_run() {
     let window = opened(Show::Part(fake_part("a.part", 2)));
     assert_eq!((window.looking.stage, window.looking.chosen), (2, Some(3)));
@@ -2152,7 +2195,7 @@ fn verify_badge_reports_checking_clean_and_findings() {
     window.update(Message::Checked(dirty));
     assert_eq!(
         window.verify_badge(),
-        Some(("1 finding \u{b7} leftover".to_string(), true, false))
+        Some(("1 finding \u{b7} rest material".to_string(), true, false))
     );
 }
 
