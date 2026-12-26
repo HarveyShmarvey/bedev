@@ -228,7 +228,9 @@ fn travel_is_held_against_the_joints_in_millimetres_whatever_the_unit() {
     ];
     let path = path(&machine, &far, P3::ORIGIN);
     match emit_lines_in(&machine, &[run(&path, P3::ORIGIN)], Unit::Inch).err() {
-        Some(EmitError::Travel { word, needs, has }) => {
+        Some(EmitError::Travel {
+            word, needs, has, ..
+        }) => {
             assert_eq!(word, "X");
             assert!((needs - 612.7).abs() < 1e-9 && (has - 500.0).abs() < 1e-9);
         }

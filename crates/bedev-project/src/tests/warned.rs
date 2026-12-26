@@ -150,6 +150,57 @@ fn what_a_program_is_warned_of_changes_none_of_its_text() {
 }
 
 #[test]
+fn a_slide_the_machines_own_lines_move_to_no_stated_place_is_warned_of_once() {
+    let text = bevel("100 170 -220", ", gauge_len=120");
+    let own = |machine: &Machine, text: &str| -> Vec<Vec<Warning>> {
+        let project = Project::read(text).expect("read");
+        let planned = project.plan().expect("planned");
+        let programs = project.programs(machine, &planned).expect("written");
+        programs.into_iter().map(|p| p.warnings).collect()
+    };
+    // The machine says where its lines leave the slide they move, and
+    // that place is held to the slide's limits where the file is read.
+    let stated = tilting_mill();
+    assert!(stated.words.stop.contains(&"G53 G00 Z0".to_string()));
+    assert_eq!(stated.words.orbit_at, [("Z".to_string(), 0.0)]);
+    assert_eq!(own(&stated, &text), [[]]);
+    // One that does not is warned of it.
+    let mut unstated = stated.clone();
+    unstated.words.orbit_at.clear();
+    let warned = Warning::OwnLines {
+        slides: vec!["Z".to_string()],
+    };
+    assert_eq!(own(&unstated, &text), [[warned.clone()]]);
+    // And one none of whose lines names a slide has nothing to say.
+    let mut still = unstated.clone();
+    still.words.stop.retain(|line| line != "G53 G00 Z0");
+    still.words.ready.retain(|line| line != "G53 G00 Z0");
+    assert_eq!(own(&still, &text), [[]]);
+    // It is of the machine's file, so it is said with the first setup's
+    // program and not again.
+    let run = text.find("run Face(").expect("the run");
+    let two = format!(
+        "{}setup Back(offset=G55, sits=100 170 -220)
+frame Flat(origin=0 0 -1, normal=0 0 1, u=1 0 0)
+curve Square Loop(frame=Flat
+    0 0
+    60 0
+    60 60
+    0 60
+)
+surface Deck Region(loop=Square)
+{}{}",
+        &text[..run],
+        &text[run..],
+        text[run..]
+            .replace("setup=Top", "setup=Back")
+            .replace("on=Chamfer", "on=Deck")
+    );
+    assert_eq!(own(&unstated, &two), [vec![warned], vec![]]);
+    assert_eq!(own(&stated, &two), [[], []]);
+}
+
+#[test]
 fn a_warning_says_what_it_rests_on() {
     let sits = Warning::Sits {
         line: 14,
@@ -171,6 +222,17 @@ fn a_warning_says_what_it_rests_on() {
     assert_eq!(
         past.to_string(),
         "line 14: the run takes Z to 75.250 mm as the machine counts it, 75.250 mm past its limit of 0.000, if setup `Top` sits where it says and the limit is the machine's own"
+    );
+    let own = |slides: &[&str]| Warning::OwnLines {
+        slides: slides.iter().map(|s| s.to_string()).collect(),
+    };
+    assert_eq!(
+        own(&["Z"]).to_string(),
+        "the machine's own lines move Z and it states no `orbit_at` for it, so whether they keep it within its limits is not judged"
+    );
+    assert_eq!(
+        own(&["X", "Z"]).to_string(),
+        "the machine's own lines move X and Z and it states no `orbit_at` for them, so whether they keep them within their limits is not judged"
     );
     let unjudged = Warning::Unjudged {
         setup: "Top".to_string(),

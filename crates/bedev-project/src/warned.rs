@@ -106,6 +106,14 @@ pub enum Warning {
         /// The decimal places its numbers have.
         decimals: usize,
     },
+    /// Lines of the machine's own give these slides a number, and the
+    /// machine states no `orbit_at` for them, so nothing says where
+    /// those lines leave them and whether that is within their limits
+    /// is not judged. It is said of the first setup's program only.
+    OwnLines {
+        /// The words of the slides.
+        slides: Vec<String>,
+    },
 }
 
 /// How far the rounding of a program's numbers alone can put a written
@@ -196,6 +204,17 @@ impl fmt::Display for Warning {
                 unit.word(),
                 bedev_math::Said(rounding(*unit, *decimals)),
             ),
+            Warning::OwnLines { slides } => {
+                let (it, its) = match slides.len() {
+                    1 => ("it", "its"),
+                    _ => ("them", "their"),
+                };
+                write!(
+                    f,
+                    "the machine's own lines move {} and it states no `orbit_at` for {it}, so whether they keep {it} within {its} limits is not judged",
+                    listed(slides)
+                )
+            }
             Warning::Turns { setup, tools } | Warning::Moves { setup, tools } => {
                 let names: Vec<String> = tools.iter().map(|t| format!("`{t}`")).collect();
                 match tools.len() {
@@ -401,5 +420,12 @@ impl Project {
             unit,
             decimals,
         })
+    }
+
+    /// What is warned of the lines of the machine's own, if anything
+    /// is: the slides they name that the machine states no place for.
+    pub(crate) fn own_lines_warned(machine: &Machine) -> Option<Warning> {
+        let slides = machine.slides_unplaced();
+        (!slides.is_empty()).then_some(Warning::OwnLines { slides })
     }
 }

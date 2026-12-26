@@ -14,7 +14,7 @@
 use bedev_path::Pose;
 
 use crate::program::{turns_between, Run};
-use crate::Machine;
+use crate::{Joint, Machine};
 
 /// The most degrees a joint turns between two poses a turn is given at.
 const PIECE: f64 = 0.5;
@@ -123,6 +123,50 @@ impl Machine {
             .map(|(joint, along)| !along && !joint.turns())
             .collect();
         (along.contains(&true) && across.contains(&true)).then_some(across)
+    }
+
+    /// The words of the slides that a line of the machine's own gives a
+    /// number and `orbit_at` does not name, in the joints' order: where
+    /// such a line leaves the slide is said nowhere, so it is held to
+    /// no limit of the joint.
+    ///
+    /// The lines are those written as they stand: the ones a program
+    /// begins and ends with, those that ready and stop a tool, turn the
+    /// coolant on, stop for the part to be moved and tell a brake. A
+    /// line names a slide where one of its words is the slide's word
+    /// with a number after it. What the number means there is the
+    /// control's to say and is not read.
+    pub fn slides_unplaced(&self) -> Vec<String> {
+        let words = &self.words;
+        let brakes = words.brakes.iter();
+        let told = brakes.flat_map(|brake| brake.clamp.iter().chain(&brake.release));
+        let framed = [
+            &words.start,
+            &words.ready,
+            &words.coolant,
+            &words.setup_change,
+            &words.stop,
+            &words.end,
+        ];
+        let lines: Vec<&String> = framed.into_iter().flatten().chain(told).collect();
+        let slides = self.joints.iter().filter(|joint| !joint.turns());
+        slides
+            .map(Joint::word)
+            .filter(|word| !words.orbit_at.iter().any(|(named, _)| named == word))
+            .filter(|word| {
+                // A number as a control may be given one: a sign or
+                // none, digits, and a point anywhere among them or after.
+                let number = |text: &str| {
+                    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+                    digits.contains(|c: char| c.is_ascii_digit())
+                        && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+                        && digits.matches('.').count() <= 1
+                };
+                let names = |text: &str| text.strip_prefix(word).is_some_and(number);
+                lines.iter().any(|line| line.split(' ').any(names))
+            })
+            .map(str::to_string)
+            .collect()
     }
 
     /// The value the machine says a joint stands at while the part

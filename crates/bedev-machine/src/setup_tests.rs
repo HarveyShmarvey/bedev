@@ -126,7 +126,9 @@ fn each_setups_travel_is_held_against_the_joints_on_its_own() {
     assert!(emit(&machine, &[run(&a), run(&b)]).is_ok());
     let far = path(0, 450.0);
     match emit(&machine, &[run(&a), run(&far)]).err() {
-        Some(EmitError::Travel { word, needs, has }) => {
+        Some(EmitError::Travel {
+            word, needs, has, ..
+        }) => {
             assert_eq!((word.as_str(), needs, has), ("X", 510.0, 500.0))
         }
         other => panic!("{other:?}"),

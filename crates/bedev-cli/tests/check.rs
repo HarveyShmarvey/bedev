@@ -607,7 +607,7 @@ fn turns_a_machine_does_not_say_enough_to_follow_are_warned_of_once() {
     let said = text(&checked.stdout);
     let warned: Vec<&str> = said
         .lines()
-        .filter(|line| line.contains("is not judged") && line.contains("orbit_at"))
+        .filter(|line| line.contains("a fixture") && line.contains("orbit_at"))
         .collect();
     let [warning] = warned[..] else {
         panic!("{said}");
@@ -627,6 +627,51 @@ fn turns_a_machine_does_not_say_enough_to_follow_are_warned_of_once() {
     assert_eq!(turns.len(), 1, "{warnings:?}");
     assert_eq!(turns[0]["setup"], "Top");
     assert!(turns[0]["line"].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The warnings of a check that are of the machine's own lines: what
+/// the lines say, and the document's.
+fn own_lines_warnings(dir: &Path) -> (Vec<String>, Vec<serde_json::Value>) {
+    let checked = bedev("check", dir, &[]);
+    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
+    let said = text(&checked.stdout);
+    let own = said
+        .lines()
+        .filter(|line| line.contains("the machine's own lines move"));
+    let doc = json(&bedev("check", dir, &["--json"]));
+    let warnings = doc["warnings"].as_array().expect("warnings").iter();
+    let of_kind = warnings.filter(|warning| warning["kind"] == "own_lines_not_judged");
+    (
+        own.map(str::to_string).collect(),
+        of_kind.cloned().collect(),
+    )
+}
+
+#[test]
+fn a_machine_whose_own_lines_move_a_slide_to_no_stated_place_is_warned_of_once() {
+    // Its lines send the third slide up, and nothing says where to.
+    let dir = turned("own-lines-unsaid", "end_at A 0\n");
+    let (lines, document) = own_lines_warnings(&dir);
+    let [line] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    // It is said of the machine's file, which is what does not say.
+    assert!(line.starts_with("warning: "), "{line}");
+    let said = "the machine's own lines move Z and it states no `orbit_at` for it, so whether they keep it within its limits is not judged";
+    assert!(
+        line.ends_with(&format!("tilting_mill.machine: {said}")),
+        "{line}"
+    );
+    let [warning] = &document[..] else {
+        panic!("{document:?}");
+    };
+    assert_eq!(warning["said"], said);
+    assert!(warning["setup"].is_null() && warning["line"].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+    // Said where, there is nothing to warn of.
+    let dir = turned("own-lines-said", "orbit_at Z 0\nend_at A 0\n");
+    assert_eq!(own_lines_warnings(&dir), (Vec::new(), Vec::new()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
