@@ -2152,7 +2152,7 @@ fn verify_badge_reports_checking_clean_and_findings() {
     window.update(Message::Checked(dirty));
     assert_eq!(
         window.verify_badge(),
-        Some(("1 finding \u{b7} leftover".to_string(), true, false))
+        Some(("1 finding \u{b7} rest material".to_string(), true, false))
     );
 }
 

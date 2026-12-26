@@ -353,7 +353,7 @@ pub(crate) mod leftover {
     use std::fmt::Display;
 
     /// The word of the switch that colours the stock.
-    pub(crate) const WORD: &str = "leftover";
+    pub(crate) const WORD: &str = "rest material";
     pub(crate) fn gouged_over_mm(at_size: &dyn Display) -> String {
         format!("gouged, over {at_size} mm")
     }
@@ -937,7 +937,7 @@ pub(crate) mod topbar {
     pub(crate) fn no_runs_uncut(uncut: &dyn Display, outline: &dyn Display) -> String {
         format!("0 runs \u{b7} {uncut} {outline}")
     }
-    pub(crate) const LEFTOVER: &str = "leftover";
+    pub(crate) const LEFTOVER: &str = "rest material";
     pub(crate) const UNDO: &str = "undo";
     pub(crate) const REDO: &str = "redo";
     pub(crate) const CLOSE: &str = "\u{d7}";
