@@ -49,10 +49,22 @@ pub use report::{Face, Outcome, Report, ReportError, SolidChoice, Surface, Up, S
 
 use bedev_geom::mesh::{parse_stl, StlError, Tri};
 use bedev_geom::nurbs::{parse_patch, parse_spline, BSplineCurve, BSplineSurface, ParseError};
+use bedev_math::P3;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+
+/// One solid of a file whose solid was refused, as the file has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OneSolid {
+    /// Which solid of the file it is, counted from 1.
+    pub solid: u32,
+    /// How many faces it has.
+    pub faces: u32,
+    /// The box that bounds it, in the file's own frame.
+    pub bounds: Bounds,
+}
 
 /// Why an import did not happen.
 #[derive(Debug)]
@@ -73,12 +85,16 @@ pub enum ImportError {
     Fault { tool: &'static str, message: String },
     /// The sidecar refused the setup's solid: none was asked for and the
     /// file has several, or the one asked for is not among them. Holds
-    /// the number asked for, how many solids the file has, and what the
-    /// sidecar said, which names its own way of asking.
+    /// the number asked for, how many solids the file has, each of them
+    /// where the sidecar says them, and what the sidecar said, which
+    /// names its own way of asking.
     Solid {
         tool: &'static str,
         asked: Option<u32>,
         solids: u32,
+        /// The file's solids in their order: all of them, or none where
+        /// the sidecar's refusal does not list them.
+        each: Vec<OneSolid>,
         message: String,
     },
     /// A file the sidecar should have written cannot be read.
@@ -414,10 +430,15 @@ impl Sidecar {
         // error stream does.
         let said = std::fs::read_to_string(&refusal).ok();
         Err(match said.as_deref().and_then(refused_solid) {
-            Some((asked, solids)) => ImportError::Solid {
+            Some(RefusedSolid {
+                asked,
+                solids,
+                each,
+            }) => ImportError::Solid {
                 tool,
                 asked,
                 solids,
+                each,
                 message,
             },
             None => ImportError::Refused { tool, message },
@@ -446,10 +467,22 @@ const REFUSED: &str = "refused.json";
 /// checks meant.
 const FAULT_EXIT: i32 = 3;
 
-/// What a `refused.json` says of a solid refused: the number asked for,
-/// if one was, and how many solids the file has. None for one that says
-/// something else, or does not read.
-fn refused_solid(text: &str) -> Option<(Option<u32>, u32)> {
+/// What a `refused.json` says of a solid refused.
+#[derive(Debug, PartialEq)]
+struct RefusedSolid {
+    /// The number asked for, if one was.
+    asked: Option<u32>,
+    /// How many solids the file has.
+    solids: u32,
+    /// Each of them in order, or none where the file does not list them.
+    each: Vec<OneSolid>,
+}
+
+/// What a `refused.json` says of a solid refused. None for one that says
+/// something else, or does not read. A file with no `each` reads, and
+/// lists no solids; one whose `each` is not the file's solids from the
+/// first to the last, in order, does not read.
+fn refused_solid(text: &str) -> Option<RefusedSolid> {
     let json: serde_json::Value = serde_json::from_str(text).ok()?;
     let said = |field: &str, value: serde_json::Value| json.get(field) == Some(&value);
     if !(said("schema", "bedev-refusal".into())
@@ -464,7 +497,37 @@ fn refused_solid(text: &str) -> Option<(Option<u32>, u32)> {
         serde_json::Value::Null => None,
         asked => Some(number(asked)?),
     };
-    Some((asked, solids))
+    let point = |value: &serde_json::Value| match value.as_array()?.as_slice() {
+        [x, y, z] => Some(P3::new(x.as_f64()?, y.as_f64()?, z.as_f64()?)),
+        _ => None,
+    };
+    let one = |value: &serde_json::Value| {
+        let bounds = value.get("box")?;
+        Some(OneSolid {
+            solid: number(value.get("solid")?)?,
+            faces: number(value.get("faces")?)?,
+            bounds: Bounds {
+                min: point(bounds.get("min")?)?,
+                max: point(bounds.get("max")?)?,
+            },
+        })
+    };
+    let each = match json.get("each") {
+        None => Vec::new(),
+        Some(each) => {
+            let each: Vec<OneSolid> = each.as_array()?.iter().map(one).collect::<Option<_>>()?;
+            let in_order = (1..=solids).eq(each.iter().map(|one| one.solid));
+            if !in_order {
+                return None;
+            }
+            each
+        }
+    };
+    Some(RefusedSolid {
+        asked,
+        solids,
+        each,
+    })
 }
 
 /// The files a tool numbers from the second on: `stem.ext`, `stem_2.ext`,
@@ -502,7 +565,7 @@ pub fn read_stl(path: &Path) -> Result<Vec<Tri>, ImportError> {
 mod tests {
     use super::*;
     use bedev_geom::mesh::Solid;
-    use bedev_math::{P3, V3};
+    use bedev_math::V3;
 
     fn sidecar_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sidecar")
@@ -573,25 +636,100 @@ mod tests {
         );
     }
 
+    /// A `refused.json` as the sidecar lays it out, with or without the
+    /// list of each solid.
+    fn refusal(asked: &str, solids: &str, each: Option<&str>) -> String {
+        let each = each.map_or(String::new(), |each| format!("  \"each\": {each},\n"));
+        format!(
+            "{{\n  \"asked\": {asked},\n{each}  \"refused\": \"solid\",\n  \"schema\": \"bedev-refusal\",\n  \"solids\": {solids},\n  \"version\": 1\n}}\n"
+        )
+    }
+
+    /// One entry of a refusal's `each`.
+    fn entry(solid: u32, faces: u32, max: [f64; 3]) -> String {
+        format!(
+            "{{\"box\": {{\"max\": {max:?}, \"min\": [0.0, 0.0, 0.0]}}, \"faces\": {faces}, \"solid\": {solid}}}"
+        )
+    }
+
     #[test]
     fn a_solid_refused_is_read_from_what_the_sidecar_writes() {
-        let said = |asked: &str, solids: &str| {
-            format!(
-                "{{\n  \"schema\": \"bedev-refusal\",\n  \"version\": 1,\n  \"refused\": \"solid\",\n  \"asked\": {asked},\n  \"solids\": {solids}\n}}\n"
-            )
+        let read = |asked: &str, solids: &str| refused_solid(&refusal(asked, solids, None));
+        let bare = |asked, solids| {
+            Some(RefusedSolid {
+                asked,
+                solids,
+                each: Vec::new(),
+            })
         };
-        assert_eq!(refused_solid(&said("5", "2")), Some((Some(5), 2)));
-        assert_eq!(refused_solid(&said("null", "3")), Some((None, 3)));
+        assert_eq!(read("5", "2"), bare(Some(5), 2));
+        assert_eq!(read("null", "3"), bare(None, 3));
         for (asked, solids) in [("-1", "2"), ("5", "null"), ("\"5\"", "2")] {
-            assert_eq!(
-                refused_solid(&said(asked, solids)),
-                None,
-                "{asked} {solids}"
-            );
+            assert_eq!(read(asked, solids), None, "{asked} {solids}");
         }
-        let other = said("5", "2").replace("\"solid\"", "\"blank\"");
+        let other = refusal("5", "2", None).replace("\"solid\"", "\"blank\"");
         assert_eq!(refused_solid(&other), None);
         assert_eq!(refused_solid("not json"), None);
+    }
+
+    #[test]
+    fn each_solid_of_a_refusal_is_read_in_the_files_order() {
+        let list = |entries: &[String]| format!("[{}]", entries.join(", "));
+        let pair = [
+            entry(1, 12, [60.0, 40.0, 20.0]),
+            entry(2, 6, [10.0, 10.0, 5.0]),
+        ];
+        let read = refused_solid(&refusal("null", "2", Some(&list(&pair)))).unwrap();
+        assert_eq!((read.asked, read.solids), (None, 2));
+        let origin = P3::new(0.0, 0.0, 0.0);
+        assert_eq!(
+            read.each,
+            [
+                OneSolid {
+                    solid: 1,
+                    faces: 12,
+                    bounds: Bounds {
+                        min: origin,
+                        max: P3::new(60.0, 40.0, 20.0),
+                    },
+                },
+                OneSolid {
+                    solid: 2,
+                    faces: 6,
+                    bounds: Bounds {
+                        min: origin,
+                        max: P3::new(10.0, 10.0, 5.0),
+                    },
+                },
+            ]
+        );
+        // A file of no solids lists none.
+        let none = refused_solid(&refusal("null", "0", Some("[]"))).unwrap();
+        assert!(none.each.is_empty());
+        // A list that is not every solid of the file, from the first in
+        // order, is not read, and nor is the refusal it is in.
+        let swapped = [pair[1].clone(), pair[0].clone()];
+        let twice = [pair[0].clone(), pair[0].clone()];
+        for (solids, each) in [
+            ("2", list(&pair[..1])),
+            ("1", list(&pair)),
+            ("2", list(&swapped)),
+            ("2", list(&twice)),
+            ("2", "[]".to_string()),
+            ("2", "null".to_string()),
+            ("1", "[{\"solid\": 1, \"faces\": 6}]".to_string()),
+            (
+                "1",
+                list(&[entry(1, 6, [1.0, 1.0, 1.0]).replace("6,", "-6,")]),
+            ),
+            (
+                "1",
+                list(&[entry(1, 6, [1.0, 1.0, 1.0]).replace("[1.0, 1.0, 1.0]", "[1.0, 1.0]")]),
+            ),
+        ] {
+            let text = refusal("null", solids, Some(&each));
+            assert_eq!(refused_solid(&text), None, "{text}");
+        }
     }
 
     #[test]
@@ -880,18 +1018,15 @@ mod tests {
 
         // A file of several solids is refused without one, as an import is.
         let pair = fixture_path("assembly_pair.step");
-        let refused = sidecar.preview(&pair, None);
-        assert!(
-            matches!(
-                refused,
-                Err(ImportError::Solid {
-                    asked: None,
-                    solids: 2,
-                    ..
-                })
-            ),
-            "{refused:?}"
-        );
+        match sidecar.preview(&pair, None) {
+            Err(ImportError::Solid {
+                asked: None,
+                solids: 2,
+                each,
+                ..
+            }) => assert_eq!(each, pair_solids()),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -934,6 +1069,23 @@ mod tests {
         assert!(most < off + 1e-4 && most < tolerance, "{most}, {off}");
     }
 
+    /// The two solids of `assembly_pair.step` as the file has them: a
+    /// plate with a bore, and a block beside it.
+    fn pair_solids() -> [OneSolid; 2] {
+        let one = |solid, faces, min: [f64; 3], max: [f64; 3]| OneSolid {
+            solid,
+            faces,
+            bounds: Bounds {
+                min: P3::new(min[0], min[1], min[2]),
+                max: P3::new(max[0], max[1], max[2]),
+            },
+        };
+        [
+            one(1, 8, [0.0, 0.0, 0.0], [60.0, 40.0, 10.0]),
+            one(2, 6, [80.0, 0.0, 0.0], [100.0, 20.0, 10.0]),
+        ]
+    }
+
     #[test]
     #[ignore = "slow"]
     fn a_file_of_several_solids_is_refused_until_one_is_chosen() {
@@ -944,10 +1096,12 @@ mod tests {
                 tool,
                 asked: None,
                 solids: 2,
+                each,
                 message,
             }) => {
                 assert_eq!(tool, "import_step.py");
                 assert!(message.contains("2 solids"), "{message}");
+                assert_eq!(each, pair_solids());
             }
             other => panic!("{other:?}"),
         }
@@ -966,11 +1120,13 @@ mod tests {
                 Err(ImportError::Solid {
                     asked: said,
                     solids: 2,
+                    each,
                     message,
                     ..
                 }) => {
                     assert_eq!(said, Some(asked));
                     assert!(message.contains("out of range"), "{message}");
+                    assert_eq!(each, pair_solids());
                 }
                 other => panic!("{other:?}"),
             }
@@ -981,11 +1137,12 @@ mod tests {
             solid: Some(3),
             ..Setup::default()
         };
-        let meshed = sidecar().export_mesh(&pair, &out.0, &setup);
-        assert!(
-            matches!(meshed, Err(ImportError::Solid { solids: 2, .. })),
-            "{meshed:?}"
-        );
+        match sidecar().export_mesh(&pair, &out.0, &setup) {
+            Err(ImportError::Solid {
+                solids: 2, each, ..
+            }) => assert_eq!(each, pair_solids()),
+            other => panic!("{other:?}"),
+        }
         // A refusal for another reason says nothing of a solid, whatever
         // an earlier one left.
         let bore = fixture_path("block_bore.step");

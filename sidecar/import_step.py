@@ -3777,7 +3777,7 @@ def exit_fault(step, e):
 class SolidRefused(InputRefused):
     """The setup names no one solid of the file: none, where the file has
     several, or one that is not among them. Carries the number asked for
-    (None when none was) and how many solids the file has, which
+    (None when none was) and the file's solids in S1.. order, which
     refused.json says."""
 
     def __init__(self, message, asked, solids):
@@ -3791,8 +3791,10 @@ def write_refused(outdir, e):
     one-line error is said. Nothing else is written on a refusal."""
     if not isinstance(e, SolidRefused):
         return
+    each = [dict(solid=i, faces=len(s.Faces()), box=box_of(s))
+            for i, s in enumerate(e.solids, start=1)]
     text = json.dumps({"schema": "bedev-refusal", "version": 1, "refused": "solid",
-                       "asked": e.asked, "solids": e.solids},
+                       "asked": e.asked, "solids": len(e.solids), "each": each},
                       indent=2, sort_keys=True) + "\n"
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "refused.json").write_text(text, encoding="utf-8", newline="\n")
@@ -3814,11 +3816,11 @@ def select_solid(step_path, solid_sel):
                 f"S{i} {len(s.Faces())} faces bbox {bbox_str(s)}"
                 for i, s in enumerate(solids, start=1))
             raise SolidRefused(f"{n} solids in one STEP (an assembly) -- pick "
-                               f"the part with --solid N: {inventory}", None, n)
+                               f"the part with --solid N: {inventory}", None, solids)
         solid_sel = 1
     if not 1 <= solid_sel <= n:
         raise SolidRefused(f"--solid {solid_sel} out of range: the file has "
-                           f"{n} solid(s), S1..S{n}", solid_sel, n)
+                           f"{n} solid(s), S1..S{n}", solid_sel, solids)
     return solids[solid_sel - 1], solid_sel, n
 
 

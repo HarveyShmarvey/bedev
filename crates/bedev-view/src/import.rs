@@ -675,6 +675,7 @@ mod tests {
                 tool: "import_step.py",
                 asked,
                 solids,
+                each: Vec::new(),
                 message: "pick the part with --solid N".to_string(),
             };
             let why = FileError::Import(PathBuf::from("parts/a.step"), why);
@@ -840,6 +841,7 @@ mod tests {
             tool: "import_step.py",
             asked: None,
             solids: 2,
+            each: Vec::new(),
             message: "pick the part with --solid N".to_string(),
         };
         let why = FileError::Import(PathBuf::from("a.step"), why);

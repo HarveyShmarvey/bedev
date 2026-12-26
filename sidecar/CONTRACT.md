@@ -1059,6 +1059,10 @@ words; the file says it in fields, so a caller words it its own way.
 ```json
 {
   "asked": 5,
+  "each": [
+    {"box": {"max": [60.0, 40.0, 10.0], "min": [0.0, 0.0, 0.0]}, "faces": 8, "solid": 1},
+    {"box": {"max": [100.0, 20.0, 10.0], "min": [80.0, 0.0, 0.0]}, "faces": 6, "solid": 2}
+  ],
   "refused": "solid",
   "schema": "bedev-refusal",
   "solids": 2,
@@ -1069,6 +1073,12 @@ words; the file says it in fields, so a caller words it its own way.
 - `refused` — what was refused. `"solid"` is the one value so far.
 - `asked` — the `N` of `--solid N`, or `null` when none was given.
 - `solids` — how many solids the file has, `S1…S<solids>`.
+- `each` — every solid of the file, in `S1…` order, so `solids` entries:
+  `solid` is its number, `faces` how many faces it has, and `box` the
+  corners of the box that bounds it along the axes, to three decimals, as
+  `preview.json` writes its `box`. The box is of the solid as the file has
+  it, since no `--up` or `--origin` has turned or moved it. A reader takes
+  a file without `each` as one that lists no solids.
 
 A caller removes any `refused.json` from `<outdir>/` before a run, so one
 left by an earlier run is never taken for this one's.
