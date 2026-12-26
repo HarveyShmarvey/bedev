@@ -988,11 +988,11 @@ project never names it and nothing that plans reads it: what it holds is
 given to a project as text.
 `bedev_project::propose` proposes the tools and runs that cut what no run
 of a project cuts yet, from a library, as text to be read before it is put
-in, with every surface and hole it leaves out and why (`Skipped`): where
-it is in the part's frame, the tool that came nearest where every tool
-fails one test, and where a tool that touched above its flutes stood
-(`Touches`), none of which its text says; `Proposal::applied` puts it into
-the project's text as one change.
+in, with every surface and hole it leaves out and why (`Skipped`), and
+after why the tool that came nearest, where every tool fails one test. It
+gives besides where each is in the part's frame, and where a tool that
+touched above its flutes stood (`Touches`), neither of which its text
+says; `Proposal::applied` puts it into the project's text as one change.
 
 ## Testing
 
@@ -1081,6 +1081,14 @@ owner's to give.
 | Climb, conventional | Which way the cutting edge meets the material: entering at full chip and leaving at none, or the reverse. |
 | Stock to leave | Material deliberately left on a surface for a later path: how far short of the surface a run stops. A run states it apart for each thing it cuts: on a floor, a flat region the tool stands square to; on walls that stand square to a floor; and on what is neither, as walls that lean. A run has only the words for what it cuts. |
 | Wear compensation | A shift of the tool to one side of the way it goes, made by the machine, by the length the operator enters in a register of the tool's: nothing until they enter one. The poses are where the tool's axis goes with nothing entered. It brings walls to size without the program being written again. |
+
+### Proposing
+
+| Term | Meaning |
+|---|---|
+| Place | Where a surface or a hole that no run is proposed for is, in the part's frame: the centre of a hole's mouth, or a point of the surface chosen by why it is left out. |
+| Nearest | Of the tools that all fail the one test something is left out for, the one that fails it by least: the tool that came nearest to cutting it. |
+| Stood | Where a tool was when it touched what it should not above its flutes: of the two poses the step it went deepest on goes between, the one whose tip is lower. |
 
 ### Checking
 

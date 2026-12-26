@@ -154,8 +154,9 @@ cargo bedev propose path/to/main.part --write
 
 prints the `tool` and `run` statements that would cut what no run of the
 project cuts yet, from what the library keeps, and under them a comment
-for each surface or hole it leaves out, with why. With `--write` they are
-put into the file as well: the tools after the project's last tool, or
+for each surface or hole it leaves out, with why, and after why the tool
+that came nearest where every tool fails one test. With `--write` the
+statements are put into the file as well: the tools after the project's last tool, or
 after its stock, and each run after the last run of its setup, or at the
 end. Nothing else in the file changes, but that an old word in it is
 written as the word that took its place (`docs/PART.md`). A file that was changed after
