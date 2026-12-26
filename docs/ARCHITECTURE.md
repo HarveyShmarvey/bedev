@@ -258,7 +258,7 @@ neither reads what is remembered nor writes it.
   window shows a field's name beside its value, or a statement's kind
   that is not being typed, it shows what `words::shop` gives for the
   file's word: `clearance` for `lift`, `tolerance` for `chord`, `peck
-  retract` for `back`, `position on table` for `sits`, `walls` for
+  retract` for `back`, `position on table` for `sits`, `Walls` for
   `Extrude`. The project's text, what is typed into it, and what
   `bedev-project` says are shown in the file's words.
 - **What the thread that draws lets go of is freed elsewhere.** A part,

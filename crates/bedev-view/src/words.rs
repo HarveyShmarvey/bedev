@@ -30,7 +30,7 @@ pub(crate) mod shop {
     /// What a statement's kind is called where it is shown and not typed.
     pub(crate) fn kind(kind: &str) -> &str {
         match kind {
-            "Extrude" => "walls",
+            "Extrude" => "Walls",
             kind => kind,
         }
     }
@@ -1053,7 +1053,7 @@ mod tests {
         for kept in ["feed", "stepover", "foot_round", "corner_radius", "setup"] {
             assert_eq!(shop::field(kept), kept);
         }
-        assert_eq!(shop::kind("Extrude"), "walls");
+        assert_eq!(shop::kind("Extrude"), "Walls");
         for kept in ["Region", "Edge", "Pocket", "Drill"] {
             assert_eq!(shop::kind(kept), kept);
         }
