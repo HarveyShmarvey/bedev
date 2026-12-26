@@ -319,6 +319,7 @@ impl Checked {
                     }
                     Warning::FirstMove { setup } => ("first_move_not_judged", None, Some(setup)),
                     Warning::ArcWithin { .. } => ("arc_within", None, None),
+                    Warning::OwnLines { .. } => ("own_lines_not_judged", None, None),
                 };
                 let whole = warning.to_string();
                 // A warning of a run says the run's line first.
@@ -328,7 +329,9 @@ impl Checked {
                 // What the machine's file does not say is said of it.
                 let of_machine = match warning {
                     Warning::Turns { tools, .. } | Warning::Moves { tools, .. } => tools.is_empty(),
-                    Warning::MoveOrder { .. } | Warning::ArcWithin { .. } => true,
+                    Warning::MoveOrder { .. }
+                    | Warning::ArcWithin { .. }
+                    | Warning::OwnLines { .. } => true,
                     _ => false,
                 };
                 warned.push(Warned {

@@ -918,6 +918,9 @@ A program is held to the limits in two ways.
   may fit where their tips lie too far apart, and the other way about
   may not fit where their tips lie near enough. A tool with no
   `gauge_len` is held alone there, over every run of the setup it cuts.
+  Where the span is measured at the gauge line the refusal says so,
+  since it may be more or less than the numbers the program would write
+  are apart.
 - **Where it goes is warned of.** Every value a setup's program writes
   for a slide is taken to the machine's count by where the setup `sits`
   and, for a slide that moves the tool along the spindle, by the tool's
@@ -933,7 +936,20 @@ A program is held to the limits in two ways.
 
 The lines of the table are written as they stand and are not judged,
 and neither is the turn `end_at` writes, whose value is held to its
-joint's limits when the file is read.
+joint's limits when the file is read. Where such a line sends a slide,
+as `G53 G00 Z0` sends Z, only `orbit_at` says, and what it says is held
+to the slide's limits when the file is read. A file with a line that
+gives a slide a number, one of its `start`, `ready`, `coolant`,
+`setup_change`, `stop`, `end`, `clamp` or `release` lines in which the
+slide's word stands with a number after it, and with no `orbit_at` for
+that slide, is warned of once, with the slides:
+
+```
+warning: mill.machine: the machine's own lines move Z and it states no `orbit_at` for it, so whether they keep it within its limits is not judged
+```
+
+What the number means on such a line is the control's to say and is not
+read. `orbit_at` for the slide ends the warning.
 
 A run that turns the part is right only if `through` and its setup's
 `sits` are true, since they say where the part is from the line it turns

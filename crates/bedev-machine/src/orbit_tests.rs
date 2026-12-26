@@ -301,3 +301,72 @@ fn a_move_whose_ends_or_order_are_not_known_is_given_as_none() {
     let of = two(&named, [Some(100.0); 2]);
     assert!(matches!(of[0].across, Reposition::Followed(_)));
 }
+
+#[test]
+fn a_slide_the_machines_own_lines_name_and_orbit_at_does_not_is_unplaced() {
+    // The lines that stop a tool send the third slide somewhere.
+    let machine = tilting();
+    assert!(machine.words.stop.contains(&"G53 G00 Z0".to_string()));
+    assert_eq!(machine.slides_unplaced(), ["Z"]);
+    // Said where, the place is held to the joint's limits.
+    assert_eq!(orbiting().slides_unplaced(), [] as [&str; 0]);
+    let mut out = orbiting();
+    out.words.orbit_at[0].1 = 0.5;
+    assert_eq!(out.check(), Err(MachineError::OrbitAt("Z".to_string())));
+    // Naming another slide does not say it of this one.
+    let mut other = tilting();
+    other.words.orbit_at = vec![("X".to_string(), 0.0)];
+    assert_eq!(other.slides_unplaced(), ["Z"]);
+
+    // A machine none of whose lines names a slide has nothing unplaced.
+    let rid = |lines: &mut Vec<String>| lines.retain(|line| line != "G53 G00 Z0");
+    let mut still = tilting();
+    rid(&mut still.words.stop);
+    rid(&mut still.words.ready);
+    assert_eq!(still.slides_unplaced(), [] as [&str; 0]);
+    // Whichever of its lines names one, and however the number is
+    // written, in the joints' order and each once.
+    for (line, slides) in [
+        ("G28 Z0.", vec!["Z"]),
+        ("G00 Y-12.5 X+3", vec!["X", "Y"]),
+        ("G53 Z.0 Z1", vec!["Z"]),
+    ] {
+        let put: [fn(&mut Machine) -> &mut Vec<String>; 6] = [
+            |m| &mut m.words.start,
+            |m| &mut m.words.ready,
+            |m| &mut m.words.coolant,
+            |m| &mut m.words.setup_change,
+            |m| &mut m.words.stop,
+            |m| &mut m.words.end,
+        ];
+        for lines in put {
+            let mut machine = still.clone();
+            lines(&mut machine).push(line.to_string());
+            assert_eq!(machine.slides_unplaced(), slides, "{line}");
+        }
+    }
+    // A joint that turns is not a slide, and a word that only begins as
+    // a slide's does, or has no number after it, names none.
+    for line in [
+        "G00 A90",
+        "M06 T{tool}",
+        "ZERO",
+        "Z",
+        "Z{tool}",
+        "G4 P1 (Z0)",
+        "Zinf",
+        "Z-",
+    ] {
+        let mut machine = still.clone();
+        machine.words.stop.push(line.to_string());
+        assert_eq!(machine.slides_unplaced(), [] as [&str; 0], "{line}");
+    }
+    // A brake's lines are the machine's own too.
+    let mut braked = still.clone();
+    braked.words.brakes = vec![crate::Brake {
+        joint: "A".to_string(),
+        clamp: vec!["M10".to_string()],
+        release: vec!["M11 X1".to_string()],
+    }];
+    assert_eq!(braked.slides_unplaced(), ["X"]);
+}

@@ -668,6 +668,10 @@ pub enum EmitError {
         word: String,
         needs: f64,
         has: f64,
+        /// Whether `needs` is measured at the spindle's gauge line, and
+        /// so may be more or less than the numbers the program writes
+        /// for the joint spread.
+        at_gauge: bool,
     },
     /// A path has the tool wait at a step, and the machine's words have
     /// no way to write that wait: no line for one, and no cycle whose
@@ -783,12 +787,24 @@ impl fmt::Display for EmitError {
                 f,
                 "path {path} is in another setup than the path before it, and the machine has no lines that stop for the part to be moved"
             ),
-            EmitError::Travel { word, needs, has } => write!(
-                f,
-                "the program moves {word} over {needs:.3} mm and the joint travels {has:.3} mm",
-                needs = bedev_math::Said(*needs),
-                has = bedev_math::Said(*has)
-            ),
+            EmitError::Travel {
+                word,
+                needs,
+                has,
+                at_gauge,
+            } => {
+                let measured = if *at_gauge {
+                    ", measured at the spindle's gauge line,"
+                } else {
+                    ""
+                };
+                write!(
+                    f,
+                    "the program moves {word} over {needs:.3} mm{measured} and the joint travels {has:.3} mm",
+                    needs = bedev_math::Said(*needs),
+                    has = bedev_math::Said(*has)
+                )
+            }
             EmitError::NoDwell { path } => write!(
                 f,
                 "path {path} has the tool wait, and the machine states no line a wait is written with"
@@ -1211,6 +1227,8 @@ fn check_travel(machine: &Machine, runs: &[Run], values: &[Solved]) -> Result<()
         .iter()
         .map(|run| machine.past_offset(P3::ORIGIN, run.gauge))
         .collect();
+    // The joints whose values lie a tool's length from the gauge line.
+    let along = machine.past_offset(P3::ORIGIN, None);
     for (at, setup) in setups.iter().enumerate() {
         if setups[..at].contains(setup) {
             continue;
@@ -1232,7 +1250,7 @@ fn check_travel(machine: &Machine, runs: &[Run], values: &[Solved]) -> Result<()
                     None => lots.push(vec![(path, 0.0)]),
                 }
             }
-            for lot in &lots {
+            for (stated, lot) in lots.iter().enumerate() {
                 let of_joint = || {
                     lot.iter().flat_map(|(path, length)| {
                         let solved = &values[*path];
@@ -1247,6 +1265,7 @@ fn check_travel(machine: &Machine, runs: &[Run], values: &[Solved]) -> Result<()
                         word: joint.word().to_string(),
                         needs,
                         has: joint.travel(),
+                        at_gauge: stated == 0 && along[j].is_none(),
                     });
                 }
             }
@@ -2873,13 +2892,19 @@ pub fn emit_said_in(
         emitted
     });
     emitted.map_err(|e| match e {
-        EmitError::Travel { word, needs, has } => {
+        EmitError::Travel {
+            word,
+            needs,
+            has,
+            at_gauge,
+        } => {
             let turns = machine.joints.iter().any(|j| j.turns() && j.word() == word);
             let per = if turns { 1.0 } else { per };
             EmitError::Travel {
                 word,
                 needs: needs * per,
                 has: has * per,
+                at_gauge,
             }
         }
         EmitError::WearLead {
@@ -3440,7 +3465,12 @@ M30
             Some(EmitError::Feed { path: 1, step: 1 })
         );
         match with(&|p| p.steps[2].pose.tip.x = 600.0) {
-            Some(EmitError::Travel { word, needs, has }) => {
+            Some(EmitError::Travel {
+                word,
+                needs,
+                has,
+                at_gauge: false,
+            }) => {
                 assert_eq!((word.as_str(), needs, has), ("X", 605.0, 500.0))
             }
             other => panic!("{other:?}"),

@@ -54,7 +54,9 @@ fn run(path: &Path, gauge: Option<f64>) -> Run<'_> {
 fn refused(machine: &Machine, runs: &[Run]) -> Option<(String, f64)> {
     match emit(machine, runs) {
         Ok(_) => None,
-        Err(EmitError::Travel { word, needs, has }) => {
+        Err(EmitError::Travel {
+            word, needs, has, ..
+        }) => {
             let travels = machine.joints.iter().find(|j| j.word() == word);
             assert_eq!(travels.map(|j| j.travel()), Some(has));
             Some((word, needs))
@@ -216,7 +218,9 @@ fn tools_lengths_are_held_against_travel_in_millimetres_whatever_the_unit() {
     let runs = [run(&long, Some(200.0)), run(&short, Some(50.0))];
     for unit in [Unit::Mm, Unit::Inch] {
         match emit_lines_in(&machine, &runs, unit).err() {
-            Some(EmitError::Travel { word, needs, has }) => {
+            Some(EmitError::Travel {
+                word, needs, has, ..
+            }) => {
                 assert_eq!(word, "Z");
                 assert!((needs - 350.0).abs() < 1e-9 && (has - 300.0).abs() < 1e-9);
             }
@@ -224,5 +228,54 @@ fn tools_lengths_are_held_against_travel_in_millimetres_whatever_the_unit() {
         }
         let fits = [run(&short, Some(200.0)), run(&long, Some(50.0))];
         assert!(emit_lines_in(&machine, &fits, unit).is_ok());
+    }
+}
+
+#[test]
+fn a_refusal_says_where_it_is_measured_at_the_gauge_line() {
+    let said = |machine: &Machine, runs: &[Run]| emit(machine, runs).expect_err("refused");
+    for (machine, word) in machines() {
+        // Tips 200 apart, the gauge lines 350: more than is written.
+        let long = path(&machine, 1, (0.0, 60.0), 0.0, 100.0);
+        let short = path(&machine, 2, (0.0, 60.0), -100.0, 0.0);
+        let stated = said(
+            &machine,
+            &[run(&long, Some(200.0)), run(&short, Some(50.0))],
+        );
+        assert!(matches!(stated, EmitError::Travel { at_gauge: true, .. }));
+        assert_eq!(
+            stated.to_string(),
+            format!("the program moves {word} over 350.000 mm, measured at the spindle's gauge line, and the joint travels 300.000 mm")
+        );
+        // A tool that states no length is measured at its tip, as the
+        // program writes it.
+        let deep = path(&machine, 3, (0.0, 60.0), -200.0, 105.0);
+        for with in [None, Some(50.0)] {
+            let alone = said(&machine, &[run(&short, with), run(&deep, None)]);
+            assert!(matches!(
+                alone,
+                EmitError::Travel {
+                    at_gauge: false,
+                    ..
+                }
+            ));
+            assert_eq!(
+                alone.to_string(),
+                format!(
+                    "the program moves {word} over 305.000 mm and the joint travels 300.000 mm"
+                )
+            );
+        }
+        // And so is a slide that does not move the tool along the
+        // spindle, whatever its tools state.
+        let travel = machine.joints[0].travel();
+        let far = path(&machine, 2, (0.0, travel + 5.0), -10.0, 10.0);
+        let across = said(&machine, &[run(&long, Some(200.0)), run(&far, Some(50.0))]);
+        match across {
+            EmitError::Travel { word, at_gauge, .. } => {
+                assert!(word == machine.joints[0].word() && !at_gauge)
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

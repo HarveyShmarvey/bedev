@@ -2483,6 +2483,7 @@ impl Project {
             );
             if programs.is_empty() {
                 warnings.extend(self.arcs_warned(machine));
+                warnings.extend(Self::own_lines_warned(machine));
             }
             programs.push(Program {
                 setup,
