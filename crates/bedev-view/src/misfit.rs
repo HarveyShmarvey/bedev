@@ -159,7 +159,7 @@ impl Window {
     /// pressed to see is seen.
     pub(crate) fn looked(&self) -> Option<usize> {
         let looked = self.looking.looked.as_ref()?;
-        (self.project.proposing.is_some() && self.sees(looked)).then_some(looked.row)
+        (self.mode.proposing().is_some() && self.sees(looked)).then_some(looked.row)
     }
 
     /// The tool that is to stand in the 3D view because it does not fit.

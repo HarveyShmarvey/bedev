@@ -898,7 +898,7 @@ fn a_statement_typed_is_put_in_under_the_chosen_one_and_chosen() {
     assert!(bench.work());
     let put = bedev_project::insert_after(&two(), FIRST_RUN, TYPED).unwrap();
     assert_eq!(bench.disk(), put);
-    assert!(bench.window.project.adding.is_none());
+    assert!(bench.window.mode.adding().is_none());
     bench.reload();
     assert_eq!(
         (bench.window.looking.chosen, bench.window.looking.stage),
@@ -920,7 +920,7 @@ fn a_statement_typed_is_put_in_under_the_chosen_one_and_chosen() {
     let held = bench.disk();
     bench.whole("run Nothing(");
     assert!(bench.work());
-    assert!(bench.window.project.adding.is_some());
+    assert!(bench.window.mode.adding().is_some());
     assert_eq!(
         (bench.disk(), bench.window.project.edits.said.clone()),
         (held, None)

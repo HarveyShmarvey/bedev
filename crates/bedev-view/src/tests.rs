@@ -2001,9 +2001,9 @@ fn add_run_for_surface_or_circle_seeds_target_field() {
         given: Vec::new(),
         run: None,
     }));
-    assert!(window.project.adding.is_some());
+    assert!(window.mode.adding().is_some());
     window.update(Message::Add(adding::Act::Abandon));
-    assert!(window.project.adding.is_none());
+    assert!(window.mode.adding().is_none());
 
     // Circle begins a run on its hole, of a kind that may cut in one.
     window.update(Message::Add(adding::Act::RunFor {
@@ -2013,7 +2013,7 @@ fn add_run_for_surface_or_circle_seeds_target_field() {
         given: Vec::new(),
         run: None,
     }));
-    assert!(window.project.adding.is_some());
+    assert!(window.mode.adding().is_some());
 
     // Picking an optional field chip keeps Spot::NewField open and fills `name=`.
     window.update(Message::Add(adding::Act::Abandon));
@@ -3174,7 +3174,7 @@ fn the_strip_over_the_3d_view_offers_the_runs_the_project_says_may_cut_what_is_c
     // Pressed, it is put in in the properties, and the strip goes while
     // it is.
     window.update(Message::Add(pocket.1.clone()));
-    assert!(window.project.adding.is_some());
+    assert!(window.mode.adding().is_some());
     assert!(window.actions().is_none());
     window.update(Message::Add(adding::Act::Abandon));
 

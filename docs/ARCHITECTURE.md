@@ -250,8 +250,21 @@ neither reads what is remembered nor writes it.
   through `bedev-project`, what is asked of its files and the library,
   and what is on its way into its text. `looking` is how it is looked
   at. `frame` is how the frames come and the edge the system puts round
-  them. `mode` is what a press on a surface is for: choosing it,
-  pointing a run at it, or saying it is the face a new setup holds up.
+  them. `mode` is what is being done with the project besides showing
+  it (`mode.rs`), one thing at a time: nothing, so that a surface pressed
+  is chosen; pointing a run at the surface pressed; asking for the face
+  a new setup holds up; putting a statement in; having runs proposed or
+  looking them over; or saying how a STEP file that was picked is to be
+  imported. Each holds what it needs, and nothing of it is kept anywhere
+  else. What begins ends what was on, as giving it up would have
+  (`Window::end_mode`): nothing is written, what was typed is dropped,
+  and what was asked of another thread on its account is wanted no
+  longer. One waits under another: a proposal that cannot be made yet
+  offers the form that puts a statement in, what it was asked for is
+  kept with the form, and it is back when the form is done with. A face
+  asked for goes on to the form that puts its setup in. A form whose
+  statement is written and not yet planned is no mode: it is kept with
+  the change until that is planned, and is put back if it cannot be.
 - **The small widgets and the wording are each in one place.** `kit.rs`
   holds the widgets the panes share and the sizes and spacings they are
   laid out by. `words.rs` holds what the window itself says, a module to

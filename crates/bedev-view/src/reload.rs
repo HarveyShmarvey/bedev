@@ -12,7 +12,6 @@ use crate::ladder::Ladder;
 use crate::panes::{Arrangement, Kind};
 use crate::part::Part;
 use crate::play::Playhead;
-use crate::proposing::Proposes;
 use crate::watch::{Faulted, LoadError};
 use crate::words;
 use crate::{edit, lines, outline, remembered, watch, Message, Show, Window};
@@ -92,9 +91,8 @@ impl Window {
             && !self.looking.hidden.is(Kind::Properties);
         self.rebuild_panes();
         self.looking.collapsed = outline::Collapsed::default();
-        self.mode.end_retarget();
+        self.end_mode();
         self.looking.outline_filter.clear();
-        self.mode.end_facing();
         self.looking.toast = None;
         self.looking.head = Self::head_of(&part, self.looking.stage);
         // A project newly opened is seen whole, wherever the eye was left
@@ -128,16 +126,12 @@ impl Window {
         self.project.edits = edit::Edits::default();
         // What comes of a change of the project before is nothing to this.
         self.project.shown_nth += 1;
-        self.project.adding = None;
-        self.project.proposing = None;
-        self.project.jobs.forget::<Proposes>();
         self.project.landing = None;
         self.project.landed = None;
         self.looking.timeline_over = None;
         self.looking.unrevealed = Kind::LIT.to_vec();
         self.looking.places = lines::Places::default();
         self.looking.replaced = true;
-        self.end_import();
         self.project.unopened = None;
         self.looking.hovered = None;
         self.project.unsaid = unsaid.to_vec();

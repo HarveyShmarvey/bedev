@@ -115,10 +115,12 @@ impl Window {
         fields(machine, axis)
     }
 
-    /// Asks for the face that should face up, or no longer. One chosen
-    /// already is looked at.
+    /// Asks for the face that should face up, in the place of whatever
+    /// the window was doing, or no longer. One chosen already is looked
+    /// at.
     pub(crate) fn ask_face(&mut self, asked: bool) {
-        if asked && self.part().is_some() && self.project.adding.is_none() {
+        if asked && self.part().is_some() {
+            self.end_mode();
             self.mode = Mode::Facing;
             self.faced();
         } else {

@@ -33,7 +33,7 @@ use crate::outline::{self, Entry};
 use crate::panes::Kind;
 use crate::program::{self, NoProgram};
 use crate::words;
-use crate::{facts, report, Message, Window};
+use crate::{facts, report, Message, Mode, Window};
 
 /// Why nothing can be proposed yet, and what to do about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -487,28 +487,33 @@ impl Window {
             .as_deref()
             .and_then(Kept::library)
             .cloned();
-        let state = match (self.cannot(), file, library) {
-            (Some(_), ..) => State::Cannot,
-            (None, Some(file), Some(library)) => {
-                self.project.jobs.ask(Proposes {
-                    text: text.clone(),
-                    file,
-                    library,
-                    asked: Asked {
-                        scope: scope.clone(),
-                        material: material.clone(),
-                    },
-                });
+        let proposes = match (self.cannot(), file, library) {
+            (Some(_), ..) => None,
+            (None, Some(file), Some(library)) => Some(Proposes {
+                text: text.clone(),
+                file,
+                library,
+                asked: Asked {
+                    scope: scope.clone(),
+                    material: material.clone(),
+                },
+            }),
+            _ => return,
+        };
+        // What was on is ended before this is asked for: a proposal
+        // asked for before it is wanted no longer, and this one is.
+        self.end_mode();
+        let state = match proposes {
+            Some(proposes) => {
+                self.project.jobs.ask(proposes);
                 State::Asked {
                     since: self.frame.last,
                 }
             }
-            _ => return,
+            None => State::Cannot,
         };
-        self.project.adding = None;
-        self.mode.end_retarget();
         self.project.edits.editing = None;
-        self.project.proposing = Some(Proposing {
+        self.mode = Mode::Proposing(Proposing {
             scope,
             material,
             text,
@@ -521,7 +526,7 @@ impl Window {
 
     /// Takes in a proposal that came. One that was dropped is nothing.
     fn proposed(&mut self, came: Came) {
-        let Some(proposing) = &mut self.project.proposing else {
+        let Some(proposing) = self.mode.proposing_mut() else {
             return;
         };
         if !matches!(proposing.state, State::Asked { .. }) {
@@ -555,20 +560,16 @@ impl Window {
     pub(crate) fn propose(&mut self, act: Act) {
         match act {
             Act::Ask(scope) => {
-                let material = self
-                    .project
-                    .proposing
-                    .as_ref()
-                    .and_then(|p| p.material.clone());
+                let material = self.mode.proposing().and_then(|p| p.material.clone());
                 self.ask_proposal(scope, material);
             }
             Act::Material(material) => {
-                if let Some(scope) = self.project.proposing.as_ref().map(|p| p.scope.clone()) {
+                if let Some(scope) = self.mode.proposing().map(|p| p.scope.clone()) {
                     self.ask_proposal(scope, material);
                 }
             }
             Act::Again => {
-                if let Some(p) = self.project.proposing.as_ref() {
+                if let Some(p) = self.mode.proposing() {
                     let (scope, material) = (p.scope.clone(), p.material.clone());
                     self.ask_proposal(scope, material);
                 }
@@ -609,7 +610,7 @@ impl Window {
                 self.look_why(at, statement, &skipped, misfit);
             }
             Act::Apply => {
-                let Some(proposing) = &self.project.proposing else {
+                let Some(proposing) = self.mode.proposing() else {
                     return;
                 };
                 // A proposal is put into the text it was made for, and
@@ -626,14 +627,15 @@ impl Window {
                 }
                 let base = proposing.text.clone();
                 self.ask(Some(base), Change::Propose(applied));
-                if let Some(proposing) = &mut self.project.proposing {
+                if let Some(proposing) = self.mode.proposing_mut() {
                     proposing.applying = true;
                     proposing.refused = None;
                 }
             }
             Act::Cancel => {
-                self.project.proposing = None;
-                self.project.jobs.forget::<Proposes>();
+                if self.mode.proposing().is_some() {
+                    self.end_mode();
+                }
             }
             Act::Dismiss => self.project.landed = None,
         }
@@ -642,7 +644,7 @@ impl Window {
     /// What `apply` puts into the text it writes as `text`, with what the
     /// proposal looked over left out.
     pub(crate) fn landing_of(&self, applied: &Applied, text: &str) -> Landing {
-        let review = match self.project.proposing.as_ref().map(|p| &p.state) {
+        let review = match self.mode.proposing().map(|p| &p.state) {
             Some(State::Came(review)) => Some(review),
             _ => None,
         };
@@ -739,12 +741,12 @@ impl Window {
     /// True while what was asked to be proposed has yet to come: how
     /// long it has been waited for is said by the second.
     pub(crate) fn proposal_awaited(&self) -> bool {
-        let proposing = self.project.proposing.as_ref();
+        let proposing = self.mode.proposing();
         proposing.is_some_and(|proposing| matches!(proposing.state, State::Asked { .. }))
     }
 
     fn review_mut(&mut self) -> Option<&mut Review> {
-        match &mut self.project.proposing.as_mut()?.state {
+        match &mut self.mode.proposing_mut()?.state {
             State::Came(review) => Some(review),
             _ => None,
         }
@@ -754,9 +756,13 @@ impl Window {
     /// now, or why it was not put in.
     pub(crate) fn applied(&mut self, refused: Option<String>) {
         match refused {
-            None => self.project.proposing = None,
+            None => {
+                if self.mode.proposing().is_some() {
+                    self.mode = Mode::Choosing;
+                }
+            }
             Some(why) => {
-                if let Some(proposing) = &mut self.project.proposing {
+                if let Some(proposing) = self.mode.proposing_mut() {
                     proposing.applying = false;
                     proposing.refused = Some(why);
                 }
@@ -1096,4 +1102,4 @@ impl Window {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

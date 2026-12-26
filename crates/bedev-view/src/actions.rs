@@ -10,7 +10,7 @@ use crate::kit::small;
 use crate::outline::Entry;
 use crate::short::{gives_way, short};
 use crate::words;
-use crate::{adding, facts, hint, properties, proposing, views, Message, Window};
+use crate::{adding, facts, hint, properties, proposing, views, Message, Mode, Window};
 
 /// What is pressed to begin a run of a kind: `+` and the kind's word.
 pub fn begin(kind: &str) -> String {
@@ -71,11 +71,7 @@ impl Window {
     /// something a run may cut in and nothing is being put in, pointed
     /// anew or proposed.
     pub(crate) fn actions(&self) -> Option<Element<'_, Message>> {
-        let busy = self.project.adding.is_some()
-            || self.mode.retarget().is_some()
-            || self.project.proposing.is_some()
-            || self.mode.facing();
-        if busy || self.part().is_none() {
+        if !matches!(self.mode, Mode::Choosing) || self.part().is_none() {
             return None;
         }
         let chosen = self.every_chosen();

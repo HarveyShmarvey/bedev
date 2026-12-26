@@ -153,7 +153,7 @@ impl Job for Look {
 
     fn take(window: &mut Window, made: Result<Self::Made, Panicked>) {
         let looked = made.unwrap_or_else(|panicked| Err(FileError::Panicked(panicked)));
-        if let Some(importing) = &mut window.project.importing {
+        if let Some(importing) = window.mode.importing_mut() {
             importing.came(looked, &mut window.project.jobs);
         }
     }
@@ -336,7 +336,7 @@ impl Window {
         if self.project.filing.is_some() {
             return;
         }
-        let Some(importing) = &mut self.project.importing else {
+        let Some(importing) = self.mode.importing_mut() else {
             return;
         };
         match act {
@@ -394,9 +394,8 @@ impl Window {
     /// Drops the import being asked for. The 3D view shows the project
     /// again from where the window's eye is.
     pub(crate) fn end_import(&mut self) {
-        if self.project.importing.take().is_some() {
-            self.looking.aim_epoch = self.looking.aim_epoch.wrapping_add(1);
-            self.project.jobs.forget::<Look>();
+        if self.mode.importing().is_some() {
+            self.end_mode();
         }
     }
 }
@@ -583,7 +582,7 @@ mod tests {
     }
 
     fn refused(window: &Window) -> Option<&Refused> {
-        window.project.importing.as_ref()?.refused.as_ref()
+        window.mode.importing()?.refused.as_ref()
     }
 
     #[test]
@@ -620,7 +619,7 @@ mod tests {
         // One that has begun is neither changed nor dropped.
         act(&mut window, Act::Up(Up::XPlus));
         act(&mut window, Act::Abandon);
-        assert_eq!(window.project.importing.as_ref().unwrap().up, Up::ZMinus);
+        assert_eq!(window.mode.importing().unwrap().up, Up::ZMinus);
     }
 
     #[test]
@@ -631,7 +630,7 @@ mod tests {
             act(&mut window, Act::Begin);
             assert_eq!(window.take_want(), None);
             assert_eq!(refused(&window).and_then(Refused::field), Some(field));
-            let importing = window.project.importing.as_mut().unwrap();
+            let importing = window.mode.importing_mut().unwrap();
             assert_eq!(importing.give, Some(field));
             // Typed over, it is refused no longer.
             act(&mut window, Act::Typed(field, String::new()));
@@ -662,7 +661,7 @@ mod tests {
         ));
         // Where to write it was not said: it is still there.
         window.filed(Ok(None));
-        assert!(window.project.importing.is_some());
+        assert!(window.mode.importing().is_some());
     }
 
     #[test]
@@ -682,10 +681,7 @@ mod tests {
             window.filed(Err(why));
             let refused = refused(window).expect("it is refused");
             assert_eq!(refused.field(), Some(Field::Solid));
-            assert_eq!(
-                window.project.importing.as_ref().unwrap().give,
-                Some(Field::Solid)
-            );
+            assert_eq!(window.mode.importing().unwrap().give, Some(Field::Solid));
             refused.to_string()
         };
         // What the sidecar said, in the command's words, is not what is
@@ -731,7 +727,7 @@ mod tests {
     }
 
     fn importing(window: &Window) -> &Importing {
-        window.project.importing.as_ref().unwrap()
+        window.mode.importing().unwrap()
     }
 
     #[test]
@@ -894,13 +890,13 @@ mod tests {
         let epoch = window.looking.aim_epoch;
         let said = window.key(&escape, Modifiers::empty(), true).unwrap();
         window.update(said);
-        assert!(window.project.importing.is_none());
+        assert!(window.mode.importing().is_none());
         assert!(window.key(&escape, Modifiers::empty(), true).is_none());
         // The project's view takes back the window's eye, and a look that
         // comes late is nothing.
         assert_ne!(window.looking.aim_epoch, epoch);
         let looked = Looked::of(crate::preview::tests::boxed());
         came(&mut window, serial, Ok(looked));
-        assert!(window.project.importing.is_none());
+        assert!(window.mode.importing().is_none());
     }
 }

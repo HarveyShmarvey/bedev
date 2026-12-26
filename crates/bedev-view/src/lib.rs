@@ -32,6 +32,7 @@ mod look;
 mod measure;
 mod menu;
 mod misfit;
+mod mode;
 mod outline;
 mod palette;
 mod panes;
@@ -83,6 +84,7 @@ use clouds::Clouds;
 use kit::{no_project, said, small, GAP, SMALLEST, STATUS};
 use ladder::Ladder;
 use look::Look;
+use mode::Mode;
 use palette::Palette;
 use panes::{Arrangement, Kind, Tabs};
 use part::Part;
@@ -239,8 +241,6 @@ struct OfProject {
     faulty: Option<Arc<lines::Numbered>>,
     /// What is kept while the project is changed from the window.
     edits: edit::Edits,
-    /// The statement being put into the project, until it is.
-    adding: Option<adding::Adding>,
     /// The ladders of the runs that have been played, the latest last.
     ladders: Vec<Ladder>,
     /// The part's shapes, and after them the blocks of the shown run's
@@ -275,8 +275,6 @@ struct OfProject {
     want: Option<file::Want>,
     /// A project that was opened and has yet to be watched and shown.
     opening: Option<Box<file::Opened>>,
-    /// How the STEP file that was picked is to be imported, until it is.
-    importing: Option<import::Importing>,
     /// What is being done of what was asked for of a file, while it is:
     /// nothing said while the person is asked for a file.
     filing: Option<String>,
@@ -300,9 +298,6 @@ struct OfProject {
     kept: Option<Arc<library::Kept>>,
     /// What is kept while something is saved to the library.
     shelf: library::Shelf,
-    /// Runs asked to be proposed, while they are being proposed or looked
-    /// over.
-    proposing: Option<proposing::Proposing>,
     /// What `apply` put in, from when its text is written until it is
     /// planned.
     landing: Option<proposing::Landing>,
@@ -425,54 +420,6 @@ struct Looking {
     timeline_over: Option<usize>,
     /// Currently open top-bar menu dropdown, if any.
     menu: Option<menu::Open>,
-}
-
-/// What a press on a surface is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    /// Choosing it.
-    Choosing,
-    /// Pointing a run at it in the place of the surface it cuts.
-    Retargeting(properties::Retarget),
-    /// Saying it is the face a new setup should hold up.
-    Facing,
-}
-
-impl Mode {
-    /// The run being pointed at another surface, while one is.
-    fn retarget(self) -> Option<properties::Retarget> {
-        match self {
-            Mode::Retargeting(retarget) => Some(retarget),
-            Mode::Choosing | Mode::Facing => None,
-        }
-    }
-
-    /// True while the face a new setup should hold up is asked for.
-    fn facing(self) -> bool {
-        self == Mode::Facing
-    }
-
-    /// No run is pointed at another surface any longer.
-    fn end_retarget(&mut self) {
-        self.take_retarget();
-    }
-
-    /// The run that was being pointed at another surface, which no
-    /// longer is.
-    fn take_retarget(&mut self) -> Option<properties::Retarget> {
-        let retarget = self.retarget();
-        if retarget.is_some() {
-            *self = Mode::Choosing;
-        }
-        retarget
-    }
-
-    /// No face is asked for any longer.
-    fn end_facing(&mut self) {
-        if self.facing() {
-            *self = Mode::Choosing;
-        }
-    }
 }
 
 struct Window {
@@ -668,7 +615,6 @@ impl Window {
                 checked: None,
                 want: None,
                 opening: None,
-                importing: None,
                 filing: None,
                 saving: false,
                 shown_nth: 0,
@@ -678,7 +624,6 @@ impl Window {
                 unsaid: Vec::new(),
                 kept: None,
                 shelf: library::Shelf::default(),
-                proposing: None,
                 landing: None,
                 landed: None,
                 show,
@@ -687,7 +632,6 @@ impl Window {
                 unplanned: None,
                 faulty: None,
                 edits: edit::Edits::default(),
-                adding: None,
             },
             looking: Looking {
                 head,
@@ -997,14 +941,9 @@ impl Window {
             ));
         }
         operations.extend(self.keep_typing());
-        operations.extend(
-            self.project
-                .importing
-                .as_mut()
-                .and_then(|asked| asked.give()),
-        );
+        operations.extend(self.mode.importing_mut().and_then(|asked| asked.give()));
         operations.extend(self.give_naming());
-        if let Some(adding) = &mut self.project.adding {
+        if let Some(adding) = self.mode.adding_mut() {
             operations.extend(adding.operations());
         }
         let front: Vec<Kind> = self
@@ -1093,6 +1032,7 @@ impl Window {
             Message::ClearChoice => self.clear_choice(),
             Message::Retarget(retarget) => match retarget {
                 Some(retarget) => {
+                    self.end_mode();
                     self.mode = Mode::Retargeting(retarget);
                     self.looking.collapsed.expand(outline::Group::Surfaces);
                 }
@@ -1173,7 +1113,11 @@ impl Window {
             Message::Hovering(over) => self.looking.hovering = over,
             Message::Opened(part, path, unsaid) => self.opened(part, path, &unsaid),
             Message::Picked(step) => {
-                self.project.importing = Some(import::Importing::of(step, &mut self.project.jobs));
+                // What was on is ended before the file is looked at: a
+                // look asked for before is wanted no longer.
+                self.end_mode();
+                let importing = import::Importing::of(step, &mut self.project.jobs);
+                self.mode = Mode::Importing(importing);
                 // The file is looked at in the 3D view.
                 if self.bring_front(Kind::View) {
                     self.looking.changed = true;
@@ -1186,11 +1130,11 @@ impl Window {
                 }
                 self.project.wrote = files;
             }
-            Message::Machines(files) => match &mut self.project.adding {
+            Message::Machines(files) => match self.mode.adding_mut() {
                 Some(adding) => adding.files(files),
                 None => self.machines_listed(files),
             },
-            Message::Copied(name) => match &mut self.project.adding {
+            Message::Copied(name) => match self.mode.adding_mut() {
                 Some(adding) => adding.copied(name),
                 None => self.machine_copied(&name),
             },
@@ -1200,7 +1144,7 @@ impl Window {
                 // Why a model was not imported is said where it was asked
                 // for how.
                 if let (file::FileError::Import(..), Some(importing)) =
-                    (&*why, &mut self.project.importing)
+                    (&*why, self.mode.importing_mut())
                 {
                     importing.refuse(import::Refused::Import(why));
                     return;
@@ -1358,7 +1302,7 @@ impl Window {
         };
         let run = self.entry().is_some_and(|e| e.placed.line == Line::Run);
         // One is put in at a time.
-        let free = self.project.adding.is_none();
+        let free = self.mode.adding().is_none();
         Some(
             row![
                 small(
@@ -1548,7 +1492,7 @@ impl Window {
         let unopened = self.project.unopened.as_ref();
         let said = unopened.map(|why| said(why.to_string(), palette));
         let free = self.project.filing.is_none();
-        let importing = self.project.importing.as_ref();
+        let importing = self.mode.importing();
         column![]
             .push(said)
             .push(importing.map(|importing| import::view(importing, free, palette)))
@@ -1560,7 +1504,7 @@ impl Window {
     /// The properties pane: what the chosen statement says, or in its
     /// place the statement being put in.
     fn properties(&self) -> Element<'_, Message> {
-        if let Some(adding) = &self.project.adding {
+        if let Some(adding) = self.mode.adding() {
             let around = adding::Around {
                 entries: self.entries(),
                 chosen: self.looking.chosen,
@@ -1569,12 +1513,7 @@ impl Window {
             };
             return adding::view(adding, around, self.looking.palette);
         }
-        if let Some(proposing) = self
-            .project
-            .proposing
-            .as_ref()
-            .filter(|_| self.part().is_some())
-        {
+        if let Some(proposing) = self.mode.proposing().filter(|_| self.part().is_some()) {
             return self.proposal_view(proposing);
         }
         if self.part().is_some() && !self.looking.also.is_empty() {

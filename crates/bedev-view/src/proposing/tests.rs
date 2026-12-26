@@ -13,7 +13,7 @@ use crate::{Message, Show, Window};
 
 /// A library of two drills, one for the plate's corner holes and one for
 /// its middle hole, and a preset that drills with either.
-const LIBRARY: &str = "units mm
+pub(crate) const LIBRARY: &str = "units mm
 tool T7 Drill(dia=3.4, point=118, flute_len=40)
 tool T8 Drill(dia=6, point=118, flute_len=40)
 preset Holes Drill(tool=Drill, peck=3, back=0.5, feed=150, lift=5, spindle=2500, coolant=on)
@@ -21,7 +21,7 @@ preset Holes Drill(tool=Drill, peck=3, back=0.5, feed=150, lift=5, spindle=2500,
 
 /// The plate's text with no drill of its own and no run: each of its
 /// holes is to be drilled with a drill of the library.
-fn bare(text: String) -> String {
+pub(crate) fn bare(text: String) -> String {
     let text = text
         .replace("tool T3 Drill(dia=3.4, point=118, flute_len=39)\n", "")
         .replace("tool T4 Drill(dia=6.0, point=118, flute_len=28)\n", "");
@@ -30,7 +30,7 @@ fn bare(text: String) -> String {
 }
 
 /// A window on the bare plate, with `library` as the user's.
-fn window(library: Option<&str>) -> Window {
+pub(crate) fn window(library: Option<&str>) -> Window {
     let mut window = Window::new(Show::Part(plate(bare)), Remembered::default());
     let read = library.map(|text| Library::read(text).unwrap());
     window.update(Message::Kept(Arc::new(Kept {
@@ -41,13 +41,13 @@ fn window(library: Option<&str>) -> Window {
 }
 
 /// The plate's own file, beside which its machine's file is.
-fn plate_file() -> std::path::PathBuf {
+pub(crate) fn plate_file() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases/drilled_plate.part")
 }
 
 /// Asks for runs for the whole project, and proposes them as the thread
 /// that proposes would.
-fn proposed(window: &mut Window) -> u64 {
+pub(crate) fn proposed(window: &mut Window) -> u64 {
     window.update(Message::Propose(Act::Ask(Scope::Project)));
     let (serial, mut job) = window
         .project
@@ -61,7 +61,7 @@ fn proposed(window: &mut Window) -> u64 {
 }
 
 fn review(window: &Window) -> &Review {
-    match &window.project.proposing.as_ref().expect("a proposal").state {
+    match &window.mode.proposing().expect("a proposal").state {
         State::Came(review) => review,
         state => panic!("nothing came: {state:?}"),
     }
@@ -75,7 +75,7 @@ fn nothing_is_proposed_without_a_machine_or_a_library_and_what_to_do_is_said() {
             window.project.jobs.taken::<Proposes>().is_none(),
             "nothing is asked of a thread"
         );
-        match &window.project.proposing.as_ref().unwrap().state {
+        match &window.mode.proposing().unwrap().state {
             State::Cannot => window.cannot().unwrap(),
             state => panic!("it was asked: {state:?}"),
         }
@@ -106,7 +106,7 @@ fn nothing_is_proposed_without_a_machine_or_a_library_and_what_to_do_is_said() {
     unnamed.update(Message::Reloaded(plate(bare)));
     assert_eq!(unnamed.cannot(), None);
     assert!(matches!(
-        unnamed.project.proposing.as_ref().unwrap().state,
+        unnamed.mode.proposing().unwrap().state,
         State::Cannot
     ));
     unnamed.update(Message::Propose(Act::Again));
@@ -128,7 +128,7 @@ fn runs_are_proposed_off_the_thread_that_draws_and_only_the_last_asked_for_is_ta
         "it is handed over once"
     );
     assert!(matches!(
-        window.project.proposing.as_ref().unwrap().state,
+        window.mode.proposing().unwrap().state,
         State::Asked { .. }
     ));
     assert_eq!(asked.asked.scope, Scope::Project);
@@ -136,11 +136,11 @@ fn runs_are_proposed_off_the_thread_that_draws_and_only_the_last_asked_for_is_ta
 
     // Dropped, what comes of it is nothing.
     window.update(Message::Propose(Act::Cancel));
-    assert!(window.project.proposing.is_none());
+    assert!(window.mode.proposing().is_none());
     let mut job = asked;
     job.file = plate_file();
     window.answer(Answer::of::<Proposes>(first, Ok(draft(&job))));
-    assert!(window.project.proposing.is_none());
+    assert!(window.mode.proposing().is_none());
 
     // Asked again, what was asked before is not taken.
     window.update(Message::Propose(Act::Ask(Scope::Setup("Top".to_string()))));
@@ -148,7 +148,7 @@ fn runs_are_proposed_off_the_thread_that_draws_and_only_the_last_asked_for_is_ta
     assert_ne!(second, first);
     window.answer(Answer::of::<Proposes>(first, Ok(draft(&job))));
     assert!(matches!(
-        window.project.proposing.as_ref().unwrap().state,
+        window.mode.proposing().unwrap().state,
         State::Asked { .. }
     ));
     // Nothing is written while it is asked for or looked over.
@@ -191,7 +191,7 @@ fn apply_puts_in_the_runs_kept_and_only_the_tools_they_use_as_one_change() {
     };
     let written = done.wrote.as_ref().ok().cloned().unwrap();
     window.done(&done);
-    assert!(window.project.proposing.is_none());
+    assert!(window.mode.proposing().is_none());
     assert!(window.project.edits.can_undo());
 
     // Planned, the run put in is chosen and its stage shown, and what was
@@ -283,7 +283,7 @@ fn a_proposed_run_lights_its_targets_and_what_was_left_out_is_chosen() {
     assert_eq!(window.every_chosen(), walls);
     assert_eq!(review(&window).lit, Some(corners));
     // The proposal is still what the properties show.
-    assert!(window.project.proposing.is_some());
+    assert!(window.mode.proposing().is_some());
 }
 
 /// A window on the bare plate whose middle hole states a thread, with a

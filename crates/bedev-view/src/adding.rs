@@ -1445,10 +1445,9 @@ impl Window {
     /// Does something to the statement being put in.
     pub(crate) fn add(&mut self, act: Act) {
         if matches!(act, Act::Open) {
-            if self.part().is_some() && self.project.adding.is_none() {
+            if self.part().is_some() && self.mode.adding().is_none() {
                 self.project.edits.editing = None;
-                self.mode.end_retarget();
-                self.project.adding = Some(Adding::begin(self.entries()));
+                self.begin_adding(Adding::begin(self.entries()));
                 self.update(Message::Front(Kind::Properties));
             }
             return;
@@ -1467,13 +1466,12 @@ impl Window {
                 target,
                 given,
             };
-            if self.part().is_some() && self.project.adding.is_none() {
+            if self.part().is_some() && self.mode.adding().is_none() {
                 if let Some(mut adding) = Adding::begin_run_for(seed, run, self.entries()) {
                     adding.ask(self.project(), None);
                     adding.know(self.offsets());
                     self.project.edits.editing = None;
-                    self.mode.end_retarget();
-                    self.project.adding = Some(adding);
+                    self.begin_adding(adding);
                     self.update(Message::Front(Kind::Properties));
                 }
             }
@@ -1481,14 +1479,12 @@ impl Window {
         }
         if let Act::SetupFacing(statement) = act {
             let given = self.facing_fields(statement);
-            if let (Some(given), None) = (given, &self.project.adding) {
+            if let (Some(given), None) = (given, self.mode.adding()) {
                 if let Some(mut adding) = Adding::begin_setup(given, self.entries()) {
                     adding.ask(self.project(), None);
                     adding.know(self.offsets());
                     self.project.edits.editing = None;
-                    self.mode.end_retarget();
-                    self.mode.end_facing();
-                    self.project.adding = Some(adding);
+                    self.begin_adding(adding);
                     self.update(Message::Front(Kind::Properties));
                 }
             }
@@ -1496,19 +1492,18 @@ impl Window {
         }
         if matches!(act, Act::Kept) {
             if self.part().is_some() {
-                let mut adding = self.project.adding.take();
+                let adding = self.take_adding();
                 let run = self.tools_for(adding.as_ref());
-                let adding = adding.get_or_insert_with(|| Adding::begin(self.entries()));
+                let mut adding = adding.unwrap_or_else(|| Adding::begin(self.entries()));
                 adding.keep(run);
                 self.project.edits.editing = None;
-                self.mode.end_retarget();
-                self.project.adding = Some(adding.clone());
+                self.begin_adding(adding);
                 self.retake();
                 self.update(Message::Front(Kind::Properties));
             }
             return;
         }
-        let Some(mut adding) = self.project.adding.take() else {
+        let Some(mut adding) = self.take_adding() else {
             return;
         };
         // What is filled in changes by these, and the project's reader is
@@ -1579,7 +1574,7 @@ impl Window {
             }
         }
         adding.know(self.offsets());
-        self.project.adding = Some(adding);
+        self.begin_adding(adding);
     }
 
     /// What Enter does at a part: where a kind is being chosen it chooses
@@ -1624,8 +1619,7 @@ impl Window {
     /// Says again what each of the library's tools would be given as,
     /// while they are being chosen: the library or the project changed.
     pub(crate) fn retake(&mut self) {
-        let Some(Stage::Kept(taking)) = self.project.adding.as_ref().map(|adding| &adding.stage)
-        else {
+        let Some(Stage::Kept(taking)) = self.mode.adding().map(|adding| &adding.stage) else {
             return;
         };
         let given = self.given_tools(&taking.chosen);
@@ -1633,9 +1627,7 @@ impl Window {
             given: given.clone(),
             ..taking.clone()
         });
-        if let Some(Stage::Kept(taking)) =
-            self.project.adding.as_mut().map(|adding| &mut adding.stage)
-        {
+        if let Some(Stage::Kept(taking)) = self.mode.adding_mut().map(|adding| &mut adding.stage) {
             taking.given = given;
             taking.unfit = unfit;
         }

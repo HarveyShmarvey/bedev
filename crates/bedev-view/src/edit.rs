@@ -835,7 +835,7 @@ impl Window {
                 _ => None,
             };
         }
-        if let Some(adding) = &self.project.adding {
+        if let Some(adding) = self.mode.adding() {
             if let Some(act) = adding.key(key, modifiers) {
                 return Some(Message::Add(act));
             }
@@ -849,7 +849,7 @@ impl Window {
         if matches!(key, Key::Named(Named::Escape)) && self.looking.menu.is_some() {
             return Some(Message::Menu(crate::menu::Act::Close));
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.project.importing.is_some() {
+        if matches!(key, Key::Named(Named::Escape)) && self.mode.importing().is_some() {
             return Some(Message::Import(import::Act::Abandon));
         }
         if matches!(key, Key::Named(Named::Escape)) && self.mode.retarget().is_some() {
@@ -892,14 +892,14 @@ impl Window {
         self.part()?;
         // A statement being put in is dropped whether or not it has the
         // keyboard, and is given it back.
-        if self.project.adding.is_some() {
+        if self.mode.adding().is_some() {
             match key {
                 Key::Named(Named::Escape) => return Some(Message::Add(adding::Act::Abandon)),
                 Key::Named(Named::Tab) => return Some(Message::Add(adding::Act::Back)),
                 _ => {}
             }
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.project.proposing.is_some() {
+        if matches!(key, Key::Named(Named::Escape)) && self.mode.proposing().is_some() {
             return Some(Message::Propose(crate::proposing::Act::Cancel));
         }
         if matches!(key, Key::Named(Named::Escape)) && self.looking.chosen.is_some() {
@@ -1497,12 +1497,12 @@ impl Window {
                 // was typed, on the value it would take out, or else at
                 // the outline's foot.
                 self.project.edits.refused = true;
-                if matches!(change, Change::Propose(_)) && self.project.proposing.is_some() {
+                if matches!(change, Change::Propose(_)) && self.mode.proposing().is_some() {
                     self.applied(Some(refused.to_string()));
                     return;
                 }
                 let saying = matches!(change, Change::Insert { .. } | Change::InsertAll { .. });
-                if let Some(adding) = self.project.adding.as_mut().filter(|_| saying) {
+                if let Some(adding) = self.mode.adding_mut().filter(|_| saying) {
                     adding.refuse(refused);
                     return;
                 }
@@ -1565,7 +1565,7 @@ impl Window {
             tried.editing = self.project.edits.editing.take();
         }
         if matches!(change, Change::Insert { .. } | Change::InsertAll { .. }) {
-            tried.adding = self.project.adding.take();
+            tried.adding = self.take_adding();
         }
         if let Change::Propose(applied) = change {
             self.project.landing = Some(self.landing_of(applied, text));
@@ -1647,7 +1647,7 @@ impl Window {
             self.project.edits.editing = Some(editing);
         } else if let Some(mut adding) = tried.adding {
             adding.refuse_saying(why);
-            self.project.adding = Some(adding);
+            self.begin_adding(adding);
         }
         self.project.edits.refused = true;
         self.project.edits.putting_back = true;
