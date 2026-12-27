@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn why_a_project_or_its_machine_is_not_read_says_whose_file_it_is() {
-        let dir = std::env::temp_dir().join(format!("bedev-session-open-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("bedev-open-open-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("p.part");

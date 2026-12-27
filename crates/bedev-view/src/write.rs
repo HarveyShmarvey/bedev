@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bedev_machine::Machine;
+use bedev_open::{replace, NotWritten};
 use bedev_project::{PlanError, Project, Why};
-use bedev_session::{replace, NotWritten};
 
 use crate::caught::{caught, Panicked};
 use crate::edit::{self, Done, Job, Refused};

@@ -10,10 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bedev_import::{Allowance, ImportError, Setup, Sidecar};
+use bedev_open::{one_file_each, write_whole, NoFileName, NotCopied, NotWritten, OneFile, PROGRAM};
 use bedev_project::NEW;
-use bedev_session::{
-    one_file_each, write_whole, NoFileName, NotCopied, NotWritten, OneFile, PROGRAM,
-};
 use iced::window::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WindowHandle,
@@ -431,15 +429,14 @@ fn machines(folder: &Path) -> Result<Vec<String>, FileError> {
 /// the project's file less its ending, then the setup's name, then the
 /// program's ending, as `cargo bedev emit --out` names them.
 fn program_name(project: &Path, setup: &str) -> Result<String, FileError> {
-    bedev_session::program_name(project, setup)
-        .map_err(|NoFileName(setup)| FileError::Unnamed(setup))
+    bedev_open::program_name(project, setup).map_err(|NoFileName(setup)| FileError::Unnamed(setup))
 }
 
 /// The name of the file a setup's sheet is written to: its program's
 /// file's name with `.sheet.txt` in the place of the program's ending,
 /// as `cargo bedev emit --sheet --out` names it.
 fn sheet_name(project: &Path, setup: &str) -> Result<String, FileError> {
-    Ok(bedev_session::sheet_name(&program_name(project, setup)?))
+    Ok(bedev_open::sheet_name(&program_name(project, setup)?))
 }
 
 /// What a folder is asked for under, to write several setups' programs
@@ -516,7 +513,7 @@ fn place_sheets(
 /// already with the same bytes is left as it is, and one with others is
 /// not written over.
 fn beside(file: &Path, folder: &Path) -> Result<String, FileError> {
-    bedev_session::copy_into(file, folder).map_err(|why| match why {
+    bedev_open::copy_into(file, folder).map_err(|why| match why {
         NotCopied::Read(file, e) => FileError::Read(file, e),
         NotCopied::Taken(name) => FileError::Taken(name),
         NotCopied::Write(file, e) => FileError::Write(file, e),

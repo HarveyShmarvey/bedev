@@ -22,7 +22,7 @@ Each stage is a pure function of the stages before it.
 
 Supporting crates: `bedev-math` (portable math), `bedev-geom` (surfaces,
 curves, meshes), `bedev-path` (the path type), `bedev-project` (text files),
-`bedev-session` (a project worked on from its files), `bedev-cli` (the
+`bedev-open` (a project worked on from its files), `bedev-cli` (the
 binary), `bedev-view` (the window), `bedev-oracle` (reads the previous
 engine's programs and compares them with new paths).
 
@@ -30,8 +30,8 @@ engine's programs and compares them with new paths).
 
 Dependencies point one way: math, then geom / tool / path, then surface and
 stock, then ops and verify, then machine, import and project, then
-session, then view, then cli. Nothing below the view depends on the view,
-and nothing but the view and the cli on session. `bedev-oracle` stands
+open, then view, then cli. Nothing below the view depends on the view,
+and nothing but the view and the cli on open. `bedev-oracle` stands
 to one side: it may depend on any core crate and nothing depends on it.
 `cargo xtask layers` enforces the top of this. The window is the `window`
 feature of `bedev-cli`, which it has unless it is built with
@@ -161,7 +161,7 @@ none of the window's graphics.
 - **A path is of the project's text alone, but for one judgement.**
   Whether a stretch is quicker gone round than cut is judged with the
   machine's rates, where a project is planned for a machine that states
-  them (`Project::planned_for`, which `bedev-session` calls wherever it
+  them (`Project::planned_for`, which `bedev-open` calls wherever it
   opens a project with its machine and wherever it plans one it holds,
   so the command line and the window plan alike): the least rapid rate of its slides and
   the least acceleration any states, handed to `bedev-ops` as two
@@ -177,7 +177,7 @@ none of the window's graphics.
 - **The window holds no state.** It reads and writes the same project files
   the terminal does.
 - **A project's files are worked on in one place.** What the window and
-  the terminal both do with a project's files is `bedev-session`'s, which
+  the terminal both do with a project's files is `bedev-open`'s, which
   draws and prints nothing. The machine a project names is found beside
   the project's file (`machine_file`) and read (`machine_beside`), and
   the two are read together (`open`). The file a setup's program is
@@ -356,7 +356,7 @@ neither reads what is remembered nor writes it.
   another build's, and is kept and written again as it was, with the
   version that build wrote.
 - **A thread that panics says so.** Whatever the window has done off the
-  thread that draws is done inside `caught` (of `bedev-session`): reading and
+  thread that draws is done inside `caught` (of `bedev-open`): reading and
   planning the project, measuring what checking says, writing the
   project's file and the library's, reading the library, making a
   ladder, proposing, and what is asked of a file. A panic there is
@@ -706,7 +706,7 @@ neither reads what is remembered nor writes it.
 - **What checking says comes after the picture.** A part is handed to the
   window as soon as it is planned. Threads of their own then ask for the
   report a piece at a time (`measure.rs`, by `Checking` of
-  `bedev-session`): what each run did that it
+  `bedev-open`): what each run did that it
   should not have, what is left standing, where each run's tool above its
   flutes went into material, how much of the tool each run put in the
   cut, and last, for all the runs at once, how much of each run's
@@ -890,7 +890,7 @@ neither reads what is remembered nor writes it.
   `Project::program`, `Project::program_lines`,
   `Project::finished_surface`,
   `bedev_project::machine`, `bedev_project::through` and
-  `bedev_project::between`, and from `bedev-session` the project's files
+  `bedev_project::between`, and from `bedev-open` the project's files
   read and followed, its runs planned one at a time and what checking
   says of them measured in pieces, on the window's own threads. The
   window calls nothing below `bedev-project` to compute anything; it

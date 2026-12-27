@@ -4,8 +4,8 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use bedev_open::{Checking, SoFar};
 use bedev_project::{Planned, Project, RunReport};
-use bedev_session::{Checking, SoFar};
 use bedev_verify::AirStretches;
 
 use crate::part::Part;
@@ -13,7 +13,7 @@ use crate::report::{Checked, SetupSheet, Sheets};
 use crate::watch::Update;
 
 /// Why no more of what checking says could be measured.
-pub use bedev_session::Unmeasured;
+pub use bedev_open::Unmeasured;
 
 /// The most pieces that are measured at once, under the most threads core
 /// work takes at once, which leaves the rest for drawing.
