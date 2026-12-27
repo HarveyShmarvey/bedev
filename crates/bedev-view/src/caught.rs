@@ -2,4 +2,4 @@
 //! happened: the thread goes on to its next piece of work, and what it was
 //! doing is handed over as having failed, with what the panic said.
 
-pub use bedev_session::{caught, joined, Panicked};
+pub use bedev_open::{caught, joined, Panicked};

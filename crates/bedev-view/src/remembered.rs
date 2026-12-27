@@ -692,7 +692,7 @@ impl Saver {
                         Err(RecvTimeoutError::Disconnected) => open = false,
                     }
                 }
-                if let Err(why) = bedev_session::write_making(&file, &text) {
+                if let Err(why) = bedev_open::write_making(&file, &text) {
                     eprintln!("bedev ui: {why}");
                 }
                 if !open {

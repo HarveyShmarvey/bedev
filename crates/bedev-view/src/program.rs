@@ -14,7 +14,7 @@ use bedev_project::{
 };
 use bedev_verify::VerifyError;
 
-use bedev_session::NoMachine;
+use bedev_open::NoMachine;
 
 use crate::lines::Numbered;
 use crate::travel::{Stood, Travel};
@@ -185,7 +185,7 @@ impl From<NoMachine> for NoProgram {
 
 /// Reads the machine's file that `project` names beside `file`.
 pub fn load_machine(file: &Path, project: &Project) -> Result<Machine, NoProgram> {
-    bedev_session::machine_beside(file, project).map_err(NoProgram::from)
+    bedev_open::machine_beside(file, project).map_err(NoProgram::from)
 }
 
 /// How many letters the longest thing the core says of each joint that

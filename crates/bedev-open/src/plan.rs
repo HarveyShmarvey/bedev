@@ -464,7 +464,7 @@ run Side(setup=Top, tool=T1, walls=Walls, direction=climb, stepdown=3,
 
     #[test]
     fn a_project_is_planned_for_its_machine_and_again_when_the_machines_rates_change() {
-        let dir = std::env::temp_dir().join(format!("bedev-session-rates-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("bedev-open-rates-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bedev-oracle/cases");

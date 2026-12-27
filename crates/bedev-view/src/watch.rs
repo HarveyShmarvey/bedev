@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use bedev_open::{Came, Followed, Held, Turns, SETTLE};
 use bedev_project::{Line, Project, RunReport};
-use bedev_session::{Came, Followed, Held, Turns, SETTLE};
 
 use crate::caught::{joined, Panicked};
 use crate::facts;
@@ -35,7 +35,7 @@ const POLL: Duration = Duration::from_millis(100);
 const SOON: Duration = Duration::from_millis(150);
 
 /// Why a project's file could not be read or planned.
-pub use bedev_session::LoadError;
+pub use bedev_open::LoadError;
 
 /// Why a project's file `path` could not be opened, as the window's own
 /// fault.
@@ -590,7 +590,7 @@ struct Work<'a, S: FnMut(Update) -> bool + Send + 'static> {
     measurer: &'a Measurer<S>,
 }
 
-impl<S> bedev_session::Work for Work<'_, S>
+impl<S> bedev_open::Work for Work<'_, S>
 where
     S: FnMut(Update) -> bool + Send + 'static,
 {

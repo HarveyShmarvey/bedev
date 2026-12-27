@@ -16,10 +16,10 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
+use bedev_open::NotWritten;
 use bedev_project::{
     Library, LibraryError, LibraryTool, Line, Placed, Preset, Project, Unit, UnitsDiffer,
 };
-use bedev_session::NotWritten;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, row, text, text_input};
 use iced::{Center, Element, Fill};
@@ -255,12 +255,12 @@ pub(crate) fn shelve(job: &Shelving) -> Result<(), Unshelved> {
     let place = &job.place;
     let failed = |e| Unshelved::File(place.clone(), e);
     let Some(held) = &job.base else {
-        return bedev_session::create(place, job.text.as_bytes()).map_err(|why| match why {
+        return bedev_open::create(place, job.text.as_bytes()).map_err(|why| match why {
             NotWritten::Changed(_) => Unshelved::Changed,
             NotWritten::File(file, e) => Unshelved::File(file, e),
         });
     };
-    bedev_session::replace(place, held, &job.text).map_err(|why| match why {
+    bedev_open::replace(place, held, &job.text).map_err(|why| match why {
         NotWritten::File(_, e) if e.kind() != ErrorKind::NotFound => failed(e),
         _ => Unshelved::Changed,
     })
