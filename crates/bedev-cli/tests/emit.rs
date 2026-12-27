@@ -504,7 +504,10 @@ fn a_jaw_in_the_tools_way_is_found_and_no_program_is_written_unless_asked_for() 
     // A tool that states no `gauge_len` has its moves between runs
     // warned of as well, once.
     assert!(HELD.contains("dia=6.0, gauge_len=100)"));
-    let unstated = folder("unstated", &HELD.replace("dia=6.0, gauge_len=100)", "dia=6.0)"));
+    let unstated = folder(
+        "unstated",
+        &HELD.replace("dia=6.0, gauge_len=100)", "dia=6.0)"),
+    );
     let short = emit(&unstated, &["--setup", "Top"]);
     assert_eq!(short.status.code(), Some(0), "{}", said(&short));
     let lacking = said(&short);

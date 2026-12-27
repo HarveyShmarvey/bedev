@@ -419,7 +419,7 @@ fn a_pass_that_leads_in_clears_no_farther_out_but_along_its_lead() {
 fn what_a_run_leaves_on_a_floor_and_its_walls_is_what_stands_in_their_corner() {
     let text = include_str!("../../../bedev-oracle/cases/profile_pocket_clear_rough.part");
     let (project, report) = stands(text);
-    let left = WhyLeft::Leave { run: 0, leave: 0.5 };
+    let left = WhyLeft::Plinth { run: 0, leave: 0.5 };
     let mut foot = 0;
     for stands in &report.stands.expect("measured") {
         // At the foot of a wall air is over the half millimetre on the

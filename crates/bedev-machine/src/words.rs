@@ -932,7 +932,10 @@ impl Arcs {
         if !(self.within.is_finite() && self.within > 0.0) {
             return Err(MachineError::ArcWithin);
         }
-        if self.ends.is_some_and(|ends| !(ends.is_finite() && ends >= 0.0)) {
+        if self
+            .ends
+            .is_some_and(|ends| !(ends.is_finite() && ends >= 0.0))
+        {
             return Err(MachineError::ArcEnds);
         }
         if !(self.largest > 0.0 && self.largest <= 360.0) {
@@ -1090,7 +1093,10 @@ mod tests {
         assert_eq!(with(|a| a.within = f64::NAN), Err(MachineError::ArcWithin));
         assert_eq!(with(|a| a.ends = Some(0.0)), Ok(()));
         assert_eq!(with(|a| a.ends = Some(-0.001)), Err(MachineError::ArcEnds));
-        assert_eq!(with(|a| a.ends = Some(f64::NAN)), Err(MachineError::ArcEnds));
+        assert_eq!(
+            with(|a| a.ends = Some(f64::NAN)),
+            Err(MachineError::ArcEnds)
+        );
         assert_eq!(with(|a| a.largest = 0.0), Err(MachineError::ArcLargest));
         assert_eq!(with(|a| a.largest = 360.5), Err(MachineError::ArcLargest));
         assert_eq!(with(|a| a.counter = "G02".to_string()), words("G02", "G02"));

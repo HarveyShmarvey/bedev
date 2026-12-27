@@ -379,6 +379,7 @@ impl Checked {
             let named = |stands: &Stands| {
                 let run = match stands.why {
                     WhyLeft::Leave { run, .. }
+                    | WhyLeft::Plinth { run, .. }
                     | WhyLeft::Corner { run, .. }
                     | WhyLeft::Beyond { run, .. } => Some(run),
                     WhyLeft::NoRun | WhyLeft::NotKnown => None,
@@ -561,7 +562,9 @@ impl Checked {
         let stands = |on: &StandsChecked| {
             let (kind, leave, dia, reach) = match on.stands.why {
                 WhyLeft::NoRun => ("no_run", None, None, None),
-                WhyLeft::Leave { leave, .. } => ("leave", Some(leave), None, None),
+                WhyLeft::Leave { leave, .. } | WhyLeft::Plinth { leave, .. } => {
+                    ("leave", Some(leave), None, None)
+                }
                 WhyLeft::Corner { dia, .. } => ("corner", None, Some(dia), None),
                 WhyLeft::Beyond { reach, .. } => ("beyond", None, None, Some(reach)),
                 WhyLeft::NotKnown => ("not_known", None, None, None),
