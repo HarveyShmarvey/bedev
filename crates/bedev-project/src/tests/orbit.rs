@@ -380,10 +380,7 @@ fixture Behind Box(setup=Top, w=60, l=20, h=20, x=0, y=60, z=-12)";
 fn a_case_with_fixtures_in_two_setups_has_no_touch_between_its_runs() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../bedev-oracle/cases");
     let read = |name: &str| std::fs::read_to_string(format!("{dir}/{name}")).expect("a case");
-    let text = read("side_slot_fixtures.part")
-        .replace("dia=6.0)", "dia=6.0, gauge_len=100)")
-        .replace("dia=3.0)", "dia=3.0, gauge_len=80)")
-        .replace("sits=0 0 0", "sits=300 200 -300");
+    let text = read("side_slot_fixtures.part");
     let project = Project::read(&text).expect("read");
     let planned = project.plan().expect("planned");
     let mut flat = mill();

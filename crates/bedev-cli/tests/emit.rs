@@ -493,16 +493,26 @@ fn a_jaw_in_the_tools_way_is_found_and_no_program_is_written_unless_asked_for() 
     let clear = emit(&dir, &["--setup", "Top"]);
     assert_eq!(clear.status.code(), Some(0), "{}", said(&clear));
     assert!(!said(&clear).contains("finding: "), "{}", said(&clear));
-    // The mill says where its slides stand between runs, so the moves
-    // there are followed where they can be. The two that cannot are warned
-    // of once each, of the project's file: the move that begins the
-    // program, and the moves of a tool that states no `gauge_len`.
+    // The mill says where its slides stand between runs and both tools
+    // say how long they are, so the moves there are followed. The one
+    // that cannot be is warned of once, of the project's file: the move
+    // that begins the program.
     let all = said(&clear);
+    let begins = "plate.part: the move that begins the program is made from where the slides then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged\n";
+    assert_eq!(all.matches(begins).count(), 1, "{all}");
+    assert!(!all.contains("does not state `gauge_len`"), "{all}");
+    // A tool that states no `gauge_len` has its moves between runs
+    // warned of as well, once.
+    assert!(HELD.contains("dia=6.0, gauge_len=100)"));
+    let unstated = folder("unstated", &HELD.replace("dia=6.0, gauge_len=100)", "dia=6.0)"));
+    let short = emit(&unstated, &["--setup", "Top"]);
+    assert_eq!(short.status.code(), Some(0), "{}", said(&short));
+    let lacking = said(&short);
     for unjudged in [
-        "plate.part: the move that begins the program is made from where the slides then stand, which the program does not know, so whether a tool touches a fixture of setup `Top` during it is not judged\n",
+        begins,
         "plate.part: `T6` does not state `gauge_len`, so whether a tool touches a fixture of setup `Top` while it moves between runs is not judged\n",
     ] {
-        assert_eq!(all.matches(unjudged).count(), 1, "{all}");
+        assert_eq!(lacking.matches(unjudged).count(), 1, "{lacking}");
     }
     assert!(!all.contains("does not state `orbit_at`"), "{all}");
     // A mill that does not say where is warned of that instead, once, of
