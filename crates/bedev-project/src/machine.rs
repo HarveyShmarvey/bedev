@@ -325,7 +325,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
     let (mut start, mut ready, mut coolant, mut stop, mut end) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut clockwise, mut counter, mut helix) = (None, None, None);
-    let (mut within, mut largest) = (None, None);
+    let (mut within, mut arc_ends, mut largest) = (None, None, None);
     let mut planes: Vec<(usize, ArcPlane)> = Vec::new();
     let mut setup_change = Vec::new();
     let mut written: Vec<(usize, Writes)> = Vec::new();
@@ -491,6 +491,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             "arc_clockwise" => once(&mut clockwise, &s, "arc_clockwise Word")?,
             "arc_counter" => once(&mut counter, &s, "arc_counter Word")?,
             "arc_within" => once_number(&mut within, &s, "arc_within 0.002")?,
+            "arc_ends" => once_number(&mut arc_ends, &s, "arc_ends 0.002")?,
             "arc_largest" => once_number(&mut largest, &s, "arc_largest 360")?,
             "arc_helix" => {
                 const WAY: &str = "arc_helix yes or arc_helix no";
@@ -595,9 +596,11 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
         || counter.is_some()
         || helix.is_some()
         || within.is_some()
+        || arc_ends.is_some()
         || largest.is_some()
         || !planes.is_empty();
     let (mut within_line, mut largest_line) = (last, last);
+    let ends_line = arc_ends.map_or(last, |(line, _)| line);
     let plane_lines: Vec<usize> = planes.iter().map(|(line, _)| *line).collect();
     let arcs = if says_arcs {
         let (at, within) = within.ok_or_else(|| lacks("arc_within"))?;
@@ -611,6 +614,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
             clockwise: clockwise.ok_or_else(|| lacks("arc_clockwise"))?,
             counter: counter.ok_or_else(|| lacks("arc_counter"))?,
             within,
+            ends: arc_ends.map(|(_, ends)| ends),
             largest,
             helix: helix.as_deref() == Some("yes"),
             planes: planes.into_iter().map(|(_, plane)| plane).collect(),
@@ -782,6 +786,7 @@ pub fn machine(text: &str) -> Result<Machine, ProjectError> {
                 .rposition(|(w, _)| w == word)
                 .map_or(last, |at| orbit_lines[at]),
             MachineError::ArcWithin => within_line,
+            MachineError::ArcEnds => ends_line,
             MachineError::Comment => longest.map_or(comment_line, |(line, _)| line),
             MachineError::TurnWithin => turn_within_line,
             MachineError::TurnRate(word) => machine
@@ -1534,6 +1539,15 @@ tool_change_time 6.5
             .expect("arcs");
         assert!(!arcs.helix);
         assert_eq!(arcs.planes[0].select, None);
+        // How far apart an arc's ends may be is left unsaid or said once.
+        assert_eq!(arcs.ends, None);
+        let said = ARCS.replacen("arc_largest", "arc_ends 0.001\narc_largest", 1);
+        let arcs = machine(&format!("{MILL}{said}"))
+            .expect("read")
+            .words
+            .arcs
+            .expect("arcs");
+        assert_eq!(arcs.ends, Some(0.001));
     }
 
     #[test]
@@ -1599,6 +1613,10 @@ tool_change_time 6.5
         assert_eq!(
             arc_fault("arc_within 0.002", "arc_within 0"),
             Some((27, no(MachineError::ArcWithin)))
+        );
+        assert_eq!(
+            arc_fault("arc_within 0.002", "arc_within 0.002\narc_ends -1"),
+            Some((28, no(MachineError::ArcEnds)))
         );
         assert_eq!(
             arc_fault("arc_largest 180", "arc_largest 400"),

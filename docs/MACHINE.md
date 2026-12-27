@@ -74,6 +74,7 @@ end "%"
 | `clamp Word "line"`, `release Word "line"` | One line that clamps the brake of the joint that turns which the word names, and one that releases it. For each joint, both or neither. See below. |
 | `arc_clockwise Word`, `arc_counter Word` | The words that begin an arc, clockwise and counter-clockwise. Once each. |
 | `arc_within mm` | How far an arc may lie from the poses it is written for, and from the straight moves between them. Once. |
+| `arc_ends mm` | How far apart an arc's two ends may be in their distance from its centre, as the program's numbers give them. Once, or left out, which is three of the least step `decimals` shows. |
 | `arc_largest degrees` | The most one line goes round: `360` for a full circle, or less. Once. |
 | `arc_helix yes` or `arc_helix no` | Whether the slide that is not of an arc's plane may move as the tool goes round. Once, or left out, which is `no`. |
 | `arc_plane Word Word Centre(words=Word Word, select=Word)` | A plane arcs lie in: the two slides that span it, the two words that say how far the centre is from the arc's start along each of them, and the line that chooses the plane. `select` is left out on a machine with one plane and no need to choose it. |
@@ -358,6 +359,13 @@ state by a few of the least steps `decimals` shows.
 A project is warned where it is less than that rounding alone can come
 to, which is 0.87 of the least step: 0.0022 mm for a program in inches
 with four decimal places.
+
+Each end of an arc and its centre are written to the nearest step, so
+the two ends are seldom as far from the written centre as each other: by
+up to three of the least step. A control that refuses an arc whose ends
+differ by more than it allows has its limit said in `arc_ends`, and
+chords that would make such an arc are written as shorter arcs or stay
+chords.
 
 ## The unit of a program
 

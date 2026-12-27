@@ -18,8 +18,9 @@ pub(crate) const FEWEST: usize = 4;
 pub(crate) const WIDEST: f64 = 10_000.0;
 
 /// How far apart an arc's two ends may be in their distance from its
-/// centre, in halves of the least step a written number shows: each end
-/// and the centre are written to the nearest step along two slides.
+/// centre on a machine that does not say, in halves of the least step a
+/// written number shows: each end and the centre are written to the
+/// nearest step along two slides.
 const ENDS: f64 = 6.0;
 
 const TURN: f64 = std::f64::consts::TAU;
@@ -367,8 +368,10 @@ impl Chain<'_> {
             let round = Round::of(machine, at, &self.written[to], &arc)?;
             // The written decimals leave the two ends a little apart in
             // their distance from the centre. Ends farther apart than
-            // that are not ends of one arc.
-            if (round.radii[1] - round.radii[0]).abs() > ENDS * machine.words.half_step() {
+            // that, or than the machine says it takes, are not ends of
+            // one arc.
+            let ends = arcs.ends.unwrap_or(ENDS * machine.words.half_step());
+            if (round.radii[1] - round.radii[0]).abs() > ends {
                 return None;
             }
             match strays(machine, self.origin, &round, &self.values[begin..=to]) {

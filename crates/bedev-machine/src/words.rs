@@ -489,6 +489,11 @@ pub struct Arcs {
     /// How far an arc may lie from the poses it is written for and from
     /// the straight moves between them, in millimetres.
     pub within: f64,
+    /// How far apart an arc's two ends may be in their distance from its
+    /// centre, as the program's numbers give them, in millimetres. With
+    /// none, as far as writing each end and the centre to the nearest
+    /// step can put them.
+    pub ends: Option<f64>,
     /// The most one line goes round, in degrees: a full circle or less.
     pub largest: f64,
     /// Whether the plane's third slide may move, evenly, as the tool
@@ -927,6 +932,9 @@ impl Arcs {
         if !(self.within.is_finite() && self.within > 0.0) {
             return Err(MachineError::ArcWithin);
         }
+        if self.ends.is_some_and(|ends| !(ends.is_finite() && ends >= 0.0)) {
+            return Err(MachineError::ArcEnds);
+        }
         if !(self.largest > 0.0 && self.largest <= 360.0) {
             return Err(MachineError::ArcLargest);
         }
@@ -1080,6 +1088,9 @@ mod tests {
         assert_eq!(with(|_| {}), Ok(()));
         assert_eq!(with(|a| a.within = 0.0), Err(MachineError::ArcWithin));
         assert_eq!(with(|a| a.within = f64::NAN), Err(MachineError::ArcWithin));
+        assert_eq!(with(|a| a.ends = Some(0.0)), Ok(()));
+        assert_eq!(with(|a| a.ends = Some(-0.001)), Err(MachineError::ArcEnds));
+        assert_eq!(with(|a| a.ends = Some(f64::NAN)), Err(MachineError::ArcEnds));
         assert_eq!(with(|a| a.largest = 0.0), Err(MachineError::ArcLargest));
         assert_eq!(with(|a| a.largest = 360.5), Err(MachineError::ArcLargest));
         assert_eq!(with(|a| a.counter = "G02".to_string()), words("G02", "G02"));

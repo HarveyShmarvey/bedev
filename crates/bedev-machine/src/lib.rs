@@ -236,6 +236,9 @@ pub enum MachineError {
     /// How far an arc may lie from the poses is not a length above
     /// nothing.
     ArcWithin,
+    /// How far apart an arc's two ends may be in their distance from its
+    /// centre is not a length of nothing or more.
+    ArcEnds,
     /// The most one line goes round is not above nothing and no more
     /// than a full circle.
     ArcLargest,
@@ -366,6 +369,10 @@ impl fmt::Display for MachineError {
             MachineError::ArcWithin => write!(
                 f,
                 "how far an arc may lie from the poses must be a length above nothing"
+            ),
+            MachineError::ArcEnds => write!(
+                f,
+                "how far apart an arc's two ends may be in their distance from its centre must be a length of nothing or more"
             ),
             MachineError::ArcLargest => write!(
                 f,
@@ -682,6 +689,9 @@ impl Machine {
         words.writes = Vec::new();
         if let Some(arcs) = &mut words.arcs {
             arcs.within /= per;
+            if let Some(ends) = &mut arcs.ends {
+                *ends /= per;
+            }
         }
         if let Some(turning) = &mut words.turning {
             turning.within /= per;
@@ -1153,6 +1163,7 @@ pub(crate) mod tests {
                 clockwise: "G02".to_string(),
                 counter: "G03".to_string(),
                 within: 0.01,
+                ends: None,
                 largest: 360.0,
                 helix: false,
                 planes: vec![

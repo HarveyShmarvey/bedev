@@ -391,6 +391,73 @@ fn a_pose_farther_from_the_circle_than_the_machine_allows_is_in_no_arc() {
     assert!(arcs_of(&machine, &text).len() >= 2, "{text}");
 }
 
+/// How far apart in their distance from the written centre the two ends
+/// of each arc in a program in the first plane are, the most of them,
+/// with how many arcs there are.
+fn ends_apart(machine: &Machine, text: &str) -> (usize, f64) {
+    let word = |line: &str, letter: char| {
+        line.split(' ')
+            .find_map(|w| w.strip_prefix(letter))
+            .and_then(|v| v.parse::<f64>().ok())
+    };
+    let arcs = arcs_of(machine, text);
+    let (mut at, mut most) = ([0.0, 0.0], 0.0_f64);
+    for line in text.lines() {
+        let Some(to) = word(line, 'X').zip(word(line, 'Y')) else {
+            continue;
+        };
+        if arcs.contains(&line) {
+            let (i, j) = word(line, 'I').zip(word(line, 'J')).expect("a centre");
+            let centre = [at[0] + i, at[1] + j];
+            let start = i.phypot(j);
+            let end = (to.0 - centre[0]).phypot(to.1 - centre[1]);
+            most = most.max((end - start).abs());
+        }
+        at = [to.0, to.1];
+    }
+    (arcs.len(), most)
+}
+
+#[test]
+fn no_arc_is_written_whose_ends_are_farther_apart_from_its_centre_than_the_machine_takes() {
+    let taking = |ends: Option<f64>| {
+        let mut machine = arc_mill();
+        if let Some(arcs) = &mut machine.words.arcs {
+            arcs.ends = ends;
+        }
+        machine
+    };
+    // Parts of circles whose ends and centres fall between the steps
+    // three decimals show.
+    let rounds: Vec<Vec<[f64; 3]>> = (0..12)
+        .map(|k| {
+            let k = f64::from(k);
+            circle(7.3137 + 1.2719 * k, 3.1 * k, 41.7 + 17.3 * k, 60)
+        })
+        .collect();
+    let written_for = |machine: &Machine| {
+        rounds.iter().fold((0, 0.0_f64), |(count, most), values| {
+            let text = written(machine, run(&through(machine, values, 800.0)));
+            let (arcs, apart) = ends_apart(machine, &text);
+            (count + arcs, most.max(apart))
+        })
+    };
+    // A machine that does not say is given arcs whose ends are as far
+    // apart as three decimals can put them, and no farther.
+    let (unsaid, apart) = written_for(&taking(None));
+    assert!(unsaid >= rounds.len(), "{unsaid}");
+    assert!(apart > 0.0 && apart <= 0.003 + 1e-9, "{apart}");
+    // One that says is given none whose ends are farther apart than it
+    // takes: where there would be one, shorter arcs or chords.
+    for takes in [0.0005, 0.0002, 0.0] {
+        let (count, apart) = written_for(&taking(Some(takes)));
+        assert!(apart <= takes + 1e-9, "{takes}: {apart}");
+        assert_ne!(count, unsaid, "{takes}");
+    }
+    // One that takes more than the decimals make is given the same arcs.
+    assert_eq!(written_for(&taking(Some(0.01))).0, unsaid);
+}
+
 #[test]
 fn chords_that_cross_the_circle_are_not_its_arc() {
     let machine = arc_mill();
