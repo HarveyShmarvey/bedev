@@ -12,11 +12,11 @@ units mm
 machine "mill.machine"
 
 stock Box(w=61, l=42, h=30, x=0, y=-1, z=0)
-tool T6 Endmill(dia=6.0)
-tool T3 Endmill(dia=3.0)
+tool T6 Endmill(dia=6.0, gauge_len=100)
+tool T3 Endmill(dia=3.0, gauge_len=80)
 
-setup Top(offset=G54, sits=0 0 0)
-setup Side(offset=G55, sits=0 0 0, x=0 0 -1, z=1 0 0)
+setup Top(offset=G54, sits=300 200 -300)
+setup Side(offset=G55, sits=300 200 -300, x=0 0 -1, z=1 0 0)
 
 fixture Fixed Box(setup=Top, w=81, l=20, h=25, x=-10, y=-21, z=-12)
 fixture Moving Box(setup=Top, w=81, l=20, h=25, x=-10, y=41, z=-12)

@@ -840,6 +840,12 @@ pub(crate) mod report {
             "`{tool}` does not state its {parts}, so whether that touches anything is not judged"
         )
     }
+    /// What a place's line says where more places on its surface were
+    /// left for the same reason.
+    pub(crate) fn and_more(said: &dyn Display, more: usize) -> String {
+        let places = if more == 1 { "place" } else { "places" };
+        format!("{said}, and {more} more {places}")
+    }
     pub(crate) fn not_cut(why: &dyn Display) -> String {
         format!("not cut: {why}")
     }
@@ -955,6 +961,9 @@ pub(crate) mod topbar {
     pub(crate) const CHECKING: &str = "checking\u{2026}";
     pub(crate) const CHECK_FAILED: &str = "check failed";
     pub(crate) const CLEAN: &str = "clean";
+    /// What the badge says where checking found nothing and the program
+    /// is warned of aloud or its turns are not judged.
+    pub(crate) const DIRTY: &str = "dirty";
     pub(crate) const NO_PROJECT: &str = "no project";
 }
 

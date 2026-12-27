@@ -32,15 +32,19 @@ const FIT_MOVES: usize = 4;
 pub enum WhyLeft {
     /// No run is pointed at the surface.
     NoRun,
-    /// The last run pointed at the surface states stock to leave, on
-    /// the surface or on what it meets, and air is no farther from the
-    /// place than that. `run` is its place among the project's runs and
-    /// `leave` what it states, the least of what it states that is no
-    /// less than that, in millimetres. In the corner of a floor and its
-    /// walls, where it leaves stock on both, air is as far as the two
-    /// together put it, and `leave` is what it leaves on the one the
-    /// place is beside.
+    /// The last run pointed at the surface states stock to leave on it,
+    /// and air is no farther from the place than that. `run` is its
+    /// place among the project's runs and `leave` what it states, in
+    /// millimetres.
     Leave { run: usize, leave: f64 },
+    /// The last run pointed at the surface states stock to leave on
+    /// what the surface meets at the foot of walls, a pocket on the
+    /// walls its floor ends at and a pass round walls on the floor
+    /// under them, and the place is in that: a plinth. `leave` is what
+    /// the run leaves there, in millimetres. Where it leaves stock on
+    /// the surface as well, air is as far from the place as the two
+    /// together put it.
+    Plinth { run: usize, leave: f64 },
     /// The tool of the last run pointed at the surface, `dia` across,
     /// cannot stand where it would cut the place without cutting the
     /// surface elsewhere: the place is in a corner narrower than the
@@ -68,6 +72,13 @@ impl fmt::Display for WhyLeft {
                 write!(
                     f,
                     "the last run pointed at it leaves {:.3} mm",
+                    Said(*leave)
+                )
+            }
+            WhyLeft::Plinth { leave, .. } => {
+                write!(
+                    f,
+                    "the last run pointed at it leaves a plinth of {:.3} mm at the foot of the walls",
                     Said(*leave)
                 )
             }
@@ -314,25 +325,30 @@ impl Project {
         let run = &self.runs[at_run];
         // What it leaves on the surface, and what a pocket leaves on the
         // walls its floor ends at or a pass round walls on the floor
-        // under them, which stands over the surface too: the least of
-        // them that says it.
+        // under them, which stands over the surface too, as a plinth:
+        // the least of them that says it, and of two as much, what is
+        // left on the surface.
         let beside = match run.cut {
             Cut::Pocket { leave_wall, .. } => leave_wall,
             Cut::Side { leave_floor, .. } => leave_floor,
             _ => None,
         };
-        let says = [run.how.leave, beside]
-            .into_iter()
-            .flatten()
-            .filter(|&leave| leave > 0.0 && least <= leave + LEAVE_SLACK * tolerance)
-            .fold(None, |says: Option<f64>, leave| {
-                Some(says.map_or(leave, |says| says.min(leave)))
-            });
-        if let Some(leave) = says {
-            return WhyLeft::Leave { run: at_run, leave };
+        let says = |leave: Option<f64>| {
+            leave.filter(|&leave| leave > 0.0 && least <= leave + LEAVE_SLACK * tolerance)
+        };
+        match (says(run.how.leave), says(beside)) {
+            (Some(leave), Some(beside)) if beside < leave => {
+                return WhyLeft::Plinth {
+                    run: at_run,
+                    leave: beside,
+                }
+            }
+            (Some(leave), _) => return WhyLeft::Leave { run: at_run, leave },
+            (None, Some(leave)) => return WhyLeft::Plinth { run: at_run, leave },
+            (None, None) => {}
         }
         if let Some(leave) = self.left_beside(surface, run, at, least, tolerance) {
-            return WhyLeft::Leave { run: at_run, leave };
+            return WhyLeft::Plinth { run: at_run, leave };
         }
         // Only a tool that goes round the surface with its axis along
         // the surface's is asked whether it fits: one that faces it goes
@@ -483,6 +499,13 @@ impl Project {
         match *why {
             WhyLeft::Leave { run, leave } => match line(run) {
                 Some(line) => format!("the run at line {line} leaves {:.3} mm", Said(leave)),
+                None => why.to_string(),
+            },
+            WhyLeft::Plinth { run, leave } => match line(run) {
+                Some(line) => format!(
+                    "the run at line {line} leaves a plinth of {:.3} mm at the foot of the walls",
+                    Said(leave)
+                ),
                 None => why.to_string(),
             },
             WhyLeft::Corner { run, dia } => match line(run) {

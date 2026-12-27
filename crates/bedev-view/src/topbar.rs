@@ -16,6 +16,7 @@ use bedev_project::Line;
 use crate::kit::{dot, STATUS};
 use crate::outline;
 use crate::panes::{self, Kind};
+use crate::program::Program;
 use crate::report::Tally;
 use crate::{chrome, edit, Message, Window};
 
@@ -47,7 +48,13 @@ impl Window {
             Tally::Done(found) => found,
         };
         if found.clean() {
-            return Some((words::topbar::CLEAN.to_string(), false, true));
+            // A program warned of aloud, or one whose turns are not
+            // judged, is not said to be clean.
+            let warned = part.program.as_ref().ok().and_then(Program::unclean);
+            return Some(match warned {
+                Some(loud) => (words::topbar::DIRTY.to_string(), loud, false),
+                None => (words::topbar::CLEAN.to_string(), false, true),
+            });
         }
         Some((
             found.phrases(words::topbar::LEFTOVER).join(" \u{b7} "),
@@ -59,9 +66,10 @@ impl Window {
     /// How finely the check the badge speaks of looked. Nothing where the
     /// badge says nothing checking found.
     pub(crate) fn how_fine(&self) -> Option<String> {
-        let (_, _, clean) = self.verify_badge()?;
+        let (said, _, clean) = self.verify_badge()?;
         let checked = self.checked()?;
-        let found = matches!(checked.tally(), Tally::Done(found) if clean || !found.clean());
+        let done = clean || said == words::topbar::DIRTY;
+        let found = matches!(checked.tally(), Tally::Done(found) if done || !found.clean());
         checked.how_fine().filter(|_| found)
     }
 

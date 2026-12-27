@@ -114,27 +114,37 @@ fn stock_a_pocket_leaves_on_its_walls_that_is_no_length_or_leaves_no_room_is_ref
 }
 
 #[test]
-fn what_a_run_leaves_beside_its_surface_is_said_to_be_left_as_what_it_leaves_on_it_is() {
+fn what_a_run_leaves_beside_its_surface_is_said_to_be_left_as_a_plinth() {
     // A pocket: over its floor stands what it leaves there, and beside
-    // its walls, over the floor too, the strip it leaves on them.
+    // its walls, over the floor too, the plinth it leaves on them.
     let project = Project::read(&pocket("leave_floor=0.2, leave_wall=0.6,")).expect("reads");
     let why = |at: P3, least: f64| project.why_left(0, at, least, 0.01);
     let (middle, beside) = (P3::new(25.0, 25.0, -6.0), P3::new(10.3, 25.0, -6.0));
     let left = |leave: f64| WhyLeft::Leave { run: 0, leave };
+    let plinth = |leave: f64| WhyLeft::Plinth { run: 0, leave };
+    let either = |why: WhyLeft| matches!(why, WhyLeft::Leave { .. } | WhyLeft::Plinth { .. });
     assert_eq!(why(middle, 0.2), left(0.2));
     assert_eq!(why(beside, 0.2), left(0.2));
-    assert_eq!(why(beside, 0.45), left(0.6));
-    assert_eq!(why(beside, 0.6), left(0.6));
+    assert_eq!(why(beside, 0.45), plinth(0.6));
+    assert_eq!(why(beside, 0.6), plinth(0.6));
     // Farther from air than either, it is not what the run left.
-    assert!(!matches!(why(middle, 0.9), WhyLeft::Leave { .. }));
+    assert!(!either(why(middle, 0.9)));
     assert_eq!(
         project.why_said(&left(0.6)),
         "the run at line 14 leaves 0.600 mm"
     );
+    assert_eq!(
+        project.why_said(&plinth(0.6)),
+        "the run at line 14 leaves a plinth of 0.600 mm at the foot of the walls"
+    );
+    assert_eq!(
+        plinth(0.6).to_string(),
+        "the last run pointed at it leaves a plinth of 0.600 mm at the foot of the walls"
+    );
     // The other way about, the least that says it is said.
     let project = Project::read(&pocket("leave_floor=0.6, leave_wall=0.2,")).expect("reads");
     let why = |least: f64| project.why_left(0, beside, least, 0.01);
-    assert_eq!(why(0.15), left(0.2));
+    assert_eq!(why(0.15), plinth(0.2));
     assert_eq!(why(0.5), left(0.6));
     // A pass round walls: on them stands what it leaves there, and over
     // the floor under them, on the walls too, what it leaves on that.
@@ -147,6 +157,6 @@ fn what_a_run_leaves_beside_its_surface_is_said_to_be_left_as_what_it_leaves_on_
     let project = Project::read(&sided).expect("reads");
     let why = |least: f64| project.why_left(1, P3::new(10.0, 25.0, -5.9), least, 0.01);
     assert_eq!(why(0.1), left(0.1));
-    assert_eq!(why(0.3), left(0.4));
-    assert!(!matches!(why(0.9), WhyLeft::Leave { .. }));
+    assert_eq!(why(0.3), plinth(0.4));
+    assert!(!either(why(0.9)));
 }

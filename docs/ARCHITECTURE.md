@@ -1110,6 +1110,7 @@ owner's to give.
 | Finding | Something a path did that it should not have. |
 | Gouge | Material the finished part keeps, removed. |
 | Rest material | Material the finished part does not keep, still on it after the last run. |
+| Plinth | Rest material at the foot of walls, left by a run that leaves stock on the walls beside a floor or on the floor under walls. |
 | Tolerance | The depth below which nothing is reported. Stated by the caller. |
 
 ### The machine and its program

@@ -465,6 +465,7 @@ mod tests {
         let place = at.map(|at| Place {
             said: said.to_string(),
             at,
+            alike: Vec::new(),
         });
         Row {
             statement,
