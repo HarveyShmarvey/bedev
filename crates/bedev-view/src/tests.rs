@@ -2253,6 +2253,84 @@ fn how_finely_a_check_looked_is_said_wherever_what_it_found_is() {
     assert_eq!(window.how_fine(), None);
 }
 
+#[test]
+fn the_badge_does_not_say_clean_of_a_program_warned_of_aloud_or_with_turns_not_judged() {
+    use bedev_project::Warning;
+    let found_nothing = |part: Arc<Part>| {
+        let mut window = opened(Show::Part(part.clone()));
+        let runs = part.project.runs.len();
+        window.update(Message::Checked(Arc::new(Checked {
+            of: part,
+            runs: (0..runs)
+                .map(|_| bedev_project::RunReport {
+                    findings: Some(Vec::new()),
+                    engagement: None,
+                    body: Some(bedev_verify::BodyChecked {
+                        touches: Vec::new(),
+                        unjudged: Vec::new(),
+                    }),
+                })
+                .collect(),
+            leftover: Some(bedev_verify::Leftover {
+                cells: 0,
+                volume: 0.0,
+                deepest: None,
+                places: Vec::new(),
+                unprobed: 0,
+            }),
+            failed: None,
+            fineness: Some(bedev_project::Fineness {
+                cell: 0.5,
+                tolerance: bedev_project::TOLERANCE,
+            }),
+            air: None,
+            stands: None,
+            sheets: None,
+        })));
+        (window.verify_badge(), window.how_fine().is_some())
+    };
+    let said = |word: &str, faulted, clean| Some((word.to_string(), faulted, clean));
+    let top = || "Top".to_string();
+    // What was not judged of a slide is said small, and is no stain.
+    let unjudged = Warning::Unjudged {
+        setup: top(),
+        word: "Z".to_string(),
+        tools: vec!["T1".to_string()],
+    };
+    assert_eq!(
+        found_nothing(warned(2, vec![unjudged.clone()])),
+        (said("clean", false, true), true)
+    );
+    // Turns that are not judged are, said as quietly as the warning.
+    let turns = Warning::Turns {
+        setup: top(),
+        tools: Vec::new(),
+    };
+    assert_eq!(
+        found_nothing(warned(2, vec![turns, unjudged.clone()])),
+        (said("dirty", false, false), true)
+    );
+    // A warning said as a fault is, and the badge is said as one.
+    let sits = Warning::Sits {
+        line: 8,
+        setup: top(),
+        joints: vec!["A".to_string()],
+    };
+    assert_eq!(
+        found_nothing(warned(2, vec![sits, unjudged])),
+        (said("dirty", true, false), true)
+    );
+    // So is a program that does not say what it was written from.
+    let mut unsaid = unshared(programmed("a.part", 2));
+    if let Ok(program) = &mut unsaid.program {
+        program.setups[0].versions = false;
+    }
+    assert_eq!(
+        found_nothing(Arc::new(unsaid)),
+        (said("dirty", true, false), true)
+    );
+}
+
 /// A part like [`programmed`]'s whose program is warned of these.
 fn warned(runs: usize, warnings: Vec<bedev_project::Warning>) -> Arc<Part> {
     let mut part = unshared(programmed("a.part", runs));

@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use bedev_math::P3;
-use bedev_project::{Fineness, Line, Project, RunReport, SheetError, Stands, TurnTouch};
+use bedev_project::{Fineness, Line, Project, RunReport, SheetError, Stands, TurnTouch, WhyLeft};
 use bedev_verify::{
     Air, AirStretch, AirStretches, BodyPart, Finding, Leftover, Standing, Touch, Worst,
 };
@@ -337,13 +337,44 @@ pub fn unjudged_of(tool: &str, parts: &[BodyPart]) -> String {
     words::report::does_not_state_its_so_whether(&tool, &listed(&parts))
 }
 
-/// One place where material stands on a surface.
+/// A place where material stands on a surface, with the places on that
+/// surface left for the same reason.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     /// What the core says of it ([`Project::stands_said`]): how thick it
     /// stands, on what, where, and why.
     pub said: String,
     pub at: P3,
+    /// The other places on the surface that the core gives the same
+    /// reason for, the thickest first.
+    pub alike: Vec<P3>,
+}
+
+impl Place {
+    /// What its line says: what the core says of it, and how many more
+    /// places are alike.
+    pub fn line(&self) -> String {
+        match self.alike.len() {
+            0 => self.said.clone(),
+            more => words::report::and_more(&self.said, more),
+        }
+    }
+
+    /// Where a press on its line looks: at the place itself, and with
+    /// one of its places marked already, at the one after that, round
+    /// to the first again.
+    pub fn pressed(&self, marked: Option<P3>) -> P3 {
+        let all = || std::iter::once(self.at).chain(self.alike.iter().copied());
+        let after = marked
+            .and_then(|marked| all().position(|at| at == marked))
+            .and_then(|at| all().nth(at + 1));
+        after.unwrap_or(self.at)
+    }
+
+    /// Whether this is one of its places.
+    pub fn holds(&self, at: P3) -> bool {
+        self.at == at || self.alike.contains(&at)
+    }
 }
 
 /// What the report says of one surface or hole.
@@ -406,18 +437,23 @@ pub fn grouped(entries: &[Entry], project: &Project, checked: Option<&Checked>) 
             .iter()
             .position(|e| e.placed.line == Line::Surface && e.placed.index == surface)
     };
-    // The places on each statement, the thickest first as they come.
-    let mut on: Vec<(usize, Vec<Place>)> = Vec::new();
+    // The places on each statement, the thickest first as they come,
+    // those left for one reason said once, by the thickest of them.
+    let mut on: Vec<(usize, Vec<(&WhyLeft, Place)>)> = Vec::new();
     let mut elsewhere = Vec::new();
     for stands in stands.unwrap_or_default() {
-        let place = Place {
+        let place = || Place {
             said: project.stands_said(stands),
             at: stands.at,
+            alike: Vec::new(),
         };
         match stands.surface.and_then(statement_of) {
             Some(statement) => match on.iter_mut().find(|(at, _)| *at == statement) {
-                Some((_, places)) => places.push(place),
-                None => on.push((statement, vec![place])),
+                Some((_, places)) => match places.iter_mut().find(|(why, _)| **why == stands.why) {
+                    Some((_, first)) => first.alike.push(stands.at),
+                    None => places.push((&stands.why, place())),
+                },
+                None => on.push((statement, vec![(&stands.why, place())])),
             },
             // On no surface, it is said by its least distance to air.
             None => elsewhere.push(Standing {
@@ -478,7 +514,10 @@ pub fn grouped(entries: &[Entry], project: &Project, checked: Option<&Checked>) 
     };
     let mut rows: Vec<Row> = on
         .iter()
-        .filter_map(|(statement, places)| row(*statement, places))
+        .filter_map(|(statement, places)| {
+            let places: Vec<Place> = places.iter().map(|(_, place)| place.clone()).collect();
+            row(*statement, &places)
+        })
         .collect();
     let rest = (0..entries.len()).filter(|at| on.iter().all(|(on, _)| on != at));
     rows.extend(rest.filter_map(|statement| row(statement, &[])));
@@ -512,7 +551,8 @@ fn quiet<'a>(said: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a,
 /// What is said of one surface or hole, pressed to look at it: its name,
 /// and under it each thing said of it. Under that, each place where
 /// material stands on it, pressed to look at the surface with that
-/// place marked.
+/// place marked, and pressed again to mark the next of the places like
+/// it.
 fn surface<'a>(row: Row, marked: Option<P3>, palette: Palette) -> Element<'a, Message> {
     let name = iced::widget::row![
         text(row.word).color(palette.quiet).wrapping(Wrapping::None),
@@ -535,10 +575,10 @@ fn surface<'a>(row: Row, marked: Option<P3>, palette: Palette) -> Element<'a, Me
         .style(move |_, status| palette.place(is_marked, status));
     let mut all = column![head].spacing(1);
     for place in row.places {
-        let is_marked = marked == Some(place.at);
+        let is_marked = marked.is_some_and(|marked| place.holds(marked));
         all = all.push(
-            button(text(place.said).wrapping(Wrapping::WordOrGlyph))
-                .on_press(Message::Surface(row.statement, Some(place.at)))
+            button(text(place.line()).wrapping(Wrapping::WordOrGlyph))
+                .on_press(Message::Surface(row.statement, Some(place.pressed(marked))))
                 .padding([2, 6])
                 .width(Fill)
                 .style(move |_, status| palette.place(is_marked, status)),
@@ -844,12 +884,26 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         // Each place is said as the core says it, under the surface the
         // core says it stands on, and is where pressing it marks.
         let stands = checked.stands.as_ref().unwrap();
-        let core = |at: usize| Place {
+        let core = |at: usize, alike: &[usize]| Place {
             said: part.project.stands_said(&stands[at]),
             at: stands[at].at,
+            alike: alike.iter().map(|&at| stands[at].at).collect(),
         };
-        assert_eq!(grouped.rows[0].places, [core(0), core(1)]);
-        assert_eq!(grouped.rows[1].places, [core(2)]);
+        // The shelf's two places are left for one reason, so they are
+        // one line, the thicker's, that says there is one more.
+        assert_eq!(grouped.rows[0].places, [core(0, &[1])]);
+        assert_eq!(grouped.rows[1].places, [core(2, &[])]);
+        let both = &grouped.rows[0].places[0];
+        assert_eq!(both.line(), format!("{}, and 1 more place", both.said));
+        assert_eq!(grouped.rows[1].places[0].line(), core(2, &[]).said);
+        // Pressed, the line looks at the thicker, pressed again at the
+        // other, and then at the thicker again.
+        let (thicker, other) = (stands[0].at, stands[1].at);
+        assert_eq!(both.pressed(None), thicker);
+        assert_eq!(both.pressed(Some(stands[2].at)), thicker);
+        assert_eq!(both.pressed(Some(thicker)), other);
+        assert_eq!(both.pressed(Some(other)), thicker);
+        assert!(both.holds(other) && !both.holds(stands[2].at));
         for (row, name) in grouped.rows.iter().zip(["Shelf", "Top"]) {
             for place in &row.places {
                 assert!(place
@@ -860,7 +914,7 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         // The shelf has no run, and that is why, as the core says it.
         let why = part.project.why_said(&bedev_project::WhyLeft::NoRun);
         assert!(grouped.rows[0].places[0].said.ends_with(&why));
-        assert_eq!(grouped.rows[0].first(), Some(core(0).said.as_str()));
+        assert_eq!(grouped.rows[0].first(), Some(core(0, &[]).said.as_str()));
         // A row is pressed to look at its statement, with the thickest
         // place on it marked.
         let shelf = &grouped.rows[0];

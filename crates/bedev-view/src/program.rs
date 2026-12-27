@@ -365,6 +365,18 @@ impl Program {
         self.setups.iter().find(|program| program.setup == setup)
     }
 
+    /// Whether a project checking found nothing in is still not to be
+    /// called clean: a program is warned of aloud, which is true, or the
+    /// turns of the part between its runs are not judged, which is
+    /// false. None where neither is so.
+    pub fn unclean(&self) -> Option<bool> {
+        let warnings = || self.setups.iter().flat_map(|program| &program.warnings);
+        let loud = self.setups.iter().any(|program| !program.versions)
+            || warnings().any(|warning| voice(warning) == Voice::Loud);
+        let turns = warnings().any(|warning| matches!(warning, Warning::Turns { .. }));
+        (loud || turns).then_some(loud)
+    }
+
     /// Each setup's name and its program's text, in their order.
     pub fn texts(&self) -> Vec<(String, String)> {
         let text = |program: &SetupProgram| (program.name.clone(), program.text.text().to_string());
