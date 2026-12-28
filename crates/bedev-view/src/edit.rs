@@ -902,7 +902,8 @@ impl Window {
         if matches!(key, Key::Named(Named::Escape)) && self.mode.proposing().is_some() {
             return Some(Message::Propose(crate::proposing::Act::Cancel));
         }
-        if matches!(key, Key::Named(Named::Escape)) && self.looking.chosen.is_some() {
+        let held = self.looking.chosen.is_some() || self.looking.marked.is_some();
+        if matches!(key, Key::Named(Named::Escape)) && held {
             return Some(Message::ClearChoice);
         }
         let alone = modifiers.is_empty();

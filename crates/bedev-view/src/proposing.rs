@@ -838,7 +838,9 @@ impl Window {
             State::Cannot => match self.cannot() {
                 Some(cannot) => {
                     let machine = cannot == Cannot::NoMachine;
-                    rows = rows.push(quiet(cannot.to_string()));
+                    rows = rows.push(
+                        text(words::proposing::cannot(&cannot)).wrapping(Wrapping::WordOrGlyph),
+                    );
                     if machine {
                         let add = button(small(words::proposing::ADD.to_string()))
                             .on_press(Message::Add(crate::adding::Act::Open))

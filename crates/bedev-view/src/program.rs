@@ -79,7 +79,8 @@ pub struct SetupProgram {
 pub enum Voice {
     /// Every move with the part turned may be wrong.
     Loud,
-    /// A joint is taken past a limit, if the machine's file is right.
+    /// A joint is taken past a limit, if the machine's file is right:
+    /// said as a fault is, after what is loud.
     Plain,
     /// Something was not judged.
     Quiet,
@@ -366,13 +367,15 @@ impl Program {
     }
 
     /// Whether a project checking found nothing in is still not to be
-    /// called clean: a program is warned of aloud, which is true, or the
-    /// turns of the part between its runs are not judged, which is
-    /// false. None where neither is so.
+    /// called clean: a program is warned of as a fault is, of a turned
+    /// part whose place is not said, of a joint taken past a limit or of
+    /// not saying what it was written from, which is true, or the turns
+    /// of the part between its runs are not judged, which is false. None
+    /// where neither is so.
     pub fn unclean(&self) -> Option<bool> {
         let warnings = || self.setups.iter().flat_map(|program| &program.warnings);
         let loud = self.setups.iter().any(|program| !program.versions)
-            || warnings().any(|warning| voice(warning) == Voice::Loud);
+            || warnings().any(|warning| voice(warning) != Voice::Quiet);
         let turns = warnings().any(|warning| matches!(warning, Warning::Turns { .. }));
         (loud || turns).then_some(loud)
     }

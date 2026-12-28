@@ -2320,6 +2320,19 @@ fn the_badge_does_not_say_clean_of_a_program_warned_of_aloud_or_with_turns_not_j
         found_nothing(warned(2, vec![sits, unjudged])),
         (said("dirty", true, false), true)
     );
+    // So is a joint taken past a limit.
+    let past = Warning::Past {
+        line: 8,
+        setup: top(),
+        word: "Z".to_string(),
+        turns: false,
+        to: 5.0,
+        limit: 0.0,
+    };
+    assert_eq!(
+        found_nothing(warned(2, vec![past])),
+        (said("dirty", true, false), true)
+    );
     // So is a program that does not say what it was written from.
     let mut unsaid = unshared(programmed("a.part", 2));
     if let Ok(program) = &mut unsaid.program {

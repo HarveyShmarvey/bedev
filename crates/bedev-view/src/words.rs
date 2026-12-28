@@ -710,6 +710,10 @@ pub(crate) mod proposing {
     pub(crate) const AGAIN: &str = "propose again";
     /// What is said over a proposal made for a text the file no longer holds.
     pub(crate) const CHANGED: &str = "the project has changed since these were proposed";
+    /// What is said where no runs can be proposed yet, with why.
+    pub(crate) fn cannot(why: &dyn Display) -> String {
+        format!("no runs can be proposed yet: {why}")
+    }
     /// What is said where nothing is proposed and nothing left out.
     pub(crate) const NOTHING: &str = "nothing to propose: every surface and hole is cut";
     /// What stands before what a proposed run leaves standing, as the core
@@ -845,6 +849,10 @@ pub(crate) mod report {
     pub(crate) fn and_more(said: &dyn Display, more: usize) -> String {
         let places = if more == 1 { "place" } else { "places" };
         format!("{said}, and {more} more {places}")
+    }
+    /// What a line of several places says with one of them marked.
+    pub(crate) fn which_of(said: &dyn Display, which: usize, of: usize) -> String {
+        format!("{said} ({which} of {of})")
     }
     pub(crate) fn not_cut(why: &dyn Display) -> String {
         format!("not cut: {why}")
