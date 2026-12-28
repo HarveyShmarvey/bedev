@@ -266,6 +266,50 @@ fn a_proposal_that_cannot_be_made_waits_under_the_form_it_offers() {
 }
 
 #[test]
+fn a_proposal_that_waits_on_the_library_gives_way_to_what_is_chosen() {
+    use crate::proposing::Cannot;
+    // With no library yet nothing can be proposed, and what says so
+    // says to save a chosen from its properties.
+    let mut window = window(None);
+    propose(&mut window);
+    assert!(matches!(window.cannot(), Some(Cannot::NoLibrary(_))));
+    assert!(matches!(
+        window.mode.proposing().unwrap().state,
+        State::Cannot
+    ));
+    // A statement chosen, its properties are what is on.
+    let chosen = crate::outline::nth(window.entries(), Line::Curve, 0).unwrap();
+    window.choose(chosen);
+    assert!(matches!(window.mode, Mode::Choosing));
+    assert_eq!(window.looking.chosen, Some(chosen));
+
+    // One that waits on a machine is not given up by a choice: the
+    // form it offers puts the machine in.
+    let mut window = unnamed();
+    propose(&mut window);
+    window.choose(chosen);
+    assert!(matches!(
+        window.mode.proposing().unwrap().state,
+        State::Cannot
+    ));
+}
+
+#[test]
+fn a_place_marked_is_marked_no_longer_when_escape_gives_up_what_is_chosen() {
+    let mut window = window(Some(LIBRARY));
+    let surface = crate::outline::nth(window.entries(), Line::Curve, 0).unwrap();
+    let at = bedev_math::P3::new(1.0, 2.0, 3.0);
+    window.update(Message::Surface(surface, Some(at)));
+    assert_eq!(window.looking.marked, Some(at));
+    escape(&mut window);
+    assert_eq!((window.looking.marked, window.looking.chosen), (None, None));
+    // A place marked with nothing chosen is given up by it too.
+    window.looking.marked = Some(at);
+    escape(&mut window);
+    assert_eq!(window.looking.marked, None);
+}
+
+#[test]
 fn a_proposal_that_waited_under_a_form_goes_with_the_form_when_another_mode_begins() {
     let mut window = unnamed();
     propose(&mut window);

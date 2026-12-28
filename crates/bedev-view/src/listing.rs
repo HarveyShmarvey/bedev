@@ -253,8 +253,7 @@ impl Window {
             let voice = crate::program::voice(warning);
             let said = text(warning.to_string())
                 .color(match voice {
-                    Voice::Loud => palette.fault,
-                    Voice::Plain => palette.warns,
+                    Voice::Loud | Voice::Plain => palette.fault,
                     Voice::Quiet => palette.quiet,
                 })
                 .wrapping(Wrapping::WordOrGlyph);

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bedev_project::Line;
 
 use crate::panes::Kind;
+use crate::proposing::Cannot;
 use crate::report::{Checked, Mark};
 use crate::{edit, facts, outline, play, Show, Window};
 
@@ -47,6 +48,10 @@ impl Window {
     /// auto-collapses Properties when `auto_properties` is enabled.
     pub(crate) fn clear_choice(&mut self) {
         self.mode.end_retarget();
+        // A place marked is marked no longer, and the eye goes back.
+        if self.looking.marked.take().is_some() {
+            self.unsee();
+        }
         self.project.edits.chose();
         self.looking.chosen = None;
         self.looking.also.clear();
@@ -205,6 +210,16 @@ impl Window {
                 );
                 return;
             }
+        }
+        // A proposal that waits on the library gives way to what is
+        // chosen: a tool is saved to the library from its properties.
+        let waits = self
+            .mode
+            .proposing()
+            .is_some_and(|proposing| matches!(proposing.state, crate::proposing::State::Cannot));
+        let lacks = || matches!(self.cannot(), Some(Cannot::NoLibrary(_) | Cannot::NoTools));
+        if waits && lacks() {
+            self.end_mode();
         }
         let Some(entry) = self.entries().get(statement) else {
             return;

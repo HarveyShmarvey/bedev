@@ -351,24 +351,37 @@ pub struct Place {
 }
 
 impl Place {
-    /// What its line says: what the core says of it, and how many more
-    /// places are alike.
-    pub fn line(&self) -> String {
-        match self.alike.len() {
-            0 => self.said.clone(),
-            more => words::report::and_more(&self.said, more),
+    /// Its places, the thickest first.
+    fn all(&self) -> impl Iterator<Item = P3> + '_ {
+        std::iter::once(self.at).chain(self.alike.iter().copied())
+    }
+
+    /// What its line says: what the core says of it, how many more
+    /// places are alike, and with one of them marked, which of them it
+    /// is.
+    pub fn line(&self, marked: Option<P3>) -> String {
+        let more = self.alike.len();
+        if more == 0 {
+            return self.said.clone();
+        }
+        let said = words::report::and_more(&self.said, more);
+        let which = marked.and_then(|marked| self.all().position(|at| at == marked));
+        match which {
+            Some(which) => words::report::which_of(&said, which + 1, more + 1),
+            None => said,
         }
     }
 
     /// Where a press on its line looks: at the place itself, and with
-    /// one of its places marked already, at the one after that, round
-    /// to the first again.
+    /// one of its places marked already, at the one after that. With
+    /// the last of them marked it is that one again, which a press
+    /// marks no longer.
     pub fn pressed(&self, marked: Option<P3>) -> P3 {
-        let all = || std::iter::once(self.at).chain(self.alike.iter().copied());
-        let after = marked
-            .and_then(|marked| all().position(|at| at == marked))
-            .and_then(|at| all().nth(at + 1));
-        after.unwrap_or(self.at)
+        let which = marked.and_then(|marked| self.all().position(|at| at == marked));
+        match which {
+            Some(which) => self.all().nth(which + 1).or(marked).unwrap_or(self.at),
+            None => self.at,
+        }
     }
 
     /// Whether this is one of its places.
@@ -551,8 +564,8 @@ fn quiet<'a>(said: impl text::IntoFragment<'a>, palette: Palette) -> Element<'a,
 /// What is said of one surface or hole, pressed to look at it: its name,
 /// and under it each thing said of it. Under that, each place where
 /// material stands on it, pressed to look at the surface with that
-/// place marked, and pressed again to mark the next of the places like
-/// it.
+/// place marked, pressed again to mark the next of the places like it,
+/// and after the last of them to mark none.
 fn surface<'a>(row: Row, marked: Option<P3>, palette: Palette) -> Element<'a, Message> {
     let name = iced::widget::row![
         text(row.word).color(palette.quiet).wrapping(Wrapping::None),
@@ -577,7 +590,7 @@ fn surface<'a>(row: Row, marked: Option<P3>, palette: Palette) -> Element<'a, Me
     for place in row.places {
         let is_marked = marked.is_some_and(|marked| place.holds(marked));
         all = all.push(
-            button(text(place.line()).wrapping(Wrapping::WordOrGlyph))
+            button(text(place.line(marked)).wrapping(Wrapping::WordOrGlyph))
                 .on_press(Message::Surface(row.statement, Some(place.pressed(marked))))
                 .padding([2, 6])
                 .width(Fill)
@@ -894,15 +907,21 @@ run Face(setup=Top, tool=T1, on=Top, stepover=6.0, stepdown=5,
         assert_eq!(grouped.rows[0].places, [core(0, &[1])]);
         assert_eq!(grouped.rows[1].places, [core(2, &[])]);
         let both = &grouped.rows[0].places[0];
-        assert_eq!(both.line(), format!("{}, and 1 more place", both.said));
-        assert_eq!(grouped.rows[1].places[0].line(), core(2, &[]).said);
+        assert_eq!(both.line(None), format!("{}, and 1 more place", both.said));
+        assert_eq!(grouped.rows[1].places[0].line(None), core(2, &[]).said);
         // Pressed, the line looks at the thicker, pressed again at the
-        // other, and then at the thicker again.
+        // other, and then at the other again, which marks it no longer.
+        // Its line says which of them is marked.
         let (thicker, other) = (stands[0].at, stands[1].at);
         assert_eq!(both.pressed(None), thicker);
         assert_eq!(both.pressed(Some(stands[2].at)), thicker);
         assert_eq!(both.pressed(Some(thicker)), other);
-        assert_eq!(both.pressed(Some(other)), thicker);
+        assert_eq!(both.pressed(Some(other)), other);
+        assert_eq!(
+            both.line(Some(other)),
+            format!("{}, and 1 more place (2 of 2)", both.said)
+        );
+        assert_eq!(both.line(Some(stands[2].at)), both.line(None));
         assert!(both.holds(other) && !both.holds(stands[2].at));
         for (row, name) in grouped.rows.iter().zip(["Shelf", "Top"]) {
             for place in &row.places {
