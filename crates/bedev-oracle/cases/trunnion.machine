@@ -1,0 +1,103 @@
+# The owner's five-axis mill: three slides carry the tool; a trunnion
+# tilts the part about a line along X (A) and turns it on a table about a
+# line along Z (C) that A carries. The slides' travels are the machine's
+# own, 700, 420 and 380; where each slide's zero is in its travel is a
+# stand-in, X and Y taken at mid travel and Z at its top. A's limits and
+# the rates are the machine's own. A positive turn of A tips the part's
+# top toward +Y, so its axis is -X. Where the two lines are, how far C
+# turns, the tool change time and the lines of a program are stand-ins.
+# C's line is given where it is with every joint at zero; the two lines
+# meet at the table's top centre.
+units mm
+
+spindle 0 0 1
+
+joint X Linear(carries=tool, direction=1 0 0, min=-350, max=350)
+joint Y Linear(carries=tool, direction=0 1 0, min=-210, max=210)
+joint Z Linear(carries=tool, direction=0 0 1, min=-380, max=0)
+joint A Rotary(carries=part, axis=-1 0 0, through=0 0 -350, min=-100, max=120)
+joint C Rotary(carries=part, axis=0 0 1, through=0 0 -350, min=-3600, max=3600)
+
+decimals 3
+rapid G00
+feed G01
+feed_rate F
+offsets G54 G55 G56 G57 G58 G59
+
+comment "({text})"
+comment_capitals yes
+
+inverse_time G93
+per_minute G94
+turn_within 0.005
+turn_rate A 5400
+turn_rate C 10800
+
+start "%"
+start "G21"
+start "G90 G17"
+
+ready "G53 G00 Z0"
+ready "M06 T{tool}"
+ready "{offset}"
+ready "M03 S{speed}"
+ready "G43 H{tool}"
+
+coolant "M08"
+
+setup_change "M00"
+
+stop "M09"
+stop "M05"
+stop "G53 G00 Z0"
+
+# Where the slides stand while the table turns the part between two runs
+# and at a program's end: the lines above leave the spindle at the top of
+# the third slide, and the other two where the run before left them.
+orbit_at Z 0
+
+end "M30"
+end "%"
+
+# How fast each joint moves when the tool does not cut: the slides 60
+# metres a minute, in millimetres a minute, A 50 turns a minute and C
+# 100, in degrees a minute. And how fast each slide gains and loses that
+# speed: 2 g, in millimetres a second squared. None is stated for A or C,
+# which are timed at their rates from end to end. These are the machine's
+# own.
+rapid_rate X 60000
+rapid_rate Y 60000
+rapid_rate Z 60000
+rapid_rate A 18000
+rapid_rate C 36000
+rapid_acceleration X 19613.3
+rapid_acceleration Y 19613.3
+rapid_acceleration Z 19613.3
+
+# Arcs, which wear compensation needs a plane of: in each plane two of
+# the slides span, the centre given from the arc's start. How near the
+# poses an arc must lie is a stand-in.
+arc_clockwise G02
+arc_counter G03
+arc_within 0.002
+arc_largest 360
+arc_helix no
+arc_plane X Y Centre(words=I J, select=G17)
+arc_plane Z X Centre(words=K I, select=G18)
+arc_plane Y Z Centre(words=J K, select=G19)
+
+# Wear compensation, in the plane arcs lie in: the tool is shifted to one
+# side of its way by what the register of its number holds.
+wear_left "G41 D{tool}"
+wear_right "G42 D{tool}"
+wear_off "G40"
+wear_lead 1
+
+# The control's own cycles down a hole, each said once and made again at
+# every hole after it until it is cancelled. A hole drilled in bites is
+# written move by move.
+dwell "G04 P{seconds}"
+cycle_drill "G98 G81 {hole} Z{bottom} R{clear} F{feed}"
+cycle_dwell "G98 G82 {hole} Z{bottom} R{clear} P{milliseconds} F{feed}"
+cycle_tap "G98 G84 {hole} Z{bottom} R{clear} F{feed}"
+cycle_cancel "G80"

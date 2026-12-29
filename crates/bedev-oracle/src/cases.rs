@@ -497,6 +497,25 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_owners_mill_reads_with_its_own_travels_and_the_way_a_turns() {
+        use bedev_machine::Joint;
+        let machine = bedev_project::machine(include_str!("../cases/trunnion.machine"))
+            .expect("the owner's machine file reads");
+        let mut travels = Vec::new();
+        let mut tilts = Vec::new();
+        for joint in &machine.joints {
+            match joint {
+                Joint::Linear { min, max, .. } => travels.push(max - min),
+                Joint::Rotary { word, axis, .. } if word == "A" => tilts.push(*axis),
+                Joint::Rotary { .. } => {}
+            }
+        }
+        assert_eq!(travels, [700.0, 420.0, 380.0]);
+        // A positive turn of A tips the part's top toward +Y.
+        assert_eq!(tilts, [V3::new(-1.0, 0.0, 0.0)]);
+    }
     use bedev_machine::Held;
     use bedev_math::{P3, V3};
     use bedev_path::Motion;
