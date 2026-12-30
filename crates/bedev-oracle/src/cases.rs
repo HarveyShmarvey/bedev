@@ -507,12 +507,12 @@ mod tests {
         let mut tilts = Vec::new();
         for joint in &machine.joints {
             match joint {
-                Joint::Linear { min, max, .. } => travels.push(max - min),
+                Joint::Linear { min, max, .. } => travels.push((*min, *max)),
                 Joint::Rotary { word, axis, .. } if word == "A" => tilts.push(*axis),
                 Joint::Rotary { .. } => {}
             }
         }
-        assert_eq!(travels, [700.0, 420.0, 380.0]);
+        assert_eq!(travels, [(-350.0, 350.0), (-420.0, 0.0), (-380.0, 0.0)]);
         // A positive turn of A tips the part's top toward +Y.
         assert_eq!(tilts, [V3::new(-1.0, 0.0, 0.0)]);
     }
