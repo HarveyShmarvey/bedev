@@ -508,13 +508,22 @@ mod tests {
         for joint in &machine.joints {
             match joint {
                 Joint::Linear { min, max, .. } => travels.push((*min, *max)),
-                Joint::Rotary { word, axis, .. } if word == "A" => tilts.push(*axis),
+                Joint::Rotary {
+                    word,
+                    axis,
+                    through,
+                    ..
+                } if word == "A" => tilts.push((*axis, *through)),
                 Joint::Rotary { .. } => {}
             }
         }
         assert_eq!(travels, [(-350.0, 350.0), (-420.0, 0.0), (-380.0, 0.0)]);
         // A positive turn of A tips the part's top toward +Y.
-        assert_eq!(tilts, [V3::new(-1.0, 0.0, 0.0)]);
+        // about a line 5 above the table's top.
+        assert_eq!(
+            tilts,
+            [(V3::new(-1.0, 0.0, 0.0), P3::new(-209.0, -295.0, -425.0))]
+        );
     }
     use bedev_machine::Held;
     use bedev_math::{P3, V3};
