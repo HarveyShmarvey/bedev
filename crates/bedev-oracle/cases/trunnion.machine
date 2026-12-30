@@ -4,9 +4,10 @@
 # rates are the machine's own, as the owner recalls them. The table's top
 # centre is at about X-209 Y-295 Z-430 with the table flat at A 0, and
 # the two lines meet 5 above it, at Z-425. A positive turn of A tips the
-# part's top toward +Y, so its axis is -X. How far C turns, the tool
-# change time and the lines of a program are stand-ins. C's line is given
-# where it is with every joint at zero.
+# part's top toward +Y, so its axis is -X. C turns without limit and the
+# control shows its place within one turn; the ten turns each way said
+# here stand for that. The tool change time and the lines of a program
+# are stand-ins. C's line is given where it is with every joint at zero.
 units mm
 
 spindle 0 0 1
