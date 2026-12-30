@@ -1,22 +1,21 @@
 # The owner's five-axis mill: three slides carry the tool; a trunnion
 # tilts the part about a line along X (A) and turns it on a table about a
-# line along Z (C) that A carries. The slides' travels are the machine's
-# own, 700, 420 and 380; where each slide's zero is in its travel is a
-# stand-in, X and Y taken at mid travel and Z at its top. A's limits and
-# the rates are the machine's own. A positive turn of A tips the part's
-# top toward +Y, so its axis is -X. Where the two lines are, how far C
-# turns, the tool change time and the lines of a program are stand-ins.
-# C's line is given where it is with every joint at zero; the two lines
-# meet at the table's top centre.
+# line along Z (C) that A carries. The slides' limits, A's limits and the
+# rates are the machine's own, as the owner recalls them. The table's top
+# centre is at about X-209 Y-295 Z-430 with the table flat at A 0. A
+# positive turn of A tips the part's top toward +Y, so its axis is -X.
+# That the two lines meet at the table's top centre, how far C turns, the
+# tool change time and the lines of a program are stand-ins. C's line is
+# given where it is with every joint at zero.
 units mm
 
 spindle 0 0 1
 
 joint X Linear(carries=tool, direction=1 0 0, min=-350, max=350)
-joint Y Linear(carries=tool, direction=0 1 0, min=-210, max=210)
+joint Y Linear(carries=tool, direction=0 1 0, min=-420, max=0)
 joint Z Linear(carries=tool, direction=0 0 1, min=-380, max=0)
-joint A Rotary(carries=part, axis=-1 0 0, through=0 0 -350, min=-100, max=120)
-joint C Rotary(carries=part, axis=0 0 1, through=0 0 -350, min=-3600, max=3600)
+joint A Rotary(carries=part, axis=-1 0 0, through=-209 -295 -430, min=-100, max=120)
+joint C Rotary(carries=part, axis=0 0 1, through=-209 -295 -430, min=-3600, max=3600)
 
 decimals 3
 rapid G00
