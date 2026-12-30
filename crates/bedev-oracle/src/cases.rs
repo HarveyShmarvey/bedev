@@ -151,6 +151,10 @@
 //! round, and in a second setup its end at z 0, where the blank held it.
 //! It takes about half a minute to check, so its test is slow.
 //!
+//! `cad_demo_two` is no project of the previous engine's either: the
+//! owner's block, from its STEP file through import and then through
+//! proposing, on the owner's mill. Its test is slow too.
+//!
 //! `disc_ribs` is no project of the previous engine's: the owner's ribbed
 //! disc, from its STEP file through import, on the owner's machine. Two
 //! pads at its rim and two L-shaped bosses stand on its floor, each in
@@ -230,6 +234,13 @@ pub fn trunnion_machine() -> Machine {
         .expect("the cases' machine file reads")
 }
 
+/// The owner's mill: a table that tilts the part and turns it on the
+/// tilt, with the machine's own limits and lines.
+pub fn owners_machine() -> Machine {
+    bedev_project::machine(include_str!("../cases/trunnion.machine"))
+        .expect("the cases' machine file reads")
+}
+
 /// The same mill with a control that takes a program in inches or in
 /// millimetres.
 pub fn inch_machine() -> Machine {
@@ -305,8 +316,9 @@ impl Case {
 }
 
 /// The names of the cases that are no project of the previous engine's.
-pub const OWN: [&str; 26] = [
+pub const OWN: [&str; 27] = [
     "cad_demo_three",
+    "cad_demo_two",
     "chamfer_boss",
     "chamfer_post",
     "chamfer_post_arcs",
@@ -387,6 +399,7 @@ pub fn case(name: &str) -> Option<Result<Case, CaseError>> {
             include_str!("../cases/cad_demo_three.part"),
             trunnion_machine(),
         ),
+        "cad_demo_two" => (include_str!("../cases/cad_demo_two.part"), owners_machine()),
         "cbore" => (include_str!("../cases/cbore.part"), machine()),
         "chamfer" => (include_str!("../cases/chamfer.part"), machine()),
         "chamfer_boss" => (include_str!("../cases/chamfer_boss.part"), machine()),
@@ -501,8 +514,7 @@ mod tests {
     #[test]
     fn the_owners_mill_reads_with_its_own_travels_and_the_way_a_turns() {
         use bedev_machine::Joint;
-        let machine = bedev_project::machine(include_str!("../cases/trunnion.machine"))
-            .expect("the owner's machine file reads");
+        let machine = owners_machine();
         let mut travels = Vec::new();
         let mut tilts = Vec::new();
         for joint in &machine.joints {
@@ -813,6 +825,20 @@ mod tests {
         for m in sections.iter().flat_map(|s| &s.moves) {
             assert_eq!(m.held[3..], clamped);
         }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_block_proposed_from_its_model_is_cut_on_the_owners_mill_with_nothing_found() {
+        let case = planned("cad_demo_two");
+        let found = case.findings(0.01).expect("checked");
+        assert!(found.iter().all(|f| f.is_empty()), "{found:?}");
+        let programs = case.programs().expect("written");
+        let names: Vec<&str> = programs
+            .iter()
+            .map(|p| case.project.setups[p.setup].name.as_str())
+            .collect();
+        assert_eq!(names, ["Top", "Back"]);
     }
 
     #[test]

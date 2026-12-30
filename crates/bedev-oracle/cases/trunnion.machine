@@ -6,8 +6,9 @@
 # the two lines meet 5 above it, at Z-425. A positive turn of A tips the
 # part's top toward +Y, so its axis is -X. C turns without limit and the
 # control shows its place within one turn; the ten turns each way said
-# here stand for that. The tool change time and the lines of a program
-# are stand-ins. C's line is given where it is with every joint at zero.
+# here stand for that. A tool change takes 2 seconds. The lines of a
+# program are stand-ins. C's line is given where it is with every joint
+# at zero.
 units mm
 
 spindle 0 0 1
@@ -73,6 +74,7 @@ rapid_rate C 36000
 rapid_acceleration X 19613.3
 rapid_acceleration Y 19613.3
 rapid_acceleration Z 19613.3
+tool_change_time 2
 
 # Arcs, which wear compensation needs a plane of: in each plane two of
 # the slides span, the centre given from the arc's start. How near the
