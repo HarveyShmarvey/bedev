@@ -1,0 +1,11 @@
+version 1
+units mm
+
+source A1(maker="Acme", from="mills table", how=export, read="2026-12-31")
+source B1(maker="Bolt", from="catalogue page 36", how=parsed, read="2026-12-31")
+
+tool Endmill(part="A-6", source=A1, called="square end mill", dia=6,
+             overall_len=63, shank_dia=6, flute_len=12, flute_count=3, sold_for="aluminum")
+tool Drill(part="B-34", source=B1, dia=3.4, point=140, overall_len=86, shank_dia=4, flute_len=31)
+tool Drill(part="B-34L", source=B1, dia=3.4, point=140, overall_len=86, shank_dia=86, flute_len=31)
+tool TaperMill(part="A-T", source=A1, dia=6, overall_len=63, shank_dia=6, flute_len=12)

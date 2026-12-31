@@ -2,6 +2,7 @@
 
 mod check;
 mod compare;
+mod tools;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,6 +29,10 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "compare",
         "two programs of one setup and their machine -> how the new one differs from the old, run by run: which runs are the same, changed and how, added, removed or moved, and what differs outside the runs. `--machine FILE` names the machine both were written for, and `--json` gives it as one JSON document",
+    ),
+    (
+        "tools",
+        "`tools check FILE`: a text of tools from makers -> which of its rows are fit to be tools and why each of the rest is not, and what of the fit ones is still to be looked at",
     ),
     (
         "propose",
@@ -735,6 +740,26 @@ fn main() -> ExitCode {
                 }
                 Err(why) => {
                     eprintln!("bedev import: {why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("tools") => {
+            let words: Vec<String> = std::env::args().skip(2).collect();
+            let Some(file) = tools::words(&words) else {
+                eprintln!("{}", tools::USAGE);
+                return ExitCode::from(2);
+            };
+            match tools::check(&file) {
+                Ok((said, fit)) => {
+                    print!("{said}");
+                    match fit {
+                        true => ExitCode::SUCCESS,
+                        false => ExitCode::FAILURE,
+                    }
+                }
+                Err(why) => {
+                    eprintln!("bedev tools: {why}");
                     ExitCode::FAILURE
                 }
             }
