@@ -13,6 +13,7 @@
 //! Only what something can plan is read. Every other word is refused with
 //! the line it stands on.
 
+mod catalogue;
 mod compare;
 mod edit;
 mod facing;
@@ -69,6 +70,7 @@ use bedev_surface::{
 pub use bedev_surface::{Break, Edge, ToolSide};
 use bedev_tool::{Kind, Silhouette, Tool, ToolError};
 use bedev_verify::{check_cut, Finding, VerifyError};
+pub use catalogue::{Catalogue, CatalogueError, CatalogueTool, Sought, Table, TableRead, KINDS};
 pub use compare::{
     compare, Changed, CompareError, Compared, FeedsDiffer, How, MovesDiffer, Place, RunCompared,
     Which,

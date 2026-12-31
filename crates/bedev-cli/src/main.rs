@@ -1,5 +1,6 @@
 //! The `bedev` binary. Run it as `cargo bedev <command>`.
 
+mod catalogue;
 mod check;
 mod compare;
 
@@ -24,6 +25,10 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "emit",
         "a project and its machine -> a program for each setup, checked by reading it back. `--setup Top` prints that setup's, `--out DIR` writes each to DIR as <project>.<setup>.nc, `--sheet` gives each setup's sheet, what is read at the machine before its program is run, in the program's place or with `--out` beside it as <project>.<setup>.sheet.txt, `--report` says how much of the tool each run puts in the cut and how much of its cutting meets no material, and `--with-findings` writes the programs though a run cuts into the finished part, repositions through material, touches it above the flutes or touches a fixture",
+    ),
+    (
+        "catalogue",
+        "a maker's catalogue, as its `.catalogue` file says its tables -> the tools that are what is asked: `--kind Drill`, `--dia 6`, `--corner 0.5`, `--flutes 20` for flutes that long or longer, `--said steel` for a word the maker says of it, the lengths in `--units mm` or `inch`. `--take PART` puts that one into the library as a tool",
     ),
     (
         "compare",
@@ -695,6 +700,20 @@ fn main() -> ExitCode {
                 return ExitCode::from(FOUND);
             }
             ExitCode::SUCCESS
+        }
+        Some("catalogue") => {
+            let words: Vec<String> = std::env::args().skip(2).collect();
+            let Some(asked) = catalogue::words(&words) else {
+                eprintln!("{}", catalogue::USAGE);
+                return ExitCode::from(2);
+            };
+            match catalogue::run(&asked) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("bedev catalogue: {why}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Some("compare") => {
             let words: Vec<String> = std::env::args().skip(2).collect();
