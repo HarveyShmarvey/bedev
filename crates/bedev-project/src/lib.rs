@@ -24,6 +24,7 @@ mod header;
 mod kept;
 mod library;
 mod machine;
+mod makers;
 mod nearby;
 mod orbit;
 mod propose;
@@ -89,6 +90,9 @@ pub use library::{
     LibraryTool, Preset, PresetTool, UnitsDiffer, LIBRARY_PLACE,
 };
 pub use machine::machine;
+pub use makers::{
+    Caution, MakerTool, MakerTools, Source as MakerSource, Taken, UnfitRow, WhyUnfit,
+};
 use nearby::Nearby;
 pub use orbit::{During, TurnTouch};
 pub use propose::{

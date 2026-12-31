@@ -1055,6 +1055,7 @@ owner's to give.
 | Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. An extrude is walls and nothing else. |
 | Finished part | The blank less everything on the tool's side of every surface. Paths are checked against it. |
 | Library | The user's own text of machines, tools and presets, kept from one project to the next. A project never names it. |
+| Tools from makers | A text of tools a maker sells in the one form the app accepts, each row naming the source it came from. Every row is checked, and one that is unfit is left out. |
 | Preset | Values for a run's choices kept in a library, for one kind of run and a tool or a kind of tool, to be written into a run. |
 | Material | What a preset is for, as the user names it. Nothing reads it but the user. |
 
