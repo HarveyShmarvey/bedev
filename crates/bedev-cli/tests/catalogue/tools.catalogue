@@ -1,0 +1,25 @@
+version 1
+# Two tables in two makers' manners: one whose rows begin with a word and
+# are cut by bars, in inches, and one cut by commas, in millimetres.
+table "mills.dat" Endmill
+units inch
+between "|"
+head "FORMAT"
+rows "DATA"
+part "LIBRF"
+said "DESCR"
+dia "DIA"
+corner_radius "COR1"
+flute_len "FLEN"
+shank_dia "TSDIA"
+neck_dia "RD"
+neck_len "RL"
+
+table "drills.csv" Drill
+units mm
+part "Part No."
+said "Product"
+dia "Diameter D (mm)"
+flute_len "Flute Length FL (mm)"
+shank_dia "Shank Diameter d (mm)"
+point "Point Angle"

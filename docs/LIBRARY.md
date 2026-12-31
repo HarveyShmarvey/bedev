@@ -48,6 +48,9 @@ comment.
 A name is letters, digits, `_` and `-`, and no two machines, tools or
 presets share one.
 
+A tool may be taken from a tool maker's tables instead of typed: see
+[CATALOGUE.md](CATALOGUE.md).
+
 ## A line that does not read
 
 A line that does not read does not take the library with it. It is left
