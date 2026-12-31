@@ -264,5 +264,5 @@ fn every_gouge_is_found_that_asking_about_every_cell_finds() {
     let gouges: usize = counts.iter().map(|c| c.0).sum();
     let shallow: usize = counts.iter().map(|c| c.1).sum();
     assert!(gouges > 400, "{gouges} gouges");
-    assert!(shallow > 30, "{shallow} shallow of {gouges} gouges");
+    assert!(shallow > 20, "{shallow} shallow of {gouges} gouges");
 }

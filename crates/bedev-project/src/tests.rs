@@ -694,9 +694,14 @@ fn a_number_set_anew_changes_only_its_own_bytes_and_reads_as_the_new_number() {
                 // loop on one plane: either alone may not change.
                 // A count is a whole number, and a quarter more is none.
                 let count = |fault: &Fault| matches!(fault, Fault::Value("spring" | "flute_count"));
+                let broken = |fault: &Fault| {
+                    matches!(fault, Fault::Extrude(bedev_surface::ExtrudeError::Break))
+                };
                 let out = match set(&text, at, spot, &new) {
                     Err(EditError::Read(e)) if matches!(e.fault, Fault::Foot { .. }) => continue,
                     Err(EditError::Read(e)) if count(&e.fault) => continue,
+                    // A round as high as its walls may not be larger.
+                    Err(EditError::Read(e)) if broken(&e.fault) => continue,
                     out => out.expect("set"),
                 };
                 let (from, to) = (value.at.start, value.at.end);
@@ -943,7 +948,9 @@ fn frames_and_curves_are_what_the_surfaces_were_made_from() {
             assert!((frame.normal.length() - 1.0).abs() < 1e-12);
             assert!((frame.u.length() - 1.0).abs() < 1e-12);
             assert!(frame.normal.dot(frame.u).abs() < 1e-12);
-            assert_eq!(surface.axis(), frame.normal);
+            // A frame that leans is square to its two directions to the
+            // last place, and so is the axis made from them.
+            assert!(surface.axis().dot(frame.normal) > 1.0 - 1e-12);
             for corner in &curve.corners {
                 let at = match &surface.kind {
                     SurfaceKind::Region(region) => region.at(*corner, 0.0),
