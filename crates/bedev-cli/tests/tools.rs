@@ -75,3 +75,36 @@ fn a_fit_tool_is_put_into_a_library_and_an_unfit_one_is_not() {
     assert_eq!(std::fs::read_to_string(&library).expect("read"), held);
     std::fs::remove_file(&library).expect("removed");
 }
+
+#[test]
+fn a_seated_tool_is_checked_with_its_holder_as_drawn_and_what_is_worked_out() {
+    let file = format!("{FOLDER}/held.part");
+    let check = |file: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bedev"))
+            .args(["check", file])
+            .output()
+            .expect("bedev ran");
+        let said = [out.stdout, out.stderr].concat();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&said).to_string(),
+        )
+    };
+    // Its holder and its gauge length are known, so nothing is left
+    // unjudged for want of them, and Z is within the machine's travel.
+    let (ok, said) = check(&file);
+    assert!(ok, "{said}");
+    assert!(!said.contains("does not state"), "{said}");
+    assert!(!said.contains("past its limit"), "{said}");
+
+    // Seated so deep that it stands out less than the cut is deep, the
+    // holder's nose goes into what the tool left standing beside it.
+    let text = std::fs::read_to_string(&file).expect("read");
+    let deep = format!("{FOLDER}/held-deep-{}.part", std::process::id());
+    std::fs::write(&deep, text.replace("seated=28", "seated=52")).expect("written");
+    let (ok, said) = check(&deep);
+    std::fs::remove_file(&deep).expect("removed");
+    assert!(!ok, "{said}");
+    assert!(said.contains("the tool's holder"), "{said}");
+    assert!(said.contains("into the stock"), "{said}");
+}
