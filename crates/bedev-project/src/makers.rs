@@ -9,9 +9,12 @@
 
 use std::fmt;
 
+use bedev_math::Portable;
+
 use crate::read::quoted;
+use crate::takes::TAKES;
 use crate::text::{statements_apart, version, Body, Statement, VERSION_WORD};
-use crate::{Fault, ProjectError, Unit};
+use crate::{Fault, Line, ProjectError, Unit};
 
 /// The version of the format this build writes and the newest it reads.
 const VERSION: u32 = 1;
@@ -146,7 +149,121 @@ pub struct MakerTool {
     pub line: usize,
 }
 
+/// Why a tool that is fit is not written as a library's tool.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotTaken {
+    /// Its row says where it cuts, which a library's tool cannot say.
+    SaysWhereItCuts,
+    /// A library's tool of its kind must state a field its row does not.
+    Lacks(&'static str),
+}
+
+impl fmt::Display for NotTaken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotTaken::SaysWhereItCuts => write!(
+                f,
+                "its row says where it cuts, which a library's tool cannot say"
+            ),
+            NotTaken::Lacks(field) => write!(
+                f,
+                "a library's tool of its kind states `{field}`, and its row does not"
+            ),
+        }
+    }
+}
+
+/// A maker's tool as a library's tool states it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForLibrary {
+    /// The fields and their values, lengths in the library's unit.
+    pub fields: Vec<(&'static str, String)>,
+    /// What the library notes of it: its maker, the maker's number, what
+    /// it is sold for, and that no person has checked it where that is
+    /// so.
+    pub note: String,
+    /// The fields of its row a library's tool of its kind does not have.
+    pub left_out: Vec<&'static str>,
+}
+
+/// A length in millimetres as a text in `units` writes it: to a
+/// thousandth of a millimetre or a ten-thousandth of an inch, with no
+/// noughts after the last digit that says something.
+fn written(mm: f64, units: Unit) -> String {
+    let places = match units {
+        Unit::Mm => 3,
+        Unit::Inch => 4,
+    };
+    let said = bedev_math::said(mm / units.mm(), places);
+    match said.contains('.') {
+        true => said.trim_end_matches('0').trim_end_matches('.').to_string(),
+        false => said,
+    }
+}
+
 impl MakerTool {
+    /// The tool as a library whose lengths are in `units` states it.
+    /// `sources` are those of the text it was read from.
+    ///
+    /// A chamfer mill whose row gauges no place on its cone is gauged
+    /// half way up it, which is the same cone. How far a tool stands out
+    /// of a holder no maker knows, and is not stated.
+    pub fn for_library(&self, sources: &[Source], units: Unit) -> Result<ForLibrary, NotTaken> {
+        let says = ["cuts_from", "cuts_to"];
+        if self.end.is_some() || says.iter().any(|name| self.number(name).is_some()) {
+            return Err(NotTaken::SaysWhereItCuts);
+        }
+        let takes = TAKES
+            .iter()
+            .find(|takes| takes.line == Line::Tool && takes.kind == Some(self.kind.as_str()));
+        let mut numbers = self.numbers.clone();
+        if self.kind == "ChamferMill" && self.number("gauge_dia").is_none() {
+            let (dia, tip) = (self.number("dia"), self.number("tip_dia"));
+            if let (Some(dia), Some(tip), Some(angle)) = (dia, tip, self.number("angle")) {
+                // As written to the places a library keeps, the cone may
+                // not come out wider at the tip than the tip is: the
+                // height is rounded up and the diameter there down.
+                let step = match units {
+                    Unit::Mm => 0.001,
+                    Unit::Inch => 0.0001 * units.mm(),
+                };
+                let slope = 2.0 * (angle / 2.0).to_radians().ptan();
+                let up = ((dia - tip) / 2.0 / slope / step - 1e-9).ceil() * step;
+                let across = ((tip + up * slope) / step + 1e-9).floor() * step;
+                numbers.retain(|(name, _)| *name != "gauge_z");
+                numbers.extend([("gauge_dia", across), ("gauge_z", up)]);
+            }
+        }
+        let mut fields = Vec::new();
+        let mut left_out = Vec::new();
+        for (name, value) in &numbers {
+            let has = takes.is_some_and(|t| t.needs.contains(name) || t.may.contains(name));
+            match (has, LENGTHS.contains(name)) {
+                (false, _) => left_out.push(*name),
+                (true, true) => fields.push((*name, written(*value, units))),
+                (true, false) => fields.push((*name, written(*value, Unit::Mm))),
+            }
+        }
+        for need in takes.map_or(&[][..], |takes| takes.needs) {
+            if !fields.iter().any(|(name, _)| name == need) {
+                return Err(NotTaken::Lacks(need));
+            }
+        }
+        let source = &sources[self.source];
+        let mut note = format!("{} {}", source.maker, self.part);
+        if let Some(sold_for) = &self.sold_for {
+            note.push_str(&format!("; {sold_for}"));
+        }
+        if matches!(source.how, Taken::Parsed | Taken::Reshaped) && !self.checked {
+            note.push_str("; not checked");
+        }
+        Ok(ForLibrary {
+            fields,
+            note,
+            left_out,
+        })
+    }
+
     /// A length or a number of the tool, if its row states it.
     pub fn number(&self, name: &str) -> Option<f64> {
         let found = self.numbers.iter().find(|(n, _)| *n == name);
@@ -734,6 +851,90 @@ mod tests {
         let read = read(&format!("{}{}", mill(", point=1"), mill("")));
         assert_eq!((read.tools.len(), read.unfit.len()), (1, 1));
         assert_eq!(read.unfit[0].part.as_deref(), Some("M1"));
+    }
+
+    #[test]
+    fn a_fit_tool_is_stated_as_a_librarys_tool_reads_it_with_what_it_came_from() {
+        let read = read(&format!(
+            "tool Endmill({MILL}, flute_count=3, sold_for=\"aluminum\")\n\
+             tool Drill(part=\"D1\", source=O1, dia=3.4, point=140, overall_len=86,\n\
+             shank_dia=4, flute_len=31)\n\
+             tool ChamferMill(part=\"C1\", source=H1, dia=12, angle=90, tip_dia=0.5,\n\
+             overall_len=75, shank_dia=12, flute_len=5.75)\n\
+             tool Drill(part=\"DM\", source=H1, dia=6, point=90, overall_len=63, shank_dia=6,\n\
+             flute_len=12, cuts_to=10)\n\
+             tool CornerRounder(part=\"R1\", source=H1, dia=6, radius=1, pilot=3.9,\n\
+             overall_len=63, shank_dia=6)\n"
+        ));
+        assert!(read.unfit.is_empty(), "{:?}", read.unfit);
+        let stated = |at: usize, units| read.tools[at].for_library(&read.sources, units);
+        let text = |tool: &ForLibrary| {
+            let fields: Vec<String> = tool
+                .fields
+                .iter()
+                .map(|(n, v)| format!("{n}={v}"))
+                .collect();
+            fields.join(", ")
+        };
+        let mill = stated(0, Unit::Mm).expect("a mill");
+        assert_eq!(
+            text(&mill),
+            "dia=6, overall_len=63, shank_dia=6, flute_len=12, flute_count=3"
+        );
+        assert_eq!(mill.note, "Helical M1; aluminum");
+        assert!(mill.left_out.is_empty());
+        // In a library of inches the lengths are inches and the count is
+        // itself.
+        let inch = stated(0, Unit::Inch).expect("a mill");
+        assert!(text(&inch).starts_with("dia=0.2362, overall_len=2.4803, "));
+        assert!(text(&inch).ends_with("flute_count=3"));
+        // A row read from a page that no person has checked says so.
+        assert_eq!(
+            stated(1, Unit::Mm).expect("a drill").note,
+            "OSG D1; not checked"
+        );
+        // A cone gauged nowhere is gauged half way up: the same cone.
+        let chamfer = stated(2, Unit::Mm).expect("a chamfer mill");
+        let gauged = text(&chamfer);
+        assert!(gauged.ends_with(", gauge_z=2.875"), "{gauged}");
+        assert!(gauged.contains("gauge_dia=6.25,") || gauged.contains("gauge_dia=6.249,"));
+        // A cone that does not come out even is never wider at its tip
+        // than its row says, as it is written.
+        let odd = MakerTools::read(&format!(
+            "{HEAD}tool ChamferMill(part=\"C\", source=H1, dia=12.7, angle=82, tip_dia=0.254,\n\
+             overall_len=76.2, shank_dia=12.7)\n"
+        ))
+        .expect("read");
+        for units in [Unit::Mm, Unit::Inch] {
+            let taken = odd.tools[0]
+                .for_library(&odd.sources, units)
+                .expect("taken");
+            let of = |name: &str| {
+                let found = taken.fields.iter().find(|(n, _)| *n == name);
+                found.expect("stated").1.parse::<f64>().expect("a number")
+            };
+            let slope = 2.0 * 41.0_f64.to_radians().ptan();
+            assert!(of("gauge_dia") - of("gauge_z") * slope <= of("tip_dia"));
+        }
+        assert_eq!(chamfer.left_out, ["flute_len"]);
+        assert_eq!(stated(3, Unit::Mm), Err(NotTaken::SaysWhereItCuts));
+        assert_eq!(stated(4, Unit::Mm), Err(NotTaken::Lacks("effective_dia")));
+
+        // What is stated is a tool a library reads, whatever the kind.
+        for (at, tool) in read.tools.iter().enumerate().take(3) {
+            let taken = stated(at, Unit::Mm).expect("taken");
+            let fields: Vec<(&str, &str)> =
+                taken.fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
+            let library = crate::Library::read("units mm\n").expect("a library");
+            let written = library
+                .add_tool("T1", &tool.kind, &fields, Some(&taken.note))
+                .expect("it reads");
+            let held = crate::Library::read(&written).expect("it reads again");
+            assert_eq!(
+                held.tools[0].tool.tool.overall_len,
+                tool.number("overall_len")
+            );
+        }
     }
 
     #[test]

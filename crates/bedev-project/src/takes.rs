@@ -184,6 +184,7 @@ macro_rules! tool {
                 "shank_dia",
                 "stickout",
                 "gauge_len",
+                "overall_len",
                 "holder",
                 "flute_count",
             ],
@@ -588,6 +589,7 @@ surface Lean Ruled(low=Outer, high=Upper, side=inside)
             (_, _, "flute_count") => "2",
             (_, _, "angle_error" | "radius_error" | "trail_wall" | "trail_face") => "0",
             (_, _, "neck_len" | "stickout" | "gauge_len") => "30",
+            (_, _, "overall_len") => "75",
             (_, _, "radius" | "chamfer" | "round" | "foot_round" | "corner_radius") => "1",
             _ => "10",
         }

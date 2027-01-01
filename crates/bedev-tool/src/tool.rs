@@ -137,6 +137,9 @@ pub struct Tool {
     pub stickout: Option<f64>,
     /// From the tip to the spindle's gauge line.
     pub gauge_len: Option<f64>,
+    /// The whole tool, from its tip to the end of its shank, out of any
+    /// holder.
+    pub overall_len: Option<f64>,
     /// A name for the holder, for people. No geometry comes from it.
     pub holder: Option<String>,
     /// The diameter of the holder's nose, its narrow end, whose face is at
@@ -177,6 +180,7 @@ impl Tool {
             neck_len: None,
             stickout: None,
             gauge_len: None,
+            overall_len: None,
             holder: None,
             holder_nose_dia: None,
             holder_nose_len: None,

@@ -30,3 +30,48 @@ fn each_row_that_is_unfit_is_said_with_its_line_and_why_and_the_count_of_both() 
         .expect("bedev ran");
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn a_fit_tool_is_put_into_a_library_and_an_unfit_one_is_not() {
+    let file = format!("{FOLDER}/makers.tools");
+    let library = std::env::temp_dir().join(format!("bedev-tools-take-{}.txt", std::process::id()));
+    std::fs::write(&library, "units mm\n\ntool T1 Drill(dia=5, point=118, flute_len=30)\ntool T2 Drill(dia=5, point=1)\n").expect("written");
+    let take = |more: &[&str]| {
+        let place = library.to_str().expect("a path");
+        let mut args = vec!["tools", "take", file.as_str()];
+        args.extend(more);
+        args.extend(["--library", place]);
+        let out = Command::new(env!("CARGO_BIN_EXE_bedev"))
+            .args(args)
+            .output()
+            .expect("bedev ran");
+        let said = [out.stdout, out.stderr].concat();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&said).to_string(),
+        )
+    };
+    // `T2` is written there, though it is no tool the library reads.
+    let (code, said) = take(&["A-6"]);
+    assert_eq!(code, Some(0), "{said}");
+    let tool = "tool T3 Endmill(dia=6, overall_len=63, shank_dia=6, flute_len=12, flute_count=3, note=\"Acme A-6; aluminum\")";
+    assert!(said.starts_with(tool), "{said}");
+    let (code, said) = take(&["B-34", "--name", "T9"]);
+    assert_eq!(code, Some(0), "{said}");
+    let held = std::fs::read_to_string(&library).expect("read");
+    assert!(held.contains(tool), "{held}");
+    assert!(held.contains("tool T9 Drill(") && held.contains("note=\"Bolt B-34; not checked\""));
+    // What is refused leaves the library as it was.
+    for (more, why) in [
+        (&["B-34L"][..], "is unfit"),
+        (&["A-6", "--name", "T9"], "has a tool `T9` already"),
+        (&["A-6", "--maker", "Bolt"], "of that maker"),
+        (&["Z"], "no tool is `Z`"),
+    ] {
+        let (code, said) = take(more);
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains(why), "{said}");
+    }
+    assert_eq!(std::fs::read_to_string(&library).expect("read"), held);
+    std::fs::remove_file(&library).expect("removed");
+}
