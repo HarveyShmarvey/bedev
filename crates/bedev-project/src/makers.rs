@@ -59,7 +59,7 @@ const MAY: [&str; 9] = [
 ];
 
 /// The fields that are lengths, written in the text's unit.
-const LENGTHS: [&str; 16] = [
+const LENGTHS: [&str; 17] = [
     "dia",
     "overall_len",
     "shank_dia",
@@ -76,10 +76,11 @@ const LENGTHS: [&str; 16] = [
     "gauge_z",
     "radius",
     "pilot",
+    "effective_dia",
 ];
 
 /// The fields that are numbers and no lengths.
-const NUMBERS: [&str; 4] = ["point", "angle", "flute_count", "effective_dia"];
+const NUMBERS: [&str; 3] = ["point", "angle", "flute_count"];
 
 /// Taken a source's rows were made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -624,6 +625,28 @@ mod tests {
         let drill = &inch.tools[0];
         assert!((drill.number("dia").unwrap() - 6.35).abs() < 1e-12);
         assert_eq!(drill.number("point"), Some(118.0));
+    }
+
+    #[test]
+    fn every_length_of_a_tool_is_in_the_unit_of_its_text() {
+        // Each field a kind has, but the angles and the count of flutes,
+        // is a length: written in inches it is 25.4 times as much.
+        let counted = ["point", "angle", "flute_count"];
+        let text = "version 1\nunits inch\n\
+             source A(maker=\"M\", from=\"f\", how=typed, read=\"d\")\n\
+             tool CornerRounder(part=\"R\", source=A, dia=0.5, radius=0.125, pilot=0.2,\n\
+             overall_len=2.5, shank_dia=0.5, flute_len=0.2, effective_dia=0.25, gauge_z=0.125)\n";
+        let read = MakerTools::read(text).expect("read");
+        assert!(read.unfit.is_empty(), "{:?}", read.unfit);
+        let rounder = &read.tools[0];
+        assert!((rounder.number("effective_dia").unwrap() - 6.35).abs() < 1e-12);
+        for (_, must, may) in KINDS {
+            for field in must.iter().chain(may.iter()).chain(&MUST).chain(&MAY) {
+                let text = ["part", "source", "called", "end", "sold_for", "checked"];
+                let known = LENGTHS.contains(field) || counted.contains(field);
+                assert!(known || text.contains(field), "{field}");
+            }
+        }
     }
 
     #[test]
