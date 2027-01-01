@@ -7,7 +7,7 @@ a script or an agent, is not trusted: `bedev_project::MakerTools` checks
 every row, and a row that is unfit is said with its line and why and is
 left out.
 
-Nothing is done with the rows that are fit yet but to say that they are.
+A row that is fit can be put into a library as a tool, one at a time.
 
 ## Three things a tool states, kept apart
 
@@ -124,3 +124,41 @@ cargo bedev tools check path/to/makers.tools
 says each row that is unfit with its line, its `part` and why, each row
 that is fit and still to be looked at, and how many rows are fit and how
 many are not. It fails when a row is unfit.
+
+## Putting a tool into the library
+
+```
+cargo bedev tools take path/to/makers.tools PART
+```
+
+writes the fit tool whose `part` is `PART` into the library
+(`docs/LIBRARY.md`) as a `tool`, and says the line it wrote. Its lengths
+are written in the library's unit.
+
+| Option | Meaning |
+|---|---|
+| `--name T7` | The name the tool is to have. Left out, it is the first `T` and a number no tool written in the library has. |
+| `--maker NAME` | The maker, where two makers have a tool of that `part`. |
+| `--library PATH` | The library's file, in place of the user's own. |
+
+What the library's tool holds of the row:
+
+- The fields a project's tool of its kind has (`docs/PART.md`), with
+  `overall_len`. A field its kind does not have there, such as a chamfer
+  mill's `flute_len`, is left out and said to be.
+- A `note` of its maker and the maker's number, what it is sold for, and
+  `not checked` where its source was rearranged or read from a page and no
+  person has checked the row.
+- Nothing of how far it stands out of a holder, which no maker knows.
+
+A chamfer mill whose row gauges no place on its cone is gauged half way
+up it: `gauge_dia` and `gauge_z` are worked out from `dia`, `tip_dia` and
+`angle`, and say the same cone.
+
+What is refused, and the library left as it was:
+
+- a `part` that no fit row has, or that is unfit, with why;
+- a row that says where it cuts, which a library's tool cannot say;
+- a corner rounder whose row does not state `effective_dia` and
+  `gauge_z`, which a library's has;
+- a name a tool written in the library has already.

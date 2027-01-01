@@ -32,7 +32,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "tools",
-        "`tools check FILE`: a text of tools from makers -> which of its rows are fit to be tools and why each of the rest is not, and what of the fit ones is still to be looked at",
+        "`tools check FILE`: a text of tools from makers -> which of its rows are fit to be tools and why each of the rest is not, and what of the fit ones is still to be looked at; `tools take FILE PART`: one fit tool -> a `tool` in the library, named the first `T` that is free or as `--name` says",
     ),
     (
         "propose",
@@ -746,18 +746,13 @@ fn main() -> ExitCode {
         }
         Some("tools") => {
             let words: Vec<String> = std::env::args().skip(2).collect();
-            let Some(file) = tools::words(&words) else {
+            let Some(asked) = tools::words(&words) else {
                 eprintln!("{}", tools::USAGE);
                 return ExitCode::from(2);
             };
-            match tools::check(&file) {
-                Ok((said, fit)) => {
-                    print!("{said}");
-                    match fit {
-                        true => ExitCode::SUCCESS,
-                        false => ExitCode::FAILURE,
-                    }
-                }
+            match tools::run(&asked) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
                 Err(why) => {
                     eprintln!("bedev tools: {why}");
                     ExitCode::FAILURE

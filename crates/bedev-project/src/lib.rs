@@ -91,7 +91,8 @@ pub use library::{
 };
 pub use machine::machine;
 pub use makers::{
-    Caution, MakerTool, MakerTools, Source as MakerSource, Taken, UnfitRow, WhyUnfit,
+    Caution, ForLibrary, MakerTool, MakerTools, NotTaken, Source as MakerSource, Taken, UnfitRow,
+    WhyUnfit,
 };
 use nearby::Nearby;
 pub use orbit::{During, TurnTouch};

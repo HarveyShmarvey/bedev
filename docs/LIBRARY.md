@@ -144,6 +144,9 @@ A library made where there is none yet, to put the first thing into, is
 written in the unit of the project it is made for (`Library::empty`):
 its `version` line and its `units` line.
 
+A tool a maker sells is put into it from a text of tools from makers
+with `cargo bedev tools take` (`docs/MAKERS.md`).
+
 ## Proposing runs
 
 ```

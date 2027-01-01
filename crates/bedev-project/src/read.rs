@@ -331,6 +331,7 @@ impl Reading {
         tool.neck_len = length("neck_len")?;
         tool.stickout = length("stickout")?;
         tool.gauge_len = length("gauge_len")?;
+        tool.overall_len = length("overall_len")?;
         tool.holder_nose_dia = length("holder_nose_dia")?;
         tool.holder_nose_len = length("holder_nose_len")?;
         tool.holder_body_dia = length("holder_body_dia")?;
