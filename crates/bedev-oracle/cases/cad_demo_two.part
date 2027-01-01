@@ -5,22 +5,35 @@ version 1
 # chosen by hand but where the setups sit: over the table's centre, the
 # blank's foot 100 above the table's top, a stand-in for what holds it.
 #
-# The tools and the presets its runs were proposed from are stand-ins;
-# no tool states a holder or a gauge length. The block is held on one
-# end and is not finished in one setup: `Walls2`, a slot the part stands
-# over both ends of, has no run, and rest material is left on it.
+# The presets its runs were proposed from are stand-ins, and so are the
+# corner rounder and the small drill: the holes it drills end 37 below
+# the blank's top, and a drill is one whose flutes reach that far and
+# its point besides. The other tools are ones their makers sell, each with
+# its maker and the maker's number above it, in place of the stand-ins
+# the runs were proposed with; `T22` has no run yet. No tool states a
+# holder, how far it stands out of one, or a gauge length. The block is
+# held on one end and is not finished in one setup: `Walls2`, a slot the
+# part stands over both ends of, has no run, and rest material is left
+# on it.
 units mm
 machine "trunnion.machine"
 
 # The box that bounds the model, and past it z+ 2, z- 5, x- 2, x+ 2, y- 2, y+ 2. The blank is yours to say.
 stock Box(w=69, l=74, h=42, x=-34.5, y=-37, z=37)
-tool T1 Endmill(dia=12, flute_len=30, shank_dia=12, stickout=50)
-tool T6 Endmill(dia=8, corner_radius=1, flute_len=30, shank_dia=8, stickout=50)
-tool T9 Endmill(dia=10, flute_len=55, shank_dia=10, stickout=75)
+# Helical Helical_59745; ALUMINUM
+tool T1 Endmill(dia=12, overall_len=75, shank_dia=12, flute_len=24, flute_count=3)
+# Helical Helical_59737; ALUMINUM
+tool T6 Endmill(dia=8, overall_len=63, shank_dia=8, flute_len=16, corner_radius=1, flute_count=3)
+# Helical Helical_59739; ALUMINUM
+tool T9 Endmill(dia=10, overall_len=63, shank_dia=10, flute_len=20, flute_count=3)
 tool T16 Drill(dia=3.4, point=118, flute_len=39)
-tool T17 Drill(dia=11, point=118, flute_len=45)
-tool T20 ChamferMill(angle=90, gauge_dia=8, gauge_z=3.75, dia=12, tip_dia=0.5)
+# OSG 8671100; not checked
+tool T17 Drill(dia=11, overall_len=102, shank_dia=12, flute_len=55, point=140)
+# Helical Helical_83854
+tool T20 ChamferMill(dia=12.7, overall_len=76.2, shank_dia=12.7, tip_dia=0.254, angle=90, flute_count=2, gauge_dia=6.478, gauge_z=3.112)
 tool T21 CornerRounder(radius=1, effective_dia=4, gauge_z=2, dia=6, pilot=3.9)
+# Helical Helical_59795; ALUMINUM
+tool T22 Endmill(dia=6, overall_len=63, shank_dia=6, flute_len=18, flute_count=3)
 
 # How the part is held, once for each direction it is cut from. The work
 # offsets, and where each setup sits, are yours to say.
