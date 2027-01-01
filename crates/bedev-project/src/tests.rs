@@ -970,6 +970,7 @@ fn a_statement_knows_which_of_its_kind_it_declares() {
         for (at, placed) in project.statements.iter().enumerate() {
             assert_eq!(project.statement(placed.line, placed.index), Some(at));
             let name = match placed.line {
+                Line::Holder => Some(&project.holders[placed.index].name),
                 Line::Tool => Some(&project.tools[placed.index].name),
                 Line::Setup => Some(&project.setups[placed.index].name),
                 Line::Fixture => project.fixture(placed.index).map(|(_, f)| &f.name),

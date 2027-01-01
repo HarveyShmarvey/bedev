@@ -40,7 +40,7 @@ impl Group {
     pub fn of(line: Line) -> Self {
         match line {
             Line::Units | Line::Machine | Line::Stock => Group::Machine,
-            Line::Tool => Group::Tools,
+            Line::Holder | Line::Tool => Group::Tools,
             Line::Setup | Line::Fixture => Group::Setups,
             Line::Surface => Group::Surfaces,
             Line::Run => Group::Runs,
@@ -183,6 +183,7 @@ pub fn word(line: Line) -> &'static str {
         Line::Units => words::outline::UNITS,
         Line::Machine => words::outline::MACHINE,
         Line::Stock => words::outline::STOCK,
+        Line::Holder => words::outline::HOLDER,
         Line::Tool => words::outline::TOOL,
         Line::Setup => words::outline::SETUP,
         Line::Fixture => words::outline::FIXTURE,

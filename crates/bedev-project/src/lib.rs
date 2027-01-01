@@ -21,6 +21,7 @@ mod fineness;
 mod fixture;
 mod given;
 mod header;
+mod holder;
 mod kept;
 mod library;
 mod machine;
@@ -84,6 +85,7 @@ pub use facts::{Bottom, FactsError, Heights, HoleFacts, InsideCorners, SurfaceFa
 pub use fineness::{Fineness, CELLS, TOLERANCE};
 pub use fixture::Fixture;
 pub use header::{fingerprint, Source, WrittenFrom};
+pub use holder::{Held, Holder, HolderFault, SeatFault};
 pub use kept::{kept_findings, kept_runs};
 pub use library::{
     library_place, settings_place, Library, LibraryError, LibraryFault, LibraryMachine,
@@ -116,6 +118,9 @@ pub struct NamedTool {
     pub name: String,
     pub id: ToolId,
     pub tool: Tool,
+    /// How it says it is in a holder the project declares, if it names
+    /// one. The tool states what is worked out from that already.
+    pub held: Option<Held>,
 }
 
 /// How the part is held on the machine for a group of paths. Everything
@@ -810,6 +815,7 @@ pub struct Project {
     pub rapid: Option<Rapid>,
     /// The blank the stock starts as.
     pub stock: Blank,
+    pub holders: Vec<Holder>,
     pub tools: Vec<NamedTool>,
     pub setups: Vec<Setup>,
     pub frames: Vec<Frame>,
@@ -836,6 +842,7 @@ pub enum Line {
     Units,
     Machine,
     Stock,
+    Holder,
     Tool,
     Setup,
     Fixture,
@@ -847,10 +854,11 @@ pub enum Line {
 
 impl Line {
     /// Every kind, in the order they are read.
-    pub const ALL: [Line; 10] = [
+    pub const ALL: [Line; 11] = [
         Line::Units,
         Line::Machine,
         Line::Stock,
+        Line::Holder,
         Line::Tool,
         Line::Setup,
         Line::Fixture,
@@ -866,6 +874,7 @@ impl Line {
             Line::Units => "units",
             Line::Machine => "machine",
             Line::Stock => "stock",
+            Line::Holder => "holder",
             Line::Tool => "tool",
             Line::Setup => "setup",
             Line::Fixture => "fixture",
@@ -1006,6 +1015,12 @@ pub enum Fault {
     ToolName(String),
     /// A tool's numbers do not describe one possible tool.
     Tool(ToolError),
+    /// A holder that is none.
+    Holder(HolderFault),
+    /// A tool that is not in its holder as it says.
+    Seat(SeatFault),
+    /// A tool states `seated` and names no holder the project declares.
+    Seated,
     /// A direction has no length.
     Direction(&'static str),
     /// A frame's normal or direction has no length, or the direction is
@@ -1264,6 +1279,12 @@ impl fmt::Display for Fault {
                 write!(f, "a tool is named `T` and its number, not `{name}`")
             }
             Fault::Tool(e) => write!(f, "{e}"),
+            Fault::Holder(e) => write!(f, "{e}"),
+            Fault::Seat(e) => write!(f, "{e}"),
+            Fault::Seated => write!(
+                f,
+                "`seated` is how far a tool's shank is in a holder the project declares, and the tool names none: `holder=` and the holder's name"
+            ),
             Fault::Direction(name) => write!(f, "`{name}` is a direction and has no length"),
             Fault::Frame => write!(
                 f,
