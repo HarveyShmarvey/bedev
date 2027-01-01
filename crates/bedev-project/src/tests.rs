@@ -229,8 +229,20 @@ fn what_is_not_a_project_is_refused_with_its_line() {
         fault("dia=10.0", "dia=-10.0"),
         Some((6, Fault::Tool(_)))
     ));
+    // A bare word names a holder the project declares, and it declares
+    // none. A quote left open is no name of either sort.
     assert_eq!(
         fault("holder=\"slim nose\"", "holder=slim"),
+        Some((
+            6,
+            Fault::NoSuch {
+                what: "holder",
+                name: "slim".to_string()
+            }
+        ))
+    );
+    assert_eq!(
+        fault("holder=\"slim nose\"", "holder=\"slim"),
         Some((6, Fault::Value("holder")))
     );
     assert_eq!(fault("u=3 0 0", "u=0 0 1"), Some((10, Fault::Frame)));
