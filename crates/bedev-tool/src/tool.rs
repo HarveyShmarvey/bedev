@@ -150,6 +150,12 @@ pub struct Tool {
     pub holder_nose_len: Option<f64>,
     /// The diameter of the holder's body, above the nose.
     pub holder_body_dia: Option<f64>,
+    /// The holder's outside as it is drawn: points of how far back from
+    /// its nose face and the diameter there, going back, with straight
+    /// lines between them. From the last point back it keeps that
+    /// diameter. Empty for a holder that is not drawn; with points, the
+    /// nose and body numbers say nothing.
+    pub holder_outline: Vec<(f64, f64)>,
     /// How many flutes the cutter has.
     pub flute_count: Option<usize>,
     /// Where a drawn outline starts to cut. Below it the tool is solid but
@@ -185,6 +191,7 @@ impl Tool {
             holder_nose_dia: None,
             holder_nose_len: None,
             holder_body_dia: None,
+            holder_outline: Vec::new(),
             flute_count: None,
             cut_bottom: None,
             cut_top: None,

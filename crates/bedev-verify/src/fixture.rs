@@ -536,10 +536,10 @@ fn pieces_of(tool: &Silhouette) -> Vec<Piece> {
         | Silhouette::Cornered { r, body, .. }
         | Silhouette::Ball { r, body }
         | Silhouette::Pointed { r, body, .. } => {
-            let top = body.and_then(|b| {
+            let top = body.as_ref().and_then(|b| {
                 b.shank
                     .map(|s| s.flute_top)
-                    .or(b.holder.map(|h| h.nose_face))
+                    .or(b.holder.as_ref().map(|h| h.nose_face))
             });
             match top {
                 Some(top) => {

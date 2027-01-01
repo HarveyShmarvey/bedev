@@ -2585,8 +2585,11 @@ fn above_flutes(tool: &Silhouette) -> Option<f64> {
         | Silhouette::Cornered { body, .. }
         | Silhouette::Ball { body, .. }
         | Silhouette::Pointed { body, .. } => {
-            let shank = body.and_then(|b| b.shank).map(|s| s.flute_top);
-            let holder = body.and_then(|b| b.holder).map(|h| h.nose_face);
+            let shank = body.as_ref().and_then(|b| b.shank).map(|s| s.flute_top);
+            let holder = body
+                .as_ref()
+                .and_then(|b| b.holder.as_ref())
+                .map(|h| h.nose_face);
             lower(shank, holder)
         }
         Silhouette::Rounder {
@@ -2594,7 +2597,7 @@ fn above_flutes(tool: &Silhouette) -> Option<f64> {
         }
         | Silhouette::Chamfer {
             cut_top, holder, ..
-        } => lower(Some(*cut_top), holder.map(|h| h.nose_face)),
+        } => lower(Some(*cut_top), holder.as_ref().map(|h| h.nose_face)),
         Silhouette::Profile { .. } => tool.cutting_top(),
     }
 }
