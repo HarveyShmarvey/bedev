@@ -228,7 +228,7 @@ impl MakerTool {
                     Unit::Inch => 0.0001 * units.mm(),
                 };
                 let slope = 2.0 * (angle / 2.0).to_radians().ptan();
-                let up = ((dia - tip) / 2.0 / slope / step).ceil() * step;
+                let up = ((dia - tip) / 2.0 / slope / step - 1e-9).ceil() * step;
                 let across = ((tip + up * slope) / step + 1e-9).floor() * step;
                 numbers.retain(|(name, _)| *name != "gauge_z");
                 numbers.extend([("gauge_dia", across), ("gauge_z", up)]);
