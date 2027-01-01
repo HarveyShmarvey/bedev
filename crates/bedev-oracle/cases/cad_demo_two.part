@@ -5,8 +5,10 @@ version 1
 # chosen by hand but where the setups sit: over the table's centre, the
 # blank's foot 100 above the table's top, a stand-in for what holds it.
 #
-# The presets its runs were proposed from are stand-ins, and so is the
-# corner rounder. The other tools are ones their makers sell, each with
+# The presets its runs were proposed from are stand-ins, and so are the
+# corner rounder and the small drill: the holes it drills end 37 below
+# the blank's top, and a drill is one whose flutes reach that far and
+# its point besides. The other tools are ones their makers sell, each with
 # its maker and the maker's number above it, in place of the stand-ins
 # the runs were proposed with; `T22` has no run yet. No tool states a
 # holder, how far it stands out of one, or a gauge length. The block is
@@ -24,8 +26,7 @@ tool T1 Endmill(dia=12, overall_len=75, shank_dia=12, flute_len=24, flute_count=
 tool T6 Endmill(dia=8, overall_len=63, shank_dia=8, flute_len=16, corner_radius=1, flute_count=3)
 # Helical Helical_59739; ALUMINUM
 tool T9 Endmill(dia=10, overall_len=63, shank_dia=10, flute_len=20, flute_count=3)
-# OSG 8694340; not checked
-tool T16 Drill(dia=3.4, overall_len=95, shank_dia=4, flute_len=37, point=140)
+tool T16 Drill(dia=3.4, point=118, flute_len=39)
 # OSG 8671100; not checked
 tool T17 Drill(dia=11, overall_len=102, shank_dia=12, flute_len=55, point=140)
 # Helical Helical_83854
