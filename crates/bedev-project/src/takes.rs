@@ -186,6 +186,7 @@ macro_rules! tool {
                 "gauge_len",
                 "overall_len",
                 "holder",
+                "seated",
                 "flute_count",
             ],
             rows: false,
@@ -214,7 +215,7 @@ const fn takes(
 
 /// What every statement a project may hold is written with, the kinds in
 /// the order they are read.
-pub const TAKES: [Takes; 31] = [
+pub const TAKES: [Takes; 32] = [
     takes(Line::Units, None, &[], &[]),
     takes(Line::Machine, None, &[], &[]),
     takes(
@@ -229,6 +230,14 @@ pub const TAKES: [Takes; 31] = [
         &["dia", "h", "base", "axis"],
         &[],
     ),
+    Takes {
+        line: Line::Holder,
+        kind: None,
+        named: true,
+        needs: &["length", "bore_dia", "bore_depth", "grip", "takes"],
+        may: &[],
+        rows: true,
+    },
     tool!(
         "Endmill",
         [],
@@ -449,7 +458,8 @@ impl Takes {
         Some(match (self.line, field) {
             (Line::Stock | Line::Fixture, "base" | "axis") => Holds::Triple,
             (Line::Fixture, "setup") => names(Line::Setup, &[], false),
-            (Line::Tool, "holder") => Holds::Quoted,
+            (Line::Tool, "holder") => names(Line::Holder, &[], false),
+            (Line::Holder, "takes") => Holds::Pair,
             (Line::Tool, "flute_count") | (Line::Run, "spring") => Holds::Count,
             (Line::Setup, "offset") => Holds::Offset,
             (Line::Setup, "restate") => Holds::Words(&RESTATE_WORDS),
@@ -521,6 +531,7 @@ mod tests {
     const BASE: &str = "\
 units mm
 stock Box(w=40, l=40, h=10, x=0, y=0, z=0)
+holder Chuck(length=10, bore_dia=10, bore_depth=10, grip=5, takes=3 10, 0 20, 10 20)
 tool T1 Endmill(dia=6)
 tool T2 TSlotCutter(dia=20, flute_len=3, neck_dia=8, neck_len=20)
 tool T3 Drill(dia=5, point=118, flute_len=30)
@@ -544,6 +555,8 @@ surface Lean Ruled(low=Outer, high=Upper, side=inside)
         match (takes.line, takes.kind.unwrap_or(""), field) {
             (Line::Stock | Line::Fixture, _, "x" | "y" | "z") => "0",
             (Line::Setup, _, "x") => "1 0 0",
+            (Line::Holder, _, "takes") => "3 10",
+            (Line::Holder, _, "grip") => "5",
             (Line::Setup, _, "z") => "0 0 1",
             (Line::Tool, "ChamferMill", "dia") => "12",
             (Line::Tool, "ChamferMill", "gauge_z") => "3.75",
@@ -639,8 +652,10 @@ surface Lean Ruled(low=Outer, high=Upper, side=inside)
             .map(|field| format!("{field}={}", value(takes, field)))
             .collect();
         held.extend(given.iter().map(|(field, said)| format!("{field}={said}")));
-        if takes.rows {
-            held.extend(["0 0", "9 0", "9 9"].map(String::from));
+        match (takes.rows, takes.line) {
+            (true, Line::Holder) => held.extend(["0 20", "10 20"].map(String::from)),
+            (true, _) => held.extend(["0 0", "9 0", "9 9"].map(String::from)),
+            (false, _) => {}
         }
         let said = match begun.strip_suffix("()") {
             Some(words) => format!("{words}({})", held.join(", ")),
@@ -777,6 +792,9 @@ surface Lean Ruled(low=Outer, high=Upper, side=inside)
         let mut beside: Vec<(&str, &str)> = match (takes.line, field) {
             // What is left on walls is said so only of walls that lean.
             (Line::Run, "leave") => vec![("walls", "Lean")],
+            // A tool is seated in a holder it names, from its own length.
+            (Line::Tool, "holder") => vec![("seated", "10"), ("overall_len", "75")],
+            (Line::Tool, "seated") => vec![("holder", "Chuck"), ("overall_len", "75")],
             (Line::Setup, "fast_feed") => vec![("feed_height", "2")],
             (Line::Run, "ramp") => vec![("entry", "ramp")],
             (Line::Run, "helix") => vec![("entry", "helix"), ("ramp", "5")],

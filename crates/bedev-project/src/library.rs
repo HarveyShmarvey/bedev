@@ -735,6 +735,16 @@ fn library_tool(
         }
     }
     let tool = Reading::named_tool(s, per).map_err(read_fail)?;
+    // A library declares no holders, so a tool of it is seated in none.
+    if let Some(held) = &tool.held {
+        return fail(
+            held.line,
+            LibraryFault::Read(Fault::NoSuch {
+                what: "holder",
+                name: held.holder.clone(),
+            }),
+        );
+    }
     Ok(LibraryTool {
         tool,
         kind,

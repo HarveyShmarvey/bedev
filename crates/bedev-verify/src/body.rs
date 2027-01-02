@@ -389,11 +389,11 @@ pub(crate) fn rungs_of(tool: &Silhouette) -> (Vec<Rung>, Vec<BodyPart>) {
         | Silhouette::Cornered { body, .. }
         | Silhouette::Ball { body, .. }
         | Silhouette::Pointed { body, .. } => {
-            let holder = body.and_then(|b| b.holder);
+            let holder = body.as_ref().and_then(|b| b.holder.as_ref());
             // From the holder's nose face up, the holder covers the tool.
             let face = holder.map(|h| h.nose_face);
             let under = |top: f64| face.map_or(top, |face| face.min(top));
-            match body.and_then(|b| b.shank) {
+            match body.as_ref().and_then(|b| b.shank) {
                 Some(s) => {
                     let mut from = s.flute_top;
                     if let Some((neck_top, neck_r)) = s.neck {
@@ -420,9 +420,9 @@ pub(crate) fn rungs_of(tool: &Silhouette) -> (Vec<Rung>, Vec<BodyPart>) {
             holder,
             ..
         } => {
-            let face = holder.map(|h| h.nose_face);
+            let face = holder.as_ref().map(|h| h.nose_face);
             add(BodyPart::Shank, *shank_r, *cut_top, face);
-            *holder
+            holder.as_ref()
         }
         Silhouette::Profile { shank_r, .. } => {
             match tool.cutting_top() {
@@ -434,10 +434,11 @@ pub(crate) fn rungs_of(tool: &Silhouette) -> (Vec<Rung>, Vec<BodyPart>) {
     };
     match holder {
         Some(h) => {
-            let nose_top = h.body.map(|(nose_top, _)| nose_top);
-            add(BodyPart::Holder, h.nose_r, h.nose_face, nose_top);
-            if let Some((nose_top, body_r)) = h.body {
-                add(BodyPart::Holder, body_r, nose_top, None);
+            // Each step up to the next one's bottom, and the last without
+            // end.
+            for (at, (bottom, r)) in h.steps.iter().enumerate() {
+                let top = h.steps.get(at + 1).map(|(next, _)| *next);
+                add(BodyPart::Holder, *r, *bottom, top);
             }
         }
         None => unjudged.push(BodyPart::Holder),

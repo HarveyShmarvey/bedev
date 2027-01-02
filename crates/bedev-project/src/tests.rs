@@ -229,8 +229,20 @@ fn what_is_not_a_project_is_refused_with_its_line() {
         fault("dia=10.0", "dia=-10.0"),
         Some((6, Fault::Tool(_)))
     ));
+    // A bare word names a holder the project declares, and it declares
+    // none. A quote left open is no name of either sort.
     assert_eq!(
         fault("holder=\"slim nose\"", "holder=slim"),
+        Some((
+            6,
+            Fault::NoSuch {
+                what: "holder",
+                name: "slim".to_string()
+            }
+        ))
+    );
+    assert_eq!(
+        fault("holder=\"slim nose\"", "holder=\"slim"),
         Some((6, Fault::Value("holder")))
     );
     assert_eq!(fault("u=3 0 0", "u=0 0 1"), Some((10, Fault::Frame)));
@@ -970,6 +982,7 @@ fn a_statement_knows_which_of_its_kind_it_declares() {
         for (at, placed) in project.statements.iter().enumerate() {
             assert_eq!(project.statement(placed.line, placed.index), Some(at));
             let name = match placed.line {
+                Line::Holder => Some(&project.holders[placed.index].name),
                 Line::Tool => Some(&project.tools[placed.index].name),
                 Line::Setup => Some(&project.setups[placed.index].name),
                 Line::Fixture => project.fixture(placed.index).map(|(_, f)| &f.name),

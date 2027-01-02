@@ -13,7 +13,7 @@ pub const CHORD_TOL: f64 = 0.001;
 /// outline instead of inside it, because whether a tool narrows going up is
 /// a question about what cuts: a shank narrower than the flutes removes
 /// nothing, and must not read as an undercut.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BodyLadder {
     /// Where the flutes end and the shank above them. `None` when a holder
     /// is declared without a flute length: the rod then keeps its cutting
@@ -37,53 +37,80 @@ pub struct ShankRung {
     pub neck: Option<(f64, f64)>,
 }
 
-/// The declared holder: a nose from its face at the stickout plane, and a
-/// body above the nose.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// How far apart, at most, the steps are that stand for a stretch of a
+/// drawn holder whose diameter changes along it. Each step is as wide as
+/// the stretch is at its wider end, so the holder is never taken to be
+/// narrower than it is drawn.
+const HOLDER_STEP: f64 = 1.0;
+
+/// The declared holder, from its nose face at the stickout plane up: a
+/// stack of steps, each of one radius from its bottom to the next one's.
+/// The last goes on without end.
+#[derive(Clone, Debug, PartialEq)]
 pub struct HolderRungs {
     /// The height of the nose face: the declared stickout.
     pub nose_face: f64,
-    /// The nose's radius from its face up.
-    pub nose_r: f64,
-    /// Where the nose ends and the body's radius above it, as
-    /// (nose top, body radius).
-    pub body: Option<(f64, f64)>,
+    /// Each step's bottom and its radius, going up. The first is at the
+    /// nose face.
+    pub steps: Vec<(f64, f64)>,
 }
 
 impl HolderRungs {
     /// The holder's radius at height `h`, or `None` under its nose face.
     pub fn radius_at(&self, h: f64) -> Option<f64> {
-        (h >= self.nose_face).then_some(match self.body {
-            Some((nose_top, body_r)) if h >= nose_top => body_r,
-            _ => self.nose_r,
-        })
+        let under = self.steps.iter().rev().find(|(bottom, _)| h >= *bottom);
+        under.map(|(_, r)| *r)
     }
 
-    /// The heights at which the holder's radius can change: its nose face,
-    /// and where its body begins.
+    /// The heights at which the holder's radius can change: the bottoms of
+    /// its steps.
     pub fn rung_heights(&self) -> Vec<f64> {
-        let mut hs = vec![self.nose_face];
-        hs.extend(self.body.map(|(nose_top, _)| nose_top));
-        hs
+        self.steps.iter().map(|(bottom, _)| *bottom).collect()
     }
 
     /// The holder's widest radius.
     pub fn max_radius(&self) -> f64 {
-        self.body
-            .map_or(self.nose_r, |(_, body_r)| self.nose_r.max(body_r))
+        self.steps.iter().map(|(_, r)| *r).fold(0.0, f64::max)
     }
 
-    /// The holder a tool declares: none without a stickout and a nose.
+    /// The holder a tool declares: none without a stickout, and none
+    /// without either a drawn outline or a nose.
     fn of(tool: &Tool) -> Option<HolderRungs> {
         let so = tool.stickout?;
-        let nd = tool.holder_nose_dia?;
+        let mut steps: Vec<(f64, f64)> = Vec::new();
+        let mut step = |bottom: f64, r: f64| match steps.last() {
+            Some((_, last)) if *last == r => {}
+            _ => steps.push((bottom, r)),
+        };
+        if tool.holder_outline.is_empty() {
+            step(so, tool.holder_nose_dia? / 2.0);
+            if let (Some(nl), Some(bd)) = (tool.holder_nose_len, tool.holder_body_dia) {
+                step(so + nl, bd / 2.0);
+            }
+        } else {
+            for pair in tool.holder_outline.windows(2) {
+                let ((d0, dia0), (d1, dia1)) = (pair[0], pair[1]);
+                let long = d1 - d0;
+                if long <= 0.0 {
+                    continue;
+                }
+                let parts = match dia0 == dia1 {
+                    true => 1,
+                    false => (long / HOLDER_STEP).ceil().max(1.0) as usize,
+                };
+                for part in 0..parts {
+                    let at = |n: usize| dia0 + (dia1 - dia0) * n as f64 / parts as f64;
+                    let wide = at(part).max(at(part + 1));
+                    step(so + d0 + long * part as f64 / parts as f64, wide / 2.0);
+                }
+            }
+            if let Some((back, dia)) = tool.holder_outline.last() {
+                step(so + back, dia / 2.0);
+            }
+        }
         Some(HolderRungs {
             nose_face: so,
-            nose_r: nd / 2.0,
-            body: match (tool.holder_nose_len, tool.holder_body_dia) {
-                (Some(nl), Some(bd)) => Some((so + nl, bd / 2.0)),
-                _ => None,
-            },
+            steps,
         })
     }
 }
@@ -93,7 +120,7 @@ impl BodyLadder {
     /// the cutting outline answers. The holder is asked first: from the
     /// stickout plane up it covers whatever of the tool is inside it.
     pub fn radius_at(&self, h: f64) -> Option<f64> {
-        if let Some(r) = self.holder.and_then(|hr| hr.radius_at(h)) {
+        if let Some(r) = self.holder.as_ref().and_then(|hr| hr.radius_at(h)) {
             return Some(r);
         }
         match self.shank {
@@ -128,7 +155,7 @@ impl BodyLadder {
         let shank = self.shank.map_or(0.0, |s| {
             s.shank_r.max(s.neck.map_or(0.0, |(_, neck_r)| neck_r))
         });
-        shank.max(self.holder.map_or(0.0, |hr| hr.max_radius()))
+        shank.max(self.holder.as_ref().map_or(0.0, |hr| hr.max_radius()))
     }
 }
 
@@ -348,6 +375,7 @@ impl Silhouette {
                 holder,
                 ..
             } => holder
+                .as_ref()
                 .and_then(|hr| hr.radius_at(h))
                 .unwrap_or_else(|| outline_radius_at(pts, *shank_r, h)),
         }
@@ -373,7 +401,9 @@ impl Silhouette {
             Silhouette::Flat { r, body }
             | Silhouette::Cornered { r, body, .. }
             | Silhouette::Ball { r, body }
-            | Silhouette::Pointed { r, body, .. } => body.map_or(*r, |b| r.max(b.max_radius())),
+            | Silhouette::Pointed { r, body, .. } => {
+                body.as_ref().map_or(*r, |b| r.max(b.max_radius()))
+            }
             Silhouette::Profile { pts, shank_r } => {
                 pts.iter().map(|p| p.r).fold(*shank_r, f64::max)
             }
@@ -392,7 +422,7 @@ impl Silhouette {
                 .iter()
                 .map(|p| p.r)
                 .fold(*shank_r, f64::max)
-                .max(holder.map_or(0.0, |hr| hr.max_radius())),
+                .max(holder.as_ref().map_or(0.0, |hr| hr.max_radius())),
         }
     }
 

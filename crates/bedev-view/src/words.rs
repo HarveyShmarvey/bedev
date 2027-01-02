@@ -569,6 +569,7 @@ pub(crate) mod outline {
     pub(crate) const UNITS: &str = "units";
     pub(crate) const MACHINE: &str = "machine";
     pub(crate) const STOCK: &str = "stock";
+    pub(crate) const HOLDER: &str = "holder";
     pub(crate) const TOOL: &str = "tool";
     pub(crate) const SETUP: &str = "setup";
     pub(crate) const FIXTURE: &str = "fixture";

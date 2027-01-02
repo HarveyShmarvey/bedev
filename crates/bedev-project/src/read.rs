@@ -21,6 +21,7 @@ use crate::{
     NamedTool, Placed, Pointed, Project, ProjectError, Run, Setup, Surface, SurfaceKind, Thread,
     Turned, Value,
 };
+use crate::{Held, Holder, HolderFault};
 use crate::{Restate, Unit};
 
 /// How far a frame's direction may be from square to its normal, as the
@@ -78,6 +79,7 @@ pub(crate) struct Reading {
     units: Option<Unit>,
     machine: Option<String>,
     stock: Option<Blank>,
+    holders: Vec<Holder>,
     tools: Vec<NamedTool>,
     setups: Vec<Setup>,
     frames: Vec<Frame>,
@@ -283,7 +285,25 @@ impl Reading {
         if let Some(name) = s.rest.split_whitespace().next() {
             fresh(s.line, name, &self.tools, |t| &t.name)?;
         }
-        let tool = Self::named_tool(s, self.per())?;
+        let mut tool = Self::named_tool(s, self.per())?;
+        if let Some(held) = &tool.held {
+            let found = self.holders.iter().find(|h| h.name == held.holder);
+            let Some(holder) = found else {
+                return fail(
+                    held.line,
+                    Fault::NoSuch {
+                        what: "holder",
+                        name: held.holder.clone(),
+                    },
+                );
+            };
+            if let Err(e) = holder.seat(&mut tool.tool, held) {
+                return fail(s.line, Fault::Seat(e));
+            }
+            if let Err(e) = tool.tool.check() {
+                return fail(s.line, Fault::Tool(e));
+            }
+        }
         self.tools.push(tool);
         Ok(())
     }
@@ -367,10 +387,29 @@ impl Reading {
             }
             _ => {}
         }
+        // Between quotes it is a name for people. A bare word is a
+        // holder the project declares, which the tool is seated in.
+        let mut held = None;
         if let Some((line, text)) = body.take("holder") {
+            let word = !text.is_empty() && !text.contains('"');
             match quoted(text) {
                 Some(holder) => tool.holder = Some(holder.to_string()),
+                None if word => {
+                    held = Some(Held {
+                        holder: text.to_string(),
+                        line,
+                        seated: None,
+                    })
+                }
                 None => return fail(line, Fault::Value("holder")),
+            }
+        }
+        if let Some((line, text)) = body.take("seated") {
+            let seated = crate::text::number(text).filter(|v| v.is_finite() && *v > 0.0);
+            match (held.as_mut(), seated) {
+                (Some(held), Some(seated)) => held.seated = Some(seated * per),
+                (None, _) => return fail(line, Fault::Seated),
+                (_, None) => return fail(line, Fault::Value("seated")),
             }
         }
         if let Some((line, text)) = body.take("flute_count") {
@@ -387,7 +426,56 @@ impl Reading {
             name,
             id: ToolId(number),
             tool,
+            held,
         })
+    }
+
+    fn holder(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
+        const WAY: &str =
+            "holder Name(length=, bore_dia=, bore_depth=, grip=, takes=narrowest widest) with rows of how far back from the nose face and the diameter there";
+        let [name] = words(s, WAY)?;
+        fresh(s.line, name, &self.holders, |h| &h.name)?;
+        let name = name.to_string();
+        let per = self.per();
+        let mut body = bracket(s, WAY)?;
+        let mut long = |field| body.need_number(s.line, field).map(|v| v * per);
+        let (length, bore_dia) = (long("length")?, long("bore_dia")?);
+        let (bore_depth, grip) = (long("bore_depth")?, long("grip")?);
+        let pair = |text: &str| {
+            let found: Vec<Option<f64>> =
+                text.split_whitespace().map(crate::text::number).collect();
+            match found[..] {
+                [Some(a), Some(b)] => Some((a * per, b * per)),
+                _ => None,
+            }
+        };
+        let (at, text) = body.need(s.line, "takes")?;
+        let Some(takes) = pair(text) else {
+            return fail(at, Fault::Value("takes"));
+        };
+        let mut outline = Vec::new();
+        for row in &body.rows {
+            match pair(&row.text) {
+                Some(point) => outline.push(point),
+                None => return fail(row.line, Fault::Holder(HolderFault::Row(row.text.clone()))),
+            }
+        }
+        body.done(true)?;
+        let holder = Holder {
+            name,
+            line: s.line,
+            length,
+            bore_dia,
+            bore_depth,
+            grip,
+            takes,
+            outline,
+        };
+        if let Err(e) = holder.check() {
+            return fail(s.line, Fault::Holder(e));
+        }
+        self.holders.push(holder);
+        Ok(())
     }
 
     fn setup(&mut self, s: &mut Statement) -> Result<(), ProjectError> {
@@ -1385,7 +1473,7 @@ fn place(kind: Line, index: usize, s: &Statement) -> Placed {
     let (name, said, whole) = match kind {
         Line::Units | Line::Machine => (None, None, s.body.is_none()),
         Line::Stock | Line::Run => (None, words.next(), false),
-        Line::Setup | Line::Frame => (words.next(), None, false),
+        Line::Setup | Line::Frame | Line::Holder => (words.next(), None, false),
         Line::Tool | Line::Fixture | Line::Curve | Line::Surface => {
             (words.next(), words.next(), false)
         }
@@ -1558,6 +1646,7 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
             Line::Units => reading.units(&s)?,
             Line::Machine => reading.machine(&s)?,
             Line::Stock => reading.stock(&mut s)?,
+            Line::Holder => reading.holder(&mut s)?,
             Line::Tool => reading.tool(&mut s)?,
             Line::Setup => reading.setup(&mut s)?,
             Line::Fixture => reading.fixture(&mut s)?,
@@ -1582,6 +1671,7 @@ pub(crate) fn project(text: &str) -> Result<Project, ProjectError> {
         machine: reading.machine,
         rapid: None,
         stock,
+        holders: reading.holders,
         tools: reading.tools,
         setups: reading.setups,
         frames: reading.frames,

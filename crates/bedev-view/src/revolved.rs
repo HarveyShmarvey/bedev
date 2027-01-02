@@ -59,13 +59,17 @@ pub fn outline(tool: &Tool) -> Vec<Stretch> {
     // The radius of what round the tool's end has.
     let (round, holder) = match &solid {
         Silhouette::Flat { body, .. } | Silhouette::Pointed { body, .. } => {
-            (None, body.and_then(|b| b.holder))
+            (None, body.as_ref().and_then(|b| b.holder.as_ref()))
         }
-        Silhouette::Cornered { corner, body, .. } => (Some(*corner), body.and_then(|b| b.holder)),
-        Silhouette::Ball { r, body } => (Some(*r), body.and_then(|b| b.holder)),
+        Silhouette::Cornered { corner, body, .. } => {
+            (Some(*corner), body.as_ref().and_then(|b| b.holder.as_ref()))
+        }
+        Silhouette::Ball { r, body } => (Some(*r), body.as_ref().and_then(|b| b.holder.as_ref())),
         // A ground form's outline is its own points; only its holder is
         // read here.
-        Silhouette::Rounder { holder, .. } | Silhouette::Chamfer { holder, .. } => (None, *holder),
+        Silhouette::Rounder { holder, .. } | Silhouette::Chamfer { holder, .. } => {
+            (None, holder.as_ref())
+        }
         Silhouette::Profile { .. } => (None, None),
     };
     let held_from = holder.map(|h| h.nose_face);

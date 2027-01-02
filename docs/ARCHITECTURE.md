@@ -1054,6 +1054,8 @@ owner's to give.
 | Open edge | An edge of a floor with no stock beyond it, anywhere along it, when the run starts. The tool crosses it, and comes in over it from the air. The stock says which edges are open, not the text. |
 | Wall | Standing material at a surface's edge, which the tool's side may touch and its centre stays a radius from. An extrude is walls and nothing else. |
 | Finished part | The blank less everything on the tool's side of every surface. Paths are checked against it. |
+| Holder | What grips a tool's shank and goes into the spindle. It states its length from the gauge line to its nose face, its bore, how much shank it must grip, the shanks it takes, and its outside as it is drawn. |
+| Seated | How far a tool's shank is in its holder's bore. How far the tool stands out and its gauge length are worked out from it, the tool's overall length and the holder's length. |
 | Library | The user's own text of machines, tools and presets, kept from one project to the next. A project never names it. |
 | Tools from makers | A text of tools a maker sells in the one form the app accepts, each row naming the source it came from. Every row is checked, and one that is unfit is left out. |
 | Preset | Values for a run's choices kept in a library, for one kind of run and a tool or a kind of tool, to be written into a run. |
